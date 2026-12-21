@@ -440,6 +440,16 @@ impl Parser<'_> {
                     self.primary();
                     return self.finish(m, K::Attributed);
                 }
+                if self.pos < self.end
+                    && !self.newline_before(self.pos)
+                    && matches!(
+                        self.kind_at(self.pos),
+                        Tok::Identifier | Tok::LParen | Tok::LBrace | Tok::Dot | Tok::Hash
+                    )
+                {
+                    self.expr();
+                    return self.finish(m, K::Attributed);
+                }
                 if count != 1 {
                     self.expected("one directive");
                 }

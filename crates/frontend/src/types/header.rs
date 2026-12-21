@@ -230,6 +230,20 @@ pub enum InlineMode {
     Never,
 }
 
+/// Tail-call policy parsed from `@tailcall`, `@tailcall(always)`, `@tailcall(must)`, `@tailcall(hint)`, or `@tailcall(never)`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TailCallMode {
+    /// No `@tailcall` attribute: default `tco` pass heuristics.
+    #[default]
+    Default,
+    /// `@tailcall` or `@tailcall(hint)`: request tail-call optimization (`tailcall` / `tail`).
+    Hint,
+    /// `@tailcall(always)` or `@tailcall(must)`: require guaranteed tail calls (`musttail`).
+    Always,
+    /// `@tailcall(never)`: opt out of tail-call optimization (`notail`).
+    Never,
+}
+
 /// Drop behavior declared on an extension method (`@drop` or `@drop(.explicit, msg?)`).
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub enum DropAttr {
@@ -283,6 +297,8 @@ pub struct FnHeader {
     pub scoped_params_mask: u64,
     /// `@inline`, `@inline(always)`, `@inline(never)`, `@inline(hint)`: controls DIL/MLIR/LLVM inlining.
     pub inline: InlineMode,
+    /// `@tailcall`, `@tailcall(always)`/`@tailcall(must)`, `@tailcall(never)`, `@tailcall(hint)`: controls DIL/LLVM tail-call optimization.
+    pub tailcall: TailCallMode,
     /// `@contextless`: is given no context, and needs one assigned before it can do what needs one.
     pub contextless: bool,
     /// `@cold`: marks the function cold for branch-prediction and code-layout optimization.
@@ -1070,6 +1086,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             is_unsafe: false,
             scoped_params_mask: 0,
             inline: InlineMode::Default,
+            tailcall: TailCallMode::Default,
             cold: false,
             contextless: false,
             hot: false,
@@ -1709,6 +1726,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         || (has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.noexit).is_some());
     let is_unsafe = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.unsafe_).is_some();
     let inline = if has_attrs { parse_inline_mode(f, env.file, attrs) } else { InlineMode::Default };
+    let tailcall = if has_attrs { parse_tailcall_mode(f, env.file, attrs) } else { TailCallMode::Default };
     let cold = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.cold).is_some();
     let contextless = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.contextless).is_some();
     let hot = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.hot).is_some();
@@ -1810,6 +1828,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         is_unsafe,
         scoped_params_mask,
         inline,
+        tailcall,
         cold,
         contextless,
         hot,
@@ -1966,6 +1985,57 @@ fn parse_inline_mode(f: &mut Folder<'_>, file: FileId, attrs: NodeId) -> InlineM
                 },
             });
             InlineMode::Default
+        }
+    }
+}
+
+/// Parses `@tailcall`, `@tailcall(always)`/`@tailcall(must)`, `@tailcall(never)`, or `@tailcall(hint)` on a function declaration.
+fn parse_tailcall_mode(f: &mut Folder<'_>, file: FileId, attrs: NodeId) -> TailCallMode {
+    let parsed = {
+        let tree = f.tree(file);
+        let toks = f.tokens(file);
+        let c = &f.s.common;
+        let Some(attr_node) = find_attr_node(tree, toks, attrs, c.tailcall) else {
+            return TailCallMode::Default;
+        };
+        let args: SmallVec<[NodeId; 2]> = tree.nodes(attr_node).skip(1).collect();
+        if args.is_empty() {
+            Ok(TailCallMode::Hint)
+        } else if args.len() > 1 {
+            Err(tree.span(args[1]).start_index())
+        } else {
+            let arg = args[0];
+            let ident = match tree.kind(arg) {
+                K::Name => tree
+                    .token(arg)
+                    .filter(|&t| toks.get_kind(t) == Tok::Identifier)
+                    .map(|t| toks.get_identifier(t)),
+                K::ImplicitMember => tree
+                    .tokens(arg)
+                    .find(|&t| toks.get_kind(t) == Tok::Identifier)
+                    .map(|t| toks.get_identifier(t)),
+                _ => None,
+            };
+            match ident {
+                Some(id) if id == c.always || id == c.must => Ok(TailCallMode::Always),
+                Some(id) if id == c.never => Ok(TailCallMode::Never),
+                Some(id) if id == c.hint => Ok(TailCallMode::Hint),
+                _ => Err(tree.span(arg).start_index()),
+            }
+        }
+    };
+    match parsed {
+        Ok(mode) => mode,
+        Err(at) => {
+            f.problems.push(Located {
+                file,
+                at,
+                node: None,
+                problem: Problem::BadArguments {
+                    what: "no arguments or one of `always`, `must`, `never`, or `hint` for `@tailcall`".into(),
+                },
+            });
+            TailCallMode::Default
         }
     }
 }
@@ -6825,6 +6895,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         is_unsafe: g.is_unsafe,
         scoped_params_mask: g.scoped_params_mask,
         inline: g.inline,
+        tailcall: g.tailcall,
         cold: g.cold,
         contextless: g.contextless,
         hot: g.hot,

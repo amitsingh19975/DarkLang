@@ -1039,6 +1039,7 @@ impl<'a> FnCx<'a> {
         lw: &mut Lowerer,
         b: &mut Builder,
         source: u32,
+        id: CoreId,
         at: NodeId,
         result_ty: TypeId,
         callee: CoreId,
@@ -1152,6 +1153,18 @@ impl<'a> FnCx<'a> {
             } else if contextless {
                 call = call.attr("contextless", Attr::unit());
             }
+            match self.core.call_tailcall(id) {
+                crate::types::header::TailCallMode::Hint => {
+                    call = call.attr("tail", Attr::unit());
+                }
+                crate::types::header::TailCallMode::Always => {
+                    call = call.attr("musttail", Attr::unit());
+                }
+                crate::types::header::TailCallMode::Never => {
+                    call = call.attr("notail", Attr::unit());
+                }
+                crate::types::header::TailCallMode::Default => {}
+            }
             let out = call.operand(fn_val).operands(&call_vals).results(&ret_tys).build();
             return Ok(out.iter().next().copied());
         }
@@ -1218,6 +1231,18 @@ impl<'a> FnCx<'a> {
         let mut call = b.op("func.call_indirect");
         if matches!(self.s.types.get(callee_ty), Type::Fn { contextless: true, .. }) {
             call = call.attr("contextless", Attr::unit());
+        }
+        match self.core.call_tailcall(id) {
+            crate::types::header::TailCallMode::Hint => {
+                call = call.attr("tail", Attr::unit());
+            }
+            crate::types::header::TailCallMode::Always => {
+                call = call.attr("musttail", Attr::unit());
+            }
+            crate::types::header::TailCallMode::Never => {
+                call = call.attr("notail", Attr::unit());
+            }
+            crate::types::header::TailCallMode::Default => {}
         }
         let out = call.operand(fn_val).operands(&call_vals).results(&ret_tys).build();
         Ok(out.iter().next().copied())

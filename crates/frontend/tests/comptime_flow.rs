@@ -2063,3 +2063,53 @@ main :: fn() -> i64 {
     let out = run_main(src).unwrap();
     assert_eq!(out, Value::Int(0));
 }
+
+#[test]
+fn tailcall_attribute_on_functions_and_call_sites() {
+    let src = r#"
+@tailcall
+sumDown :: fn(n: i64, acc: i64) -> i64 {
+    if n <= 0 {
+        return acc
+    }
+    return sumDown(n - 1, acc + n)
+}
+
+@tailcall(must)
+sumDownMust :: fn(n: i64, acc: i64) -> i64 {
+    if n <= 0 {
+        return acc
+    }
+    return @tailcall(must) sumDownMust(n - 1, acc + n)
+}
+
+@tailcall(never)
+sumSmallNoTail :: fn(n: i64, acc: i64) -> i64 {
+    if n <= 0 {
+        return acc
+    }
+    return sumSmallNoTail(n - 1, acc + n)
+}
+
+addOne :: fn(x: i64) -> i64 = x + 1
+
+forwardCall :: fn(x: i64) -> i64 {
+    return @tailcall addOne(x)
+}
+
+main :: fn() -> i64 {
+    // 10_000 iterations succeeds cleanly in O(1) stack via `tco-annotated` in VM_LOWER!
+    a := sumDown(10000, 0)
+    b := sumDownMust(10000, 0)
+    c := sumSmallNoTail(10, 0)
+    d := forwardCall(41)
+    if a != 50005000 { return 1 }
+    if b != 50005000 { return 2 }
+    if c != 55 { return 3 }
+    if d != 42 { return 4 }
+    return 0
+}
+"#;
+    let out = run_main(src).unwrap();
+    assert_eq!(out, Value::Int(0));
+}

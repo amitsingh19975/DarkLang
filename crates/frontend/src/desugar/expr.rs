@@ -1066,11 +1066,70 @@ impl<'a> Desugarer<'a> {
                 }
             },
             K::Capture => self.expr(t.child(n, 0)),
-            K::Attributed => self.expr(t.child(n, 1)),
+            K::Attributed => {
+                let tc = self.parse_call_tailcall_attr(t.child(n, 0));
+                let inner = self.expr(t.child(n, 1))?;
+                if tc != crate::types::header::TailCallMode::Default {
+                    self.call_tailcalls.push((inner, tc));
+                }
+                Ok(inner)
+            }
             K::Directive => Ok(self.node(Kind::Unit, self.unit(), n)),
             K::Var | K::Const | K::Discard | K::Return | K::Yield | K::Break | K::Continue | K::Labeled | K::Assign => self.stmt(n),
             kind => Err(self.not_yet(n, &format!("`{}`", kind.name()))),
         }
+    }
+
+    /// Parses `@tailcall`, `@tailcall(always)`/`@tailcall(must)`, `@tailcall(hint)`, or `@tailcall(never)`
+    /// attached to an expression via `K::Attributed`.
+    fn parse_call_tailcall_attr(&self, attrs: NodeId) -> crate::types::header::TailCallMode {
+        use crate::types::header::TailCallMode;
+        let t = self.tree;
+        let toks = self.tokens;
+        let c = &self.s.common;
+        let attr_iter = if t.kind(attrs) == K::Attrs {
+            t.nodes(attrs).collect::<SmallVec<[NodeId; 2]>>()
+        } else if t.kind(attrs) == K::Attr {
+            smallvec::smallvec![attrs]
+        } else {
+            return TailCallMode::Default;
+        };
+        for attr in attr_iter {
+            if t.kind(attr) != K::Attr {
+                continue;
+            }
+            let head = t.child(attr, 0);
+            let is_tc = t
+                .token(head)
+                .filter(|&tk| toks.get_kind(tk) == Tok::Identifier)
+                .is_some_and(|tk| toks.get_identifier(tk) == c.tailcall);
+            if !is_tc {
+                continue;
+            }
+            let args: SmallVec<[NodeId; 2]> = t.nodes(attr).skip(1).collect();
+            if args.is_empty() {
+                return TailCallMode::Hint;
+            }
+            let arg = args[0];
+            let ident = match t.kind(arg) {
+                K::Name => t
+                    .token(arg)
+                    .filter(|&tk| toks.get_kind(tk) == Tok::Identifier)
+                    .map(|tk| toks.get_identifier(tk)),
+                K::ImplicitMember => t
+                    .tokens(arg)
+                    .find(|&tk| toks.get_kind(tk) == Tok::Identifier)
+                    .map(|tk| toks.get_identifier(tk)),
+                _ => None,
+            };
+            return match ident {
+                Some(id) if id == c.always || id == c.must => TailCallMode::Always,
+                Some(id) if id == c.never => TailCallMode::Never,
+                Some(id) if id == c.hint => TailCallMode::Hint,
+                _ => TailCallMode::Default,
+            };
+        }
+        TailCallMode::Default
     }
 
     /// A name read: a local, a parameter, or a constant's value.
@@ -4233,6 +4292,7 @@ impl<'a> Desugarer<'a> {
             inst_consts: self.inst_consts.clone(),
             local_consts: Vec::new(),
             loop_hints: Vec::new(),
+            call_tailcalls: Vec::new(),
             parallel_reduces: SmallVec::new(),
             in_reduce: false,
             closure_state: Some(super::ClosureState {
@@ -4590,6 +4650,7 @@ impl<'a> Desugarer<'a> {
             const_args: child.const_args,
             local_consts: child.local_consts.into_boxed_slice(),
             loop_hints: child.loop_hints.into_boxed_slice(),
+            call_tailcalls: child.call_tailcalls.into_boxed_slice(),
             root,
         };
         super::mark_closure_escapes(self.s, &mut child_body);
@@ -4983,6 +5044,7 @@ impl<'a> Desugarer<'a> {
             inst_consts: self.inst_consts.clone(),
             local_consts: Vec::new(),
             loop_hints: Vec::new(),
+            call_tailcalls: Vec::new(),
             parallel_reduces: SmallVec::new(),
             in_reduce: false,
             closure_state: None,
@@ -5296,6 +5358,7 @@ impl<'a> Desugarer<'a> {
             const_args: child.const_args,
             local_consts: child.local_consts.into_boxed_slice(),
             loop_hints: child.loop_hints.into_boxed_slice(),
+            call_tailcalls: child.call_tailcalls.into_boxed_slice(),
             root,
         };
         super::drops::insert_last_use_drops(self.s, &mut child_body, &child_owned, &child_facts);

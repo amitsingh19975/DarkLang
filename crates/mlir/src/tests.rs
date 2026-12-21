@@ -982,6 +982,37 @@ mod shared {
             "expected forwarding thunk call to be marked tail call:\n{ir}"
         );
     }
+
+    #[test]
+    fn tailcall_and_musttail_attributes_emit_llvm_tail_calls() {
+        let src = "\
+            func.func @callee(%x: i64) -> i64 {
+              %one = arith.constant 1 : i64
+              %r = arith.addi %x, %one : i64
+              func.return %r : i64
+            }
+            func.func @hint_caller(%x: i64) -> i64 attributes {tailcall} {
+              %r = func.call @callee(%x) : (i64) -> i64
+              func.return %r : i64
+            }
+            func.func @must_caller(%x: i64) -> i64 attributes {musttail} {
+              %r = func.call @callee(%x) : (i64) -> i64
+              func.return %r : i64
+            }";
+        let compiled = frontend::compile(src).unwrap_or_else(|e| panic!("{e}"));
+        let context = jit::context();
+        let mut module = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}"));
+        jit::lower(&context, &mut module).expect("lowers");
+        let ir = crate::orc::llvm_ir(&module).expect("translates");
+        assert!(
+            ir.contains("tail call"),
+            "expected `tail call` for `@tailcall` function:\n{ir}"
+        );
+        assert!(
+            ir.contains("musttail call"),
+            "expected `musttail call` for `@tailcall(must)` function:\n{ir}"
+        );
+    }
 }
 
 /// The bridge builds MLIR with its builder API: nothing in it writes MLIR text and parses it back.

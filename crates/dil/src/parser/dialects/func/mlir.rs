@@ -108,11 +108,21 @@ fn range_hint(ctx: &Context, module: &Module, entry: &AttrValue, ty: crate::pars
 }
 
 pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAttrs) {
-    if module.get_string(module.op(op).name) == "func.call" {
+    let op_name = module.get_string(module.op(op).name);
+    if op_name == "func.call" {
         generic_bindings(ctx, module, op, attrs);
+        let _ = attrs.take("tail");
+        let _ = attrs.take("musttail");
+        let _ = attrs.take("notail");
         return;
     }
-    if module.get_string(module.op(op).name) != "func.func" {
+    if op_name == "func.call_indirect" {
+        let _ = attrs.take("tail");
+        let _ = attrs.take("musttail");
+        let _ = attrs.take("notail");
+        return;
+    }
+    if op_name != "func.func" {
         return;
     }
     // a declaration is private: MLIR forbids a public function with no body
@@ -383,6 +393,40 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
     let is_naked = cc.as_deref() == Some("naked");
     if let Some(cc) = cc {
         attrs.set("dark.cc", MlirAttr::Str(cc));
+    }
+
+    let fn_notail = attrs.take("notail").and_then(|a| a.as_flag_bool()).unwrap_or(false);
+    let fn_musttail = attrs.take("musttail").and_then(|a| a.as_flag_bool()).unwrap_or(false);
+    let fn_tailcall = attrs.take("tailcall").and_then(|a| a.as_flag_bool()).unwrap_or(false);
+    if !fn_notail && !is_naked {
+        let mut saw_must = fn_musttail;
+        let mut saw_tail = fn_tailcall;
+        if !saw_must {
+            let m = crate::parser::rewrite::Matchers::new(module, ctx);
+            for &region in &module.op(op).regions {
+                for &blk in &module.region(region).blocks {
+                    for inner in module.block_ops(blk) {
+                        let iname = module.get_string(module.op(inner).name);
+                        if matches!(iname, "func.call" | "func.call_indirect") {
+                            if m.attr(inner, "musttail").is_some() {
+                                saw_must = true;
+                                break;
+                            } else if m.attr(inner, "tail").is_some() {
+                                saw_tail = true;
+                            }
+                        }
+                    }
+                    if saw_must {
+                        break;
+                    }
+                }
+            }
+        }
+        if saw_must {
+            attrs.set("dark.tailcall", MlirAttr::Str("musttail".to_owned()));
+        } else if saw_tail {
+            attrs.set("dark.tailcall", MlirAttr::Str("tail".to_owned()));
+        }
     }
 
     let noinline = attrs.take("noinline").and_then(|a| a.as_flag_bool()).unwrap_or(false);

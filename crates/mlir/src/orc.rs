@@ -71,6 +71,8 @@ struct Facts {
     ranges: Vec<(u32, u32, u64, u64)>,
     /// Calling convention recorded by `dark.cc` (`"c"`, `"naked"`, `"win64"`, ...).
     cc: Option<String>,
+    /// Tail-call policy recorded by `dark.tailcall` (`"tail"` or `"musttail"`).
+    tailcall: Option<String>,
     /// Whether the MLIR `llvm.func` carried `sym_visibility = "private"`.
     private: bool,
 }
@@ -187,12 +189,24 @@ fn facts_of(module: &Module) -> Vec<Facts> {
             .ok()
             .and_then(|a| StringAttribute::try_from(a).ok())
             .map(|s| s.value().to_owned());
+        let tailcall = f
+            .attribute("dark.tailcall")
+            .ok()
+            .and_then(|a| StringAttribute::try_from(a).ok())
+            .map(|s| s.value().to_owned());
         let private = f
             .attribute("sym_visibility")
             .ok()
             .and_then(|a| StringAttribute::try_from(a).ok())
             .is_some_and(|s| s.value() == "private");
-        if memory.is_some() || !pointers.is_empty() || !values.is_empty() || !ranges.is_empty() || cc.is_some() || private {
+        if memory.is_some()
+            || !pointers.is_empty()
+            || !values.is_empty()
+            || !ranges.is_empty()
+            || cc.is_some()
+            || tailcall.is_some()
+            || private
+        {
             out.push(Facts {
                 name,
                 pointers,
@@ -200,6 +214,7 @@ fn facts_of(module: &Module) -> Vec<Facts> {
                 memory,
                 ranges,
                 cc,
+                tailcall,
                 private,
             });
         }
@@ -819,29 +834,35 @@ pub(crate) fn translate(module: &Module) -> Result<(LLVMContextRef, LLVMModuleRe
         set_dark_function_conventions(ir, &facts);
         apply_facts(context, ir, &facts);
         propagate_call_conventions(context, ir);
-        mark_unnamed_addr_and_tail_calls(ir);
+        mark_unnamed_addr_and_tail_calls(ir, &facts);
         mark_streaming(context, ir);
         Ok((context, ir))
     }
 }
 
 /// Marks immutable initialized globals with `unnamed_addr` (so LLVM ConstantMerge / ICF can fold
-/// identical string/table/vtable constants) and marks forwarding `call; ret` pairs in alloca-free
-/// functions as `tail` calls so LLVM performs sibling-call elimination on thunks and wrappers.
-unsafe fn mark_unnamed_addr_and_tail_calls(ir: LLVMModuleRef) {
+/// identical string/table/vtable constants) and marks forwarding `call; ret` pairs in thunks and
+/// `tco` / `@tailcall`-annotated functions as `tail` or `musttail` calls for LLVM sibling-call elimination.
+unsafe fn mark_unnamed_addr_and_tail_calls(ir: LLVMModuleRef, facts: &[Facts]) {
     use llvm_sys::{
-        LLVMLinkage, LLVMOpcode, LLVMUnnamedAddr,
+        LLVMLinkage, LLVMOpcode, LLVMTailCallKind, LLVMUnnamedAddr,
         core::{
-            LLVMGetBasicBlockTerminator, LLVMGetCalledValue, LLVMGetFirstBasicBlock,
-            LLVMGetFirstFunction, LLVMGetFirstGlobal, LLVMGetFirstInstruction,
-            LLVMGetInitializer, LLVMGetInstructionOpcode, LLVMGetLinkage,
+            LLVMGetBasicBlockTerminator, LLVMGetCalledFunctionType, LLVMGetCalledValue,
+            LLVMGetFirstBasicBlock, LLVMGetFirstFunction, LLVMGetFirstGlobal,
+            LLVMGetFirstInstruction, LLVMGetFunctionCallConv, LLVMGetInitializer,
+            LLVMGetInstructionCallConv, LLVMGetInstructionOpcode, LLVMGetLinkage,
             LLVMGetNextBasicBlock, LLVMGetNextFunction, LLVMGetNextGlobal,
             LLVMGetNextInstruction, LLVMGetNumOperands, LLVMGetOperand,
-            LLVMGetPreviousInstruction, LLVMGetUnnamedAddress, LLVMIsAAllocaInst,
-            LLVMIsACallInst, LLVMIsAInlineAsm, LLVMIsGlobalConstant, LLVMIsTailCall,
-            LLVMSetTailCall, LLVMSetUnnamedAddress,
+            LLVMGetPreviousInstruction, LLVMGetReturnType, LLVMGetUnnamedAddress,
+            LLVMGlobalGetValueType, LLVMIsAAllocaInst, LLVMIsACallInst, LLVMIsAInlineAsm,
+            LLVMIsFunctionVarArg, LLVMIsGlobalConstant, LLVMIsTailCall, LLVMSetTailCall,
+            LLVMSetTailCallKind, LLVMSetUnnamedAddress,
         },
     };
+    let tail_by_name: std::collections::HashMap<&str, &str> = facts
+        .iter()
+        .filter_map(|f| f.tailcall.as_deref().map(|tc| (f.name.as_str(), tc)))
+        .collect();
     unsafe {
         let mut g = LLVMGetFirstGlobal(ir);
         while !g.is_null() {
@@ -862,25 +883,27 @@ unsafe fn mark_unnamed_addr_and_tail_calls(ir: LLVMModuleRef) {
 
         let mut func = LLVMGetFirstFunction(ir);
         while !func.is_null() {
-            // Only mark compiler-generated forwarding thunks as `tail` so user functions keep
-            // complete call frames for panic and heap-leak backtraces.
             let mut name_len = 0usize;
             let name_ptr = llvm_sys::core::LLVMGetValueName2(func, &mut name_len);
-            let is_thunk = if !name_ptr.is_null() && name_len > 0 {
+            let fn_name = if !name_ptr.is_null() && name_len > 0 {
                 let slice = std::slice::from_raw_parts(name_ptr as *const u8, name_len);
-                std::str::from_utf8(slice).is_ok_and(|n| {
-                    n.starts_with("dyn_thunk$")
-                        || n.starts_with("fnwrap$")
-                        || n.starts_with("fncwrap$")
-                        || n.contains("$thunk")
-                })
+                std::str::from_utf8(slice).ok()
             } else {
-                false
+                None
             };
-            if !is_thunk {
+            let is_thunk = fn_name.is_some_and(|n| {
+                n.starts_with("dyn_thunk$")
+                    || n.starts_with("fnwrap$")
+                    || n.starts_with("fncwrap$")
+                    || n.contains("$thunk")
+            });
+            let tail_kind = fn_name
+                .and_then(|n| tail_by_name.get(n).copied())
+                .or(if is_thunk { Some("tail") } else { None });
+            let Some(tail_kind) = tail_kind else {
                 func = LLVMGetNextFunction(func);
                 continue;
-            }
+            };
             let mut has_alloca = false;
             let mut bb = LLVMGetFirstBasicBlock(func);
             while !bb.is_null() && !has_alloca {
@@ -895,6 +918,10 @@ unsafe fn mark_unnamed_addr_and_tail_calls(ir: LLVMModuleRef) {
                 bb = LLVMGetNextBasicBlock(bb);
             }
             if !has_alloca {
+                let fn_cc = LLVMGetFunctionCallConv(func);
+                let fn_ty = LLVMGlobalGetValueType(func);
+                let fn_ret_ty = LLVMGetReturnType(fn_ty);
+                let fn_vararg = LLVMIsFunctionVarArg(fn_ty) != 0;
                 let mut bb = LLVMGetFirstBasicBlock(func);
                 while !bb.is_null() {
                     let term = LLVMGetBasicBlockTerminator(bb);
@@ -907,7 +934,24 @@ unsafe fn mark_unnamed_addr_and_tail_calls(ir: LLVMModuleRef) {
                         {
                             let nops = LLVMGetNumOperands(term);
                             if nops == 0 || (nops == 1 && LLVMGetOperand(term, 0) == prev) {
-                                LLVMSetTailCall(prev, 1);
+                                if tail_kind == "musttail" {
+                                    let callee_ty = LLVMGetCalledFunctionType(prev);
+                                    let same_cc = LLVMGetInstructionCallConv(prev) == fn_cc;
+                                    let same_ret = !callee_ty.is_null()
+                                        && LLVMGetReturnType(callee_ty) == fn_ret_ty;
+                                    let callee_vararg = !callee_ty.is_null()
+                                        && LLVMIsFunctionVarArg(callee_ty) != 0;
+                                    if same_cc && same_ret && !fn_vararg && !callee_vararg {
+                                        LLVMSetTailCallKind(
+                                            prev,
+                                            LLVMTailCallKind::LLVMTailCallKindMustTail,
+                                        );
+                                    } else {
+                                        LLVMSetTailCall(prev, 1);
+                                    }
+                                } else {
+                                    LLVMSetTailCall(prev, 1);
+                                }
                             }
                         }
                     }

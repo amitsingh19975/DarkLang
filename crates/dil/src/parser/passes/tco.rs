@@ -26,11 +26,20 @@ use crate::parser::{
 };
 
 #[derive(Debug, Default)]
-pub struct TcoPass;
+pub struct TcoPass {
+    /// When `true` (`tco-annotated`), only optimize/mark functions or call sites explicitly
+    /// annotated with `{tailcall}`, `{tail}`, or `{musttail}` (keeps unannotated debug/VM
+    /// recursion stack frames intact).
+    pub annotated_only: bool,
+}
 
 impl Pass for TcoPass {
     fn name(&self) -> &'static str {
-        "tco"
+        if self.annotated_only {
+            "tco-annotated"
+        } else {
+            "tco"
+        }
     }
 
     fn effect(&self) -> Effect {
@@ -57,8 +66,8 @@ impl Pass for TcoPass {
         let mut eliminated = 0u64;
         let mut marked = 0u64;
         for func in funcs {
-            eliminated += eliminate_self_tail_recursion(&mut ed, ctx, func);
-            marked += mark_tail_calls(&mut ed, ctx, func);
+            eliminated += eliminate_self_tail_recursion(&mut ed, ctx, func, self.annotated_only);
+            marked += mark_tail_calls(&mut ed, ctx, func, self.annotated_only);
         }
         drop(ed);
         cx.stat("self-tail-rec-eliminated", eliminated);
@@ -67,10 +76,11 @@ impl Pass for TcoPass {
     }
 }
 
-/// Returns `true` if `call` is immediately followed by `ret` (`func.return`), and `ret` returns
-/// `call`'s exact results in order (or both have 0 results).
+/// Returns `true` if `call` (`func.call` or `func.call_indirect`) is immediately followed by
+/// `ret` (`func.return`), and `ret` returns `call`'s exact results in order (or both have 0 results).
 fn is_tail_call_pair(module: &Module, call: OpId, ret: OpId) -> bool {
-    if module.get_string(module.op(call).name) != "func.call"
+    let call_name = module.get_string(module.op(call).name);
+    if !matches!(call_name, "func.call" | "func.call_indirect")
         || module.get_string(module.op(ret).name) != "func.return"
     {
         return false;
@@ -122,9 +132,19 @@ fn callee_sym(module: &Module, ctx: &Context, call: OpId) -> Option<String> {
     }
 }
 
-fn eliminate_self_tail_recursion(ed: &mut Editor<'_>, ctx: &Context, func: OpId) -> u64 {
+fn eliminate_self_tail_recursion(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    func: OpId,
+    annotated_only: bool,
+) -> u64 {
     let (region, fn_name, entry_blk, entry_args, tail_pairs, split_at) = {
         let module = ed.module();
+        let m = Matchers::new(module, ctx);
+        if m.attr(func, "notail").is_some() {
+            return 0;
+        }
+        let fn_annotated = m.attr(func, "tailcall").is_some() || m.attr(func, "musttail").is_some();
         let data = module.op(func);
         let Some(&region) = data.regions.first() else { return 0 };
         if !matches!(module.region(region).kind, RegionKind::SsaCfg | RegionKind::Callable) {
@@ -168,7 +188,19 @@ fn eliminate_self_tail_recursion(ed: &mut Editor<'_>, ctx: &Context, func: OpId)
             if !prev.is_valid() || !is_tail_call_pair(module, prev, tail) {
                 continue;
             }
-            if callee_sym(module, ctx, prev).as_deref() != Some(fn_name.as_str()) {
+            if m.attr(prev, "notail").is_some() {
+                continue;
+            }
+            if annotated_only
+                && !fn_annotated
+                && m.attr(prev, "tail").is_none()
+                && m.attr(prev, "musttail").is_none()
+            {
+                continue;
+            }
+            if module.get_string(module.op(prev).name) != "func.call"
+                || callee_sym(module, ctx, prev).as_deref() != Some(fn_name.as_str())
+            {
                 continue;
             }
             let call_ops = &module.op(prev).operands;
@@ -262,9 +294,20 @@ fn eliminate_self_tail_recursion(ed: &mut Editor<'_>, ctx: &Context, func: OpId)
     count
 }
 
-fn mark_tail_calls(ed: &mut Editor<'_>, ctx: &Context, func: OpId) -> u64 {
-    let calls: Vec<OpId> = {
+fn mark_tail_calls(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    func: OpId,
+    annotated_only: bool,
+) -> u64 {
+    let calls: Vec<(OpId, &'static str)> = {
         let module = ed.module();
+        let m = Matchers::new(module, ctx);
+        if m.attr(func, "notail").is_some() {
+            return 0;
+        }
+        let fn_must = m.attr(func, "musttail").is_some();
+        let fn_hint = fn_must || m.attr(func, "tailcall").is_some();
         let Some(&region) = module.op(func).regions.first() else { return 0 };
         let mut found = Vec::new();
         for &blk in &module.region(region).blocks {
@@ -276,7 +319,19 @@ fn mark_tail_calls(ed: &mut Editor<'_>, ctx: &Context, func: OpId) -> u64 {
             if !prev.is_valid() || !is_tail_call_pair(module, prev, tail) {
                 continue;
             }
-            if Matchers::new(module, ctx).attr(prev, "tail").is_some() {
+            if m.attr(prev, "notail").is_some() {
+                continue;
+            }
+            let call_must = m.attr(prev, "musttail").is_some();
+            let call_tail = m.attr(prev, "tail").is_some();
+            if annotated_only && !fn_hint && !call_must && !call_tail {
+                continue;
+            }
+            let want_must = fn_must || call_must;
+            if want_must && call_must {
+                continue;
+            }
+            if !want_must && call_tail {
                 continue;
             }
             if module
@@ -287,13 +342,13 @@ fn mark_tail_calls(ed: &mut Editor<'_>, ctx: &Context, func: OpId) -> u64 {
             {
                 continue;
             }
-            found.push(prev);
+            found.push((prev, if want_must { "musttail" } else { "tail" }));
         }
         found
     };
     let unit = ctx.intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
-    for call in &calls {
-        ed.set_attr(ctx, *call, "tail", unit);
+    for &(call, attr_name) in &calls {
+        ed.set_attr(ctx, call, attr_name, unit);
     }
     calls.len() as u64
 }
@@ -395,5 +450,44 @@ func.func @rec_addr(%n: i64, %p: !llvm.ptr) -> i64 {
             out.contains("func.call @rec_addr"),
             "must not eliminate self-tail-recursion when entry alloca escapes into call:\n{out}"
         );
+    }
+
+    #[test]
+    fn tco_handles_indirect_calls_musttail_and_notail() {
+        let src = r#"
+func.func @dispatch(%f: (i64) -> i64, %x: i64) -> i64 attributes {musttail} {
+    %r = func.call_indirect %f(%x) : (i64) -> i64
+    func.return %r : i64
+}
+func.func @no_tco(%n: i64, %acc: i64) -> i64 attributes {notail} {
+    %z = arith.constant 0 : i64
+    %done = arith.cmpi sle, %n, %z : i64
+    cf.cond_br %done, ^base, ^rec
+^base:
+    func.return %acc : i64
+^rec:
+    %one = arith.constant 1 : i64
+    %n1 = arith.subi %n, %one : i64
+    %acc1 = arith.addi %acc, %n : i64
+    %r = func.call @no_tco(%n1, %acc1) : (i64, i64) -> i64
+    func.return %r : i64
+}
+"#;
+        let mut c = parse_ir(src);
+        assert!(!c.has_error, "parse error:\n{}", c.diagnostics);
+        let mut reg = PassRegistry::new();
+        register_standard(&mut reg);
+        let pipeline = Pipeline::parse("tco, verify-structure, verify-types", &reg).expect("pipeline");
+        let mut pm = PassManager::new();
+        pm.set_pipeline(pipeline);
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let codes = dark_lang_diagnostics::code_registry();
+        pm.run(&c.ctx, &mut c.module, &consumer, &codes)
+            .unwrap_or_else(|_| panic!("failed:\n{}", capture.take()));
+        let mut out = String::new();
+        Writer::new(&mut out).write_module(&c.ctx, &c.module).expect("prints");
+        assert!(out.contains("func.call_indirect") && out.contains("musttail"), "expected musttail on indirect call:\n{out}");
+        assert!(out.contains("func.call @no_tco"), "notail function must not be TRE'd:\n{out}");
     }
 }

@@ -1984,6 +1984,19 @@ impl Lowerer {
             if h.hot {
                 f.attr("hot", Attr::unit());
             }
+            use crate::types::header::TailCallMode;
+            match h.tailcall {
+                TailCallMode::Hint => {
+                    f.attr("tailcall", Attr::unit());
+                }
+                TailCallMode::Always => {
+                    f.attr("musttail", Attr::unit());
+                }
+                TailCallMode::Never => {
+                    f.attr("notail", Attr::unit());
+                }
+                TailCallMode::Default => {}
+            }
         }
         if !comptime && tree.kind(body) == K::IrBody {
             let param_idents: smallvec::SmallVec<[dark_lang_common::value_store::IdentifierId; 8]> = h
@@ -2690,6 +2703,7 @@ static EMPTY: std::sync::LazyLock<crate::desugar::core::Body> = std::sync::LazyL
     ct_interps: Vec::new(),
     const_args: Vec::new(),
     local_consts: Box::new([]),
+    call_tailcalls: Box::new([]),
     loop_hints: Box::new([]),
     root: crate::desugar::core::CoreId(0),
 });

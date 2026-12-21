@@ -250,6 +250,8 @@ pub struct Body {
     pub posts: Box<[(LocalId, CoreId)]>,
     /// Sparse loop optimization hints (`with .{ unroll = ..., vectorize = ... }`) keyed by `CoreId`.
     pub loop_hints: Box<[(CoreId, LoopHints)]>,
+    /// Sparse call-site `@tailcall` annotations keyed by `CoreId`.
+    pub call_tailcalls: Box<[(CoreId, crate::types::header::TailCallMode)]>,
     /// The body: a `Block` that returns with `Return`, or a `Return` of the value (an expression body, a computed one).
     pub root: CoreId,
 }
@@ -259,6 +261,16 @@ impl Body {
     #[inline]
     pub fn loop_hint(&self, id: CoreId) -> Option<LoopHints> {
         self.loop_hints.iter().find(|&&(k, _)| k == id).map(|&(_, h)| h)
+    }
+
+    /// Returns the call-site `@tailcall` policy attached to `id`, if any.
+    #[inline]
+    pub fn call_tailcall(&self, id: CoreId) -> crate::types::header::TailCallMode {
+        self.call_tailcalls
+            .iter()
+            .find(|&&(k, _)| k == id)
+            .map(|&(_, m)| m)
+            .unwrap_or_default()
     }
 
     /// Returns the expansion-file range for `id` if it was emitted from a `Code` expansion.

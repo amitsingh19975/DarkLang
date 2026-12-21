@@ -91,6 +91,7 @@ fn run(
         inst_consts: s.entities.instance_of(e).map_or_else(Vec::new, |of| of.const_binders.to_vec()),
         local_consts: Vec::new(),
         loop_hints: Vec::new(),
+        call_tailcalls: Vec::new(),
         posts: Vec::new(),
         parallel_reduces: SmallVec::new(),
         in_reduce: false,
@@ -185,6 +186,7 @@ fn run(
         const_args: d.const_args,
         local_consts: d.local_consts.into_boxed_slice(),
         loop_hints: d.loop_hints.into_boxed_slice(),
+        call_tailcalls: d.call_tailcalls.into_boxed_slice(),
         posts: d.posts.into_boxed_slice(),
         root,
     };
@@ -1108,6 +1110,7 @@ pub(super) struct Desugarer<'a> {
     pub(super) local_consts: Vec<(IdentifierId, NodeId, TypeId)>,
     /// Sparse loop optimization hints recorded for `for`/`while` nodes with `with .{ ... }`.
     pub(super) loop_hints: Vec<(CoreId, core::LoopHints)>,
+    pub(super) call_tailcalls: Vec<(CoreId, crate::types::header::TailCallMode)>,
     pub(super) posts: Vec<(crate::desugar::core::LocalId, CoreId)>,
     /// Active `for.parallel` reduction targets: `(target_decl, target_local, contrib_local, op, ty)`.
     pub(super) parallel_reduces: SmallVec<[(NodeId, LocalId, LocalId, core::ReduceOp, TypeId); 4]>,

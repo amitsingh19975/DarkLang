@@ -1111,7 +1111,7 @@ impl<'a> FnCx<'a> {
             }
             Kind::DynField { receiver, slot, .. } => self.lower_dyn_field(lw, b, source, at, ty, *receiver, *slot),
             Kind::IndirectCall { callee, args } => {
-                self.lower_indirect_call(lw, b, source, at, ty, *callee, core.args(*args))
+                self.lower_indirect_call(lw, b, source, id, at, ty, *callee, core.args(*args))
             }
             Kind::MakeClosure { closure, captures } => {
                 self.lower_make_closure(lw, b, source, at, ty, *closure, core.args(*captures))
@@ -3997,6 +3997,18 @@ impl<'a> FnCx<'a> {
         let mut call_op = b.op("func.call").operands(&values).results(&result).attr("callee", Attr::sym(name));
         if let Some(bound_attrs) = dil_gen_bindings {
             call_op = call_op.attr("bindings", Attr::list(bound_attrs));
+        }
+        match self.core.call_tailcall(id) {
+            crate::types::header::TailCallMode::Hint => {
+                call_op = call_op.attr("tail", Attr::unit());
+            }
+            crate::types::header::TailCallMode::Always => {
+                call_op = call_op.attr("musttail", Attr::unit());
+            }
+            crate::types::header::TailCallMode::Never => {
+                call_op = call_op.attr("notail", Attr::unit());
+            }
+            crate::types::header::TailCallMode::Default => {}
         }
         let out = call_op.build();
         let ret = out.iter().next().copied();

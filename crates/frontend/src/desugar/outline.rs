@@ -1585,6 +1585,7 @@ impl<'a> Desugarer<'a> {
             const_args: self.const_args.clone(),
             local_consts: Box::new([]),
             loop_hints: Box::new([]),
+            call_tailcalls: Box::new([]),
             root,
         };
         // Run last-use drop insertion on the outlined helper for any owned inner locals.

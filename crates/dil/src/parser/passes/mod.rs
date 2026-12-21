@@ -205,7 +205,7 @@ pub const VM_CHECKS: &str = "verify-structure, verify-types, verify-target-ops, 
 
 /// What the VM runs to lower: only the lowerings it needs to run the IR (`LOWER` without its clean-up and its promotions), after dropping
 /// the generic functions nothing reaches.
-pub const VM_LOWER: &str = "semantics-facts, erase-generics, lower-gen, flatten-symbols, lower-control-vm, lower-packed, check-ranges, simplify-cfg, mem2reg, lower-vm, convert-memref-types, strip-ownership, symbol-dce, verify-structure, verify-types, verify-lowered";
+pub const VM_LOWER: &str = "semantics-facts, erase-generics, lower-gen, flatten-symbols, lower-control-vm, tco-annotated, lower-packed, check-ranges, simplify-cfg, mem2reg, lower-vm, convert-memref-types, strip-ownership, symbol-dce, verify-structure, verify-types, verify-lowered";
 
 /// The first pipeline: the structure and the types are checked, then the code is optimized as far
 /// as it can be without knowing the types a generic function gets (the ops
@@ -353,6 +353,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("purity", PurityPass::default)
         .register("vrp", VrpPass::default)
         .register("tco", TcoPass::default)
+        .register("tco-annotated", || TcoPass { annotated_only: true })
         .register("thread-context", ThreadContextPass::default)
         .register("forward-context", ForwardContextPass::default)
         .register("region-summary", region_tree::RegionSummaryPass::default)
