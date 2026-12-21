@@ -823,6 +823,14 @@ impl MacroAsm for AArch64Backend {
         self.str_f64_slot(0, dst);
     }
 
+    fn ftoi64(&mut self, signed: bool, dst: u16, src: u16) {
+        self.ldr_f64_slot(0, src);
+        let rd = self.dst_reg(dst, 9);
+        let op = if signed { 0x9E78_0000 } else { 0x9E79_0000 }; // fcvtzs / fcvtzu xrd, d0
+        self.emit(op | rd);
+        self.write_slot(dst, rd);
+    }
+
     fn select64(&mut self, dst: u16, cond: u16, a: u16, b: u16) {
         let rc = self.read_slot(cond, 9);
         let ra = self.read_slot(a, 10);
@@ -853,6 +861,21 @@ impl MacroAsm for AArch64Backend {
         }
         let rs = self.read_slot(src, 9);
         self.write_slot(dst, rs);
+    }
+
+    fn store_reg_mem(&mut self, offset_slots: usize, src: u16) {
+        let rs = self.read_slot(src, 9);
+        self.str_slot_mem(rs, offset_slots as u16);
+    }
+
+    fn load_reg_mem(&mut self, dst: u16, offset_slots: usize) {
+        let rd = self.dst_reg(dst, 9);
+        self.ldr_slot_mem(rd, offset_slots as u16);
+        self.write_slot(dst, rd);
+    }
+
+    fn copy_regs_ptr(&mut self, dst: u16) {
+        self.write_slot(dst, 19);
     }
 
     fn load8(&mut self, dst: u16, addr: u16) {

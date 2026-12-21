@@ -23,6 +23,84 @@ extern "C" fn jit_bump_alloc(bytes: usize) -> usize {
     crate::vm::bump_alloc(bytes)
 }
 
+extern "C" fn jit_ftoi_checked(f_bits: i64, meta: i64, bail: *mut u8) -> i64 {
+    let signed = (meta & 1) != 0;
+    let bits = ((meta >> 1) as u32).clamp(1, 64);
+    let f = f64::from_bits(f_bits as u64);
+    if !f.is_finite() {
+        unsafe { *bail = 1; }
+        return 0;
+    }
+    let t = f.trunc();
+    let in_range = if signed {
+        let min = -(1i128 << (bits - 1)) as f64;
+        let max_excl = (1u128 << (bits - 1)) as f64;
+        t >= min && t < max_excl
+    } else {
+        let max_excl = (1u128 << bits) as f64;
+        t >= 0.0 && t < max_excl
+    };
+    if !in_range {
+        unsafe { *bail = 1; }
+        return 0;
+    }
+    let raw = if signed { t as i64 } else { (t as u64) as i64 };
+    if bits < 64 {
+        raw & ((1u64 << bits) - 1) as i64
+    } else {
+        raw
+    }
+}
+
+extern "C" fn jit_call_boxed_host(
+    bc_ptr: i64,
+    call_idx: i64,
+    regs_ptr: i64,
+    bail: *mut u8,
+) -> i64 {
+    unsafe {
+        let bc = &*(bc_ptr as *const Bc);
+        let r = regs_ptr as *mut i64;
+        let call = bc.calls[call_idx as usize];
+        let s = &bc.sites[call.site as usize];
+        let Callable::Host(host_fn) = &*s.callable else {
+            *bail = 1;
+            return 0;
+        };
+        let args_slice = &bc.call_args
+            [call.args_start as usize..call.args_start as usize + call.args_len as usize];
+        let empty_bregs: [Value; 0] = [];
+        let values: smallvec::SmallVec<[Value; 4]> = args_slice
+            .iter()
+            .map(|&(lo, _)| bc.read(lo as usize, r, &empty_bregs))
+            .collect();
+        heap::with_current_heap(|h| {
+            if h.checking() {
+                for v in &values {
+                    if let Value::Int(address) = v {
+                        h.escape_containing(*address as u64 as usize);
+                    }
+                }
+            }
+        });
+        match host_fn(&values) {
+            Ok(v) => {
+                let mut empty_bregs_mut: [Value; 0] = [];
+                if call.ret_lo != NONE16
+                    && !bc.write(call.ret_lo as usize, v, r, &mut empty_bregs_mut)
+                {
+                    *bail = 1;
+                }
+                0
+            }
+            Err(_) => {
+                *bail = 1;
+                0
+            }
+        }
+    }
+}
+
 fn map_pred(p: Pred) -> Cond {
     match p {
         Pred::Eq => Cond::Eq,
@@ -178,7 +256,7 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
     if bc.nboxed != 0 {
         return None;
     }
-    if !matches!(bc.ret, None | Some(Ty::Int | Ty::Float)) {
+    if !matches!(bc.ret, None | Some(Ty::Int | Ty::Float | Ty::Agg(_))) {
         return None;
     }
     let param_slots = expand_param_slots(bc)?;
@@ -187,6 +265,8 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
         && !bc.extra.iter().any(|e| matches!(e, ExtraOp::Runtime { .. }));
     let scratch0 = u16::try_from(bc.slots).ok()?;
     let scratch1 = u16::try_from(bc.slots + 1).ok()?;
+    let scratch2 = u16::try_from(bc.slots + 2).ok()?;
+    let frame_slots = bc.slots + 3;
     let mut b = B::new(bc.ops.len(), is_leaf);
     let float_slots: Vec<u16> = bc
         .ty
@@ -290,6 +370,34 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                     [c.args_start as usize..c.args_start as usize + c.args_len as usize];
                 let ret_slot = (c.ret_lo != NONE16).then_some(c.ret_lo);
                 match &*s.callable {
+                    Callable::Host(_) => {
+                        let args = expand_call_args(bc, raw_args)?;
+                        for &a in &args {
+                            b.store_reg_mem(a as usize, a);
+                        }
+                        b.const_i64(scratch0, bc as *const Bc as i64);
+                        b.const_i64(scratch1, call_idx as i64);
+                        b.copy_regs_ptr(scratch2);
+                        b.call_c(
+                            jit_call_boxed_host as *const () as usize,
+                            &[scratch0, scratch1, scratch2],
+                            true,
+                            None,
+                        )?;
+                        if c.ret_lo != NONE16 {
+                            match bc.ty[c.ret_lo as usize] {
+                                Ty::Int | Ty::Float => b.load_reg_mem(c.ret_lo, c.ret_lo as usize),
+                                Ty::Agg(n) => {
+                                    let leaves = bc.aggs[n as usize].leaves();
+                                    for k in 0..leaves {
+                                        let slot = c.ret_hi + k as u16;
+                                        b.load_reg_mem(slot, slot as usize);
+                                    }
+                                }
+                                _ => return None,
+                            }
+                        }
+                    }
                     Callable::FastHost { fast, .. } => {
                         if raw_args.len() != fast.arity()
                             || c.ret_hi != NONE16
@@ -301,15 +409,25 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                         b.call_c(fast.addr(), &args, true, ret_slot)?;
                     }
                     Callable::Ir { op: callee_op, .. } => {
-                        if c.ret_hi != NONE16 {
-                            return None;
-                        }
                         let args = expand_call_args(bc, raw_args)?;
                         if *callee_op == bc.func {
                             if args.len() != param_slots.len() {
                                 return None;
                             }
-                            b.call_self(bc.slots + 2, &args, &param_slots, ret_slot)?;
+                            if let Some(Ty::Agg(n)) = bc.ret {
+                                b.call_self(frame_slots, &args, &param_slots, None)?;
+                                if c.ret_hi != NONE16 {
+                                    let leaves = bc.aggs[n as usize].leaves();
+                                    for k in 0..leaves {
+                                        b.load_reg_mem(c.ret_hi + k as u16, frame_slots + k);
+                                    }
+                                }
+                            } else {
+                                if c.ret_hi != NONE16 {
+                                    return None;
+                                }
+                                b.call_self(frame_slots, &args, &param_slots, ret_slot)?;
+                            }
                         } else {
                             let callee_bc = match s.bc.get() {
                                 Some(cb) => cb,
@@ -330,40 +448,70 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                             if args.len() != callee_params.len() {
                                 return None;
                             }
-                            let is_tail = !bc.uses_stack
-                                && !callee_bc.uses_stack
-                                && matches!(
-                                    bc.ops.get(idx + 1),
-                                    Some(Op::Ret { src, .. })
-                                        if (bc.ret.is_none() && c.ret_lo == NONE16)
-                                            || (bc.ret.is_some()
-                                                && c.ret_lo != NONE16
-                                                && *src == c.ret_lo)
-                                );
-                            if is_tail && args.len() <= 6 {
-                                b.tail_call_native(
-                                    callee_bc.slots + 2,
-                                    callee_code.as_ptr() as usize,
-                                    &args,
-                                    &callee_params,
-                                )?;
-                            } else {
+                            let callee_frame = callee_bc.slots + 3;
+                            if let Some(Ty::Agg(n)) = callee_bc.ret {
                                 b.call_native(
-                                    bc.slots + 2,
-                                    callee_bc.slots + 2,
+                                    frame_slots,
+                                    callee_frame,
                                     callee_code.as_ptr() as usize,
                                     &args,
                                     &callee_params,
-                                    ret_slot,
+                                    None,
                                 )?;
+                                if c.ret_hi != NONE16 {
+                                    let leaves = callee_bc.aggs[n as usize].leaves();
+                                    for k in 0..leaves {
+                                        b.load_reg_mem(c.ret_hi + k as u16, frame_slots + k);
+                                    }
+                                }
+                            } else {
+                                if c.ret_hi != NONE16 {
+                                    return None;
+                                }
+                                let is_tail = !bc.uses_stack
+                                    && !callee_bc.uses_stack
+                                    && !matches!(bc.ret, Some(Ty::Agg(_)))
+                                    && matches!(
+                                        bc.ops.get(idx + 1),
+                                        Some(Op::Ret { src, .. })
+                                            if (bc.ret.is_none() && c.ret_lo == NONE16)
+                                                || (bc.ret.is_some()
+                                                    && c.ret_lo != NONE16
+                                                    && *src == c.ret_lo)
+                                    );
+                                if is_tail && args.len() <= 6 {
+                                    b.tail_call_native(
+                                        callee_frame,
+                                        callee_code.as_ptr() as usize,
+                                        &args,
+                                        &callee_params,
+                                    )?;
+                                } else {
+                                    b.call_native(
+                                        frame_slots,
+                                        callee_frame,
+                                        callee_code.as_ptr() as usize,
+                                        &args,
+                                        &callee_params,
+                                        ret_slot,
+                                    )?;
+                                }
                             }
                         }
                     }
                     _ => return None,
                 }
             }
-            Op::Ret { src, .. } => {
-                b.ret(bc.ret.map(|_| src));
+            Op::Ret { src, hi } => {
+                if let Some(Ty::Agg(n)) = bc.ret {
+                    let leaves = bc.aggs[n as usize].leaves();
+                    for k in 0..leaves {
+                        b.store_reg_mem(k, hi + k as u16);
+                    }
+                    b.ret(None);
+                } else {
+                    b.ret(bc.ret.map(|_| src));
+                }
             }
             Op::Extra(eidx) => match bc.extra[eidx as usize] {
                 ExtraOp::BinN { op, d, a, b: rhs, bits } if (1..=64).contains(&bits) => {
@@ -652,6 +800,16 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                         b.copy1(d_lo, s_lo);
                     }
                 }
+                ExtraOp::FToI { signed, d, s, bits } if (1..=64).contains(&bits) => {
+                    let meta = ((bits as i64) << 1) | i64::from(signed);
+                    b.const_i64(scratch0, meta);
+                    b.call_c(
+                        jit_ftoi_checked as *const () as usize,
+                        &[s, scratch0],
+                        true,
+                        Some(d),
+                    )?;
+                }
                 ExtraOp::AllocaConst { d, bytes } => b.alloca_const(d, bytes, jit_bump_alloc),
                 ExtraOp::Alloca { d, count, each } => b.alloca_dyn(d, count, each, jit_bump_alloc),
                 ExtraOp::SimdLoad128 { d, addr } => b.simd_load128(d, addr),
@@ -698,7 +856,11 @@ impl Vm {
         let _allocas = (top.uses_stack || !top.calls.is_empty()).then(crate::vm::Frame::enter);
 
         let has_calls = !top.calls.is_empty();
-        let needed = top.slots + 2; // +2 for `scratch0`/`scratch1`
+        let ret_leaves = match top.ret {
+            Some(Ty::Agg(n)) => top.aggs[n as usize].leaves(),
+            _ => 0,
+        };
+        let needed = (top.slots + 3).max(ret_leaves); // +3 for `scratch0`/`scratch1`/`scratch2`
         let depth = if has_calls {
             max.saturating_sub(1).min(safe_stack_depth(HostBackend::FRAME_BYTES))
         } else {
@@ -707,14 +869,25 @@ impl Vm {
         let mut bail: u8 = 0;
         let entry = unsafe { as_entry(code) };
 
-        let raw = if !has_calls && needed <= 128 {
+        let result_val = if !has_calls && needed <= 128 {
             let mut stack_regs = [0i64; 128];
             let mut bregs: Vec<Value> = Vec::new();
             for (p, v) in top.params.iter().zip(args) {
                 top.write(p.lo as usize, v.clone(), stack_regs.as_mut_ptr(), &mut bregs);
             }
             let limit = unsafe { stack_regs.as_ptr().add(stack_regs.len()) };
-            entry(stack_regs.as_mut_ptr(), limit, 0, &mut bail as *mut u8)
+            let raw = entry(stack_regs.as_mut_ptr(), limit, 0, &mut bail as *mut u8);
+            if bail != 0 {
+                return None;
+            }
+            match top.ret {
+                Some(Ty::Float) => Value::Float(f64::from_bits(raw as u64)),
+                Some(Ty::Int) | None => Value::Int(raw),
+                Some(Ty::Agg(n)) => {
+                    top.aggs[n as usize].unflatten(&mut stack_regs[..ret_leaves].iter().copied())
+                }
+                _ => return None,
+            }
         } else {
             let cap = if has_calls {
                 (needed * 64).max(65_536)
@@ -724,7 +897,7 @@ impl Vm {
             thread_local! {
                 static JIT_REGS: std::cell::RefCell<Vec<i64>> = const { std::cell::RefCell::new(Vec::new()) };
             }
-            let mut run_with = |regs: &mut Vec<i64>| {
+            let mut run_with = |regs: &mut Vec<i64>| -> Option<Value> {
                 if regs.len() < cap {
                     regs.resize(cap, 0);
                 }
@@ -733,24 +906,28 @@ impl Vm {
                     top.write(p.lo as usize, v.clone(), regs.as_mut_ptr(), &mut bregs);
                 }
                 let limit = unsafe { regs.as_ptr().add(regs.len()) };
-                entry(regs.as_mut_ptr(), limit, depth, &mut bail as *mut u8)
+                let raw = entry(regs.as_mut_ptr(), limit, depth, &mut bail as *mut u8);
+                if bail != 0 {
+                    return None;
+                }
+                Some(match top.ret {
+                    Some(Ty::Float) => Value::Float(f64::from_bits(raw as u64)),
+                    Some(Ty::Int) | None => Value::Int(raw),
+                    Some(Ty::Agg(n)) => {
+                        top.aggs[n as usize].unflatten(&mut regs[..ret_leaves].iter().copied())
+                    }
+                    _ => return None,
+                })
             };
-            JIT_REGS.with(|cell| match cell.try_borrow_mut() {
+            let val = JIT_REGS.with(|cell| match cell.try_borrow_mut() {
                 Ok(mut regs) => run_with(&mut regs),
                 Err(_) => {
                     let mut regs = vec![0i64; cap];
                     run_with(&mut regs)
                 }
-            })
+            });
+            val?
         };
-        if bail != 0 {
-            return None;
-        }
-        let value = match top.ret {
-            Some(Ty::Float) => Value::Float(f64::from_bits(raw as u64)),
-            Some(Ty::Int) | None => Value::Int(raw),
-            _ => return None,
-        };
-        Some(Ok(value))
+        Some(Ok(result_val))
     }
 }

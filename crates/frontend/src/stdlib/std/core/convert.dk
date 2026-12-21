@@ -118,17 +118,7 @@ IsPrimitiveTo :: fn($T: type, $U: type) -> bool {
 // ---- Unified blanket `.to()`, `.to(U)`, `.to(.try)`, and `.to(U, .try)` methods ----
 
 extend $T {
-    /// Converts `self` losslessly into `U` via [`From`] (target type inferred from context).
-    @inline
-    to :: fn(move self) -> $U where To(T, U) {
-        #if T == U {
-            return self
-        } else {
-            return U.from(self)
-        }
-    }
-
-    /// Converts `self` losslessly into explicit target type `U` via [`From`].
+    /// Converts `self` losslessly into target type `U` via [`From`] (`x.to(U)` or `x.to()` when inferred from context).
     @inline
     to :: fn(move self, $U: type) -> U where To(T, U) && !IsPrimitiveTo(T, U) {
         #if T == U {

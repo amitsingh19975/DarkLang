@@ -1125,11 +1125,18 @@ extend $T where IndexedIterator(T) && T.Rank == 1 {
     /// # Examples
     ///
     /// ```dark
-    /// use std.collections.{ Vec }
-    /// use std.core.iter
+    /// use std.core.iter.{ FromIterator, Iterator }
+    /// Sum :: struct { total: i32 }
+    /// extend Sum: FromIterator(i32) {
+    ///     fromIter :: fn(it: move $It) -> Self where Iterator(It) && It.Item == i32 {
+    ///         acc := 0i32
+    ///         for v in it { acc += v }
+    ///         return .{ total = acc }
+    ///     }
+    /// }
     /// a := [1i32, 2, 3]
-    /// v := a.map({ |x| x * 2 }).collect(Vec(i32))
-    /// assert(v.len() == 3 && v[2] == 6)
+    /// s := a.map({ |x| x * 2 }).collect(Sum)
+    /// assert(s.total == 12)
     /// ```
     @inline
     collect :: fn(in self, $C: type) -> C where FromIterator(C, T.Elem) = C.fromIter(self.toIter())

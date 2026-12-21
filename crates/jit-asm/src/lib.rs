@@ -181,11 +181,19 @@ pub trait MacroAsm: Sized {
     fn f32_bits_to_f64(&mut self, dst: u16, src: u16);
     /// Converts a 64-bit signed (`signed == true`) or unsigned integer in `src` to an IEEE `f64` bit pattern in `dst`.
     fn itof64(&mut self, signed: bool, dst: u16, src: u16);
+    /// Converts an IEEE `f64` bit pattern in `src` to a 64-bit signed (`signed == true`) or unsigned integer in `dst` (truncating toward zero).
+    fn ftoi64(&mut self, signed: bool, dst: u16, src: u16);
 
     // --- Selection, pointer math, and memory ---
     fn select64(&mut self, dst: u16, cond: u16, a: u16, b: u16);
     fn offset(&mut self, dst: u16, base: u16, count: u16, step: i64);
     fn copy1(&mut self, dst: u16, src: u16);
+    /// Stores slot `src` directly to `[regs_base + offset_slots * 8]` in memory (bypassing pinned regs).
+    fn store_reg_mem(&mut self, offset_slots: usize, src: u16);
+    /// Loads `[regs_base + offset_slots * 8]` from memory directly into slot `dst`.
+    fn load_reg_mem(&mut self, dst: u16, offset_slots: usize);
+    /// Writes the current frame's `regs` base pointer into slot `dst`.
+    fn copy_regs_ptr(&mut self, dst: u16);
     fn load8(&mut self, dst: u16, addr: u16);
     fn load16(&mut self, dst: u16, addr: u16);
     fn load32(&mut self, dst: u16, addr: u16);
@@ -719,5 +727,55 @@ mod tests {
         let raw = entry(regs.as_mut_ptr(), limit, 0, &mut bail as *mut u8);
         assert_eq!(bail, 0);
         assert_eq!(f64::from_bits(raw as u64), 8.0);
+    }
+
+    fn emit_ftoi_and_reg_mem_test<B: MacroAsm>() -> Option<Vec<u8>> {
+        // slots: 0=f64_in, 1=signed_i, 2=unsigned_i, 3=regs_ptr, 4=reloaded, 5=out
+        let mut b = B::new(7, true);
+        b.emit_prologue(&[0]);
+        b.bind_op(0);
+        b.ftoi64(true, 1, 0);
+        b.bind_op(1);
+        b.ftoi64(false, 2, 0);
+        b.bind_op(2);
+        b.store_reg_mem(4, 1);
+        b.bind_op(3);
+        b.load_reg_mem(4, 4);
+        b.bind_op(4);
+        b.copy_regs_ptr(3);
+        b.bind_op(5);
+        b.add64(5, 4, 2);
+        b.bind_op(6);
+        b.ret(Some(5));
+        b.finish_bytes()
+    }
+
+    #[test]
+    fn all_three_backends_emit_ftoi_and_reg_mem() {
+        let arm = emit_ftoi_and_reg_mem_test::<aarch64::AArch64Backend>().expect("aarch64");
+        let x64 = emit_ftoi_and_reg_mem_test::<x86_64::X86_64Backend>().expect("x86_64");
+        let rv = emit_ftoi_and_reg_mem_test::<riscv64::RiscV64Backend>().expect("riscv64");
+        assert!(arm.len() >= 16 && arm.len() % 4 == 0);
+        assert!(x64.len() >= 16);
+        assert!(rv.len() >= 16 && rv.len() % 4 == 0);
+    }
+
+    #[cfg(any(
+        all(target_arch = "aarch64", unix),
+        all(target_arch = "x86_64", unix),
+        all(target_arch = "riscv64", unix),
+    ))]
+    #[test]
+    fn host_backend_executes_ftoi_and_reg_mem() {
+        let bytes = emit_ftoi_and_reg_mem_test::<HostBackend>().expect("host");
+        let mem = ExecMem::from_bytes(&bytes).expect("exec mem");
+        let entry = unsafe { as_entry(&mem) };
+        let mut regs = [42.75f64.to_bits() as i64, 0, 0, 0, 0, 0];
+        let limit = unsafe { regs.as_ptr().add(regs.len()) };
+        let mut bail = 0u8;
+        let out = entry(regs.as_mut_ptr(), limit, 0, &mut bail as *mut u8);
+        assert_eq!(bail, 0);
+        assert_eq!(out, 84);
+        assert_eq!(regs[4], 42);
     }
 }

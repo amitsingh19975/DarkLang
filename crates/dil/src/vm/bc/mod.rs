@@ -360,6 +360,7 @@ enum ExtraOp {
     FloatK { op: FBin, d: u16, a: u16, b: u16, kind: FloatKind },
     FRound { d: u16, s: u16, kind: FloatKind },
     IToF { signed: bool, d: u16, s: u16, bits: u32, kind: FloatKind },
+    FToI { signed: bool, d: u16, s: u16, bits: u32 },
     /// Constant-size stack frame allocation (`llvm.alloca %const x T`): zeroed, 16-byte aligned.
     AllocaConst { d: u16, bytes: u32 },
     /// Dynamic-count stack frame allocation (`llvm.alloca %count x T`): zeroed, 16-byte aligned.

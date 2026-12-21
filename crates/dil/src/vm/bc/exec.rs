@@ -504,6 +504,26 @@ impl Vm {
                 };
                 wr!(*d, out.to_bits() as i64);
             }
+            ExtraOp::FToI { signed, d, s, bits } => {
+                let f = f64::from_bits(rd!(*s) as u64);
+                if !f.is_finite() {
+                    return Err("a float out of range converted to an integer".into());
+                }
+                let t = f.trunc();
+                let in_range = if *signed {
+                    let min = -(1i128 << (*bits - 1)) as f64;
+                    let max_excl = (1u128 << (*bits - 1)) as f64;
+                    t >= min && t < max_excl
+                } else {
+                    let max_excl = (1u128 << *bits) as f64;
+                    t >= 0.0 && t < max_excl
+                };
+                if !in_range {
+                    return Err("a float out of range converted to an integer".into());
+                }
+                let raw = if *signed { t as i64 as u64 } else { t as u64 };
+                wr!(*d, (raw & mask(*bits)) as i64);
+            }
             ExtraOp::AllocaConst { d, bytes } => {
                 wr!(*d, crate::vm::bump_alloc(*bytes as usize) as i64);
             }

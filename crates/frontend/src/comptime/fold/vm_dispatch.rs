@@ -45,7 +45,7 @@ impl<'a> Folder<'a> {
         ) {
             return Ok(None);
         }
-        if h.extern_.is_some()
+        if h.extern_.as_ref().is_some_and(|e| !e.pure)
             || (!h.nested_binders.is_empty() && nested_binder_tys.len() != h.nested_binders.len())
             || matches!(h.result_mode, Mode::Inout)
         {

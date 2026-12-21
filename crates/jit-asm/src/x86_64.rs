@@ -720,6 +720,25 @@ impl MacroAsm for X86_64Backend {
         self.str_f64_slot(0, dst);
     }
 
+    fn ftoi64(&mut self, signed: bool, dst: u16, src: u16) {
+        self.ldr_f64_slot(0, src);
+        if signed {
+            self.code.extend_from_slice(&[0xF2, 0x48, 0x0F, 0x2C, 0xC0]); // cvttsd2si rax, xmm0
+        } else {
+            self.mov_ri64(RDX, 0x43E0_0000_0000_0000u64);
+            self.code.extend_from_slice(&[0x66, 0x48, 0x0F, 0x6E, 0xCA]); // movq xmm1, rdx
+            self.code.extend_from_slice(&[0x66, 0x0F, 0x2E, 0xC1]); // ucomisd xmm0, xmm1
+            self.code.extend_from_slice(&[0x73, 0x07]); // jae +7
+            self.code.extend_from_slice(&[0xF2, 0x48, 0x0F, 0x2C, 0xC0]); // cvttsd2si rax, xmm0
+            self.code.extend_from_slice(&[0xEB, 0x16]); // jmp +22
+            self.code.extend_from_slice(&[0xF2, 0x0F, 0x5C, 0xC1]); // subsd xmm0, xmm1
+            self.code.extend_from_slice(&[0xF2, 0x48, 0x0F, 0x2C, 0xC0]); // cvttsd2si rax, xmm0
+            self.mov_ri64(RDX, 1u64 << 63);
+            self.code.extend_from_slice(&[0x48, 0x31, 0xD0]); // xor rax, rdx
+        }
+        self.write_slot(dst, RAX);
+    }
+
     fn select64(&mut self, dst: u16, cond: u16, a: u16, b: u16) {
         self.ldr_slot(RAX, b);
         let ra = self.read_slot(a, RDX);
@@ -747,6 +766,20 @@ impl MacroAsm for X86_64Backend {
     fn copy1(&mut self, dst: u16, src: u16) {
         let rs = self.read_slot(src, RAX);
         self.write_slot(dst, rs);
+    }
+
+    fn store_reg_mem(&mut self, offset_slots: usize, src: u16) {
+        self.ldr_slot(RAX, src);
+        self.str_mem(RAX, offset_slots as u16);
+    }
+
+    fn load_reg_mem(&mut self, dst: u16, offset_slots: usize) {
+        self.ldr_mem(RAX, offset_slots as u16);
+        self.write_slot(dst, RAX);
+    }
+
+    fn copy_regs_ptr(&mut self, dst: u16) {
+        self.write_slot(dst, RBX);
     }
 
     fn load8(&mut self, dst: u16, addr: u16) {

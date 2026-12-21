@@ -4891,3 +4891,70 @@ module {
         "heap_and_wide with malloc/free + i128 add/sub/eq/extsi/trunci should JIT"
     );
 }
+
+#[test]
+fn bytecode_jit_runs_struct_return_ftoi_and_boxed_host() {
+    let src = r#"
+module {
+  func.func private @host_scale(i64) -> i64
+
+  func.func @make_pair(%x: f64, %y: i64) -> !llvm.struct<(i64, i64)> {
+    %xi = arith.fptosi %x : f64 to i64
+    %ys = func.call @host_scale(%y) : (i64) -> i64
+    %u = "llvm.mlir.zero"() : () -> !llvm.struct<(i64, i64)>
+    %p0 = llvm.insertvalue %xi, %u[0] : !llvm.struct<(i64, i64)>
+    %p1 = llvm.insertvalue %ys, %p0[1] : !llvm.struct<(i64, i64)>
+    func.return %p1 : !llvm.struct<(i64, i64)>
+  }
+
+  func.func @sum_pair(%x: f64, %y: i64) -> i64 {
+    %p = func.call @make_pair(%x, %y) : (f64, i64) -> !llvm.struct<(i64, i64)>
+    %a = llvm.extractvalue %p[0] : !llvm.struct<(i64, i64)>
+    %b = llvm.extractvalue %p[1] : !llvm.struct<(i64, i64)>
+    %s = arith.addi %a, %b : i64
+    func.return %s : i64
+  }
+}
+"#;
+    let vm = Vm::new();
+    vm.add_host_function("host_scale", |args| {
+        let v = args[0].int()?;
+        if v < 0 {
+            return Err("negative scale".into());
+        }
+        Ok(Value::Int(v * 10))
+    })
+    .unwrap();
+    vm.add_source(src).unwrap();
+    assert!(vm.runs_on_bytecode("make_pair"));
+    assert!(vm.runs_on_bytecode("sum_pair"));
+    assert_eq!(
+        vm.call("make_pair", &[Value::Float(12.9), Value::Int(5)]),
+        Ok(Value::Struct(Arc::new(vec![Value::Int(12), Value::Int(50)])))
+    );
+    assert_eq!(
+        vm.call("sum_pair", &[Value::Float(-7.8), Value::Int(4)]),
+        Ok(Value::Int(33))
+    );
+    // Error paths: boxed host error and out-of-range fptosi must bail out and propagate errors.
+    let host_err = vm
+        .call("sum_pair", &[Value::Float(1.0), Value::Int(-2)])
+        .unwrap_err();
+    assert!(host_err.contains("negative scale"), "unexpected: {host_err}");
+    let ftoi_err = vm
+        .call("sum_pair", &[Value::Float(1e30), Value::Int(1)])
+        .unwrap_err();
+    assert!(ftoi_err.contains("out of range"), "unexpected: {ftoi_err}");
+    #[cfg(all(
+        not(debug_assertions),
+        any(
+            all(target_arch = "aarch64", unix),
+            all(target_arch = "x86_64", unix),
+            all(target_arch = "riscv64", unix),
+        )
+    ))]
+    {
+        assert!(vm.runs_on_jit("make_pair"), "make_pair with fptosi + boxed host + struct return should JIT");
+        assert!(vm.runs_on_jit("sum_pair"), "sum_pair calling struct-returning callee should JIT");
+    }
+}

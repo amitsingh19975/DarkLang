@@ -22,7 +22,7 @@
 //! *(For `.all`, `.any`, `.fold`, `.map`, `.min`, `.max`, `.sum`, `.product`, see [`std.core.iter`];
 //! for `xs.fill` and `a == b`, see [`std.core.slice`]; for `x.clamp`, see numeric types.)*
 //!
-//! Compiler optimization integration: [`Sorted`] (`@fact`), `@cost(work = ...)`, and [`algoLaws`]
+//! Compiler optimization integration: [`Sorted`] (`@fact`), `@cost(work = ...)`, and `algoLaws`
 //! (`rewrite`) allow Stage 1 `hl-egraph` to automatically upgrade linear searches on proven-sorted
 //! slices to `O(log n)` binary search.
 

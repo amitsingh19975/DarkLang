@@ -772,6 +772,15 @@ impl MacroAsm for RiscV64Backend {
         self.write_slot(dst, rd);
     }
 
+    fn ftoi64(&mut self, signed: bool, dst: u16, src: u16) {
+        let rs = self.read_slot(src, T0);
+        self.fmv_d_x(10, rs);
+        let rd = self.dst_reg(dst, T0);
+        let rs2 = if signed { 2 } else { 3 }; // fcvt.l.d / fcvt.lu.d (rm=1 rtz)
+        self.r_type(0x61, rs2, 10, 1, rd, 0x53);
+        self.write_slot(dst, rd);
+    }
+
     fn select64(&mut self, dst: u16, cond: u16, a: u16, b: u16) {
         let rc = self.read_slot(cond, T0);
         let ra = self.read_slot(a, T1);
@@ -796,6 +805,21 @@ impl MacroAsm for RiscV64Backend {
     fn copy1(&mut self, dst: u16, src: u16) {
         let rs = self.read_slot(src, T0);
         self.write_slot(dst, rs);
+    }
+
+    fn store_reg_mem(&mut self, offset_slots: usize, src: u16) {
+        let rs = self.read_slot(src, T0);
+        self.str_mem(rs, offset_slots as u16);
+    }
+
+    fn load_reg_mem(&mut self, dst: u16, offset_slots: usize) {
+        let rd = self.dst_reg(dst, T0);
+        self.ldr_mem(rd, offset_slots as u16);
+        self.write_slot(dst, rd);
+    }
+
+    fn copy_regs_ptr(&mut self, dst: u16) {
+        self.write_slot(dst, S0);
     }
 
     fn load8(&mut self, dst: u16, addr: u16) {

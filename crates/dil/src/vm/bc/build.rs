@@ -1618,6 +1618,21 @@ impl Vm {
                     kind: kind_of(r)?,
                 })
             }
+            "arith.fptosi" | "arith.fptoui" => {
+                let r = result?;
+                let [a] = operands[..] else { return None };
+                let bits = width(r).filter(|b| (1..=64).contains(b))?;
+                let k = kind_of(a)?;
+                if !matches!(k, FloatKind::F32 | FloatKind::F64) {
+                    return None;
+                }
+                Some(ExtraOp::FToI {
+                    signed: name == "arith.fptosi",
+                    d: slot(r)? as u16,
+                    s: slot(a)? as u16,
+                    bits,
+                })
+            }
             "llvm.alloca" => {
                 use crate::parser::ir::attr::AttrValue;
                 let r = result?;
