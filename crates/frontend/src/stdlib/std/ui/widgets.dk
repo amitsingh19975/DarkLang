@@ -1,0 +1,469 @@
+//! SwiftUI / Jetpack Compose-style declarative widgets with built-in Flexbox layout and accessibility.
+//!
+//! Layout containers: [`vstack`], [`hstack`], [`zstack`], [`box`], [`card`], [`scrollView`], [`spacer`], [`divider`].
+//! Display widgets: [`text`], [`heading`], [`badge`], [`progressBar`], [`image`].
+//! Interactive controls: [`button`], [`toggle`], [`slider`], [`textField`].
+
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.geom.{ Insets }
+use std.core.option.{ Option }
+use std.core.str.{ str }
+use std.core.test.{ test }
+use std.gfx.color.{ Color }
+use std.gfx.display_list.{ ImageId }
+use std.gfx.layout.{ Align, Justify, Overflow }
+use std.gfx.text.{ FontWeight }
+use std.string.{ String }
+use std.ui.a11y.{ A11yAction, A11yProps, A11yRole, UiId }
+use std.ui.runtime.{ UiFrame, UiHarness, UiNode, UiNodeKind, activeFrame }
+use std.ui.state.{ Signal, activeSession, activeTheme }
+use std.ui.style.{ Style }
+use std.ui.theme.{ Theme }
+use std.window.{ Event, Key, Modifiers }
+use.syntax std.core.syntax
+
+@private(file)
+makeNode :: fn(id: UiId, kind: UiNodeKind, style: Style, a11y: A11yProps) -> UiNode = .{
+    id = id,
+    kind = kind,
+    style = style,
+    theme = activeTheme(),
+    label = String.new(),
+    secondary = String.new(),
+    a11y = a11y,
+}
+
+// MARK: Layout Containers
+
+/// Vertical Flexbox stack (`column` direction).
+vstack :: fn(
+    gap: f32 = 8.0,
+    padding: Insets = .zero(),
+    align: Align = .stretch,
+    justify: Justify = .start,
+    flex: f32 = 0.0,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+    body: inout fn(),
+) {
+    f := activeFrame()
+    st := style
+    if st.gap == 0.0 { st.gap = gap }
+    if st.padding == Insets.zero() { st.padding = padding }
+    if st.alignItems == .stretch { st.alignItems = align }
+    if st.justifyContent == .start { st.justifyContent = justify }
+    if st.flexGrow == 0.0 { st.flexGrow = flex }
+
+    id := unsafe { f.*.nextId(key) }
+    idx := unsafe { f.*.pushNode(makeNode(id, .vstack, st, a11y)) }
+    unsafe { f.*.pushParent(idx) }
+    body()
+    unsafe { f.*.popParent() }
+}
+
+/// Horizontal Flexbox stack (`row` direction).
+hstack :: fn(
+    gap: f32 = 8.0,
+    padding: Insets = .zero(),
+    align: Align = .center,
+    justify: Justify = .start,
+    flex: f32 = 0.0,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+    body: inout fn(),
+) {
+    f := activeFrame()
+    st := style
+    if st.gap == 0.0 { st.gap = gap }
+    if st.padding == Insets.zero() { st.padding = padding }
+    st.alignItems = align
+    if st.justifyContent == .start { st.justifyContent = justify }
+    if st.flexGrow == 0.0 { st.flexGrow = flex }
+
+    id := unsafe { f.*.nextId(key) }
+    idx := unsafe { f.*.pushNode(makeNode(id, .hstack, st, a11y)) }
+    unsafe { f.*.pushParent(idx) }
+    body()
+    unsafe { f.*.popParent() }
+}
+
+/// Generic styled container box.
+box :: fn(
+    padding: Insets = .zero(),
+    flex: f32 = 0.0,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+    body: inout fn(),
+) {
+    f := activeFrame()
+    st := style
+    if st.padding == Insets.zero() { st.padding = padding }
+    if st.flexGrow == 0.0 { st.flexGrow = flex }
+
+    id := unsafe { f.*.nextId(key) }
+    idx := unsafe { f.*.pushNode(makeNode(id, .box, st, a11y)) }
+    unsafe { f.*.pushParent(idx) }
+    body()
+    unsafe { f.*.popParent() }
+}
+
+/// Elevated themed card container with rounded corners, hairline border, and soft shadow.
+card :: fn(
+    gap: f32 = 10.0,
+    padding: Insets = .all(16.0),
+    flex: f32 = 0.0,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+    body: inout fn(),
+) {
+    f := activeFrame()
+    st := style
+    if st.gap == 0.0 { st.gap = gap }
+    if st.padding == Insets.zero() { st.padding = padding }
+    if st.flexGrow == 0.0 { st.flexGrow = flex }
+
+    id := unsafe { f.*.nextId(key) }
+    idx := unsafe { f.*.pushNode(makeNode(id, .card, st, a11y)) }
+    unsafe { f.*.pushParent(idx) }
+    body()
+    unsafe { f.*.popParent() }
+}
+
+/// Scrollable vertical container persisting its scroll offset across frames in [`UiSession`].
+scrollView :: fn(
+    gap: f32 = 8.0,
+    padding: Insets = .zero(),
+    flex: f32 = 1.0,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+    body: inout fn(),
+) {
+    f := activeFrame()
+    st := style
+    if st.gap == 0.0 { st.gap = gap }
+    if st.padding == Insets.zero() { st.padding = padding }
+    if st.flexGrow == 0.0 { st.flexGrow = flex }
+    st.overflow = .scroll
+
+    id := unsafe { f.*.nextId(key) }
+    idx := unsafe { f.*.pushNode(makeNode(id, .scrollView, st, a11y)) }
+    unsafe { f.*.pushParent(idx) }
+    body()
+    unsafe { f.*.popParent() }
+}
+
+/// Flexible empty space expanding along the parent's main axis.
+spacer :: fn(flex: f32 = 1.0) {
+    f := activeFrame()
+    st := Style.{ flexGrow = flex, flexShrink = 1.0 }
+    id := unsafe { f.*.nextId("") }
+    _ = unsafe { f.*.pushNode(makeNode(id, .spacer, st, .{})) }
+}
+
+/// Horizontal hairline separator.
+divider :: fn(style: Style = .{}) {
+    f := activeFrame()
+    id := unsafe { f.*.nextId("") }
+    _ = unsafe { f.*.pushNode(makeNode(id, .divider, style, .{})) }
+}
+
+// MARK: Display Widgets
+
+/// Static text label.
+text :: fn(
+    content: str,
+    size: f32 = 0.0,
+    weight: FontWeight = FontWeight.REGULAR,
+    color: Option(Color) = .none,
+    muted: bool = false,
+    style: Style = .{},
+    a11y: A11yProps = .{},
+) {
+    f := activeFrame()
+    id := unsafe { f.*.nextId("") }
+    node := makeNode(id, .text, style, a11y)
+    node.label = String.from(content)
+    node.fontSize = size
+    node.fontWeight = weight
+    node.textColor = match color {
+        .some(c) => .some(c),
+        .none => if muted { .some(activeTheme().textMuted) } else { .none },
+    }
+    _ = unsafe { f.*.pushNode(move node) }
+}
+
+/// Semantic heading text (exposed with `A11yRole.heading`).
+heading :: fn(
+    content: str,
+    size: f32 = 20.0,
+    color: Option(Color) = .none,
+    style: Style = .{},
+) {
+    text(content, size = size, weight = FontWeight.BOLD, color = color, style = style, a11y = .{ role = .heading })
+}
+
+/// Compact pill badge.
+badge :: fn(
+    label: str,
+    color: Option(Color) = .none,
+    style: Style = .{},
+    a11y: A11yProps = .{},
+) {
+    f := activeFrame()
+    id := unsafe { f.*.nextId("") }
+    node := makeNode(id, .badge, style, a11y)
+    node.label = String.from(label)
+    node.textColor = color
+    _ = unsafe { f.*.pushNode(move node) }
+}
+
+/// Linear progress indicator (`ratio` in `0.0..=1.0`, exposed with `A11yRole.progressBar`).
+progressBar :: fn(
+    ratio: f32,
+    label: str = "Progress",
+    color: Option(Color) = .none,
+    style: Style = .{},
+    a11y: A11yProps = .{},
+) {
+    f := activeFrame()
+    id := unsafe { f.*.nextId("") }
+    node := makeNode(id, .progressBar, style, a11y)
+    node.label = String.from(label)
+    node.numVal = ratio.clamp(0.0, 1.0)
+    node.minVal = 0.0
+    node.maxVal = 1.0
+    node.textColor = color
+    _ = unsafe { f.*.pushNode(move node) }
+}
+
+/// Displays a registered [`ImageId`].
+image :: fn(
+    id: ImageId,
+    alt: str = "",
+    style: Style = .{},
+    a11y: A11yProps = .{},
+) {
+    f := activeFrame()
+    uid := unsafe { f.*.nextId("") }
+    node := makeNode(uid, .image, style, a11y)
+    node.label = String.from(alt)
+    node.imageId = .some(id)
+    _ = unsafe { f.*.pushNode(move node) }
+}
+
+// MARK: Interactive Controls (Built-In Focus, Keyboard & A11y)
+
+/// Pressable button (responds to click, `Enter`/`Space` when focused, and `A11yAction.click`).
+/// Returns `true` on the frame it was activated.
+button :: fn(
+    label: str,
+    disabled: bool = false,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+) -> bool {
+    f := activeFrame()
+    id := unsafe { f.*.nextId(key) }
+    node := makeNode(id, .button, style, a11y)
+    node.label = String.from(label)
+    node.disabled = disabled
+    node.focusable = !disabled
+    _ = unsafe { f.*.pushNode(move node) }
+
+    if disabled { return false }
+    if unsafe { f.*.pending.activatedId } is .some(aid) && aid == id {
+        return true
+    }
+    return false
+}
+
+/// Accessible on/off switch bound directly to a reactive `Signal(bool)`.
+toggle :: fn(
+    label: str,
+    value: inout Signal(bool),
+    disabled: bool = false,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+) {
+    f := activeFrame()
+    id := unsafe { f.*.nextId(key) }
+    if !disabled {
+        if unsafe { f.*.pending.activatedId } is .some(aid) && aid == id {
+            value.set(!value.get())
+        }
+    }
+    node := makeNode(id, .toggle, style, a11y)
+    node.label = String.from(label)
+    node.boolVal = value.get()
+    node.disabled = disabled
+    node.focusable = !disabled
+    _ = unsafe { f.*.pushNode(move node) }
+}
+
+/// Continuous range slider bound directly to a reactive `Signal(f32)`.
+/// Supports pointer click/drag, Left/Right arrow keys when focused, and `A11yAction.increment`/`decrement`.
+slider :: fn(
+    label: str,
+    value: inout Signal(f32),
+    min: f32 = 0.0,
+    max: f32 = 1.0,
+    step: f32 = 0.05,
+    disabled: bool = false,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+) {
+    f := activeFrame()
+    id := unsafe { f.*.nextId(key) }
+    if !disabled {
+        if unsafe { f.*.pending.dragRatio } is .some(dr) && dr.0 == id {
+            next := (min + (max - min) * dr.1).clamp(min, max)
+            value.set(next)
+        }
+        if unsafe { f.*.pending.stepDelta } is .some(sd) && sd.0 == id {
+            next := (value.get() + step * sd.1.to(f32)).clamp(min, max)
+            value.set(next)
+        }
+    }
+    node := makeNode(id, .slider, style, a11y)
+    node.label = String.from(label)
+    node.numVal = value.get()
+    node.minVal = min
+    node.maxVal = max
+    node.disabled = disabled
+    node.focusable = !disabled
+    _ = unsafe { f.*.pushNode(move node) }
+}
+
+/// Editable single-line text field bound directly to a reactive `Signal(String)`.
+/// Supports keyboard typing, backspace, Left/Right/Home/End caret movement, and `A11yAction.setValue`.
+textField :: fn(
+    value: inout Signal(String),
+    placeholder: str = "",
+    disabled: bool = false,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+) {
+    f := activeFrame()
+    s := activeSession()
+    id := unsafe { f.*.nextId(key) }
+
+    if !disabled {
+        if unsafe { f.*.pending.a11ySetValueId } is .some(aid) && aid == id {
+            next := String.from(unsafe { f.*.pending.a11ySetValue.view() })
+            nLen := next.len()
+            value.set(move next)
+            unsafe { s.*.setCaret(id, nLen) }
+        }
+        if unsafe { f.*.pending.textInsertId } is .some(tid) && tid == id {
+            ins := unsafe { f.*.pending.textInsert.view() }
+            if ins.len() > 0usize {
+                cur := String.from(value.value.view())
+                cur.pushStr(ins)
+                nLen := cur.len()
+                value.set(move cur)
+                unsafe { s.*.setCaret(id, nLen) }
+            }
+        }
+        if unsafe { f.*.pending.textKey } is .some(tk) && tk.0 == id {
+            curLen := value.value.len()
+            caret := unsafe { s.*.caretOf(id, curLen) }
+            match tk.1 {
+                .backspace => {
+                    if curLen > 0usize {
+                        bytes := value.value.asBytes()
+                        next := String.from(unsafe { str.fromBytesUnchecked(bytes[0usize..(curLen - 1usize)]) })
+                        value.set(move next)
+                        unsafe { s.*.setCaret(id, curLen - 1usize) }
+                    }
+                },
+                .left => {
+                    if caret > 0usize { unsafe { s.*.setCaret(id, caret - 1usize) } }
+                },
+                .right => {
+                    if caret < curLen { unsafe { s.*.setCaret(id, caret + 1usize) } }
+                },
+                .home => unsafe { s.*.setCaret(id, 0usize) },
+                .end => unsafe { s.*.setCaret(id, curLen) },
+                _ => {},
+            }
+        }
+    }
+
+    node := makeNode(id, .textField, style, a11y)
+    node.label = String.from(value.value.view())
+    node.secondary = String.from(placeholder)
+    node.disabled = disabled
+    node.focusable = !disabled
+    _ = unsafe { f.*.pushNode(move node) }
+}
+
+// MARK: End-to-End Headless & A11y Tests
+
+@private(file)
+TestUiState :: struct {
+    count: Signal(i64),
+    dark: Signal(bool),
+    gain: Signal(f32),
+    name: Signal(String),
+}
+
+@private(file)
+renderTestUi :: fn(inout s: TestUiState) {
+    vstack(gap = 12.0, padding = .all(16.0)) {
+        heading("Settings")
+        if button("Increment") {
+            s.count.set(s.count.get() + 1i64)
+        }
+        toggle("Dark Mode", &s.dark)
+        slider("Gain", &s.gain, min = 0.0, max = 1.0, step = 0.1)
+        textField(&s.name, placeholder = "Name", a11y = .{ label = "User Name" })
+        progressBar(s.gain.get(), label = "Level")
+    }
+}
+
+#[test]
+`std.ui declarative layout, click, tab focus, slider, toggle, textField, and a11y tree` :: fn() {
+    harness := UiHarness.new(480u32, 320u32, Theme.dark())
+    st := TestUiState.{
+        count = Signal(i64).new(0i64),
+        dark = Signal(bool).new(true),
+        gain = Signal(f32).new(0.5f32),
+        name = Signal(String).new(String.from("Hi")),
+    }
+
+    // 1. Initial composition builds layout + A11yTree with exact roles & bounds.
+    harness.step { renderTestUi(&st) }
+    assert(harness.session.a11yTree.findByRoleAndLabel(.heading, "Settings") is .some(_))
+    btnIdx := harness.session.a11yTree.findByRoleAndLabel(.button, "Increment") ?? panic("missing button")
+    btnId := harness.session.a11yTree.nodes[btnIdx].id
+    assert(harness.session.a11yTree.nodes[btnIdx].bounds.w > 0.0)
+
+    // 2. Activate button via A11yAction.click -> updates Signal(i64).
+    harness.sendA11yAction(btnId, .click) { renderTestUi(&st) }
+    assert(st.count.get() == 1i64)
+
+    // 3. Tab focus moves to button -> toggle -> slider, then Right arrow increments slider.
+    harness.sendEvent(.keyDown(.tab, Modifiers.none())) { renderTestUi(&st) }
+    harness.sendEvent(.keyDown(.tab, Modifiers.none())) { renderTestUi(&st) }
+    harness.sendEvent(.keyDown(.space, Modifiers.none())) { renderTestUi(&st) }
+    assert(!st.dark.get())
+
+    harness.sendEvent(.keyDown(.tab, Modifiers.none())) { renderTestUi(&st) }
+    harness.sendEvent(.keyDown(.right, Modifiers.none())) { renderTestUi(&st) }
+    assert((st.gain.get() - 0.6f32).abs() < 0.01)
+
+    // 4. Assistive setValue updates textField.
+    tfIdx := harness.session.a11yTree.findByRoleAndLabel(.textField, "User Name") ?? panic("missing textField")
+    tfId := harness.session.a11yTree.nodes[tfIdx].id
+    harness.sendA11yAction(tfId, .setValue(String.from("Dark"))) { renderTestUi(&st) }
+    assert(st.name.value.view() == "Dark")
+}

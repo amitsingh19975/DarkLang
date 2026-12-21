@@ -1,0 +1,104 @@
+//! Unified layout + visual [`Style`] descriptor bridging `std.ui` widgets to `std.gfx.layout.LayoutStyle`.
+
+use std.core.base
+use std.core.geom.{ Insets }
+use std.core.option.{ Option }
+use std.gfx.color.{ Color, CornerRadius, Paint, Shadow }
+use std.gfx.layout.{ Align, AlignSelf, FlexDirection, FlexWrap, Justify, LayoutStyle, Length, Overflow, PositionMode }
+use.syntax std.core.syntax
+
+/// Unified layout and visual styling modifier accepted by `std.ui` containers and widgets.
+Style :: struct {
+    /// Width sizing rule (`auto`, `px`, `percent`).
+    width: Length = .auto,
+    /// Height sizing rule (`auto`, `px`, `percent`).
+    height: Length = .auto,
+    /// Minimum width in logical pixels.
+    minWidth: f32 = 0.0,
+    /// Minimum height in logical pixels.
+    minHeight: f32 = 0.0,
+    /// Maximum width in logical pixels (`<= 0` means unbounded).
+    maxWidth: f32 = 0.0,
+    /// Maximum height in logical pixels (`<= 0` means unbounded).
+    maxHeight: f32 = 0.0,
+    /// Optional `width / height` aspect ratio (`<= 0` disables).
+    aspectRatio: f32 = 0.0,
+
+    /// Inner padding around children.
+    padding: Insets = .zero(),
+    /// Outer margin outside border box.
+    margin: Insets = .zero(),
+    /// Absolute offset insets (when `position == .absolute`).
+    inset: Insets = .zero(),
+    /// Main-axis gap between children.
+    gap: f32 = 0.0,
+    /// Cross-axis gap between wrapped lines (`<= 0` falls back to `gap`).
+    crossGap: f32 = 0.0,
+
+    /// Flex grow factor.
+    flexGrow: f32 = 0.0,
+    /// Flex shrink factor.
+    flexShrink: f32 = 1.0,
+    /// Cross-axis alignment for children.
+    alignItems: Align = .stretch,
+    /// Per-child cross-axis alignment override.
+    alignSelf: AlignSelf = .auto,
+    /// Main-axis free-space distribution.
+    justifyContent: Justify = .start,
+    /// Multi-line wrapping mode.
+    wrap: FlexWrap = .noWrap,
+    /// Relative or absolute positioning.
+    position: PositionMode = .relative,
+    /// Content overflow policy.
+    overflow: Overflow = .visible,
+
+    /// Optional background fill paint.
+    bg: Option(Paint) = .none,
+    /// Optional border stroke color.
+    borderColor: Option(Color) = .none,
+    /// Border stroke width in logical pixels.
+    borderWidth: f32 = 0.0,
+    /// Per-corner border radius.
+    radius: CornerRadius = .zero(),
+    /// Optional drop shadow.
+    shadow: Option(Shadow) = .none,
+    /// Group opacity multiplier (`0.0..=1.0`).
+    opacity: f32 = 1.0,
+}
+
+extend Style {
+    /// Returns the default empty [`Style`].
+    @inline default :: fn() -> Self = .{}
+
+    /// Converts layout fields of `self` into a `std.gfx.layout.LayoutStyle` for [`direction`].
+    @inline toLayoutStyle :: fn(
+        in self,
+        /// Flex main-axis direction.
+        direction: FlexDirection = .column,
+    )
+    /// Equivalent [`LayoutStyle`].
+    -> LayoutStyle = .{
+        direction = direction,
+        wrap = self.wrap,
+        alignItems = self.alignItems,
+        alignSelf = self.alignSelf,
+        justifyContent = self.justifyContent,
+        position = self.position,
+        overflow = self.overflow,
+        width = self.width,
+        height = self.height,
+        minWidth = self.minWidth,
+        minHeight = self.minHeight,
+        maxWidth = self.maxWidth,
+        maxHeight = self.maxHeight,
+        aspectRatio = self.aspectRatio,
+        padding = self.padding,
+        margin = self.margin,
+        inset = self.inset,
+        gap = self.gap,
+        crossGap = self.crossGap,
+        scrollOffset = [0.0, 0.0],
+        flexGrow = self.flexGrow,
+        flexShrink = self.flexShrink,
+    }
+}

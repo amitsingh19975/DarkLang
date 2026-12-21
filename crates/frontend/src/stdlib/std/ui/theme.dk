@@ -1,0 +1,85 @@
+//! Semantic [`Theme`] tokens for `std.ui` (`Theme.dark()`, `Theme.light()`, and subtree overrides).
+
+use std.core.base
+use std.gfx.color.{ Color, CornerRadius }
+use.syntax std.core.syntax
+
+/// Semantic design tokens controlling colors, typography, and corner radii across `std.ui` widgets.
+Theme :: struct {
+    /// Root window background color.
+    bg: Color,
+    /// Card / panel surface background color.
+    surface: Color,
+    /// Elevated or hovered control background color.
+    surfaceHover: Color,
+    /// Pressed / active control background color.
+    surfaceActive: Color,
+    /// Subtle hairline border color.
+    border: Color,
+    /// High-contrast keyboard focus ring color (WCAG visible focus).
+    borderFocus: Color,
+    /// Primary foreground text color.
+    text: Color,
+    /// Secondary / muted foreground text color.
+    textMuted: Color,
+    /// Primary brand / interactive accent color.
+    accent: Color,
+    /// Foreground text color drawn on top of [`Theme.accent`].
+    accentText: Color,
+    /// Semantic success color.
+    success: Color,
+    /// Semantic warning color.
+    warning: Color,
+    /// Semantic danger / destructive color.
+    danger: Color,
+
+    /// Small caption font size in logical pixels.
+    fontSizeSm: f32 = 11.5,
+    /// Body font size in logical pixels.
+    fontSizeMd: f32 = 13.0,
+    /// Subheading font size in logical pixels.
+    fontSizeLg: f32 = 16.0,
+    /// Heading / title font size in logical pixels.
+    fontSizeTitle: f32 = 22.0,
+
+    /// Default corner radius for controls (buttons, inputs).
+    controlRadius: CornerRadius = .all(6.0),
+    /// Default corner radius for cards and panels.
+    cardRadius: CornerRadius = .all(10.0),
+}
+
+extend Theme {
+    /// High-contrast modern dark theme.
+    dark :: fn() -> Self = .{
+        bg = Color.hex(0x0F131Fu32),
+        surface = Color.hex(0x181E30u32),
+        surfaceHover = Color.hex(0x232C44u32),
+        surfaceActive = Color.hex(0x2D3856u32),
+        border = Color.hex(0x323D5Cu32),
+        borderFocus = Color.hex(0x60A5FAu32),
+        text = Color.hex(0xEEF2FCu32),
+        textMuted = Color.hex(0x94A0BEu32),
+        accent = Color.hex(0x3B82F6u32),
+        accentText = Color.white(),
+        success = Color.hex(0x22C55Eu32),
+        warning = Color.hex(0xF59E0Bu32),
+        danger = Color.hex(0xEF4444u32),
+    }
+
+    /// Crisp high-contrast light theme.
+    light :: fn() -> Self = .{
+        bg = Color.hex(0xF8FAFCu32),
+        surface = Color.white(),
+        surfaceHover = Color.hex(0xF1F5F9u32),
+        surfaceActive = Color.hex(0xE2E8F0u32),
+        border = Color.hex(0xCBD5E1u32),
+        borderFocus = Color.hex(0x2563EBu32),
+        text = Color.hex(0x0F172Au32),
+        textMuted = Color.hex(0x475569u32),
+        accent = Color.hex(0x2563EBu32),
+        accentText = Color.white(),
+        success = Color.hex(0x16A34Au32),
+        warning = Color.hex(0xD97706u32),
+        danger = Color.hex(0xDC2626u32),
+    }
+}

@@ -1,0 +1,52 @@
+//! Declarative reactive UI framework (`std.ui`) inspired by SwiftUI and Jetpack Compose,
+//! built natively on `std.gfx` (`LayoutTree`, `Canvas`/`DisplayList`, `TextBackend`, `SoftwareRenderer`)
+//! and `std.window`, with first-class accessibility (`A11yTree`, `A11yBackend`, keyboard focus traversal).
+//!
+//! Modules:
+//! - `std.ui.a11y`: `UiId`, `A11yRole`, `A11yState`, `A11yAction`, `A11yProps`, `A11yTree`, `A11yBackend`.
+//! - `std.ui.theme`: `Theme` (`Theme.dark()`, `Theme.light()`).
+//! - `std.ui.style`: unified layout + visual `Style` descriptor.
+//! - `std.ui.state`: reactive `Signal(T)`, `UiSession`, `withSession`, `withTheme`, `announce`.
+//! - `std.ui.runtime`: `UiFrame`, `UiHarness` (headless testing), and `runApp` (native OS window loop).
+//! - `std.ui.widgets`: `vstack`, `hstack`, `box`, `card`, `scrollView`, `spacer`, `divider`, `text`,
+//!   `heading`, `badge`, `progressBar`, `image`, `button`, `toggle`, `slider`, `textField`.
+
+use.export std.core.geom.{ Insets, Rect, Size }
+use.export std.gfx.color.{ Color, CornerRadius, Paint, Shadow }
+use.export std.gfx.layout.{ Align, AlignSelf, FlexWrap, Justify, Length, Overflow }
+use.export std.gfx.text.{ FontWeight }
+use.export std.ui.a11y.{
+    A11yAction,
+    A11yAnnouncement,
+    A11yBackend,
+    A11yLive,
+    A11yNode,
+    A11yProps,
+    A11yRole,
+    A11yState,
+    A11yTree,
+    NoopA11yBackend,
+    UiId,
+}
+use.export std.ui.theme.{ Theme }
+use.export std.ui.style.{ Style }
+use.export std.ui.state.{ Signal, UiSession, activeSession, activeTheme, announce, markDirty, withSession, withTheme }
+use.export std.ui.runtime.{ UiFrame, UiHarness, UiNode, UiNodeKind, runApp }
+use.export std.ui.widgets.{
+    badge,
+    box,
+    button,
+    card,
+    divider,
+    heading,
+    hstack,
+    image,
+    progressBar,
+    scrollView,
+    slider,
+    spacer,
+    text,
+    textField,
+    toggle,
+    vstack,
+}

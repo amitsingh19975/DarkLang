@@ -1,0 +1,223 @@
+//! Reactive state ([`Signal`]), long-lived [`UiSession`], and `context.user` scoping (`withSession`, `withTheme`).
+//!
+//! `UiSession` lives in `context.user` (`Ptr(UiSession)`), keeping `std.context.Context` zero-bloat
+//! while giving every declarative widget direct access to the active [`Theme`], focus/hover/scroll
+//! state, dirty tracking, and accessibility announcements.
+
+use std.any.{ AnyView }
+use std.collections.dict.{ Dict }
+use std.context.{ context }
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.geom.vec
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.str.{ str }
+use std.core.test.{ test }
+use std.ui.a11y.{ A11yLive, A11yTree, UiId }
+use std.ui.theme.{ Theme }
+use.syntax std.core.syntax
+
+// MARK: Reactive Signal(T)
+
+/// Reactive state cell bound to the active [`UiSession`] via `context.user`.
+///
+/// Calling [`Signal.set`] updates the stored value and bumps `UiSession.version` so the UI
+/// recomposes on the next frame.
+Signal :: struct($T: type) {
+    /// Monotonic slot identifier assigned by [`UiSession`].
+    slot: usize,
+    /// Current stored value.
+    value: T,
+}
+
+extend Signal($T) {
+    /// Creates a new [`Signal`] initialized with [`initial`].
+    new :: fn(
+        /// Initial state value.
+        initial: move T,
+    )
+    /// Bound [`Signal`].
+    -> Signal(T) {
+        id := if context.user.find(Ptr(UiSession)) is .some(s) {
+            cur := unsafe { s.*.nextSignalSlot }
+            unsafe { s.*.nextSignalSlot = cur + 1usize }
+            cur
+        } else {
+            0usize
+        }
+        return .{ slot = id, value = initial }
+    }
+
+    /// Reads the signal's current value.
+    @inline get :: fn(in self) -> T = self.value
+
+    /// Updates the signal to [`next`] and marks the active [`UiSession`] dirty.
+    set :: fn(
+        inout self,
+        /// Replacement value.
+        next: move T,
+    ) {
+        self.value = next
+        markDirty()
+    }
+}
+
+// MARK: UiSession (Long-Lived Interaction, Theme & A11y State)
+
+/// Long-lived UI session stored in `context.user` (`Ptr(UiSession)`).
+///
+/// Holds interaction state (`hoveredId`, `activeId`, `focusedId`), persistent scroll offsets,
+/// text-field caret positions, active [`Theme`], and the latest laid-out [`A11yTree`].
+UiSession :: struct {
+    /// Incremented whenever any [`Signal`] or interaction state changes.
+    version: u64 = 1u64,
+    /// Last version rendered to a surface.
+    renderedVersion: u64 = 0u64,
+    /// Next unique slot id for [`Signal.new`].
+    nextSignalSlot: usize = 0usize,
+    /// Total frames rendered by this session.
+    frameCount: u64 = 0u64,
+
+    /// Currently active [`Theme`] (overridable per subtree via [`withTheme`]).
+    theme: Theme,
+
+    /// Widget currently under the mouse pointer.
+    hoveredId: Option(UiId) = .none,
+    /// Widget currently being pressed/dragged by the primary mouse button.
+    activeId: Option(UiId) = .none,
+    /// Widget currently holding keyboard & a11y focus.
+    focusedId: Option(UiId) = .none,
+    /// Last known pointer position in logical window pixels.
+    pointerPos: f32x2 = [0.0, 0.0],
+
+    /// Persistent scroll offsets keyed by [`UiId`].
+    scrollOffsets: Dict(UiId, f32x2) = .new(),
+    /// Persistent text-field caret byte offsets keyed by [`UiId`].
+    caretOffsets: Dict(UiId, usize) = .new(),
+
+    /// Latest accessibility tree snapshot built during layout.
+    a11yTree: A11yTree = .new(),
+}
+
+extend UiSession {
+    /// Creates a new [`UiSession`] initialized with [`theme`] (defaults to [`Theme.dark`]).
+    new :: fn(
+        /// Initial theme.
+        theme: Theme = Theme.dark(),
+    )
+    /// Fresh [`UiSession`].
+    -> Self = .{
+        theme = theme,
+    }
+
+    /// Returns `true` when state or interaction has changed since the last rendered frame.
+    @inline isDirty :: fn(in self) -> bool = self.version != self.renderedVersion
+
+    /// Marks the session dirty so the next frame recomposes and repaints.
+    @inline markDirty :: fn(inout self) {
+        self.version += 1u64
+    }
+
+    /// Records that the current `version` has been rendered.
+    @inline markRendered :: fn(inout self) {
+        self.renderedVersion = self.version
+        self.frameCount += 1u64
+    }
+
+    /// Returns the stored scroll offset for [`id`] (defaults to `(0, 0)`).
+    scrollOffsetOf :: fn(in self, id: UiId) -> f32x2 = self.scrollOffsets.get(id) ?? f32x2.zero()
+
+    /// Updates the stored scroll offset for [`id`] and marks the session dirty.
+    setScrollOffset :: fn(inout self, id: UiId, offset: f32x2) {
+        _ = self.scrollOffsets.insert(id, offset)
+        self.markDirty()
+    }
+
+    /// Returns the stored caret byte offset for text field [`id`].
+    caretOf :: fn(in self, id: UiId, defaultPos: usize) -> usize = self.caretOffsets.get(id) ?? defaultPos
+
+    /// Updates the stored caret byte offset for text field [`id`] and marks the session dirty.
+    setCaret :: fn(inout self, id: UiId, pos: usize) {
+        _ = self.caretOffsets.insert(id, pos)
+        self.markDirty()
+    }
+
+    /// Queues an accessibility live-region announcement.
+    announce :: fn(inout self, live: A11yLive, message: str) {
+        self.a11yTree.announce(live, message)
+        self.markDirty()
+    }
+}
+
+// MARK: Context Helpers
+
+/// Returns the active [`UiSession`] pointer from `context.user`.
+activeSession :: fn() -> Ptr(UiSession) {
+    match context.user.find(Ptr(UiSession)) {
+        .some(p) => return p,
+        .none => panic("no active UiSession in context.user — wrap UI code in `withSession` or `runApp`"),
+    }
+}
+
+/// Returns a copy of the active [`Theme`] from `context.user`.
+activeTheme :: fn() -> Theme {
+    s := activeSession()
+    return unsafe { s.*.theme }
+}
+
+/// Marks the active [`UiSession`] dirty if one is bound in `context.user`.
+markDirty :: fn() {
+    if context.user.find(Ptr(UiSession)) is .some(p) {
+        unsafe { p.*.version += 1u64 }
+    }
+}
+
+/// Queues an accessibility live-region announcement on the active [`UiSession`].
+announce :: fn(live: A11yLive, message: str) {
+    if context.user.find(Ptr(UiSession)) is .some(p) {
+        unsafe { p.*.announce(live, message) }
+    }
+}
+
+/// Runs [`body`] with [`session`] bound in `context.user`.
+withSession :: fn(inout session: UiSession, body: inout fn() -> $R) -> R {
+    sessionPtr := Ptr.of(session)
+    prev := context.user
+    context.user = prev.with(AnyView.of(sessionPtr))
+    result := body()
+    context.user = prev
+    return result
+}
+
+/// Temporarily overrides the active [`Theme`] for [`body`], restoring the previous theme afterward.
+withTheme :: fn(theme: Theme, body: inout fn()) {
+    s := activeSession()
+    prev := unsafe { s.*.theme }
+    unsafe { s.*.theme = theme }
+    body()
+    unsafe { s.*.theme = prev }
+}
+
+// MARK: Tests
+
+#[test]
+`signal dirty tracking and theme scoping` :: fn() {
+    session := UiSession.new(Theme.dark())
+    count := withSession(&session) {
+        withTheme(Theme.light()) {
+            assert(activeTheme().bg == Theme.light().bg)
+        }
+        assert(activeTheme().bg == Theme.dark().bg)
+        Signal(i64).new(10i64)
+    }
+    assert(count.get() == 10i64)
+    session.markRendered()
+    assert(!session.isDirty())
+
+    withSession(&session) {
+        count.set(11i64)
+    }
+    assert(count.get() == 11i64)
+    assert(session.isDirty())
+}

@@ -1,0 +1,999 @@
+//! Core `std.ui` frame runtime: flat [`UiFrame`] builder, `std.gfx.layout.LayoutTree` integration,
+//! [`A11yTree`] synchronization, reverse-order hit-testing, pointer/keyboard/a11y event dispatch,
+//! `std.gfx.Canvas` painting, [`UiHarness`] headless test driver, and native [`runApp`] loop.
+
+use std.any.{ AnyView }
+use std.collections.vec.{ Vec }
+use std.context.{ context }
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.geom.{ Insets, Rect, Size }
+use std.core.geom.vec
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.str.{ str }
+use std.gfx.color.{ Color, CornerRadius, LinearGradient, Paint, Shadow, Stroke }
+use std.gfx.display_list.{ Canvas, DisplayList, ImageId }
+use std.gfx.layout.{ Align, FlexDirection, LayoutStyle, LayoutTree, Measurer, NodeId, Overflow }
+use std.gfx.software.{ SoftwareRenderer }
+use std.gfx.text.{ BitmapTextBackend, FontWeight, GlyphAtlas, TextBackend, TextLayoutOptions, TextStyle }
+use std.hash.{ DefaultHasher, Hasher }
+use std.io.{ println }
+use std.string.{ String }
+use std.thread.{ sleep }
+use std.time.{ Duration, Instant }
+use std.ui.a11y.{ A11yAction, A11yBackend, A11yNode, A11yProps, A11yRole, A11yState, A11yTree, NoopA11yBackend, UiId }
+use std.ui.state.{ UiSession, activeSession, activeTheme, withSession }
+use std.ui.style.{ Style }
+use std.ui.theme.{ Theme }
+use std.window.{ Event, Key, Modifiers, MouseButton, Window, WindowConfig }
+use.syntax std.core.syntax
+
+// MARK: Flat UiNode Representation
+
+/// Built-in node kinds emitted by `std.ui.widgets`.
+UiNodeKind :: enum {
+    vstack,
+    hstack,
+    zstack,
+    box,
+    card,
+    scrollView,
+    spacer,
+    divider,
+    text,
+    badge,
+    progressBar,
+    button,
+    toggle,
+    slider,
+    textField,
+    image,
+}
+
+/// Flat per-frame UI node stored contiguously inside [`UiFrame.nodes`].
+UiNode :: struct {
+    /// Stable widget identifier for focus, hover, scroll, and a11y.
+    id: UiId,
+    /// Node kind.
+    kind: UiNodeKind,
+    /// Parent index in [`UiFrame.nodes`].
+    parent: Option(usize) = .none,
+    firstChild: Option(usize) = .none,
+    lastChild: Option(usize) = .none,
+    nextSibling: Option(usize) = .none,
+
+    /// Layout and visual style.
+    style: Style = .{},
+    /// Theme snapshot active when this node was emitted.
+    theme: Theme,
+
+    /// Primary label / text / placeholder.
+    label: String,
+    /// Secondary text (e.g. badge message or textField placeholder).
+    secondary: String,
+    /// Font size (`<= 0` uses theme default).
+    fontSize: f32 = 0.0,
+    /// Variable OpenType font weight.
+    fontWeight: FontWeight = FontWeight.REGULAR,
+    /// Explicit text color override.
+    textColor: Option(Color) = .none,
+
+    /// Boolean state (e.g. toggle checked).
+    boolVal: bool = false,
+    /// Numeric value (e.g. progress ratio or slider value).
+    numVal: f32 = 0.0,
+    /// Minimum numeric bound.
+    minVal: f32 = 0.0,
+    /// Maximum numeric bound.
+    maxVal: f32 = 1.0,
+    /// Whether this control is disabled.
+    disabled: bool = false,
+    /// Whether this node can receive keyboard / a11y focus.
+    focusable: bool = false,
+    /// Optional image handle (for `.image`).
+    imageId: Option(ImageId) = .none,
+
+    /// Accessibility overrides.
+    a11y: A11yProps = .{},
+}
+
+// MARK: Pending Frame Input Events
+
+/// Transient input events routed to widgets during the next composition pass.
+PendingInput :: struct {
+    /// Widget activated via pointer click, Enter/Space, or `A11yAction.click`.
+    activatedId: Option(UiId) = .none,
+    /// Slider or draggable widget receiving a normalized drag value (`0.0..=1.0`).
+    dragRatio: Option((UiId, f32)) = .none,
+    /// Focused slider increment/decrement step (`+1` or `-1`).
+    stepDelta: Option((UiId, i32)) = .none,
+    /// Focused text field key press (backspace, arrows, home, end).
+    textKey: Option((UiId, Key)) = .none,
+    /// Focused text field UTF-8 text insertion.
+    textInsertId: Option(UiId) = .none,
+    textInsert: String,
+    /// Assistive `A11yAction.setValue` replacement for a text field.
+    a11ySetValueId: Option(UiId) = .none,
+    a11ySetValue: String,
+}
+
+extend PendingInput {
+    new :: fn() -> Self = .{
+        textInsert = String.new(),
+        a11ySetValue = String.new(),
+    }
+
+    clear :: fn(inout self) {
+        self.activatedId = .none
+        self.dragRatio = .none
+        self.stepDelta = .none
+        self.textKey = .none
+        self.textInsertId = .none
+        self.textInsert.clear()
+        self.a11ySetValueId = .none
+        self.a11ySetValue.clear()
+    }
+}
+
+// MARK: Real Pixel Text Measurer
+
+@private(file)
+FrameMeasurer :: struct {
+    nodesPtr: Ptr(Vec(UiNode)),
+    tb: BitmapTextBackend,
+}
+
+extend FrameMeasurer: Measurer {
+    measure :: fn(inout self, node: NodeId, available: Size) -> Size {
+        idx := node.index()
+        kind := unsafe { self.nodesPtr.*[idx].kind }
+        th := unsafe { self.nodesPtr.*[idx].theme }
+        return match kind {
+            .text => {
+                sz := unsafe { self.nodesPtr.*[idx].fontSize }
+                effSz := if sz > 0.0 { sz } else { th.fontSizeMd }
+                st := TextStyle.{ size = effSz, color = th.text }
+                opts := if available.w > 0.0 {
+                    TextLayoutOptions.wrapped(available.w)
+                } else {
+                    TextLayoutOptions.singleLine()
+                }
+                layout := self.tb.layoutText(unsafe { self.nodesPtr.*[idx].label.view() }, st, opts)
+                Size.new(layout.bounds.w.ceil(), layout.bounds.h.ceil().max(effSz * 1.3))
+            },
+            .button => {
+                sz := unsafe { self.nodesPtr.*[idx].fontSize }
+                effSz := if sz > 0.0 { sz } else { th.fontSizeMd }
+                st := TextStyle.{ size = effSz, color = th.accentText }
+                layout := self.tb.layoutText(
+                    unsafe { self.nodesPtr.*[idx].label.view() },
+                    st,
+                    TextLayoutOptions.singleLine(),
+                )
+                Size.new(layout.bounds.w.ceil() + 28.0, (layout.bounds.h.ceil() + 14.0).max(32.0))
+            },
+            .toggle => {
+                st := TextStyle.{ size = th.fontSizeMd, color = th.text }
+                layout := self.tb.layoutText(
+                    unsafe { self.nodesPtr.*[idx].label.view() },
+                    st,
+                    TextLayoutOptions.singleLine(),
+                )
+                Size.new(44.0 + 10.0 + layout.bounds.w.ceil(), 26.0)
+            },
+            .badge => {
+                st := TextStyle.{ size = th.fontSizeSm, color = th.accentText }
+                layout := self.tb.layoutText(
+                    unsafe { self.nodesPtr.*[idx].label.view() },
+                    st,
+                    TextLayoutOptions.singleLine(),
+                )
+                Size.new(layout.bounds.w.ceil() + 16.0, 22.0)
+            },
+            .slider => Size.new(available.w.min(260.0).max(120.0), 34.0),
+            .progressBar => Size.new(available.w.min(260.0).max(80.0), 14.0),
+            .textField => Size.new(available.w.min(280.0).max(120.0), 34.0),
+            .divider => Size.new(available.w, 12.0),
+            _ => Size.zero(),
+        }
+    }
+}
+
+// MARK: Per-Frame UiFrame Builder & Layout/Paint/HitTest Engine
+
+/// Flat per-frame UI tree, Flexbox layout solver, hit-tester, a11y tree builder, and painter.
+UiFrame :: struct {
+    nodes: Vec(UiNode) = .new(),
+    root: Option(usize) = .none,
+    parentStack: Vec(usize) = .new(),
+    siblingCounts: Vec(u32) = .new(),
+    layoutTree: LayoutTree = .new(),
+    pending: PendingInput,
+}
+
+extend UiFrame {
+    /// Creates an empty [`UiFrame`].
+    new :: fn() -> Self = .{
+        pending = PendingInput.new(),
+    }
+
+    /// Resets the frame tree while retaining allocated buffer capacity.
+    clear :: fn(inout self) {
+        self.nodes.clear()
+        self.root = .none
+        self.parentStack.clear()
+        self.siblingCounts.clear()
+        self.siblingCounts.push(0u32)
+        self.layoutTree.clear()
+    }
+
+    /// Returns the active parent node index on the stack.
+    currentParent :: fn(in self) -> Option(usize) {
+        n := self.parentStack.len()
+        if n == 0usize { return .none }
+        return .some(self.parentStack[n - 1usize])
+    }
+
+    /// Computes a deterministic [`UiId`] from `(parentId, siblingIndex, key)`.
+    nextId :: fn(inout self, key: str = "") -> UiId {
+        depth := self.siblingCounts.len()
+        sibIdx := if depth > 0usize {
+            cur := self.siblingCounts[depth - 1usize]
+            self.siblingCounts[depth - 1usize] = cur + 1u32
+            cur
+        } else {
+            0u32
+        }
+        parentRaw := match self.currentParent() {
+            .some(pi) => self.nodes[pi].id.raw,
+            .none => 0x9E3779B97F4A7C15u64,
+        }
+        h := DefaultHasher.new()
+        h.write(parentRaw)
+        h.write(sibIdx)
+        if key.len() > 0usize {
+            h.write(key.asBytes())
+        }
+        raw := h.finish()
+        return .{ raw = if raw == 0u64 { 1u64 } else { raw } }
+    }
+
+    /// Appends [`node`] under the current parent and returns its index.
+    pushNode :: fn(inout self, node: move UiNode) -> usize {
+        idx := self.nodes.len()
+        parent := self.currentParent()
+        n := node
+        n.parent = parent
+        self.nodes.push(move n)
+        match parent {
+            .some(p) => {
+                match self.nodes[p].lastChild {
+                    .some(last) => {
+                        self.nodes[last].nextSibling = .some(idx)
+                        self.nodes[p].lastChild = .some(idx)
+                    },
+                    .none => {
+                        self.nodes[p].firstChild = .some(idx)
+                        self.nodes[p].lastChild = .some(idx)
+                    },
+                }
+            },
+            .none => {
+                if self.root is .none {
+                    self.root = .some(idx)
+                }
+            },
+        }
+        return idx
+    }
+
+    /// Pushes container node index [`idx`] as the active parent.
+    pushParent :: fn(inout self, idx: usize) {
+        self.parentStack.push(idx)
+        self.siblingCounts.push(0u32)
+    }
+
+    /// Pops the active parent container.
+    popParent :: fn(inout self) {
+        _ = self.parentStack.pop()
+        if self.siblingCounts.len() > 1usize {
+            _ = self.siblingCounts.pop()
+        }
+    }
+
+    /// Runs `std.gfx.layout.LayoutTree` and rebuilds `session.a11yTree` with exact screen bounds.
+    computeLayoutAndA11y :: fn(inout self, viewport: Rect, inout session: UiSession) {
+        self.layoutTree.clear()
+        if self.root is .none {
+            session.a11yTree.clear()
+            return
+        }
+
+        // Mirror `self.nodes` 1:1 into `self.layoutTree` (indices match `NodeId.raw`).
+        for i in 0usize..self.nodes.len() {
+            kind := self.nodes[i].kind
+            dir := match kind {
+                .hstack | .toggle => FlexDirection.row,
+                _ => FlexDirection.column,
+            }
+            ls := self.nodes[i].style.toLayoutStyle(dir)
+            if kind == .scrollView {
+                ls.overflow = .scroll
+                ls.scrollOffset = session.scrollOffsetOf(self.nodes[i].id)
+            }
+            hasMeasure := match kind {
+                .text | .button | .toggle | .badge | .slider | .progressBar | .textField | .divider => true,
+                _ => false,
+            }
+            parentId := match self.nodes[i].parent {
+                .some(p) => Option(NodeId).some(NodeId.{ raw = p.to(u32) }),
+                .none => Option(NodeId).none,
+            }
+            _ = self.layoutTree.addNode(parentId, ls, hasMeasure = hasMeasure)
+        }
+
+        if self.root is .some(r) {
+            measurer := FrameMeasurer.{
+                nodesPtr = Ptr.of(self.nodes),
+                tb = BitmapTextBackend.new(),
+            }
+            self.layoutTree.compute(NodeId.{ raw = r.to(u32) }, viewport, &measurer)
+        }
+
+        // Rebuild flat `A11yTree` with exact laid-out `Rect` bounds.
+        session.a11yTree.clear()
+        session.a11yTree.focusedId = session.focusedId
+        for i in 0usize..self.nodes.len() {
+            if self.nodes[i].a11y.hidden {
+                continue
+            }
+            defaultRole := match self.nodes[i].kind {
+                .card => A11yRole.group,
+                .scrollView => A11yRole.scrollView,
+                .divider => A11yRole.separator,
+                .text => if self.nodes[i].fontSize >= 18.0 { A11yRole.heading } else { A11yRole.label },
+                .badge => A11yRole.label,
+                .progressBar => A11yRole.progressBar,
+                .button => A11yRole.button,
+                .toggle => A11yRole.switch,
+                .slider => A11yRole.slider,
+                .textField => A11yRole.textField,
+                .image => A11yRole.image,
+                _ => A11yRole.none,
+            }
+            role := if self.nodes[i].a11y.role != .none { self.nodes[i].a11y.role } else { defaultRole }
+            if role == .none && !self.nodes[i].focusable {
+                continue
+            }
+
+            id := self.nodes[i].id
+            bounds := self.layoutTree.rectOf(NodeId.{ raw = i.to(u32) })
+            label := if self.nodes[i].a11y.label.len() > 0usize {
+                String.from(self.nodes[i].a11y.label)
+            } else {
+                String.from(self.nodes[i].label.view())
+            }
+            valStr := String.new()
+            match self.nodes[i].kind {
+                .textField => { valStr = String.from(self.nodes[i].label.view()) },
+                .progressBar => {
+                    pct := (self.nodes[i].numVal * 100.0 + 0.5).to(i64)
+                    valStr = f"{pct}%"
+                },
+                _ => {},
+            }
+            checkedOpt := if self.nodes[i].kind == .toggle {
+                Option(bool).some(self.nodes[i].boolVal)
+            } else {
+                Option(bool).none
+            }
+            numOpt := if self.nodes[i].kind == .slider || self.nodes[i].kind == .progressBar {
+                Option(f32).some(self.nodes[i].numVal)
+            } else {
+                Option(f32).none
+            }
+            minOpt := if self.nodes[i].kind == .slider || self.nodes[i].kind == .progressBar {
+                Option(f32).some(self.nodes[i].minVal)
+            } else {
+                Option(f32).none
+            }
+            maxOpt := if self.nodes[i].kind == .slider || self.nodes[i].kind == .progressBar {
+                Option(f32).some(self.nodes[i].maxVal)
+            } else {
+                Option(f32).none
+            }
+
+            isFocused := match session.focusedId {
+                .some(fid) => fid == id,
+                .none => false,
+            }
+            _ = session.a11yTree.addNode(.{
+                id = id,
+                role = role,
+                label = label,
+                description = String.from(self.nodes[i].a11y.hint),
+                value = valStr,
+                numericValue = numOpt,
+                minValue = minOpt,
+                maxValue = maxOpt,
+                bounds = bounds,
+                state = .{
+                    disabled = self.nodes[i].disabled,
+                    checked = checkedOpt,
+                    selected = false,
+                    focused = isFocused,
+                    readOnly = false,
+                    hidden = false,
+                },
+                live = self.nodes[i].a11y.live,
+                focusable = self.nodes[i].focusable,
+                parent = .none,
+            })
+        }
+    }
+
+    /// Reverse paint-order hit-testing returning the topmost interactive node index containing [`p`].
+    hitTest :: fn(in self, p: f32x2) -> Option(usize) {
+        n := self.nodes.len()
+        if n == 0usize { return .none }
+        i := n
+        while i > 0usize {
+            i -= 1usize
+            kind := self.nodes[i].kind
+            interactive := match kind {
+                .button | .toggle | .slider | .textField | .scrollView => !self.nodes[i].disabled,
+                _ => false,
+            }
+            if !interactive { continue }
+            r := self.layoutTree.rectOf(NodeId.{ raw = i.to(u32) })
+            if r.contains(p) {
+                return .some(i)
+            }
+        }
+        return .none
+    }
+
+    /// Returns the index of the node matching [`id`], if present in this frame.
+    findNodeIndex :: fn(in self, id: UiId) -> Option(usize) {
+        for i in 0usize..self.nodes.len() {
+            if self.nodes[i].id == id {
+                return .some(i)
+            }
+        }
+        return .none
+    }
+
+    /// Paints the entire laid-out UI tree into [`canvas`] using [`textBackend`] and [`session`] state.
+    paint :: fn(
+        in self,
+        canvas: inout Canvas,
+        textBackend: inout some TextBackend,
+        in session: UiSession,
+    ) {
+        if self.root is .some(r) {
+            self.paintNode(r, &canvas, &textBackend, session)
+        }
+    }
+
+    @private(file)
+    paintNode :: fn(
+        in self,
+        idx: usize,
+        canvas: inout Canvas,
+        textBackend: inout some TextBackend,
+        in session: UiSession,
+    ) {
+        r := self.layoutTree.rectOf(NodeId.{ raw = idx.to(u32) })
+        th := self.nodes[idx].theme
+        st := self.nodes[idx].style
+        id := self.nodes[idx].id
+        isHovered := match session.hoveredId { .some(h) => h == id, .none => false }
+        isActive := match session.activeId { .some(a) => a == id, .none => false }
+        isFocused := match session.focusedId { .some(f) => f == id, .none => false }
+
+        hasOpacity := st.opacity < 1.0
+        if hasOpacity {
+            canvas.pushOpacity(st.opacity)
+        }
+
+        // Generic style background / shadow / border for containers.
+        if st.shadow is .some(sh) {
+            canvas.drawShadow(r, st.radius, sh)
+        }
+        if st.bg is .some(paint) {
+            canvas.fillRoundedRect(r, st.radius, paint)
+        }
+        if st.borderColor is .some(bc) && st.borderWidth > 0.0 {
+            canvas.strokeRect(r, st.radius, Stroke.new(st.borderWidth), Paint.color(bc))
+        }
+
+        match self.nodes[idx].kind {
+            .vstack | .hstack | .zstack | .box | .spacer => {},
+            .card => {
+                rad := if st.radius.isZero() { th.cardRadius } else { st.radius }
+                canvas.drawShadow(r, rad, Shadow.{
+                    offset = f32x2.new(0.0, 4.0),
+                    blur = 10.0,
+                    spread = 0.0,
+                    color = Color.black().withAlpha(0.28),
+                })
+                canvas.fillRoundedRect(r, rad, Paint.color(th.surface))
+                canvas.strokeRect(r, rad, Stroke.new(1.0), Paint.color(th.border))
+            },
+            .scrollView => {},
+            .divider => {
+                midY := r.y + r.h * 0.5
+                canvas.fillRect(Rect.new(r.x, midY, r.w, 1.0), Paint.color(th.border))
+            },
+            .text => {
+                sz := if self.nodes[idx].fontSize > 0.0 { self.nodes[idx].fontSize } else { th.fontSizeMd }
+                col := self.nodes[idx].textColor ?? th.text
+                ts := TextStyle.{ size = sz, weight = self.nodes[idx].fontWeight, color = col }
+                layout := textBackend.layoutText(
+                    self.nodes[idx].label.view(),
+                    ts,
+                    TextLayoutOptions.wrapped(r.w.max(1.0)),
+                )
+                canvas.drawText(layout, f32x2.new(r.x, r.y))
+            },
+            .badge => {
+                col := self.nodes[idx].textColor ?? th.accent
+                canvas.fillRoundedRect(r, CornerRadius.all(r.h * 0.5), Paint.color(col))
+                ts := TextStyle.{ size = th.fontSizeSm, color = th.accentText }
+                layout := textBackend.layoutText(self.nodes[idx].label.view(), ts, TextLayoutOptions.singleLine())
+                tx := r.x + (r.w - layout.bounds.w).max(0.0) * 0.5
+                ty := r.y + (r.h - layout.bounds.h).max(0.0) * 0.5
+                canvas.drawText(layout, f32x2.new(tx, ty))
+            },
+            .progressBar => {
+                rad := CornerRadius.all(r.h * 0.5)
+                canvas.fillRoundedRect(r, rad, Paint.color(th.surfaceHover))
+                ratio := self.nodes[idx].numVal.clamp(0.0, 1.0)
+                fillW := r.w * ratio
+                if fillW > 1.0 {
+                    fillRect := Rect.new(r.x, r.y, fillW, r.h)
+                    col := self.nodes[idx].textColor ?? th.accent
+                    grad := LinearGradient.new(
+                        fillRect.origin(),
+                        f32x2.new(fillRect.maxX(), fillRect.y),
+                        col,
+                        col.scaleExposure(1.15),
+                        .oklab,
+                    )
+                    canvas.fillRoundedRect(fillRect, rad, .linearGradient(grad))
+                }
+            },
+            .button => {
+                rad := if st.radius.isZero() { th.controlRadius } else { st.radius }
+                baseBg := if self.nodes[idx].disabled {
+                    th.surface.mulAlpha(0.5)
+                } else if isActive {
+                    th.accent.scaleExposure(0.85)
+                } else if isHovered {
+                    th.accent.scaleExposure(1.12)
+                } else {
+                    th.accent
+                }
+                canvas.fillRoundedRect(r, rad, Paint.color(baseBg))
+                if isFocused {
+                    canvas.strokeRect(r.grow(2.0), rad, Stroke.new(2.0), Paint.color(th.borderFocus))
+                }
+                sz := if self.nodes[idx].fontSize > 0.0 { self.nodes[idx].fontSize } else { th.fontSizeMd }
+                ts := TextStyle.{ size = sz, color = th.accentText }
+                layout := textBackend.layoutText(self.nodes[idx].label.view(), ts, TextLayoutOptions.singleLine())
+                tx := r.x + (r.w - layout.bounds.w).max(0.0) * 0.5
+                ty := r.y + (r.h - layout.bounds.h).max(0.0) * 0.5
+                canvas.drawText(layout, f32x2.new(tx, ty))
+            },
+            .toggle => {
+                on := self.nodes[idx].boolVal
+                track := Rect.new(r.x, r.y + (r.h - 22.0).max(0.0) * 0.5, 42.0, 22.0)
+                trackCol := if on { th.accent } else if isHovered { th.surfaceActive } else { th.surfaceHover }
+                canvas.fillRoundedRect(track, CornerRadius.all(11.0), Paint.color(trackCol))
+                if isFocused {
+                    canvas.strokeRect(track.grow(2.0), CornerRadius.all(13.0), Stroke.new(2.0), Paint.color(th.borderFocus))
+                }
+                knobX := if on { track.maxX() - 19.0 } else { track.x + 3.0 }
+                knob := Rect.new(knobX, track.y + 3.0, 16.0, 16.0)
+                canvas.fillRoundedRect(knob, CornerRadius.all(8.0), Paint.color(Color.white()))
+
+                if self.nodes[idx].label.len() > 0usize {
+                    ts := TextStyle.{ size = th.fontSizeMd, color = th.text }
+                    layout := textBackend.layoutText(self.nodes[idx].label.view(), ts, TextLayoutOptions.singleLine())
+                    canvas.drawText(layout, f32x2.new(track.maxX() + 10.0, r.y + (r.h - layout.bounds.h).max(0.0) * 0.5))
+                }
+            },
+            .slider => {
+                span := (self.nodes[idx].maxVal - self.nodes[idx].minVal).max(0.0001)
+                ratio := ((self.nodes[idx].numVal - self.nodes[idx].minVal) / span).clamp(0.0, 1.0)
+                if self.nodes[idx].label.len() > 0usize {
+                    ts := TextStyle.{ size = th.fontSizeSm, color = th.textMuted }
+                    lbl := textBackend.layoutText(self.nodes[idx].label.view(), ts, TextLayoutOptions.singleLine())
+                    canvas.drawText(lbl, f32x2.new(r.x, r.y))
+                }
+                trackY := r.maxY() - 12.0
+                track := Rect.new(r.x, trackY, r.w, 6.0)
+                canvas.fillRoundedRect(track, CornerRadius.all(3.0), Paint.color(th.surfaceHover))
+                if ratio > 0.0 {
+                    fill := Rect.new(track.x, track.y, track.w * ratio, track.h)
+                    canvas.fillRoundedRect(fill, CornerRadius.all(3.0), Paint.color(th.accent))
+                }
+                thumbCx := track.x + track.w * ratio
+                thumb := Rect.new(thumbCx - 8.0, trackY - 5.0, 16.0, 16.0)
+                canvas.fillRoundedRect(thumb, CornerRadius.all(8.0), Paint.color(Color.white()))
+                if isFocused {
+                    canvas.strokeRect(thumb.grow(2.0), CornerRadius.all(10.0), Stroke.new(2.0), Paint.color(th.borderFocus))
+                } else {
+                    canvas.strokeRect(thumb, CornerRadius.all(8.0), Stroke.new(1.5), Paint.color(th.accent))
+                }
+            },
+            .textField => {
+                rad := th.controlRadius
+                canvas.fillRoundedRect(r, rad, Paint.color(th.surface))
+                bCol := if isFocused { th.borderFocus } else if isHovered { th.textMuted } else { th.border }
+                bW := if isFocused { 2.0f32 } else { 1.0f32 }
+                canvas.strokeRect(r, rad, Stroke.new(bW), Paint.color(bCol))
+
+                hasText := self.nodes[idx].label.len() > 0usize
+                shown := if hasText { self.nodes[idx].label.view() } else { self.nodes[idx].secondary.view() }
+                col := if hasText { th.text } else { th.textMuted }
+                ts := TextStyle.{ size = th.fontSizeMd, color = col }
+                layout := textBackend.layoutText(shown, ts, TextLayoutOptions.singleLine())
+
+                inner := r.inset(Insets.symmetric(h = 10.0, v = 6.0))
+                canvas.pushClip(inner, CornerRadius.zero())
+                origin := f32x2.new(inner.x, inner.y + (inner.h - layout.bounds.h).max(0.0) * 0.5)
+                canvas.drawText(layout, origin)
+                if isFocused {
+                    caretPos := session.caretOf(id, self.nodes[idx].label.len())
+                    caret := layout.caretRect(if hasText { caretPos } else { 0usize }, 1.5)
+                    canvas.fillRect(caret.offset(origin), Paint.color(th.borderFocus))
+                }
+                canvas.popClip()
+            },
+            .image => {
+                if self.nodes[idx].imageId is .some(imgId) {
+                    canvas.drawImage(imgId, r)
+                }
+            },
+        }
+
+        shouldClip := self.nodes[idx].kind == .scrollView || self.nodes[idx].kind == .card || st.overflow != .visible
+        if shouldClip {
+            canvas.pushClip(r, st.radius)
+        }
+        cur := self.nodes[idx].firstChild
+        while cur is .some(c) {
+            self.paintNode(c, &canvas, &textBackend, session)
+            cur = self.nodes[c].nextSibling
+        }
+        if shouldClip {
+            canvas.popClip()
+        }
+
+        if hasOpacity {
+            canvas.popOpacity()
+        }
+    }
+
+    /// Processes a window [`Event`] against the current laid-out frame, updating [`session`]
+    /// and populating `self.pending` for widget callbacks on the next composition pass.
+    dispatchWindowEvent :: fn(inout self, ev: Event, inout session: UiSession) {
+        match ev {
+            .mouseMoved(p) => {
+                session.pointerPos = p
+                nextHover := match self.hitTest(p) {
+                    .some(idx) => Option(UiId).some(self.nodes[idx].id),
+                    .none => Option(UiId).none,
+                }
+                if nextHover != session.hoveredId {
+                    session.hoveredId = nextHover
+                    session.markDirty()
+                }
+                // Live slider drag while primary button held.
+                if session.activeId is .some(aid) {
+                    if self.findNodeIndex(aid) is .some(idx) && self.nodes[idx].kind == .slider {
+                        r := self.layoutTree.rectOf(NodeId.{ raw = idx.to(u32) })
+                        if r.w > 0.0 {
+                            ratio := ((p.x - r.x) / r.w).clamp(0.0, 1.0)
+                            self.pending.dragRatio = .some((aid, ratio))
+                            session.markDirty()
+                        }
+                    }
+                }
+            },
+            .mouseDown(btn, p, _) => {
+                if btn != .left { return }
+                session.pointerPos = p
+                match self.hitTest(p) {
+                    .some(idx) => {
+                        id := self.nodes[idx].id
+                        session.activeId = .some(id)
+                        if self.nodes[idx].focusable {
+                            session.focusedId = .some(id)
+                        }
+                        if self.nodes[idx].kind == .slider {
+                            r := self.layoutTree.rectOf(NodeId.{ raw = idx.to(u32) })
+                            if r.w > 0.0 {
+                                ratio := ((p.x - r.x) / r.w).clamp(0.0, 1.0)
+                                self.pending.dragRatio = .some((id, ratio))
+                            }
+                        } else if self.nodes[idx].kind == .textField {
+                            session.setCaret(id, self.nodes[idx].label.len())
+                        }
+                        session.markDirty()
+                    },
+                    .none => {
+                        session.focusedId = .none
+                        session.markDirty()
+                    },
+                }
+            },
+            .mouseUp(btn, p, _) => {
+                if btn != .left { return }
+                if session.activeId is .some(aid) {
+                    if self.hitTest(p) is .some(idx) && self.nodes[idx].id == aid {
+                        kind := self.nodes[idx].kind
+                        if kind == .button || kind == .toggle {
+                            self.pending.activatedId = .some(aid)
+                        }
+                    }
+                    session.activeId = .none
+                    session.markDirty()
+                }
+            },
+            .mouseWheel(delta, _) => {
+                if self.hitTest(session.pointerPos) is .some(idx) {
+                    // Walk up to nearest scrollView ancestor.
+                    cur: Option(usize) = .some(idx)
+                    while cur is .some(ci) {
+                        if self.nodes[ci].kind == .scrollView {
+                            sid := self.nodes[ci].id
+                            prev := session.scrollOffsetOf(sid)
+                            r := self.layoutTree.rectOf(NodeId.{ raw = ci.to(u32) })
+                            sc := self.layoutTree.scrollSizeOf(NodeId.{ raw = ci.to(u32) })
+                            maxX := (sc.w - r.w).max(0.0)
+                            maxY := (sc.h - r.h).max(0.0)
+                            nx := (prev.x - delta.x * 24.0).clamp(0.0, maxX)
+                            ny := (prev.y - delta.y * 24.0).clamp(0.0, maxY)
+                            session.setScrollOffset(sid, f32x2.new(nx, ny))
+                            break
+                        }
+                        cur = self.nodes[ci].parent
+                    }
+                }
+            },
+            .keyDown(k, mods) => {
+                if k == .tab {
+                    session.focusedId = session.a11yTree.nextFocusable(session.focusedId, backwards = mods.shift)
+                    session.markDirty()
+                    return
+                }
+                if session.focusedId is .some(fid) {
+                    if self.findNodeIndex(fid) is .some(idx) {
+                        match self.nodes[idx].kind {
+                            .button | .toggle => {
+                                if k == .enter || k == .space {
+                                    self.pending.activatedId = .some(fid)
+                                    session.markDirty()
+                                }
+                            },
+                            .slider => {
+                                if k == .right || k == .up {
+                                    self.pending.stepDelta = .some((fid, 1))
+                                    session.markDirty()
+                                } else if k == .left || k == .down {
+                                    self.pending.stepDelta = .some((fid, -1))
+                                    session.markDirty()
+                                }
+                            },
+                            .textField => {
+                                self.pending.textKey = .some((fid, k))
+                                session.markDirty()
+                            },
+                            _ => {},
+                        }
+                    }
+                }
+            },
+            .textInput(ch) => {
+                if session.focusedId is .some(fid) {
+                    if self.findNodeIndex(fid) is .some(idx) && self.nodes[idx].kind == .textField {
+                        self.pending.textInsertId = .some(fid)
+                        self.pending.textInsert.pushChar(ch)
+                        session.markDirty()
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
+
+    /// Processes an assistive [`A11yAction`] injected by a screen reader or test harness.
+    dispatchA11yAction :: fn(inout self, target: UiId, action: A11yAction, inout session: UiSession) {
+        match action {
+            .click => {
+                self.pending.activatedId = .some(target)
+                session.markDirty()
+            },
+            .focus => {
+                session.focusedId = .some(target)
+                session.markDirty()
+            },
+            .increment => {
+                self.pending.stepDelta = .some((target, 1))
+                session.markDirty()
+            },
+            .decrement => {
+                self.pending.stepDelta = .some((target, -1))
+                session.markDirty()
+            },
+            .setValue(val) => {
+                self.pending.a11ySetValueId = .some(target)
+                self.pending.a11ySetValue = String.from(val.view())
+                session.markDirty()
+            },
+        }
+    }
+}
+
+/// Returns the active [`UiFrame`] pointer from `context.user` during frame composition.
+activeFrame :: fn() -> Ptr(UiFrame) {
+    match context.user.find(Ptr(UiFrame)) {
+        .some(p) => return p,
+        .none => panic("cannot emit std.ui widgets outside a UI composition frame"),
+    }
+}
+
+// MARK: Headless Test Harness & Native Window App Runner
+
+/// Headless UI driver for deterministic testing of layout, events, rendering, and accessibility.
+UiHarness :: struct {
+    session: UiSession,
+    frame: UiFrame,
+    renderer: SoftwareRenderer,
+    textBackend: BitmapTextBackend,
+    atlas: GlyphAtlas,
+    viewport: Rect,
+}
+
+extend UiHarness {
+    /// Creates a headless [`UiHarness`] of size `width × height`.
+    new :: fn(width: u32 = 640u32, height: u32 = 400u32, theme: Theme = Theme.dark()) -> Self = .{
+        session = UiSession.new(theme),
+        frame = UiFrame.new(),
+        renderer = SoftwareRenderer.new(width, height),
+        textBackend = BitmapTextBackend.new(),
+        atlas = GlyphAtlas.new(512u32, 512u32),
+        viewport = Rect.new(0.0, 0.0, width.to(f32), height.to(f32)),
+    }
+
+    /// Composes one frame of [`view`], computes Flexbox layout + [`A11yTree`], and renders into `self.renderer`.
+    step :: fn(inout self, view: inout fn()) {
+        sessionPtr := Ptr.of(self.session)
+        framePtr := Ptr.of(self.frame)
+        rendererPtr := Ptr.of(self.renderer)
+        tbPtr := Ptr.of(self.textBackend)
+        atlasPtr := Ptr.of(self.atlas)
+        vp := self.viewport
+
+        unsafe {
+            framePtr.*.clear()
+            prev := context.user
+            withSess := prev.with(AnyView.of(sessionPtr))
+            context.user = withSess.with(AnyView.of(framePtr))
+            view()
+            context.user = prev
+
+            framePtr.*.pending.clear()
+            framePtr.*.computeLayoutAndA11y(vp, &sessionPtr.*)
+
+            rendererPtr.*.clear(sessionPtr.*.theme.bg)
+            canvas := Canvas.new()
+            framePtr.*.paint(&canvas, &tbPtr.*, sessionPtr.*)
+            dl := canvas.finish()
+            rendererPtr.*.render(dl, vp.size(), &tbPtr.*, &atlasPtr.*)
+            sessionPtr.*.markRendered()
+        }
+    }
+
+    /// Dispatches a window event and runs a follow-up composition step if dirty.
+    sendEvent :: fn(inout self, ev: Event, view: inout fn()) {
+        sessionPtr := Ptr.of(self.session)
+        framePtr := Ptr.of(self.frame)
+        unsafe { framePtr.*.dispatchWindowEvent(ev, &sessionPtr.*) }
+        if self.session.isDirty() {
+            self.step(&view)
+        }
+    }
+
+    /// Dispatches an accessibility action and runs a follow-up composition step.
+    sendA11yAction :: fn(inout self, target: UiId, action: A11yAction, view: inout fn()) {
+        sessionPtr := Ptr.of(self.session)
+        framePtr := Ptr.of(self.frame)
+        unsafe { framePtr.*.dispatchA11yAction(target, action, &sessionPtr.*) }
+        self.step(&view)
+    }
+}
+
+/// Runs a reactive `std.ui` application inside a native OS window (`std.window` + `std.gfx`).
+runApp :: fn(
+    /// Window title bar text.
+    title: str = "Dark UI",
+    /// Initial window width in logical pixels.
+    width: u32 = 800u32,
+    /// Initial window height in logical pixels.
+    height: u32 = 520u32,
+    /// Initial theme (defaults to [`Theme.dark`]).
+    theme: Theme = Theme.dark(),
+    /// State initializer run with [`UiSession`] bound in `context.user`.
+    init: inout fn() -> $S,
+    /// Declarative UI view builder invoked whenever state or interaction changes.
+    view: inout fn(inout S),
+) {
+    win := match Window.open(WindowConfig.{ title = title, width = width, height = height }) {
+        .ok(w) => w,
+        .err(_) => {
+            println("error: failed to open native window")
+            return
+        },
+    }
+
+    session := UiSession.new(theme)
+    state := withSession(&session) { init() }
+
+    frame := UiFrame.new()
+    sw := SoftwareRenderer.new(win.width(), win.height())
+    tb := BitmapTextBackend.new()
+    atlas := GlyphAtlas.new(512u32, 512u32)
+    a11y := NoopA11yBackend.{}
+    frameSleep := Duration.fromMillis(16u64)
+    needRender := true
+
+    while win.isOpen() {
+        while win.pollEvent() is .some(ev) {
+            match ev {
+                .closeRequested => win.close(),
+                .resized(w, h) => {
+                    if w > 0u32 && h > 0u32 {
+                        sw.resize(w, h)
+                        needRender = true
+                    }
+                },
+                _ => frame.dispatchWindowEvent(ev, &session),
+            }
+        }
+
+        while a11y.pollAction() is .some(act) {
+            frame.dispatchA11yAction(act.0, act.1, &session)
+        }
+
+        if !win.isOpen() { break }
+
+        if needRender || session.isDirty() {
+            vp := Rect.new(0.0, 0.0, win.width().to(f32), win.height().to(f32))
+            withSession(&session) {
+                frame.clear()
+                framePtr := Ptr.of(frame)
+                prev := context.user
+                context.user = prev.with(AnyView.of(framePtr))
+                view(&state)
+                context.user = prev
+            }
+            frame.pending.clear()
+            frame.computeLayoutAndA11y(vp, &session)
+            a11y.updateTree(session.a11yTree)
+
+            sw.clear(session.theme.bg)
+            canvas := Canvas.new()
+            frame.paint(&canvas, &tb, session)
+            dl := canvas.finish()
+            win.renderAndPresent(&sw, dl, &tb, &atlas)
+            session.markRendered()
+            needRender = false
+        }
+
+        sleep(frameSleep)
+    }
+}

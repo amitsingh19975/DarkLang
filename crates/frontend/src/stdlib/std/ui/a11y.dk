@@ -1,0 +1,344 @@
+//! Accessibility (a11y) semantics tree, roles, states, actions, and pluggable [`A11yBackend`] trait.
+//!
+//! Every `std.ui` widget emits semantic metadata automatically (`button`, `toggle`, `slider`,
+//! `textField`, `progressBar`, `heading`, `scrollView`, etc.), producing a flat [`A11yTree`]
+//! synchronized with exact screen-space [`Rect`] bounds after each layout pass.
+//!
+//! Platform bridges (macOS NSAccessibility, Windows UI Automation, Linux AT-SPI) and test
+//! inspectors implement [`A11yBackend`] to observe tree updates and inject assistive actions.
+
+use std.collections.vec.{ Vec }
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.cmp.{ Eq, PartialEq }
+use std.core.geom.{ Rect }
+use std.core.option.{ Option }
+use std.core.str.{ str }
+use std.core.test.{ test }
+use std.hash.{ Hash, Hasher }
+use std.string.{ String }
+use.syntax std.core.syntax
+
+// MARK: Stable Widget Identity
+
+/// Stable 64-bit widget identifier used for focus, hover, scroll persistence, and a11y nodes.
+@repr(transparent)
+UiId :: struct {
+    /// Deterministic hash of the widget's tree path or explicit key.
+    raw: u64 = 0u64,
+}
+
+extend UiId {
+    /// Returns the invalid/empty sentinel identifier (`0`).
+    @inline none :: fn() -> Self = .{ raw = 0u64 }
+
+    /// Returns `true` if this identifier is non-zero.
+    @inline isValid :: fn(self) -> bool = self.raw != 0u64
+}
+
+extend UiId: PartialEq, Eq {
+    @inline eq :: fn(in self, other: in Self) -> bool = self.raw == other.raw
+}
+
+extend UiId: Hash {
+    @inline hash :: fn(in self, state: inout some Hasher) {
+        state.write(self.raw)
+    }
+}
+
+// MARK: Semantics Enums & State
+
+/// Semantic role exposed to screen readers and assistive technologies (ARIA / NSAccessibility / UIA).
+A11yRole :: enum {
+    /// Purely structural container with no semantic meaning of its own.
+    none,
+    /// Top-level application window.
+    window,
+    /// Logical grouping of related controls (e.g. a card or toolbar).
+    group,
+    /// Section heading.
+    heading,
+    /// Static text label.
+    label,
+    /// Pressable button.
+    button,
+    /// Two-state checkbox.
+    checkbox,
+    /// On/off toggle switch.
+    switch,
+    /// Continuous numeric range slider.
+    slider,
+    /// Editable text input field.
+    textField,
+    /// Progress indicator.
+    progressBar,
+    /// Scrollable viewport.
+    scrollView,
+    /// Decorative or informative image.
+    image,
+    /// Visual divider / separator.
+    separator,
+    /// List container.
+    list,
+    /// Item inside a list.
+    listItem,
+}
+
+/// Live-region politeness for screen-reader announcements.
+A11yLive :: enum {
+    /// Do not announce changes automatically.
+    off,
+    /// Announce when the screen reader is idle.
+    polite,
+    /// Interrupt current speech to announce immediately.
+    assertive,
+}
+
+/// Dynamic accessibility state flags for a single [`A11yNode`].
+A11yState :: struct {
+    /// Whether the control is disabled and cannot be interacted with.
+    disabled: bool = false,
+    /// Checked/on state for checkboxes and switches (`.none` when not applicable).
+    checked: Option(bool) = .none,
+    /// Whether the item is currently selected.
+    selected: bool = false,
+    /// Whether the control currently holds keyboard focus.
+    focused: bool = false,
+    /// Whether the control is read-only.
+    readOnly: bool = false,
+    /// Whether this node and its subtree are hidden from assistive technologies.
+    hidden: bool = false,
+}
+
+/// Assistive action injected by a screen reader or keyboard/test driver.
+A11yAction :: enum {
+    /// Activate / press the control.
+    click,
+    /// Move keyboard focus to this node.
+    focus,
+    /// Increase numeric value (e.g. slider step up).
+    increment,
+    /// Decrease numeric value (e.g. slider step down).
+    decrement,
+    /// Replace text value on a text field.
+    setValue(String),
+}
+
+/// Per-widget accessibility overrides passed to `std.ui` widgets.
+A11yProps :: struct {
+    /// Optional role override (`.none` lets the widget pick its default role).
+    role: A11yRole = .none,
+    /// Accessible name spoken by screen readers (defaults to widget text/label).
+    label: str = "",
+    /// Additional usage hint / description.
+    hint: str = "",
+    /// Live-region politeness.
+    live: A11yLive = .off,
+    /// Hides the widget from the accessibility tree when `true`.
+    hidden: bool = false,
+}
+
+// MARK: Flat A11yNode & A11yTree
+
+/// A single node in the flattened [`A11yTree`] snapshot emitted each frame.
+A11yNode :: struct {
+    /// Stable widget identifier.
+    id: UiId,
+    /// Semantic role.
+    role: A11yRole,
+    /// Accessible name.
+    label: String,
+    /// Accessible description / hint.
+    description: String,
+    /// Textual value (e.g. text field contents or formatted percentage).
+    value: String,
+    /// Numeric value for sliders and progress bars.
+    numericValue: Option(f32) = .none,
+    /// Minimum numeric value.
+    minValue: Option(f32) = .none,
+    /// Maximum numeric value.
+    maxValue: Option(f32) = .none,
+    /// Screen-space bounding rectangle computed by `std.gfx.layout`.
+    bounds: Rect = .zero(),
+    /// Current dynamic state flags.
+    state: A11yState = .{},
+    /// Live-region politeness.
+    live: A11yLive = .off,
+    /// Whether this node participates in `Tab` / `Shift+Tab` keyboard focus traversal.
+    focusable: bool = false,
+    /// Parent accessibility node index (`.none` for root).
+    parent: Option(usize) = .none,
+}
+
+/// A queued screen-reader announcement.
+A11yAnnouncement :: struct {
+    /// Politeness level.
+    live: A11yLive,
+    /// Message text to speak.
+    message: String,
+}
+
+/// Flat accessibility tree built alongside each laid-out UI frame.
+A11yTree :: struct {
+    /// Semantic nodes in pre-order traversal.
+    nodes: Vec(A11yNode) = .new(),
+    /// Currently focused widget identifier, if any.
+    focusedId: Option(UiId) = .none,
+    /// Pending live-region announcements emitted during this frame.
+    announcements: Vec(A11yAnnouncement) = .new(),
+}
+
+extend A11yTree {
+    /// Creates an empty [`A11yTree`].
+    @inline new :: fn() -> Self = .{}
+
+    /// Clears all nodes and announcements while retaining allocated capacity.
+    @inline clear :: fn(inout self) {
+        self.nodes.clear()
+        self.announcements.clear()
+        self.focusedId = .none
+    }
+
+    /// Appends a semantic node and returns its index.
+    addNode :: fn(
+        inout self,
+        /// Node to append.
+        node: move A11yNode,
+    )
+    /// Index of the inserted node in [`A11yTree.nodes`].
+    -> usize {
+        idx := self.nodes.len()
+        self.nodes.push(move node)
+        return idx
+    }
+
+    /// Queues a screen-reader announcement.
+    announce :: fn(
+        inout self,
+        /// Politeness level.
+        live: A11yLive,
+        /// Message to announce.
+        message: str,
+    ) {
+        self.announcements.push(.{ live = live, message = String.from(message) })
+    }
+
+    /// Finds the index of the node with identifier [`id`].
+    findById :: fn(
+        in self,
+        /// Target widget identifier.
+        id: UiId,
+    )
+    /// Node index if found.
+    -> Option(usize) {
+        for i in 0usize..self.nodes.len() {
+            if unsafe { self.nodes.getUnchecked(i).id } == id {
+                return .some(i)
+            }
+        }
+        return .none
+    }
+
+    /// Finds the first node matching [`role`] and accessible [`label`] (ideal for automated a11y tests).
+    findByRoleAndLabel :: fn(
+        in self,
+        /// Semantic role to match.
+        role: A11yRole,
+        /// Exact accessible label to match.
+        label: str,
+    )
+    /// Node index if found.
+    -> Option(usize) {
+        for i in 0usize..self.nodes.len() {
+            if self.nodes[i].role == role && self.nodes[i].label.view() == label {
+                return .some(i)
+            }
+        }
+        return .none
+    }
+
+    /// Computes the next (or previous when [`backwards`] is `true`) focusable [`UiId`] in tab order.
+    nextFocusable :: fn(
+        in self,
+        /// Currently focused widget id (`.none` selects the first or last focusable node).
+        current: Option(UiId),
+        /// When `true`, moves backwards (`Shift+Tab`).
+        backwards: bool = false,
+    )
+    /// Next focusable [`UiId`], or `.none` if no focusable nodes exist.
+    -> Option(UiId) {
+        focusables := Vec(UiId).new()
+        for i in 0usize..self.nodes.len() {
+            if self.nodes[i].focusable && !self.nodes[i].state.disabled && !self.nodes[i].state.hidden {
+                focusables.push(self.nodes[i].id)
+            }
+        }
+        n := focusables.len()
+        if n == 0usize {
+            return .none
+        }
+        if current is .some(curId) {
+            for i in 0usize..n {
+                if unsafe { focusables.getUnchecked(i) } == curId {
+                    nextIdx := if backwards {
+                        if i == 0usize { n - 1usize } else { i - 1usize }
+                    } else {
+                        (i + 1usize) % n
+                    }
+                    return .some(unsafe { focusables.getUnchecked(nextIdx) })
+                }
+            }
+        }
+        return .some(unsafe { focusables.getUnchecked(if backwards { n - 1usize } else { 0usize }) })
+    }
+}
+
+// MARK: Pluggable A11yBackend Trait
+
+/// Interface implemented by OS accessibility bridges (NSAccessibility, UIA, AT-SPI) or test harnesses.
+A11yBackend :: trait {
+    /// Pushes the latest laid-out [`A11yTree`] snapshot to the platform accessibility tree.
+    updateTree :: fn(inout self, in tree: A11yTree)
+
+    /// Polls the next pending assistive action requested by a screen reader, if any.
+    pollAction :: fn(inout self) -> Option((UiId, A11yAction))
+}
+
+/// No-op [`A11yBackend`] used when no OS assistive bridge is attached.
+NoopA11yBackend :: struct {}
+
+extend NoopA11yBackend: A11yBackend {
+    updateTree :: fn(inout self, in _tree: A11yTree) {}
+    pollAction :: fn(inout self) -> Option((UiId, A11yAction)) = .none
+}
+
+// MARK: Tests
+
+#[test]
+`a11y tree focus traversal and role lookup` :: fn() {
+    tree := A11yTree.new()
+    b1 := UiId.{ raw = 1u64 }
+    b2 := UiId.{ raw = 2u64 }
+    _ = tree.addNode(.{
+        id = b1,
+        role = .button,
+        label = String.from("Save"),
+        description = String.new(),
+        value = String.new(),
+        focusable = true,
+    })
+    _ = tree.addNode(.{
+        id = b2,
+        role = .button,
+        label = String.from("Cancel"),
+        description = String.new(),
+        value = String.new(),
+        focusable = true,
+    })
+
+    assert(tree.findByRoleAndLabel(.button, "Save") is .some(0usize))
+    assert(tree.nextFocusable(.none) == .some(b1))
+    assert(tree.nextFocusable(.some(b1)) == .some(b2))
+    assert(tree.nextFocusable(.some(b2)) == .some(b1))
+    assert(tree.nextFocusable(.some(b1), backwards = true) == .some(b2))
+}
