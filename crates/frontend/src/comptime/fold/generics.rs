@@ -533,11 +533,32 @@ impl<'a> Folder<'a> {
         entity: EntityId,
         mut values: Vec<CtValue>,
     ) -> Result<CtValue, Stop> {
-        let params: &[crate::types::header::Generic] = match self.header(entity)? {
-            Header::Record(r) => &r.params,
-            Header::Enum(e) => &e.params,
-            Header::Trait(t) => &t.params,
-            _ => &[],
+        let params: &[crate::types::header::Generic] = match self.header(entity) {
+            Ok(Header::Record(r)) => &r.params,
+            Ok(Header::Enum(e)) => &e.params,
+            Ok(Header::Trait(t)) => &t.params,
+            Ok(_) => &[],
+            // Self-referential generic type inside its own header (e.g. `Node :: struct($T) { next: ?*Node(T) }`):
+            // its own `Self` nominal type is already bound in `env`, so avoid waiting on its own `Header` stage.
+            Err(Stop::Wait(_))
+                if env.get(self.s.common.self_type).is_some_and(|v| {
+                    matches!(
+                        v,
+                        CtValue::Type(t)
+                            if matches!(
+                                self.s.types.get(*t),
+                                Type::Nominal { entity: se, args: sa }
+                                    if *se == entity && sa.len() == values.len()
+                            )
+                    )
+                }) =>
+            {
+                return Ok(CtValue::Type(self.s.types.intern(Type::Nominal {
+                    entity,
+                    args: values.into_boxed_slice(),
+                })));
+            }
+            Err(e) => return Err(e),
         };
         // A `fn.trait` passed to a `$Tr: type` generic argument (e.g. `Dyn(Identified)`) is its nominal trait type
         let type_ty = self.s.types.type_type();

@@ -1,0 +1,417 @@
+//! Lock-free Chase-Lev work-stealing deque ([`WorkStealDeque`] and [`Steal`]).
+//!
+//! Designed for parallel schedulers, task pools, and fork-join workloads:
+//! - **Owner thread (LIFO)**: [`WorkStealDeque.tryPush`] and [`WorkStealDeque.tryPop`] operate on
+//!   the local `bottom` end with minimal synchronization (zero CAS on the uncontended `tryPop`
+//!   fast path) for strong temporal cache locality.
+//! - **Thief threads (FIFO)**: any number of threads can call [`WorkStealDeque.trySteal`] or
+//!   [`WorkStealDeque.steal`] from the `top` end to claim older, coarser tasks.
+//! - **Compile-time storage & layout tuning**:
+//!   - `$Cap > 0`: inline fixed-capacity power-of-two array (zero heap allocation).
+//!   - `$Cap == 0` (default): runtime power-of-two capacity allocated via `context.allocator`.
+//!   - `$Padded == true` (default): separates `top`, `bottom`, and buffer onto distinct cache
+//!     lines (`@align(.cacheline)`).
+//!
+//! # Examples
+//!
+//! ```dark check
+//! use std.sync.{ WorkStealDeque }
+//!
+//! dq := WorkStealDeque(i64, 16).new()
+//! assert(dq.tryPush(1) is .ok(_))
+//! assert(dq.tryPush(2) is .ok(_))
+//! assert(dq.tryPush(3) is .ok(_))
+//! assert(dq.steal() is .some(1))   // FIFO from top
+//! assert(dq.tryPop() is .some(3))  // LIFO from bottom
+//! assert(dq.tryPop() is .some(2))
+//! assert(dq.tryPop().isNone())
+//! ```
+
+use std.allocator.{ Align, Allocator }
+use std.context.{ context }
+use std.core.assert.{ panic }
+use std.core.atomic.{ Atomic, Ordering, fence, spinLoopHint }
+use std.core.base
+use std.core.compiler.{ target }
+use std.core.dyn.{ Dyn }
+use std.core.int
+use std.core.loc.{ Loc }
+use std.core.marker.{ Copy, Move, Send, Sync }
+use std.core.mem.{ Uninit, alignOf, copyNonOverlapping, sizeOf, zeroed }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+use std.core.slice.{ Slice }
+
+@private(file)
+wsAlign :: fn($Padded: bool, $Fallback: usize) -> usize =
+    if Padded { target().cacheLineSize } else { Fallback }
+
+@private(file)
+WsHeapBuf :: struct($T: type) {
+    buf: Ptr(Uninit(T)),
+    cap: usize,
+    mask: usize,
+    alloc: Dyn(Allocator),
+}
+
+@private(file)
+WsStorage :: fn($T: type, $Cap: usize) -> type =
+    #if Cap > 0usize { [Cap]Uninit(T) } else { WsHeapBuf(T) }
+
+/// Result of a single non-blocking [`WorkStealDeque.trySteal`] attempt.
+Steal :: enum($T: type) {
+    /// The deque was observed empty.
+    empty,
+    /// A concurrent steal or owner pop raced on the top slot; callers should retry.
+    retry,
+    /// Successfully stole an element from the top of the deque.
+    success(T),
+}
+
+/// Compile-time predicate: `true` if `Cap` is valid for [`WorkStealDeque`] (`0` for heap
+/// allocation, or a power of two `>= 2` for inline storage).
+WorkStealValid :: fn($Cap: usize) -> bool =
+    Cap == 0usize || (Cap >= 2usize && Cap.isPowerOfTwo())
+
+/// Bounded Chase-Lev lock-free work-stealing deque.
+///
+/// Address-stable (`: ~Move`) so the owner thread and any number of thief threads can share
+/// references safely (`in self` or via [`std.sync.Arc`]).
+///
+/// > [!IMPORTANT]
+/// > At most one owner thread may call [`WorkStealDeque.tryPush`] and [`WorkStealDeque.tryPop`].
+/// > Any number of thief threads may concurrently call [`WorkStealDeque.trySteal`] and
+/// > [`WorkStealDeque.steal`].
+WorkStealDeque :: struct(
+    /// Element type stored in the deque.
+    $T: type,
+    /// Inline power-of-two capacity (`>= 2`) for zero-allocation storage, or `0` for heap storage.
+    $Cap: usize = 0usize,
+    /// When `true` (default), aligns `top`, `bottom`, and buffer to separate cache lines.
+    $Padded: bool = true,
+): ~Move {
+    @private(file)
+    @align(wsAlign(Padded, alignOf(Atomic(isize))))
+    top: Atomic(isize),
+    @private(file)
+    @align(wsAlign(Padded, alignOf(Atomic(isize))))
+    bottom: Atomic(isize),
+    @private(file)
+    @align(wsAlign(Padded, 8usize))
+    storage: WsStorage(T, Cap),
+}
+
+extend WorkStealDeque($T, $Cap, $Padded): Send where Send(T) && WorkStealValid(Cap) {}
+extend WorkStealDeque($T, $Cap, $Padded): Sync where Send(T) && WorkStealValid(Cap) {}
+
+/// Inline fixed-capacity constructor (`Cap > 0`, zero heap allocation).
+extend WorkStealDeque($T, $Cap, $Padded) where Cap > 0usize && WorkStealValid(Cap) {
+    /// Creates a new inline zero-allocation [`WorkStealDeque`] with compile-time capacity `Cap`.
+    @inline
+    new :: fn()
+    /// An empty inline [`WorkStealDeque`].
+    -> Self = unsafe { zeroed(Self) }
+}
+
+/// Heap-backed constructor (`Cap == 0`, runtime power-of-two capacity).
+extend WorkStealDeque($T, $Cap, $Padded) where Cap == 0usize {
+    /// Creates a new heap-backed [`WorkStealDeque`] with capacity at least [`capacity`]
+    /// (rounded up to a power of two, minimum `2`), allocated from `context.allocator`.
+    new :: fn(
+        /// Minimum number of elements the deque can hold.
+        capacity: usize,
+        /// Caller source location for allocation diagnostics.
+        at: Loc = #loc,
+    )
+    /// An empty heap-backed [`WorkStealDeque`].
+    -> Self {
+        cap := if capacity < 2usize { 2usize } else { capacity.nextPowerOfTwo() }
+        bytes := cap * sizeOf(Uninit(T))
+        a := context.allocator
+        buf := if bytes == 0usize {
+            unsafe { Ptr(Uninit(T)).fromAddr(alignOf(Uninit(T)).to(u64)) }
+        } else {
+            match a.alloc(bytes, Align.of(Uninit(T)), at = at) {
+                .some(sl) => sl.asPtr().cast(Uninit(T)),
+                .none => panic("WorkStealDeque.new: out of memory"),
+            }
+        }
+        return .{
+            top = Atomic(isize).new(0isize),
+            bottom = Atomic(isize).new(0isize),
+            storage = WsHeapBuf(T).{
+                buf = buf,
+                cap = cap,
+                mask = cap - 1usize,
+                alloc = a,
+            },
+        }
+    }
+}
+
+extend WorkStealDeque($T, $Cap, $Padded) where WorkStealValid(Cap) {
+    /// Returns the fixed ring-buffer capacity of this deque.
+    @inline(.always)
+    capacity :: fn(
+        /// Shared reference to the deque.
+        in self,
+    )
+    /// Maximum number of elements that can be held simultaneously.
+    -> usize {
+        #if Cap > 0usize {
+            return Cap
+        } else {
+            return self.storage.cap
+        }
+    }
+
+    /// Returns the approximate number of elements currently in the deque.
+    @inline(.always)
+    len :: fn(
+        /// Shared reference to the deque.
+        in self,
+    )
+    /// Approximate element count (`max(bottom - top, 0)`).
+    -> usize {
+        b := self.bottom.load(.acquire)
+        t := self.top.load(.acquire)
+        diff := b -% t
+        return if diff <= 0isize { 0usize } else { diff.to(usize) }
+    }
+
+    /// Returns `true` if the deque currently appears empty.
+    @inline(.always)
+    isEmpty :: fn(
+        /// Shared reference to the deque.
+        in self,
+    )
+    /// `true` when `bottom <= top`.
+    -> bool = self.len() == 0usize
+
+    /// Returns `true` if the deque currently appears full.
+    @inline(.always)
+    isFull :: fn(
+        /// Shared reference to the deque.
+        in self,
+    )
+    /// `true` when `len() >= capacity()`.
+    -> bool = self.len() >= self.capacity()
+
+    /// Pushes [`value`] onto the bottom of the deque (owner-only).
+    @inline
+    tryPush :: fn(
+        /// Shared reference to the deque.
+        in self,
+        /// Element to push; returned inside `.err(value)` if the deque is full.
+        value: move T,
+    )
+    /// `.ok(())` on success, or `.err(value)` if the deque is full.
+    -> Result((), T) {
+        cap: usize = self.capacity()
+        b := self.bottom.load(.relaxed)
+        t := self.top.load(.acquire)
+        if (b -% t) >= cap.to(isize, .wrap) {
+            return .err(value)
+        }
+        idx := b.to(usize, .wrap) & (cap - 1usize)
+        slot := self.slotPtr(idx)
+        unsafe { slot.*.write(move value) }
+        fence(.release)
+        self.bottom.store(b +% 1isize, .relaxed)
+        return .ok(())
+    }
+
+    /// Pops the most recently pushed element from the bottom of the deque (owner-only, LIFO).
+    tryPop :: fn(
+        /// Shared reference to the deque.
+        in self,
+    )
+    /// `.some(value)` on success, or `.none` if the deque is empty.
+    -> Option(T) {
+        cap := self.capacity()
+        b := self.bottom.load(.relaxed) -% 1isize
+        self.bottom.store(b, .relaxed)
+        fence(.seqCst)
+        t := self.top.load(.relaxed)
+        if t <= b {
+            idx := b.to(usize, .wrap) & (cap - 1usize)
+            slot := self.slotPtr(idx)
+            if t == b {
+                // Last element: race with thieves via CAS on `top`.
+                match self.top.compareExchange(t, t +% 1isize, .seqCst, .relaxed) {
+                    .ok(_) => {
+                        val := unsafe { slot.cast(T).read() }
+                        self.bottom.store(b +% 1isize, .relaxed)
+                        return .some(val)
+                    },
+                    .err(_) => {
+                        self.bottom.store(b +% 1isize, .relaxed)
+                        return .none
+                    },
+                }
+            }
+            val := unsafe { slot.cast(T).read() }
+            return .some(val)
+        }
+        // Empty: restore bottom.
+        self.bottom.store(b +% 1isize, .relaxed)
+        return .none
+    }
+
+    /// Performs a single non-blocking steal attempt from the top of the deque (FIFO, any thread).
+    ///
+    /// Returns `.success(value)`, `.empty`, or `.retry` if another thread raced on the top slot.
+    trySteal :: fn(
+        /// Shared reference to the deque.
+        in self,
+    )
+    /// A [`Steal`] outcome indicating success, emptiness, or contention retry.
+    -> Steal(T) {
+        cap := self.capacity()
+        t := self.top.load(.acquire)
+        fence(.seqCst)
+        b := self.bottom.load(.acquire)
+        if t >= b {
+            return .empty
+        }
+        idx := t.to(usize, .wrap) & (cap - 1usize)
+        slot := self.slotPtr(idx)
+        // Copy slot bytes speculatively before CAS; only commit ownership on CAS success.
+        raw := Uninit(T).uninit()
+        unsafe { copyNonOverlapping(Ptr.of(raw), slot, 1usize) }
+        match self.top.compareExchangeWeak(t, t +% 1isize, .seqCst, .relaxed) {
+            .ok(_) => return .success(unsafe { raw.assumeInit() }),
+            .err(_) => return .retry,
+        }
+    }
+
+    /// Steals the oldest element from the top of the deque (FIFO, any thread), retrying on
+    /// transient contention until an element is stolen or the deque is observed empty.
+    steal :: fn(
+        /// Shared reference to the deque.
+        in self,
+    )
+    /// `.some(value)` on success, or `.none` if the deque is empty.
+    -> Option(T) {
+        for {
+            match self.trySteal() {
+                .success(v) => return .some(v),
+                .empty => return .none,
+                .retry => spinLoopHint(),
+            }
+        }
+        return .none
+    }
+
+    /// Drains and drops all elements from the deque (owner-only).
+    clear :: fn(
+        /// Shared reference to the deque.
+        in self,
+    ) {
+        while self.tryPop() is .some(_) {}
+    }
+
+    @private(file)
+    @inline(.always)
+    slotPtr :: fn(in self, idx: usize) -> Ptr(Uninit(T)) {
+        #if Cap > 0usize {
+            return unsafe { Ptr.of(self.storage).cast(Uninit(T)).add(idx) }
+        } else {
+            return unsafe { self.storage.buf.add(idx) }
+        }
+    }
+
+    @drop
+    drop :: fn(move self) {
+        #if T.Info.flags.needsDrop {
+            t := self.top.load(.relaxed)
+            b := self.bottom.load(.relaxed)
+            mask := self.capacity() - 1usize
+            while t < b {
+                idx := t.to(usize, .wrap) & mask
+                slot := self.slotPtr(idx)
+                unsafe { _ = slot.cast(T).read() }
+                t = t +% 1isize
+            }
+        }
+        #if Cap == 0usize {
+            bytes := self.storage.cap * sizeOf(Uninit(T))
+            if bytes > 0usize {
+                a := self.storage.alloc
+                unsafe {
+                    a.free(
+                        Slice(u8).fromRaw(self.storage.buf.cast(u8), bytes),
+                        Align.of(Uninit(T)),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// Batch transfer helpers for `Copy` elements.
+extend WorkStealDeque($T, $Cap, $Padded) where Copy(T) && WorkStealValid(Cap) {
+    /// Pushes elements from [`items`] onto the bottom of the deque (owner-only).
+    pushBatch :: fn(
+        /// Shared reference to the deque.
+        in self,
+        /// Slice of elements to push.
+        items: Slice(T),
+    )
+    /// Number of elements actually pushed (`0..=items.len()`).
+    -> usize {
+        i: usize = 0usize
+        while i < items.len() {
+            if self.tryPush(items[i]) is .err(_) {
+                break
+            }
+            i += 1usize
+        }
+        return i
+    }
+
+    /// Pops up to `dst.len()` elements from the bottom of the deque (owner-only, LIFO).
+    popBatch :: fn(
+        /// Shared reference to the deque.
+        in self,
+        /// Destination slice to fill with popped elements.
+        dst: inout Slice(T),
+    )
+    /// Number of elements actually popped (`0..=dst.len()`).
+    -> usize {
+        i: usize = 0usize
+        while i < dst.len() {
+            match self.tryPop() {
+                .some(v) => {
+                    dst[i] = v
+                    i += 1usize
+                },
+                .none => break,
+            }
+        }
+        return i
+    }
+
+    /// Steals up to `dst.len()` elements from the top of the deque into [`dst`] (FIFO, any thread).
+    stealBatch :: fn(
+        /// Shared reference to the deque.
+        in self,
+        /// Destination slice to fill with stolen elements.
+        dst: inout Slice(T),
+    )
+    /// Number of elements actually stolen (`0..=dst.len()`).
+    -> usize {
+        i: usize = 0usize
+        while i < dst.len() {
+            match self.steal() {
+                .some(v) => {
+                    dst[i] = v
+                    i += 1usize
+                },
+                .none => break,
+            }
+        }
+        return i
+    }
+}

@@ -1,0 +1,270 @@
+//! Unbounded lock-free multi-producer, single-consumer (MPSC) queue ([`MpscQueue`]).
+//!
+//! Implements Dmitry Vyukov's intrusive dummy-node MPSC queue:
+//! - **Wait-free producer `push`**: a single atomic `tail.swap` + `prev.next.store` (zero CAS loops).
+//! - **Wait-free batch `pushBatch`**: links an entire slice locally with zero atomics and splices
+//!   the chain onto `tail` with a single atomic `swap`.
+//! - **Zero ABA & zero epoch reclamation**: each consumed dummy node is freed by the single
+//!   consumer only after its successor pointer has been published, guaranteeing no producer can
+//!   ever access it again.
+//! - **Compile-time layout tuning**: `$Padded == true` (default) separates producer `tail` and
+//!   consumer `head` onto distinct cache lines (`@align(.cacheline)`).
+//!
+//! # Examples
+//!
+//! ```dark check
+//! use std.sync.{ MpscQueue }
+//!
+//! q := MpscQueue(i64).new()
+//! q.push(1)
+//! q.push(2)
+//! assert(q.tryPop() is .some(1))
+//! assert(q.tryPop() is .some(2))
+//! assert(q.tryPop().isNone())
+//! ```
+
+use std.allocator.{ Align, Allocator }
+use std.context.{ context }
+use std.core.assert.{ panic }
+use std.core.atomic.{ Atomic, Ordering, spinLoopHint }
+use std.core.base
+use std.core.compiler.{ target }
+use std.core.dyn.{ Dyn }
+use std.core.loc.{ Loc }
+use std.core.marker.{ Copy, Move, Send, Sync }
+use std.core.mem.{ Uninit, alignOf, sizeOf }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.slice.{ Slice }
+
+@private(file)
+mpscAlign :: fn($Padded: bool, $Fallback: usize) -> usize =
+    if Padded { target().cacheLineSize } else { Fallback }
+
+@private(file)
+MpscNode :: struct($T: type): ~Move {
+    next: Atomic(Option(Ptr(MpscNode(T)))),
+    value: Uninit(T),
+}
+
+/// Unbounded lock-free multi-producer, single-consumer queue (Vyukov algorithm).
+///
+/// Address-stable (`: ~Move`) so any number of producer threads and one consumer thread can
+/// safely share references (`in self` or via [`std.sync.Arc`]).
+///
+/// > [!IMPORTANT]
+/// > Any number of threads may call [`MpscQueue.push`] / [`MpscQueue.pushBatch`] concurrently,
+/// > but at most one thread may call [`MpscQueue.tryPop`] / [`MpscQueue.popBatch`] concurrently.
+MpscQueue :: struct(
+    /// Element type stored in the queue.
+    $T: type,
+    /// When `true` (default), aligns producer `tail` and consumer `head` to separate cache lines.
+    $Padded: bool = true,
+): ~Move {
+    @private(file)
+    @align(mpscAlign(Padded, alignOf(Atomic(Ptr(MpscNode(T))))))
+    tail: Atomic(Ptr(MpscNode(T))),
+    @private(file)
+    @align(mpscAlign(Padded, alignOf(Atomic(Ptr(MpscNode(T))))))
+    head: Atomic(Ptr(MpscNode(T))),
+    @private(file)
+    count: Atomic(usize),
+    @private(file)
+    alloc: Dyn(Allocator),
+}
+
+extend MpscQueue($T, $Padded): Send where Send(T) {}
+extend MpscQueue($T, $Padded): Sync where Send(T) {}
+
+extend MpscQueue($T, $Padded) {
+    /// Creates a new empty unbounded [`MpscQueue`] using `context.allocator`.
+    new :: fn(
+        /// Caller source location for allocation diagnostics.
+        at: Loc = #loc,
+    )
+    /// An empty [`MpscQueue`].
+    -> Self {
+        alloc := context.allocator
+        stub := Self.allocNode(alloc, at)
+        return .{
+            tail = Atomic(Ptr(MpscNode(T))).new(stub),
+            head = Atomic(Ptr(MpscNode(T))).new(stub),
+            count = Atomic(usize).new(0usize),
+            alloc = alloc,
+        }
+    }
+
+    /// Returns the approximate number of elements currently queued.
+    @inline(.always)
+    len :: fn(
+        /// Shared reference to the queue.
+        in self,
+    )
+    /// Approximate queued element count.
+    -> usize = self.count.load(.acquire)
+
+    /// Returns `true` if the queue currently appears empty.
+    @inline(.always)
+    isEmpty :: fn(
+        /// Shared reference to the queue.
+        in self,
+    )
+    /// `true` when no elements are queued.
+    -> bool {
+        head := self.head.load(.acquire)
+        next := unsafe { head.*.next.load(.acquire) }
+        return next.isNone() && head == self.tail.load(.acquire)
+    }
+
+    /// Pushes [`value`] onto the back of the queue (wait-free, safe from any producer thread).
+    push :: fn(
+        /// Shared reference to the queue.
+        in self,
+        /// Element to enqueue.
+        value: move T,
+        /// Caller source location for allocation diagnostics.
+        at: Loc = #loc,
+    ) {
+        node := Self.allocNode(self.alloc, at)
+        unsafe { node.*.value.write(move value) }
+        _ = self.count.fetchAdd(1usize, .relaxed)
+        prev := self.tail.swap(node, .acqRel)
+        unsafe { prev.*.next.store(.some(node), .release) }
+    }
+
+    /// Attempts to pop the oldest element from the front of the queue (consumer-only).
+    ///
+    /// If a producer has swapped `tail` and is mid-link on `prev.next`, this spins briefly until
+    /// the link becomes visible so non-empty queues never spuriously return `.none`.
+    tryPop :: fn(
+        /// Shared reference to the queue.
+        in self,
+    )
+    /// `.some(value)` if an element was available, or `.none` if the queue is empty.
+    -> Option(T) {
+        head := self.head.load(.relaxed)
+        next := unsafe { head.*.next.load(.acquire) }
+        if next.isNone() {
+            if head == self.tail.load(.acquire) {
+                return .none
+            }
+            // A producer swapped `tail` and is about to publish `head.next`; wait for the store.
+            while next.isNone() {
+                spinLoopHint()
+                next = unsafe { head.*.next.load(.acquire) }
+            }
+        }
+        nextNode := match next {
+            .some(p) => p,
+            .none => unreachable(),
+        }
+        self.head.store(nextNode, .relaxed)
+        val := unsafe { Ptr.of(nextNode.*.value).cast(T).read() }
+        _ = self.count.fetchSub(1usize, .relaxed)
+        Self.freeNode(self.alloc, head)
+        return .some(val)
+    }
+
+    /// Drains and drops all elements currently in the queue (consumer-only).
+    clear :: fn(
+        /// Shared reference to the queue.
+        in self,
+    ) {
+        while self.tryPop() is .some(_) {}
+    }
+
+    @private(file)
+    @inline
+    allocNode :: fn(alloc: Dyn(Allocator), at: Loc) -> Ptr(MpscNode(T)) {
+        a := alloc
+        p := match a.alloc(sizeOf(MpscNode(T)), Align.of(MpscNode(T)), at = at) {
+            .some(sl) => sl.asPtr().cast(MpscNode(T)),
+            .none => panic("MpscQueue: out of memory"),
+        }
+        unsafe { p.*.next.store(.none, .relaxed) }
+        return p
+    }
+
+    @private(file)
+    @inline
+    freeNode :: fn(alloc: Dyn(Allocator), p: Ptr(MpscNode(T))) {
+        a := alloc
+        unsafe {
+            a.free(
+                Slice(u8).fromRaw(p.cast(u8), sizeOf(MpscNode(T))),
+                Align.of(MpscNode(T)),
+            )
+        }
+    }
+
+    @drop
+    drop :: fn(move self) {
+        cur: Option(Ptr(MpscNode(T))) = .some(self.head.load(.relaxed))
+        while cur is .some(curNode) {
+            next := unsafe { curNode.*.next.load(.relaxed) }
+            if next is .some(nextNode) {
+                #if T.Info.flags.needsDrop {
+                    unsafe { _ = Ptr.of(nextNode.*.value).cast(T).read() }
+                }
+            }
+            Self.freeNode(self.alloc, curNode)
+            cur = next
+        }
+    }
+}
+
+/// Batch transfer operations for `Copy` elements.
+extend MpscQueue($T, $Padded) where Copy(T) {
+    /// Pushes all elements in [`items`] as a single atomic splice onto the queue (wait-free).
+    pushBatch :: fn(
+        /// Shared reference to the queue.
+        in self,
+        /// Slice of elements to enqueue in order.
+        items: Slice(T),
+        /// Caller source location for allocation diagnostics.
+        at: Loc = #loc,
+    ) {
+        n := items.len()
+        if n == 0usize {
+            return
+        }
+        first := Self.allocNode(self.alloc, at)
+        unsafe { first.*.value.write(items[0usize]) }
+        last := first
+        i: usize = 1usize
+        while i < n {
+            node := Self.allocNode(self.alloc, at)
+            unsafe {
+                node.*.value.write(items[i])
+                last.*.next.store(.some(node), .relaxed)
+            }
+            last = node
+            i += 1usize
+        }
+        _ = self.count.fetchAdd(n, .relaxed)
+        prev := self.tail.swap(last, .acqRel)
+        unsafe { prev.*.next.store(.some(first), .release) }
+    }
+
+    /// Pops up to `dst.len()` elements into [`dst`] (consumer-only).
+    popBatch :: fn(
+        /// Shared reference to the queue.
+        in self,
+        /// Destination slice to fill with dequeued elements.
+        dst: inout Slice(T),
+    )
+    /// Number of elements actually dequeued (`0..=dst.len()`).
+    -> usize {
+        i: usize = 0usize
+        while i < dst.len() {
+            match self.tryPop() {
+                .some(v) => {
+                    dst[i] = v
+                    i += 1usize
+                },
+                .none => break,
+            }
+        }
+        return i
+    }
+}

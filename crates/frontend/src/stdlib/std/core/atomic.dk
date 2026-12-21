@@ -60,9 +60,23 @@ AtomicInt :: fn($T: type) -> bool =
             || T.Info.bits == 64
             || (T.Info.bits == 128 && hasAtomic128()))
 
-/// Compile-time predicate: `true` if `T` can be stored in an [`Atomic`] (`bool`, `Ptr(U)`, or [`AtomicInt`]).
+/// Internal trait satisfied exclusively by niche-optimized nullable pointers
+/// (`Option(Ptr(U))` / `?*U`).
+@private(file)
+OptionPtr :: trait {
+    @private(file)
+    optionPtrTag :: fn(in self) -> bool
+}
+
+extend Option(Ptr($U)): OptionPtr {
+    @private(file)
+    optionPtrTag :: fn(in self) -> bool = true
+}
+
+/// Compile-time predicate: `true` if `T` can be stored in an [`Atomic`] (`bool`, `Ptr(U)`,
+/// `Option(Ptr(U))` / `?*U`, or [`AtomicInt`]).
 AtomicValue :: fn($T: type) -> bool =
-    AtomicInt(T) || T == bool || T.Info.kind == .pointer
+    AtomicInt(T) || T == bool || T.Info.kind == .pointer || OptionPtr(T)
 
 /// Compile-time predicate: `true` if `Atomic(T)` is guaranteed lock-free on the current target.
 isLockFree :: fn($T: type) -> bool =
@@ -73,7 +87,7 @@ isLockFree :: fn($T: type) -> bool =
 AtomicStorage :: fn($T: type) -> type {
     #if T == bool {
         return u8
-    } else #if T == usize || T == isize || T.Info.kind == .pointer {
+    } else #if T == usize || T == isize || T.Info.kind == .pointer || OptionPtr(T) {
         #if usize.Info.bits == 32 {
             return u32
         } else {
@@ -93,6 +107,9 @@ toStorage :: fn($T: type, value: T) -> AtomicStorage(T) {
         return value.to(AtomicStorage(T), .wrap)
     } else #if T.Info.kind == .pointer {
         return value.addr().to(AtomicStorage(T), .wrap)
+    } else #if OptionPtr(T) {
+        v := value
+        return unsafe { Ptr.of(v).cast(AtomicStorage(T)).read() }
     } else {
         return value
     }
@@ -107,6 +124,9 @@ fromStorage :: fn($T: type, raw: AtomicStorage(T)) -> T {
         return raw.to(T, .wrap)
     } else #if T.Info.kind == .pointer {
         return unsafe { T.fromAddr(raw.to(u64)) }
+    } else #if OptionPtr(T) {
+        bits := raw
+        return unsafe { Ptr.of(bits).cast(T).read() }
     } else {
         return raw
     }

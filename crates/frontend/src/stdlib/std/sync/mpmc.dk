@@ -1,0 +1,369 @@
+//! Lock-free bounded multi-producer, multi-consumer (MPMC) ring-buffer queue ([`MpmcQueue`]).
+//!
+//! Implements Dmitry Vyukov's bounded MPMC queue with per-slot sequence counters:
+//! - **Zero ABA and zero reclamation overhead**: each slot carries a monotonic `Atomic(usize)`
+//!   sequence number.
+//! - **Zero channel / futex overhead**: pure non-blocking queue without refcounting, close
+//!   state, or waiter tracking (use [`std.sync.channel.bounded`] when you want blocking `send`/`recv`).
+//! - **Compile-time storage & layout tuning**:
+//!   - `$Cap > 0`: inline fixed-capacity array (zero heap allocation, compile-time bitmask).
+//!   - `$Cap == 0` (default): runtime power-of-two capacity allocated via `context.allocator`.
+//!   - `$Padded == true` (default): separates `tail`, `head`, and the ring buffer onto distinct
+//!     cache lines (`@align(.cacheline)`). Set `$Padded = false` for compact memory footprint.
+//!
+//! # Examples
+//!
+//! ```dark check
+//! use std.sync.{ MpmcQueue }
+//!
+//! q := MpmcQueue(i64, 16).new()
+//! assert(q.tryPush(1) is .ok(_))
+//! assert(q.tryPush(2) is .ok(_))
+//! assert(q.tryPop() is .some(1))
+//! assert(q.tryPop() is .some(2))
+//! assert(q.tryPop().isNone())
+//! ```
+
+use std.allocator.{ Align, Allocator }
+use std.context.{ context }
+use std.core.assert.{ panic }
+use std.core.atomic.{ Atomic, Ordering, spinLoopHint }
+use std.core.base
+use std.core.compiler.{ target }
+use std.core.dyn.{ Dyn }
+use std.core.int
+use std.core.loc.{ Loc }
+use std.core.marker.{ Copy, Move, Send, Sync }
+use std.core.mem.{ Uninit, alignOf, sizeOf, zeroed }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+use std.core.slice.{ Slice }
+
+@private(file)
+mpmcAlign :: fn($Padded: bool, $Fallback: usize) -> usize =
+    if Padded { target().cacheLineSize } else { Fallback }
+
+@private(file)
+MpmcSlot :: struct($T: type): ~Move {
+    seq: Atomic(usize),
+    value: Uninit(T),
+}
+
+@private(file)
+MpmcHeapBuf :: struct($T: type) {
+    buf: Ptr(MpmcSlot(T)),
+    cap: usize,
+    mask: usize,
+    alloc: Dyn(Allocator),
+}
+
+@private(file)
+MpmcStorage :: fn($T: type, $Cap: usize) -> type =
+    #if Cap > 0usize { [Cap]MpmcSlot(T) } else { MpmcHeapBuf(T) }
+
+/// Compile-time predicate: `true` if `Cap` is valid for [`MpmcQueue`] (`0` for heap allocation,
+/// or a power of two `>= 2` for inline storage).
+MpmcValid :: fn($Cap: usize) -> bool =
+    Cap == 0usize || (Cap >= 2usize && Cap.isPowerOfTwo())
+
+/// Lock-free bounded multi-producer, multi-consumer ring-buffer queue (Vyukov algorithm).
+///
+/// Address-stable (`: ~Move`) so any number of producer and consumer threads can share
+/// references safely (`in self` or via [`std.sync.Arc`]).
+MpmcQueue :: struct(
+    /// Element type stored in the queue.
+    $T: type,
+    /// Inline power-of-two capacity (`>= 2`) for zero-allocation storage, or `0` for heap storage.
+    $Cap: usize = 0usize,
+    /// When `true` (default), aligns producer, consumer, and buffer to separate cache lines.
+    $Padded: bool = true,
+): ~Move {
+    @private(file)
+    @align(mpmcAlign(Padded, alignOf(Atomic(usize))))
+    tail: Atomic(usize),
+    @private(file)
+    @align(mpmcAlign(Padded, alignOf(Atomic(usize))))
+    head: Atomic(usize),
+    @private(file)
+    @align(mpmcAlign(Padded, 8usize))
+    storage: MpmcStorage(T, Cap),
+}
+
+extend MpmcQueue($T, $Cap, $Padded): Send where Send(T) && MpmcValid(Cap) {}
+extend MpmcQueue($T, $Cap, $Padded): Sync where Send(T) && MpmcValid(Cap) {}
+
+/// Inline fixed-capacity constructor (`Cap > 0`, zero heap allocation).
+extend MpmcQueue($T, $Cap, $Padded) where Cap > 0usize && MpmcValid(Cap) {
+    /// Creates a new inline zero-allocation [`MpmcQueue`] with compile-time capacity `Cap`.
+    ///
+    /// Slot sequence numbers are biased by `-index`, so all-zero initialization is immediately
+    /// ready with zero setup cost.
+    @inline
+    new :: fn()
+    /// An empty inline [`MpmcQueue`].
+    -> Self = unsafe { zeroed(Self) }
+}
+
+/// Heap-backed constructor (`Cap == 0`, runtime power-of-two capacity).
+extend MpmcQueue($T, $Cap, $Padded) where Cap == 0usize {
+    /// Creates a new heap-backed [`MpmcQueue`] with capacity at least [`capacity`]
+    /// (rounded up to a power of two, minimum `2`), allocated from `context.allocator`.
+    new :: fn(
+        /// Minimum number of elements the ring buffer can hold.
+        capacity: usize,
+        /// Caller source location for allocation diagnostics.
+        at: Loc = #loc,
+    )
+    /// An empty heap-backed [`MpmcQueue`].
+    -> Self {
+        cap := if capacity < 2usize { 2usize } else { capacity.nextPowerOfTwo() }
+        bytes := cap * sizeOf(MpmcSlot(T))
+        a := context.allocator
+        buf := match a.alloc(bytes, Align.of(MpmcSlot(T)), at = at) {
+            .some(sl) => sl.asPtr().cast(MpmcSlot(T)),
+            .none => panic("MpmcQueue.new: out of memory"),
+        }
+        i: usize = 0usize
+        while i < cap {
+            unsafe { buf.add(i).*.seq.store(0usize, .relaxed) }
+            i += 1usize
+        }
+        return .{
+            tail = Atomic(usize).new(0usize),
+            head = Atomic(usize).new(0usize),
+            storage = MpmcHeapBuf(T).{
+                buf = buf,
+                cap = cap,
+                mask = cap - 1usize,
+                alloc = a,
+            },
+        }
+    }
+}
+
+extend MpmcQueue($T, $Cap, $Padded) where MpmcValid(Cap) {
+    /// Returns the fixed ring-buffer capacity of this queue.
+    @inline(.always)
+    capacity :: fn(
+        /// Shared reference to the queue.
+        in self,
+    )
+    /// Maximum number of elements that can be buffered simultaneously.
+    -> usize {
+        #if Cap > 0usize {
+            return Cap
+        } else {
+            return self.storage.cap
+        }
+    }
+
+    /// Returns the approximate number of elements currently buffered in the queue.
+    @inline(.always)
+    len :: fn(
+        /// Shared reference to the queue.
+        in self,
+    )
+    /// Approximate element count (`tail - head`, clamped to `capacity()`).
+    -> usize {
+        t := self.tail.load(.acquire)
+        h := self.head.load(.acquire)
+        diff := t -% h
+        cap := self.capacity()
+        return if diff > cap { cap } else { diff }
+    }
+
+    /// Returns `true` if the queue currently appears empty.
+    @inline(.always)
+    isEmpty :: fn(
+        /// Shared reference to the queue.
+        in self,
+    )
+    /// `true` when `head == tail`.
+    -> bool = self.tail.load(.acquire) == self.head.load(.acquire)
+
+    /// Returns `true` if the queue currently appears full.
+    @inline(.always)
+    isFull :: fn(
+        /// Shared reference to the queue.
+        in self,
+    )
+    /// `true` when `len() >= capacity()`.
+    -> bool = self.len() >= self.capacity()
+
+    /// Attempts to push [`value`] into the queue without blocking.
+    ///
+    /// Safe to call concurrently from any number of producer threads.
+    tryPush :: fn(
+        /// Shared reference to the queue.
+        in self,
+        /// Element to enqueue; returned inside `.err(value)` if the queue is full.
+        value: move T,
+    )
+    /// `.ok(())` on success, or `.err(value)` if the queue is full.
+    -> Result((), T) {
+        cap := self.capacity()
+        mask := cap - 1usize
+        pos := self.tail.load(.relaxed)
+        for {
+            idx := pos & mask
+            slot := self.slotPtr(idx)
+            // Stored sequence is biased by `-idx` so a zero-initialized slot has logical seq `idx`.
+            seq := unsafe { slot.*.seq.load(.acquire) } +% idx
+            diff := (seq -% pos).to(isize, .wrap)
+            if diff == 0isize {
+                match self.tail.compareExchangeWeak(pos, pos +% 1usize, .relaxed, .relaxed) {
+                    .ok(_) => {
+                        unsafe {
+                            slot.*.value.write(move value)
+                            slot.*.seq.store((pos +% 1usize) -% idx, .release)
+                        }
+                        return .ok(())
+                    },
+                    .err(actual) => {
+                        pos = actual
+                        spinLoopHint()
+                    },
+                }
+            } else if diff < 0isize {
+                return .err(value)
+            } else {
+                pos = self.tail.load(.relaxed)
+                spinLoopHint()
+            }
+        }
+        return .err(value)
+    }
+
+    /// Attempts to pop the oldest element from the queue without blocking.
+    ///
+    /// Safe to call concurrently from any number of consumer threads.
+    tryPop :: fn(
+        /// Shared reference to the queue.
+        in self,
+    )
+    /// `.some(value)` if an element was available, or `.none` if the queue is empty.
+    -> Option(T) {
+        cap := self.capacity()
+        mask := cap - 1usize
+        pos := self.head.load(.relaxed)
+        for {
+            idx := pos & mask
+            slot := self.slotPtr(idx)
+            seq := unsafe { slot.*.seq.load(.acquire) } +% idx
+            diff := (seq -% (pos +% 1usize)).to(isize, .wrap)
+            if diff == 0isize {
+                match self.head.compareExchangeWeak(pos, pos +% 1usize, .relaxed, .relaxed) {
+                    .ok(_) => {
+                        val := unsafe { Ptr.of(slot.*.value).cast(T).read() }
+                        unsafe { slot.*.seq.store((pos +% cap) -% idx, .release) }
+                        return .some(val)
+                    },
+                    .err(actual) => {
+                        pos = actual
+                        spinLoopHint()
+                    },
+                }
+            } else if diff < 0isize {
+                return .none
+            } else {
+                pos = self.head.load(.relaxed)
+                spinLoopHint()
+            }
+        }
+        return .none
+    }
+
+    /// Drains and drops all currently buffered elements from the queue.
+    clear :: fn(
+        /// Shared reference to the queue.
+        in self,
+    ) {
+        while self.tryPop() is .some(_) {}
+    }
+
+    @private(file)
+    @inline(.always)
+    slotPtr :: fn(in self, idx: usize) -> Ptr(MpmcSlot(T)) {
+        #if Cap > 0usize {
+            return unsafe { Ptr.of(self.storage).cast(MpmcSlot(T)).add(idx) }
+        } else {
+            return unsafe { self.storage.buf.add(idx) }
+        }
+    }
+
+    @drop
+    drop :: fn(move self) {
+        #if T.Info.flags.needsDrop {
+            cap := self.capacity()
+            mask := cap - 1usize
+            pos := self.head.load(.relaxed)
+            for {
+                idx := pos & mask
+                slot := self.slotPtr(idx)
+                seq := unsafe { slot.*.seq.load(.relaxed) } +% idx
+                if seq != pos +% 1usize {
+                    break
+                }
+                unsafe { _ = Ptr.of(slot.*.value).cast(T).read() }
+                pos = pos +% 1usize
+            }
+        }
+        #if Cap == 0usize {
+            bytes := self.storage.cap * sizeOf(MpmcSlot(T))
+            if bytes > 0usize {
+                a := self.storage.alloc
+                unsafe {
+                    a.free(
+                        Slice(u8).fromRaw(self.storage.buf.cast(u8), bytes),
+                        Align.of(MpmcSlot(T)),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// Batch transfer helpers for `Copy` elements.
+extend MpmcQueue($T, $Cap, $Padded) where Copy(T) && MpmcValid(Cap) {
+    /// Pushes elements from [`items`] until all are enqueued or the queue becomes full.
+    pushBatch :: fn(
+        /// Shared reference to the queue.
+        in self,
+        /// Slice of elements to enqueue.
+        items: Slice(T),
+    )
+    /// Number of elements actually enqueued (`0..=items.len()`).
+    -> usize {
+        i: usize = 0usize
+        while i < items.len() {
+            if self.tryPush(items[i]) is .err(_) {
+                break
+            }
+            i += 1usize
+        }
+        return i
+    }
+
+    /// Pops up to `dst.len()` elements into [`dst`].
+    popBatch :: fn(
+        /// Shared reference to the queue.
+        in self,
+        /// Destination slice to fill with dequeued elements.
+        dst: inout Slice(T),
+    )
+    /// Number of elements actually dequeued (`0..=dst.len()`).
+    -> usize {
+        i: usize = 0usize
+        while i < dst.len() {
+            match self.tryPop() {
+                .some(v) => {
+                    dst[i] = v
+                    i += 1usize
+                },
+                .none => break,
+            }
+        }
+        return i
+    }
+}

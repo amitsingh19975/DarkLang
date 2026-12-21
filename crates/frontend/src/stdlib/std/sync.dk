@@ -4,6 +4,12 @@
 //! - `RwLock`, `ReadGuard`, `WriteGuard`, `RawRwLock`: writer-preferring reader-writer locks.
 //! - `Condvar`: futex-backed condition variable with `Condvar.waitWhile`.
 //! - `Semaphore`, `SemaphorePermit`: C++20-style counting semaphore.
+//! - `SignalTree`, `SignalPermit`, `SignalWord`: lock-free bit-packed hierarchical counter tree (`u128` with `u64` fallback) with RAII permits and blocking `acquire` / `signalNext`.
+//! - `SpscQueue`: wait-free bounded SPSC ring buffer (inline or heap, padded or compact, batch ops).
+//! - `MpmcQueue`: lock-free bounded Vyukov MPMC ring buffer (inline or heap, padded or compact).
+//! - `MpscQueue`: unbounded wait-free-producer Vyukov MPSC queue with atomic batch splice.
+//! - `WorkStealDeque`, `Steal`: lock-free Chase-Lev work-stealing deque (owner LIFO, thief FIFO).
+//! - `LockFreeStack`, `StackWord`: ABA-free slab-backed LIFO stack (`u128` DWCAS with `u64` fallback).
 //! - `Latch`: C++20-style single-use 4-byte countdown barrier.
 //! - `Barrier`: C++20-style reusable phased barrier with `arriveAndDrop`.
 //! - `Once`, `OnceLock`: one-time thread-safe initialization with single-load fast path.
@@ -28,8 +34,14 @@ use.export std.sync.channel.{
 }
 use.export std.sync.condvar.{ Condvar }
 use.export std.sync.latch.{ Latch }
+use.export std.sync.mpmc.{ MpmcQueue }
+use.export std.sync.mpsc.{ MpscQueue }
 use.export std.sync.mutex.{ Mutex, MutexGuard, RawMutex }
 use.export std.sync.once.{ Once, OnceLock }
 use.export std.sync.rc.{ Rc, RcWeak }
 use.export std.sync.rwlock.{ RwLock, ReadGuard, WriteGuard, RawRwLock }
 use.export std.sync.semaphore.{ Semaphore, SemaphorePermit }
+use.export std.sync.signal_tree.{ SignalTree, SignalPermit, SignalWord }
+use.export std.sync.spsc.{ SpscQueue }
+use.export std.sync.stack.{ LockFreeStack, StackWord }
+use.export std.sync.work_steal.{ WorkStealDeque, Steal }

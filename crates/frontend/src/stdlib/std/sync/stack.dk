@@ -1,0 +1,448 @@
+//! ABA-free lock-free LIFO stack ([`LockFreeStack`]) with 128-bit DWCAS and 64-bit fallback.
+//!
+//! Uses a slab of indexed nodes plus a lock-free recycled freelist so pushes and pops perform
+//! **zero per-element heap allocations** and suffer **zero use-after-free reclamation hazards**:
+//! - **128-bit DWCAS** (`Atomic(u128)`): when [`hasAtomic128`] is `true` (`aarch64`, or
+//!   `x86_64` with `cx16`), packs `(slotIndex: u64, abaTag: u64)` — 64-bit ABA generation counter.
+//! - **64-bit lock-free fallback** (`Atomic(u64)`): on targets without 128-bit atomics (or when
+//!   explicitly requested via `LockFreeStack(T, Cap, Padded, u64)`), packs
+//!   `(slotIndex: u32, abaTag: u32)` — 32-bit ABA generation counter.
+//! - **Compile-time storage & layout tuning**:
+//!   - `$Cap > 0`: inline fixed-capacity array (zero heap allocation).
+//!   - `$Cap == 0` (default): runtime capacity allocated via `context.allocator`.
+//!   - `$Padded == true` (default): separates `head`, `freeHead`, `bump`, and the node slab onto
+//!     distinct cache lines (`@align(.cacheline)`).
+//!
+//! # Examples
+//!
+//! ```dark check
+//! use std.sync.{ LockFreeStack }
+//!
+//! st := LockFreeStack(i64, 16).new()
+//! assert(st.tryPush(1) is .ok(_))
+//! assert(st.tryPush(2) is .ok(_))
+//! assert(st.tryPop() is .some(2))
+//! assert(st.tryPop() is .some(1))
+//! assert(st.tryPop().isNone())
+//! ```
+
+use std.allocator.{ Align, Allocator }
+use std.context.{ context }
+use std.core.assert.{ panic }
+use std.core.atomic.{ Atomic, AtomicInt, Ordering, hasAtomic128, spinLoopHint }
+use std.core.base
+use std.core.compiler.{ target }
+use std.core.dyn.{ Dyn }
+use std.core.loc.{ Loc }
+use std.core.marker.{ Copy, Move, Send, Sync }
+use std.core.mem.{ Uninit, alignOf, sizeOf, zeroed }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+use std.core.slice.{ Slice }
+
+/// Default tagged-head atomic word for [`LockFreeStack`]: `u128` when [`hasAtomic128`] is `true`,
+/// falling back to lock-free `u64` otherwise.
+StackWord :: #if hasAtomic128() { u128 } else { u64 }
+
+@private(file)
+stackAlign :: fn($Padded: bool, $Fallback: usize) -> usize =
+    if Padded { target().cacheLineSize } else { Fallback }
+
+@private(file)
+StackNode :: struct($T: type): ~Move {
+    /// 1-based index of the next node in either the live stack or the freelist (`0` = end).
+    next: Atomic(usize),
+    value: Uninit(T),
+}
+
+@private(file)
+StackHeapBuf :: struct($T: type) {
+    buf: Ptr(StackNode(T)),
+    cap: usize,
+    alloc: Dyn(Allocator),
+}
+
+@private(file)
+StackStorage :: fn($T: type, $Cap: usize) -> type =
+    #if Cap > 0usize { [Cap]StackNode(T) } else { StackHeapBuf(T) }
+
+/// Compile-time predicate: `true` if `Word` is a valid tagged-head atomic word (`u128` when
+/// supported, or `u64`) for [`LockFreeStack`].
+StackWordValid :: fn($Word: type) -> bool =
+    AtomicInt(Word)
+        && !Word.Info.flags.signed
+        && (Word.Info.bits == 64 || Word.Info.bits == 128)
+
+/// ABA-free lock-free bounded LIFO stack using tagged double-width CAS (`u128`) or 64-bit
+/// tagged-index fallback (`u64`).
+///
+/// Address-stable (`: ~Move`) so any number of producer and consumer threads can share
+/// references safely (`in self` or via [`std.sync.Arc`]).
+LockFreeStack :: struct(
+    /// Element type stored in the stack.
+    $T: type,
+    /// Inline capacity (`> 0`) for zero-allocation storage, or `0` for runtime heap capacity.
+    $Cap: usize = 0usize,
+    /// When `true` (default), aligns `head`, `freeHead`, `bump`, and storage to separate cache lines.
+    $Padded: bool = true,
+    /// Tagged-head atomic word type (defaults to [`StackWord`]: `u128` if supported, else `u64`).
+    $Word: type = StackWord,
+): ~Move {
+    @private(file)
+    @align(stackAlign(Padded, alignOf(Atomic(Word))))
+    head: Atomic(Word),
+    @private(file)
+    @align(stackAlign(Padded, alignOf(Atomic(Word))))
+    freeHead: Atomic(Word),
+    @private(file)
+    @align(stackAlign(Padded, alignOf(Atomic(usize))))
+    bump: Atomic(usize),
+    @private(file)
+    count: Atomic(usize),
+    @private(file)
+    @align(stackAlign(Padded, 8usize))
+    storage: StackStorage(T, Cap),
+}
+
+extend LockFreeStack($T, $Cap, $Padded, $Word): Send where Send(T) && StackWordValid(Word) {}
+extend LockFreeStack($T, $Cap, $Padded, $Word): Sync where Send(T) && StackWordValid(Word) {}
+
+/// Inline fixed-capacity constructor (`Cap > 0`, zero heap allocation).
+extend LockFreeStack($T, $Cap, $Padded, $Word) where Cap > 0usize && StackWordValid(Word) {
+    /// Creates a new inline zero-allocation [`LockFreeStack`] with compile-time capacity `Cap`.
+    ///
+    /// Uses 1-based slot indices (`0` = empty) and a lazy bump cursor, so all-zero
+    /// initialization is immediately valid with zero setup cost.
+    @inline
+    new :: fn()
+    /// An empty inline [`LockFreeStack`].
+    -> Self = unsafe { zeroed(Self) }
+}
+
+/// Heap-backed constructor (`Cap == 0`, runtime capacity).
+extend LockFreeStack($T, $Cap, $Padded, $Word) where Cap == 0usize && StackWordValid(Word) {
+    /// Creates a new heap-backed [`LockFreeStack`] with capacity [`capacity`] (minimum `1`),
+    /// allocated from `context.allocator`.
+    new :: fn(
+        /// Maximum number of elements the stack can hold simultaneously.
+        capacity: usize,
+        /// Caller source location for allocation diagnostics.
+        at: Loc = #loc,
+    )
+    /// An empty heap-backed [`LockFreeStack`].
+    -> Self {
+        cap := if capacity < 1usize { 1usize } else { capacity }
+        bytes := cap * sizeOf(StackNode(T))
+        a := context.allocator
+        buf := match a.alloc(bytes, Align.of(StackNode(T)), at = at) {
+            .some(sl) => sl.asPtr().cast(StackNode(T)),
+            .none => panic("LockFreeStack.new: out of memory"),
+        }
+        return .{
+            head = Atomic(Word).new(0usize.to(Word)),
+            freeHead = Atomic(Word).new(0usize.to(Word)),
+            bump = Atomic(usize).new(0usize),
+            count = Atomic(usize).new(0usize),
+            storage = StackHeapBuf(T).{
+                buf = buf,
+                cap = cap,
+                alloc = a,
+            },
+        }
+    }
+}
+
+extend LockFreeStack($T, $Cap, $Padded, $Word) where StackWordValid(Word) {
+    /// `true` when this stack uses native 128-bit DWCAS (`Atomic(u128)`).
+    IS_128_BIT :: Word.Info.bits == 128
+
+    /// Returns the fixed capacity of this stack.
+    @inline(.always)
+    capacity :: fn(
+        /// Shared reference to the stack.
+        in self,
+    )
+    /// Maximum number of elements that can be held simultaneously.
+    -> usize {
+        #if Cap > 0usize {
+            return Cap
+        } else {
+            return self.storage.cap
+        }
+    }
+
+    /// Returns the approximate number of elements currently in the stack.
+    @inline(.always)
+    len :: fn(
+        /// Shared reference to the stack.
+        in self,
+    )
+    /// Approximate element count.
+    -> usize = self.count.load(.acquire)
+
+    /// Returns `true` if the stack currently appears empty.
+    @inline(.always)
+    isEmpty :: fn(
+        /// Shared reference to the stack.
+        in self,
+    )
+    /// `true` when the head index is `0`.
+    -> bool = Self.unpackIdx(self.head.load(.acquire)) == 0usize
+
+    /// Returns `true` if the stack currently appears full.
+    @inline(.always)
+    isFull :: fn(
+        /// Shared reference to the stack.
+        in self,
+    )
+    /// `true` when `len() >= capacity()`.
+    -> bool = self.len() >= self.capacity()
+
+    /// Attempts to push [`value`] onto the top of the stack without blocking.
+    ///
+    /// Safe to call concurrently from any number of threads.
+    tryPush :: fn(
+        /// Shared reference to the stack.
+        in self,
+        /// Element to push; returned inside `.err(value)` if the stack is full.
+        value: move T,
+    )
+    /// `.ok(())` on success, or `.err(value)` if the stack is full.
+    -> Result((), T) {
+        slotOne := self.allocSlot()
+        if slotOne == 0usize {
+            return .err(value)
+        }
+        node := self.nodePtr(slotOne - 1usize)
+        unsafe { node.*.value.write(move value) }
+
+        cur := self.head.load(.relaxed)
+        for {
+            headIdx := Self.unpackIdx(cur)
+            tag := Self.unpackTag(cur)
+            unsafe { node.*.next.store(headIdx, .relaxed) }
+            next := Self.pack(slotOne, tag +% 1usize)
+            match self.head.compareExchangeWeak(cur, next, .release, .relaxed) {
+                .ok(_) => {
+                    _ = self.count.fetchAdd(1usize, .relaxed)
+                    return .ok(())
+                },
+                .err(actual) => {
+                    cur = actual
+                    spinLoopHint()
+                },
+            }
+        }
+        return .ok(())
+    }
+
+    /// Attempts to pop the top element from the stack without blocking (LIFO).
+    ///
+    /// Safe to call concurrently from any number of threads.
+    tryPop :: fn(
+        /// Shared reference to the stack.
+        in self,
+    )
+    /// `.some(value)` on success, or `.none` if the stack is empty.
+    -> Option(T) {
+        cur := self.head.load(.acquire)
+        for {
+            headIdx := Self.unpackIdx(cur)
+            if headIdx == 0usize {
+                return .none
+            }
+            tag := Self.unpackTag(cur)
+            node := self.nodePtr(headIdx - 1usize)
+            nextIdx := unsafe { node.*.next.load(.relaxed) }
+            next := Self.pack(nextIdx, tag +% 1usize)
+            match self.head.compareExchangeWeak(cur, next, .acqRel, .acquire) {
+                .ok(_) => {
+                    val := unsafe { Ptr.of(node.*.value).cast(T).read() }
+                    _ = self.count.fetchSub(1usize, .relaxed)
+                    self.freeSlot(headIdx)
+                    return .some(val)
+                },
+                .err(actual) => {
+                    cur = actual
+                    spinLoopHint()
+                },
+            }
+        }
+        return .none
+    }
+
+    /// Drains and drops all elements currently in the stack.
+    clear :: fn(
+        /// Shared reference to the stack.
+        in self,
+    ) {
+        while self.tryPop() is .some(_) {}
+    }
+
+    @private(file)
+    @inline(.always)
+    pack :: fn(idx: usize, tag: usize) -> Word {
+        #if Word.Info.bits == 128 {
+            return (tag.to(u128) << 64u128) | idx.to(u128)
+        } else {
+            return (tag.to(u64) << 32u64) | (idx.to(u64) & 0xFFFF_FFFFu64)
+        }
+    }
+
+    @private(file)
+    @inline(.always)
+    unpackIdx :: fn(w: Word) -> usize {
+        #if Word.Info.bits == 128 {
+            return (w & 0xFFFF_FFFF_FFFF_FFFFu128).to(usize)
+        } else {
+            return (w & 0xFFFF_FFFFu64).to(usize)
+        }
+    }
+
+    @private(file)
+    @inline(.always)
+    unpackTag :: fn(w: Word) -> usize {
+        #if Word.Info.bits == 128 {
+            return (w >> 64u128).to(usize)
+        } else {
+            return (w >> 32u64).to(usize)
+        }
+    }
+
+    @private(file)
+    @inline(.always)
+    nodePtr :: fn(in self, idx: usize) -> Ptr(StackNode(T)) {
+        #if Cap > 0usize {
+            return unsafe { Ptr.of(self.storage).cast(StackNode(T)).add(idx) }
+        } else {
+            return unsafe { self.storage.buf.add(idx) }
+        }
+    }
+
+    /// Acquires a 1-based slot index from the recycled freelist or lazy bump cursor (`0` if full).
+    @private(file)
+    allocSlot :: fn(in self) -> usize {
+        // 1. Try recycled freelist first.
+        cur := self.freeHead.load(.acquire)
+        for {
+            idx := Self.unpackIdx(cur)
+            if idx == 0usize {
+                break
+            }
+            tag := Self.unpackTag(cur)
+            node := self.nodePtr(idx - 1usize)
+            nextIdx := unsafe { node.*.next.load(.relaxed) }
+            next := Self.pack(nextIdx, tag +% 1usize)
+            match self.freeHead.compareExchangeWeak(cur, next, .acqRel, .acquire) {
+                .ok(_) => return idx,
+                .err(actual) => {
+                    cur = actual
+                    spinLoopHint()
+                },
+            }
+        }
+        // 2. Fall back to lazy bump allocation from the slab.
+        cap := self.capacity()
+        b := self.bump.load(.relaxed)
+        while b < cap {
+            match self.bump.compareExchangeWeak(b, b + 1usize, .relaxed, .relaxed) {
+                .ok(_) => return b + 1usize,
+                .err(actual) => {
+                    b = actual
+                    spinLoopHint()
+                },
+            }
+        }
+        return 0usize
+    }
+
+    /// Returns a 1-based slot index to the recycled freelist.
+    @private(file)
+    freeSlot :: fn(in self, slotOne: usize) {
+        node := self.nodePtr(slotOne - 1usize)
+        cur := self.freeHead.load(.relaxed)
+        for {
+            freeIdx := Self.unpackIdx(cur)
+            tag := Self.unpackTag(cur)
+            unsafe { node.*.next.store(freeIdx, .relaxed) }
+            next := Self.pack(slotOne, tag +% 1usize)
+            match self.freeHead.compareExchangeWeak(cur, next, .release, .relaxed) {
+                .ok(_) => return,
+                .err(actual) => {
+                    cur = actual
+                    spinLoopHint()
+                },
+            }
+        }
+    }
+
+    @drop
+    drop :: fn(move self) {
+        #if T.Info.flags.needsDrop {
+            idx := Self.unpackIdx(self.head.load(.relaxed))
+            while idx != 0usize {
+                node := self.nodePtr(idx - 1usize)
+                nextIdx := unsafe { node.*.next.load(.relaxed) }
+                unsafe { _ = Ptr.of(node.*.value).cast(T).read() }
+                idx = nextIdx
+            }
+        }
+        #if Cap == 0usize {
+            bytes := self.storage.cap * sizeOf(StackNode(T))
+            if bytes > 0usize {
+                a := self.storage.alloc
+                unsafe {
+                    a.free(
+                        Slice(u8).fromRaw(self.storage.buf.cast(u8), bytes),
+                        Align.of(StackNode(T)),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// Batch transfer helpers for `Copy` elements.
+extend LockFreeStack($T, $Cap, $Padded, $Word) where Copy(T) && StackWordValid(Word) {
+    /// Pushes elements from [`items`] onto the stack until all are pushed or the stack is full.
+    pushBatch :: fn(
+        /// Shared reference to the stack.
+        in self,
+        /// Slice of elements to push.
+        items: Slice(T),
+    )
+    /// Number of elements actually pushed (`0..=items.len()`).
+    -> usize {
+        i: usize = 0usize
+        while i < items.len() {
+            if self.tryPush(items[i]) is .err(_) {
+                break
+            }
+            i += 1usize
+        }
+        return i
+    }
+
+    /// Pops up to `dst.len()` elements from the stack into [`dst`] (LIFO).
+    popBatch :: fn(
+        /// Shared reference to the stack.
+        in self,
+        /// Destination slice to fill with popped elements.
+        dst: inout Slice(T),
+    )
+    /// Number of elements actually popped (`0..=dst.len()`).
+    -> usize {
+        i: usize = 0usize
+        while i < dst.len() {
+            match self.tryPop() {
+                .some(v) => {
+                    dst[i] = v
+                    i += 1usize
+                },
+                .none => break,
+            }
+        }
+        return i
+    }
+}

@@ -540,7 +540,7 @@ extend Uninit($T) {
 
     /// Returns a raw pointer to the underlying `T` storage.
     @inline(.always)
-    asPtr :: fn(in self) -> Ptr(T) = Ptr.of(self).cast(T)
+    asPtr :: fn(inout self) -> Ptr(T) = Ptr.of(self).cast(T)
 
     /// Extracts the initialized `T` value from this slot.
     ///

@@ -1,0 +1,919 @@
+//! Lock-free bit-packed hierarchical counter tree ([`SignalTree`] and RAII [`SignalPermit`]).
+//!
+//! A [`SignalTree`] tracks availability across a power-of-two number of leaf slots (`Nodes`,
+//! defaulting to `64`) using a complete binary tree of bit-packed atomic counters. Every internal
+//! node stores the number of signaled (`1`) leaves in its subtree, enabling `O(log2(Nodes))`
+//! lock-free slot discovery with automatic futex/async parking when empty or full.
+//!
+//! # Right by Default
+//!
+//! - **Blocking by default**: [`SignalTree.acquire`] and [`SignalTree.signalNext`] handle
+//!   contention and parking automatically — no manual `waitUntil*` loops required.
+//! - **RAII slot ownership**: [`SignalTree.acquirePermit`] returns a [`SignalPermit`] that
+//!   automatically releases its slot back to the tree on drop, preventing leaked slots on early
+//!   returns.
+//! - **Non-blocking & timed opt-ins**: [`SignalTree.tryAcquire`], [`SignalTree.acquireTimeout`],
+//!   [`SignalTree.trySignalNext`], and [`SignalTree.signalNextTimeout`] are available when
+//!   callers want explicit non-blocking or bounded-wait control.
+//!
+//! # Atomic Word Selection
+//!
+//! By default [`SignalTree`] selects [`SignalWord`] at compile time:
+//! - **`u128`** when [`hasAtomic128`] is `true` (`aarch64`, or `x86_64` with `cx16`), packing a
+//!   64-leaf tree into **2 atomic words (32 bytes)** — half a cache line.
+//! - **`u64`** lock-free fallback on all other targets (5 words / 40 bytes for 64 leaves).
+//!
+//! # Examples
+//!
+//! ```dark check
+//! use std.sync.{ SignalTree }
+//!
+//! // Pool of 64 reusable slots: `withSlot` acquires and automatically releases on exit
+//! pool := SignalTree(64).new()
+//! pool.signalAll()
+//! chosen := pool.withSlot(fn(idx: usize) -> usize {
+//!     assert(pool.count() == 63usize)
+//!     return idx
+//! })
+//! assert(chosen == 0usize && pool.count() == 64usize)
+//! ```
+
+futex :: use .futex
+use std.core.atomic.{ Atomic, AtomicInt, Ordering, hasAtomic128, spinLoopHint }
+use std.core.base
+use std.core.dyn.{ Dyn }
+use std.core.fmt.{ Display, Format, Writer }
+use std.core.int
+use std.core.marker.{ Move, Send, Sync }
+use std.core.mem.{ forget, zeroed }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.time.{ Duration }
+
+/// Default atomic word type for [`SignalTree`]: `u128` on targets with native 128-bit atomics
+/// ([`hasAtomic128`]), falling back to lock-free `u64` otherwise.
+SignalWord :: #if hasAtomic128() { u128 } else { u64 }
+
+@private(file)
+SPIN_LIMIT :: 40u32
+
+@private(file)
+treeLevels :: fn(nodes: usize) -> usize = nodes.ilog2() + 1usize
+
+/// Packed bit layout for one level of a [`SignalTree`].
+///
+/// Levels are packed greedily into atomic words without ever allowing a single counter
+/// to straddle a word boundary.
+@private(file)
+LevelLayout :: struct {
+    /// Index of the first atomic word holding counters for this level.
+    startWord: usize,
+    /// Starting bit offset within `startWord` (`0` when the level is word-aligned).
+    startBit: usize,
+    /// Bit width of each counter at this level (`levels - level`).
+    width: usize,
+    /// Number of whole counters that fit within one word (`wordBits / width`).
+    perWord: usize,
+}
+
+@private(file)
+computeWordCount :: fn(nodes: usize, wordBits: usize) -> usize {
+    levels := treeLevels(nodes)
+    word: usize = 0usize
+    bit: usize = 0usize
+    l: usize = 0usize
+    while l < levels {
+        width := levels - l
+        nodeCount := 1usize << l
+        perWord := wordBits / width
+        totalBits := nodeCount * width
+        if bit > 0usize && bit + totalBits > wordBits {
+            word += 1usize
+            bit = 0usize
+        }
+        if bit == 0usize && totalBits > wordBits {
+            fullWords := nodeCount.divCeil(perWord)
+            remNodes := nodeCount % perWord
+            if remNodes == 0usize {
+                word += fullWords
+                bit = 0usize
+            } else {
+                word += fullWords - 1usize
+                bit = remNodes * width
+            }
+        } else {
+            bit += totalBits
+            if bit == wordBits {
+                word += 1usize
+                bit = 0usize
+            }
+        }
+        l += 1usize
+    }
+    return if bit > 0usize { word + 1usize } else { word }
+}
+
+@private(file)
+computeLevelLayouts :: fn($Nodes: usize, $WordBits: usize) -> [treeLevels(Nodes)]LevelLayout {
+    levels :: treeLevels(Nodes)
+    out: [levels]LevelLayout = unsafe { zeroed([levels]LevelLayout) }
+    word: usize = 0usize
+    bit: usize = 0usize
+    l: usize = 0usize
+    while l < levels {
+        width := levels - l
+        nodeCount := 1usize << l
+        perWord := WordBits / width
+        totalBits := nodeCount * width
+        if bit > 0usize && bit + totalBits > WordBits {
+            word += 1usize
+            bit = 0usize
+        }
+        out[l] = LevelLayout.{
+            startWord = word,
+            startBit = bit,
+            width = width,
+            perWord = perWord,
+        }
+        if bit == 0usize && totalBits > WordBits {
+            fullWords := nodeCount.divCeil(perWord)
+            remNodes := nodeCount % perWord
+            if remNodes == 0usize {
+                word += fullWords
+                bit = 0usize
+            } else {
+                word += fullWords - 1usize
+                bit = remNodes * width
+            }
+        } else {
+            bit += totalBits
+            if bit == WordBits {
+                word += 1usize
+                bit = 0usize
+            }
+        }
+        l += 1usize
+    }
+    return out
+}
+
+/// Compile-time predicate: `true` if `Word` is a valid unsigned atomic word type for a
+/// [`SignalTree`] with `Nodes` leaves.
+SignalTreeValid :: fn($Nodes: usize, $Word: type) -> bool =
+    Nodes.isPowerOfTwo()
+        && AtomicInt(Word)
+        && !Word.Info.flags.signed
+        && treeLevels(Nodes) <= Word.Info.bits.to(usize)
+
+/// Lock-free bit-packed hierarchical counter tree with `Nodes` leaf slots.
+///
+/// Address-stable (`: ~Move`) so its internal atomic words and futex state can be shared safely
+/// across threads via `in self` or [`std.sync.Arc`].
+SignalTree :: struct(
+    /// Number of leaf slots in the tree (must be a power of two; defaults to `64`).
+    $Nodes: usize = 64usize,
+    /// Underlying unsigned atomic word type (defaults to [`SignalWord`]: `u128` if supported, else `u64`).
+    $Word: type = SignalWord,
+): ~Move {
+    @private(file)
+    words: [computeWordCount(Nodes, Word.Info.bits.to(usize))]Atomic(Word),
+    @private(file)
+    notifyEpoch: Atomic(u32),
+    @private(file)
+    waiters: Atomic(u32),
+}
+
+extend SignalTree($Nodes, $Word): Send where SignalTreeValid(Nodes, Word) {}
+extend SignalTree($Nodes, $Word): Sync where SignalTreeValid(Nodes, Word) {}
+
+/// RAII guard representing one acquired leaf slot from a [`SignalTree`].
+///
+/// Automatically releases its slot (`0 -> 1`) back to the originating [`SignalTree`] when
+/// dropped, unless explicitly detached via [`SignalPermit.forget`].
+SignalPermit :: struct(
+    /// Leaf capacity of the owning [`SignalTree`].
+    $Nodes: usize = 64usize,
+    /// Atomic word type of the owning [`SignalTree`].
+    $Word: type = SignalWord,
+) {
+    @private(file)
+    tree: Ptr(SignalTree(Nodes, Word)),
+    @private(file)
+    slot: usize,
+}
+
+extend SignalPermit($Nodes, $Word): Send where SignalTreeValid(Nodes, Word) {}
+extend SignalPermit($Nodes, $Word): Sync where SignalTreeValid(Nodes, Word) {}
+
+extend SignalPermit($Nodes, $Word) where SignalTreeValid(Nodes, Word) {
+    /// Returns the zero-based leaf slot index owned by this permit (`0..Nodes`).
+    @inline(.always)
+    index :: fn(
+        /// Shared reference to this permit.
+        in self,
+    )
+    /// Acquired leaf index in `0..Nodes`.
+    -> usize = self.slot
+
+    /// Releases this slot back to its [`SignalTree`] immediately by consuming the permit.
+    @inline(.always)
+    release :: fn(
+        /// Permit to consume and release.
+        move self,
+    ) {
+        // Drop runs automatically when `self` goes out of scope.
+    }
+
+    /// Detaches the slot from RAII management without releasing it back to the [`SignalTree`].
+    ///
+    /// Callers who use [`SignalPermit.forget`] become responsible for calling
+    /// [`SignalTree.release`] manually later.
+    @inline(.always)
+    forget :: fn(
+        /// Permit to consume without releasing its slot.
+        move self,
+    )
+    /// The detached leaf slot index (`0..Nodes`).
+    -> usize {
+        idx := self.slot
+        forget(move self)
+        return idx
+    }
+
+    @inline(.always)
+    @drop
+    drop :: fn(move self) {
+        _ = unsafe { self.tree.*.release(self.slot) }
+    }
+}
+
+extend SignalTree($Nodes, $Word) where SignalTreeValid(Nodes, Word) {
+    /// Total number of leaf slots in this tree.
+    NODES :: Nodes
+
+    /// Number of tree levels from root (`0`) down to leaves (`LEVELS - 1`).
+    LEVELS :: treeLevels(Nodes)
+
+    /// Bit width of each backing atomic word (`128` or `64` by default).
+    WORD_BITS :: Word.Info.bits.to(usize)
+
+    /// Number of backing `Atomic(Word)` elements in this tree.
+    WORD_COUNT :: computeWordCount(Nodes, Word.Info.bits.to(usize))
+
+    /// `true` when this tree uses native 128-bit atomic words.
+    IS_128_BIT :: Word.Info.bits == 128
+
+    @private(file)
+    LAYOUTS :: computeLevelLayouts(Nodes, Word.Info.bits.to(usize))
+
+    /// Creates a new empty [`SignalTree`] with all leaf bits cleared (`0`).
+    ///
+    /// Call [`SignalTree.signalAll`] afterward if you want every slot to start available for
+    /// [`SignalTree.acquire`] / [`SignalTree.acquirePermit`].
+    @inline
+    new :: fn()
+    /// A zero-initialized [`SignalTree`] with `count() == 0`.
+    -> Self = unsafe { zeroed(Self) }
+
+    // -------------------------------------------------------------------------
+    // High-level slot acquisition & signaling (right by default)
+    // -------------------------------------------------------------------------
+
+    /// Blocks until a signaled leaf slot is available, claims it (`1 -> 0`), and returns its index.
+    acquire :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+    )
+    /// Claimed zero-based leaf index in `0..Nodes`.
+    -> usize {
+        for {
+            if self.tryAcquire() is .some(idx) {
+                return idx
+            }
+            self.waitUntilNotEmpty()
+        }
+        return 0usize
+    }
+
+    /// Attempts to claim a signaled leaf slot (`1 -> 0`) in `O(log2(Nodes))` without blocking.
+    tryAcquire :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+    )
+    /// `.some(leafIndex)` if a signaled leaf was claimed, or `.none` if the tree is empty.
+    -> Option(usize) {
+        for {
+            if self.getCount(0usize, 0usize) == 0usize {
+                return .none
+            }
+            currNode: usize = 0usize
+            l: usize = 0usize
+            while l + 1usize < Self.LEVELS {
+                nextLevel := l + 1usize
+                leftChild := currNode * 2usize
+                rightChild := leftChild + 1usize
+                if self.getCount(nextLevel, leftChild) > 0usize {
+                    currNode = leftChild
+                } else {
+                    currNode = rightChild
+                }
+                l += 1usize
+            }
+            if self.reset(currNode) {
+                return .some(currNode)
+            }
+            spinLoopHint()
+        }
+        return .none
+    }
+
+    /// Blocks up to [`timeout`] waiting to claim a signaled leaf slot (`1 -> 0`).
+    acquireTimeout :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+        /// Maximum duration to wait before timing out.
+        timeout: Duration,
+    )
+    /// `.some(leafIndex)` if a slot was claimed, or `.none` if [`timeout`] elapsed while empty.
+    -> Option(usize) {
+        if self.tryAcquire() is .some(idx) {
+            return .some(idx)
+        }
+        if !self.waitUntilNotEmptyTimeout(timeout) {
+            return .none
+        }
+        return self.tryAcquire()
+    }
+
+    /// Blocks until a signaled leaf slot is available, runs [`f`] with its zero-based index,
+    /// and unconditionally releases the slot back to the tree when [`f`] returns.
+    ///
+    /// Preferred over manual [`SignalTree.acquire`] / [`SignalTree.release`] pairs because the
+    /// slot is guaranteed to be released on every return path and remains held for the entire
+    /// duration of [`f`].
+    @inline
+    withSlot :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+        /// Callback invoked with the acquired leaf index (`0..Nodes`).
+        f: fn(usize) -> $R,
+    )
+    /// The value returned by [`f`].
+    -> R {
+        slot := self.acquire()
+        defer _ = self.release(slot)
+        return f(slot)
+    }
+
+    /// Blocks until a signaled leaf slot is available and returns an RAII [`SignalPermit`] that
+    /// automatically releases the slot back to the tree on drop.
+    @inline
+    acquirePermit :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+    )
+    /// An RAII [`SignalPermit`] owning the claimed slot.
+    -> SignalPermit(Nodes, Word) {
+        slot := self.acquire()
+        return .{ tree = Ptr.of(self), slot = slot }
+    }
+
+    /// Attempts to claim a signaled leaf slot without blocking, returning an RAII [`SignalPermit`]
+    /// on success.
+    @inline
+    tryAcquirePermit :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+    )
+    /// `.some(permit)` on success, or `.none` if the tree is empty.
+    -> Option(SignalPermit(Nodes, Word)) {
+        match self.tryAcquire() {
+            .some(slot) => return .some(.{ tree = Ptr.of(self), slot = slot }),
+            .none => return .none,
+        }
+    }
+
+    /// Blocks up to [`timeout`] waiting to claim a signaled leaf slot as an RAII [`SignalPermit`].
+    @inline
+    acquirePermitTimeout :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+        /// Maximum duration to wait before timing out.
+        timeout: Duration,
+    )
+    /// `.some(permit)` on success, or `.none` if [`timeout`] elapsed while empty.
+    -> Option(SignalPermit(Nodes, Word)) {
+        match self.acquireTimeout(timeout) {
+            .some(slot) => return .some(.{ tree = Ptr.of(self), slot = slot }),
+            .none => return .none,
+        }
+    }
+
+    /// Releases [`leafIndex`] back to the tree by signaling its bit (`0 -> 1`) and waking waiters.
+    ///
+    /// Semantic counterpart to [`SignalTree.acquire`] / [`SignalTree.tryAcquire`].
+    @inline(.always)
+    release :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+        /// Zero-based leaf index in `0..Nodes` to mark available.
+        leafIndex: usize,
+    )
+    /// `true` if [`leafIndex`] transitioned from `0` to `1`, or `false` if already set or out of bounds.
+    -> bool = self.set(leafIndex)
+
+    /// Blocks until an unsignaled leaf slot is free, signals it (`0 -> 1`), and returns its index.
+    signalNext :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+    )
+    /// Signaled zero-based leaf index in `0..Nodes`.
+    -> usize {
+        for {
+            if self.trySignalNext() is .some(idx) {
+                return idx
+            }
+            self.waitUntilNotFull()
+        }
+        return 0usize
+    }
+
+    /// Attempts to find and signal the next unsignaled leaf (`0 -> 1`) in `O(log2(Nodes))` without blocking.
+    trySignalNext :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+    )
+    /// `.some(leafIndex)` if a free leaf was signaled, or `.none` if all `Nodes` leaves are set.
+    -> Option(usize) {
+        for {
+            if self.getCount(0usize, 0usize) >= Nodes {
+                return .none
+            }
+            currNode: usize = 0usize
+            l: usize = 0usize
+            while l + 1usize < Self.LEVELS {
+                nextLevel := l + 1usize
+                leftChild := currNode * 2usize
+                rightChild := leftChild + 1usize
+                maxCap := Self.maxCapacityAtLevel(nextLevel)
+                if self.getCount(nextLevel, leftChild) < maxCap {
+                    currNode = leftChild
+                } else {
+                    currNode = rightChild
+                }
+                l += 1usize
+            }
+            if self.set(currNode) {
+                return .some(currNode)
+            }
+            spinLoopHint()
+        }
+        return .none
+    }
+
+    /// Blocks up to [`timeout`] waiting to signal the next free leaf (`0 -> 1`).
+    signalNextTimeout :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+        /// Maximum duration to wait before timing out.
+        timeout: Duration,
+    )
+    /// `.some(leafIndex)` if a free leaf was signaled, or `.none` if [`timeout`] elapsed while full.
+    -> Option(usize) {
+        if self.trySignalNext() is .some(idx) {
+            return .some(idx)
+        }
+        if !self.waitUntilNotFullTimeout(timeout) {
+            return .none
+        }
+        return self.trySignalNext()
+    }
+
+    /// Atomically signals all `Nodes` leaf bits (`0 -> 1`) so every slot is available for
+    /// [`SignalTree.acquire`] / [`SignalTree.acquirePermit`].
+    signalAll :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+    ) {
+        i: usize = 0usize
+        while i < Nodes {
+            _ = self.set(i)
+            i += 1usize
+        }
+    }
+
+    /// Atomically clears all `Nodes` leaf bits (`1 -> 0`) so the tree becomes empty.
+    clearAll :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+    ) {
+        i: usize = 0usize
+        while i < Nodes {
+            _ = self.reset(i)
+            i += 1usize
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Queries & low-level bit operations
+    // -------------------------------------------------------------------------
+
+    /// Returns the fixed leaf capacity (`Nodes`) of this tree.
+    @inline(.always)
+    capacity :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+    )
+    /// Total number of leaf slots (`Nodes`).
+    -> usize = Nodes
+
+    /// Returns the maximum number of active leaves that a single node at [`level`] can represent.
+    @inline(.always)
+    maxCapacityAtLevel :: fn(
+        /// Zero-based tree level (`0` is the root, `LEVELS - 1` is the leaf level).
+        level: usize,
+    )
+    /// Maximum subtree count `1 << (LEVELS - 1 - level)`, or `0` if `level >= LEVELS`.
+    -> usize {
+        if level >= Self.LEVELS {
+            return 0usize
+        }
+        return 1usize << (Self.LEVELS - 1usize - level)
+    }
+
+    /// Returns the current counter value of the node at `(`[`level`]`, `[`nodeIndex`]`)`.
+    @inline
+    getCount :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+        /// Zero-based tree level (`0` is the root, `LEVELS - 1` is the leaf level).
+        level: usize,
+        /// Zero-based node index within [`level`] (`0 .. (1 << level)`).
+        nodeIndex: usize,
+    )
+    /// Current counter value for the requested node, or `0` if out of bounds.
+    -> usize {
+        if level >= Self.LEVELS {
+            return 0usize
+        }
+        nodeCount := 1usize << level
+        if nodeIndex >= nodeCount {
+            return 0usize
+        }
+        layout := Self.LAYOUTS[level]
+        wordIdx := if layout.startBit == 0usize {
+            layout.startWord + (nodeIndex / layout.perWord)
+        } else {
+            layout.startWord
+        }
+        bitPos := if layout.startBit == 0usize {
+            (nodeIndex % layout.perWord) * layout.width
+        } else {
+            layout.startBit + (nodeIndex * layout.width)
+        }
+        mask := Self.counterMask(layout.width)
+        val := self.words[wordIdx].load(.acquire)
+        return ((val >> bitPos.to(Word)) & mask).to(usize)
+    }
+
+    /// Returns the total number of currently signaled leaves (snapshot of the root counter).
+    @inline(.always)
+    count :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+    )
+    /// Approximate count of set leaf bits in `0..=Nodes`.
+    -> usize = self.getCount(0usize, 0usize)
+
+    /// Returns `true` if no leaf bits are currently set.
+    @inline(.always)
+    isEmpty :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+    )
+    /// `true` when the root counter is `0`.
+    -> bool = self.getCount(0usize, 0usize) == 0usize
+
+    /// Returns `true` if all `Nodes` leaf bits are currently set.
+    @inline(.always)
+    isFull :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+    )
+    /// `true` when the root counter equals `Nodes`.
+    -> bool = self.getCount(0usize, 0usize) >= Nodes
+
+    /// Reads whether the leaf bit at [`index`] is currently set (`1`).
+    @inline
+    get :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+        /// Zero-based leaf index in `0..Nodes`.
+        index: usize,
+    )
+    /// `true` if leaf [`index`] is set, or `false` if unset or out of bounds.
+    -> bool {
+        if index >= Nodes {
+            return false
+        }
+        leafLayout := Self.LAYOUTS[Self.LEVELS - 1usize]
+        wordIdx := if leafLayout.startBit == 0usize {
+            leafLayout.startWord + (index / leafLayout.perWord)
+        } else {
+            leafLayout.startWord
+        }
+        bitPos := if leafLayout.startBit == 0usize {
+            index % leafLayout.perWord
+        } else {
+            leafLayout.startBit + index
+        }
+        mask := 1usize.to(Word) << bitPos.to(Word)
+        return (self.words[wordIdx].load(.acquire) & mask) != 0usize.to(Word)
+    }
+
+    /// Atomically sets leaf bit [`index`] (`0 -> 1`), increments ancestor counters up to the root,
+    /// and wakes any threads waiting on root state transitions.
+    set :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+        /// Zero-based leaf index in `0..Nodes`.
+        index: usize,
+    )
+    /// `true` if this call transitioned leaf [`index`] from `0` to `1`, or `false` if it was
+    /// already set or out of bounds.
+    -> bool {
+        if index >= Nodes {
+            return false
+        }
+        leafLevel :: Self.LEVELS - 1usize
+        leafLayout := Self.LAYOUTS[leafLevel]
+        leafWord := if leafLayout.startBit == 0usize {
+            leafLayout.startWord + (index / leafLayout.perWord)
+        } else {
+            leafLayout.startWord
+        }
+        leafBit := if leafLayout.startBit == 0usize {
+            index % leafLayout.perWord
+        } else {
+            leafLayout.startBit + index
+        }
+        leafMask := 1usize.to(Word) << leafBit.to(Word)
+
+        prev := self.words[leafWord].fetchOr(leafMask, .seqCst)
+        if (prev & leafMask) != 0usize.to(Word) {
+            return false
+        }
+
+        // Ascend from parent of leaf up to root (level 0), incrementing each ancestor counter.
+        l: usize = leafLevel
+        while l > 0usize {
+            l -= 1usize
+            nodeIdx := index >> (leafLevel - l)
+            self.updateCounter(l, nodeIdx, true)
+        }
+
+        self.wakeIfWaiting()
+        return true
+    }
+
+    /// Atomically clears leaf bit [`index`] (`1 -> 0`), decrements ancestor counters up to the root,
+    /// and wakes any threads waiting on root state transitions.
+    reset :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+        /// Zero-based leaf index in `0..Nodes`.
+        index: usize,
+    )
+    /// `true` if this call transitioned leaf [`index`] from `1` to `0`, or `false` if it was
+    /// already clear or out of bounds.
+    -> bool {
+        if index >= Nodes {
+            return false
+        }
+        leafLevel :: Self.LEVELS - 1usize
+        leafLayout := Self.LAYOUTS[leafLevel]
+        leafWord := if leafLayout.startBit == 0usize {
+            leafLayout.startWord + (index / leafLayout.perWord)
+        } else {
+            leafLayout.startWord
+        }
+        leafBit := if leafLayout.startBit == 0usize {
+            index % leafLayout.perWord
+        } else {
+            leafLayout.startBit + index
+        }
+        leafMask := 1usize.to(Word) << leafBit.to(Word)
+
+        prev := self.words[leafWord].fetchAnd(~leafMask, .seqCst)
+        if (prev & leafMask) == 0usize.to(Word) {
+            return false
+        }
+
+        // Ascend from parent of leaf up to root (level 0), decrementing each ancestor counter.
+        l: usize = leafLevel
+        while l > 0usize {
+            l -= 1usize
+            nodeIdx := index >> (leafLevel - l)
+            self.updateCounter(l, nodeIdx, false)
+        }
+
+        self.wakeIfWaiting()
+        return true
+    }
+
+    /// Blocks the calling thread until at least one leaf bit is set (`count() > 0`).
+    waitUntilNotEmpty :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+    ) {
+        spins: u32 = 0u32
+        while spins < SPIN_LIMIT {
+            if !self.isEmpty() {
+                return
+            }
+            spinLoopHint()
+            spins += 1u32
+        }
+        _ = self.waiters.fetchAdd(1u32, .seqCst)
+        defer _ = self.waiters.fetchSub(1u32, .relaxed)
+        while self.isEmpty() {
+            epoch := self.notifyEpoch.load(.seqCst)
+            if !self.isEmpty() {
+                return
+            }
+            futex.wait(self.notifyEpoch, epoch)
+        }
+    }
+
+    /// Blocks the calling thread until at least one leaf bit is free (`count() < Nodes`).
+    waitUntilNotFull :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+    ) {
+        spins: u32 = 0u32
+        while spins < SPIN_LIMIT {
+            if !self.isFull() {
+                return
+            }
+            spinLoopHint()
+            spins += 1u32
+        }
+        _ = self.waiters.fetchAdd(1u32, .seqCst)
+        defer _ = self.waiters.fetchSub(1u32, .relaxed)
+        while self.isFull() {
+            epoch := self.notifyEpoch.load(.seqCst)
+            if !self.isFull() {
+                return
+            }
+            futex.wait(self.notifyEpoch, epoch)
+        }
+    }
+
+    /// Blocks up to [`timeout`] waiting until at least one leaf bit is set (`count() > 0`).
+    waitUntilNotEmptyTimeout :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+        /// Maximum duration to wait before timing out.
+        timeout: Duration,
+    )
+    /// `true` if the tree became non-empty, or `false` if [`timeout`] elapsed while still empty.
+    -> bool {
+        if !self.isEmpty() {
+            return true
+        }
+        if timeout.totalNanos == 0u128 {
+            return false
+        }
+        _ = self.waiters.fetchAdd(1u32, .seqCst)
+        defer _ = self.waiters.fetchSub(1u32, .relaxed)
+        epoch := self.notifyEpoch.load(.seqCst)
+        if !self.isEmpty() {
+            return true
+        }
+        _ = futex.waitTimeout(self.notifyEpoch, epoch, timeout)
+        return !self.isEmpty()
+    }
+
+    /// Blocks up to [`timeout`] waiting until at least one leaf bit is free (`count() < Nodes`).
+    waitUntilNotFullTimeout :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+        /// Maximum duration to wait before timing out.
+        timeout: Duration,
+    )
+    /// `true` if the tree became non-full, or `false` if [`timeout`] elapsed while still full.
+    -> bool {
+        if !self.isFull() {
+            return true
+        }
+        if timeout.totalNanos == 0u128 {
+            return false
+        }
+        _ = self.waiters.fetchAdd(1u32, .seqCst)
+        defer _ = self.waiters.fetchSub(1u32, .relaxed)
+        epoch := self.notifyEpoch.load(.seqCst)
+        if !self.isFull() {
+            return true
+        }
+        _ = futex.waitTimeout(self.notifyEpoch, epoch, timeout)
+        return !self.isFull()
+    }
+
+    /// Explicitly wakes all threads parked in [`SignalTree.waitUntilNotEmpty`] or
+    /// [`SignalTree.waitUntilNotFull`].
+    @inline
+    notifyRoot :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+    ) {
+        _ = self.notifyEpoch.fetchAdd(1u32, .seqCst)
+        futex.wakeAll(self.notifyEpoch)
+    }
+
+    @private(file)
+    @inline(.always)
+    counterMask :: fn(width: usize) -> Word {
+        if width >= Self.WORD_BITS {
+            return ~0usize.to(Word)
+        }
+        return (1usize.to(Word) << width.to(Word)) - 1usize.to(Word)
+    }
+
+    @private(file)
+    @inline
+    wakeIfWaiting :: fn(in self) {
+        if self.waiters.load(.seqCst) > 0u32 {
+            _ = self.notifyEpoch.fetchAdd(1u32, .seqCst)
+            futex.wakeAll(self.notifyEpoch)
+        }
+    }
+
+    @private(file)
+    updateCounter :: fn(in self, level: usize, nodeIndex: usize, increment: bool) {
+        layout := Self.LAYOUTS[level]
+        wordIdx := if layout.startBit == 0usize {
+            layout.startWord + (nodeIndex / layout.perWord)
+        } else {
+            layout.startWord
+        }
+        bitPos := if layout.startBit == 0usize {
+            (nodeIndex % layout.perWord) * layout.width
+        } else {
+            layout.startBit + (nodeIndex * layout.width)
+        }
+        mask := Self.counterMask(layout.width)
+        shift := bitPos.to(Word)
+        shiftedMask := mask << shift
+
+        cur := self.words[wordIdx].load(.relaxed)
+        for {
+            count := (cur >> shift) & mask
+            nextCount := if increment {
+                (count + 1usize.to(Word)) & mask
+            } else {
+                (count - 1usize.to(Word)) & mask
+            }
+            updated := (cur & ~shiftedMask) | (nextCount << shift)
+            match self.words[wordIdx].compareExchangeWeak(cur, updated, .seqCst, .relaxed) {
+                .ok(_) => return,
+                .err(actual) => {
+                    cur = actual
+                    spinLoopHint()
+                }
+            }
+        }
+    }
+}
+
+extend SignalTree($Nodes, $Word): Display where SignalTreeValid(Nodes, Word) {
+    /// Formats every level of the [`SignalTree`] showing its counter width, per-node capacity,
+    /// and current counter values.
+    show :: fn(
+        /// Shared reference to the signal tree.
+        in self,
+        /// Destination formatted output writer.
+        w: inout Dyn(Writer),
+        /// Format options (currently unused).
+        f: Format,
+    ) {
+        _ = f
+        w.print(f"SignalTree({Nodes}):\n")
+        l: usize = 0usize
+        while l < Self.LEVELS {
+            nodeCount := 1usize << l
+            width := Self.LEVELS - l
+            cap := Self.maxCapacityAtLevel(l)
+            w.print(f"  Level {l} [width: {width}b, cap/node: {cap}]: [")
+            n: usize = 0usize
+            while n < nodeCount {
+                if n > 0usize {
+                    w.writeStr(", ")
+                }
+                w.print(f"{self.getCount(l, n)}")
+                n += 1usize
+            }
+            w.writeStr("]\n")
+            l += 1usize
+        }
+    }
+}

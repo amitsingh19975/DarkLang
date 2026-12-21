@@ -749,6 +749,9 @@ impl<'a> Checker<'a> {
                     Err(_) => return Visit::Error,
                 }
             }
+            if self.s.types.is_open(target_ty) {
+                return Visit::Done(self.s.types.deferred());
+            }
             if in_type_chain {
                 match self.field_lookup(target_ty, name) {
                     Ok(FieldLookup::Found(f)) => return Visit::Done(f),

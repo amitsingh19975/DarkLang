@@ -28,7 +28,23 @@ use std.collections.{ Dict }
 use std.core.atomic.{ Atomic, Ordering }
 use std.core.time.{ Duration }
 use std.io.{ println }
-use std.sync.{ Arc, Mutex, Latch, Barrier, Semaphore, Condvar, Once, bounded, unbounded }
+use std.sync.{
+    Arc,
+    Mutex,
+    Latch,
+    Barrier,
+    Semaphore,
+    Condvar,
+    Once,
+    SignalTree,
+    SpscQueue,
+    MpmcQueue,
+    MpscQueue,
+    WorkStealDeque,
+    LockFreeStack,
+    bounded,
+    unbounded,
+}
 thread :: use std.thread
 
 Shared :: struct: Send, Sync {
@@ -219,6 +235,214 @@ main :: fn() -> i32 {
         uch.tx.close()
     }
     assert(uSum.load() == 501_000)
+
+    // 7. SignalTree(64) multi-threaded producer/consumer using blocking signalNext() & acquire()
+    st := SignalTree(64).new()
+    stProduced := Atomic(i64).new(0)
+    stConsumed := Atomic(i64).new(0)
+    stTarget :: 400i64
+    thread.scope { |s|
+        // 2 producers calling blocking signalNext() (automatically parks when full)
+        p: i64 = 0
+        while p < 2 {
+            s.spawn {
+                n: i64 = 0
+                while n < 200 {
+                    _ = st.signalNext()
+                    _ = stProduced.fetchAdd(1, .seqCst)
+                    n += 1
+                }
+            }
+            p += 1
+        }
+        // 2 consumers calling blocking acquire() (automatically parks when empty)
+        c: i64 = 0
+        while c < 2 {
+            s.spawn {
+                taken: i64 = 0
+                while taken < 200 {
+                    _ = st.acquire()
+                    _ = stConsumed.fetchAdd(1, .seqCst)
+                    taken += 1
+                }
+            }
+            c += 1
+        }
+    }
+    assert(stProduced.load() == stTarget)
+    assert(stConsumed.load() == stTarget)
+    assert(st.isEmpty())
+
+    // 8. Lock-free containers under real multi-threaded contention
+    // 8a. SpscQueue(i64, 64): 1 producer x 1 consumer (1000 items, exact FIFO order)
+    spsc := SpscQueue(i64, 64).new()
+    spscSum := Atomic(i64).new(0)
+    thread.scope { |s|
+        s.spawn {
+            i: i64 = 1
+            while i <= 1000 {
+                while spsc.tryPush(i) is .err(_) {}
+                i += 1
+            }
+        }
+        s.spawn {
+            expected: i64 = 1
+            acc: i64 = 0
+            while expected <= 1000 {
+                if spsc.tryPop() is .some(v) {
+                    assert(v == expected)
+                    acc += v
+                    expected += 1
+                }
+            }
+            spscSum.store(acc, .seqCst)
+        }
+    }
+    assert(spscSum.load() == 500_500 && spsc.isEmpty())
+
+    // 8b. MpmcQueue(i64, 32): 2 producers x 2 consumers (2 * 500 = 1000 items)
+    mpmc := MpmcQueue(i64, 32).new()
+    mpmcSum := Atomic(i64).new(0)
+    mpmcRemaining := Atomic(i64).new(1000)
+    thread.scope { |s|
+        p: i64 = 0
+        while p < 2 {
+            s.spawn {
+                i: i64 = 1
+                while i <= 500 {
+                    while mpmc.tryPush(i) is .err(_) {}
+                    i += 1
+                }
+            }
+            p += 1
+        }
+        c: i64 = 0
+        while c < 2 {
+            s.spawn {
+                acc: i64 = 0
+                for {
+                    if mpmc.tryPop() is .some(v) {
+                        acc += v
+                        _ = mpmcRemaining.fetchSub(1, .seqCst)
+                    } else if mpmcRemaining.load(.seqCst) <= 0 {
+                        break
+                    }
+                }
+                _ = mpmcSum.fetchAdd(acc, .seqCst)
+            }
+            c += 1
+        }
+    }
+    assert(mpmcSum.load() == 250_500 && mpmc.isEmpty())
+
+    // 8c. MpscQueue(i64): 4 producers x 1 consumer (4 * 250 = 1000 items)
+    mpsc := MpscQueue(i64).new()
+    mpscSum := Atomic(i64).new(0)
+    thread.scope { |s|
+        p: i64 = 0
+        while p < 4 {
+            s.spawn {
+                i: i64 = 1
+                while i <= 250 {
+                    mpsc.push(i)
+                    i += 1
+                }
+            }
+            p += 1
+        }
+        s.spawn {
+            got: i64 = 0
+            acc: i64 = 0
+            while got < 1000 {
+                if mpsc.tryPop() is .some(v) {
+                    acc += v
+                    got += 1
+                }
+            }
+            mpscSum.store(acc, .seqCst)
+        }
+    }
+    assert(mpscSum.load() == 125_500 && mpsc.isEmpty())
+
+    // 8d. WorkStealDeque(i64, 256): 1 owner + 2 thieves stealing concurrently
+    ws := WorkStealDeque(i64, 256).new()
+    wsSum := Atomic(i64).new(0)
+    wsDone := Atomic(bool).new(false)
+    thread.scope { |s|
+        // 2 thieves
+        th: i64 = 0
+        while th < 2 {
+            s.spawn {
+                acc: i64 = 0
+                for {
+                    if ws.steal() is .some(v) {
+                        acc += v
+                    } else if wsDone.load(.acquire) && ws.isEmpty() {
+                        break
+                    }
+                }
+                _ = wsSum.fetchAdd(acc, .seqCst)
+            }
+            th += 1
+        }
+        // Owner pushes 500 items and pops some locally
+        ownerAcc: i64 = 0
+        i: i64 = 1
+        while i <= 500 {
+            while ws.tryPush(i) is .err(_) {
+                if ws.tryPop() is .some(v) {
+                    ownerAcc += v
+                }
+            }
+            if (i % 3) == 0 {
+                if ws.tryPop() is .some(v) {
+                    ownerAcc += v
+                }
+            }
+            i += 1
+        }
+        while ws.tryPop() is .some(v) {
+            ownerAcc += v
+        }
+        wsDone.store(true, .release)
+        _ = wsSum.fetchAdd(ownerAcc, .seqCst)
+    }
+    assert(wsSum.load() == 125_250 && ws.isEmpty())
+
+    // 8e. LockFreeStack(i64, 64): 2 producers x 2 consumers with ABA-free DWCAS
+    lfStack := LockFreeStack(i64, 64).new()
+    lfSum := Atomic(i64).new(0)
+    lfRemaining := Atomic(i64).new(800)
+    thread.scope { |s|
+        p: i64 = 0
+        while p < 2 {
+            s.spawn {
+                i: i64 = 1
+                while i <= 400 {
+                    while lfStack.tryPush(i) is .err(_) {}
+                    i += 1
+                }
+            }
+            p += 1
+        }
+        c: i64 = 0
+        while c < 2 {
+            s.spawn {
+                acc: i64 = 0
+                for {
+                    if lfStack.tryPop() is .some(v) {
+                        acc += v
+                        _ = lfRemaining.fetchSub(1, .seqCst)
+                    } else if lfRemaining.load(.seqCst) <= 0 {
+                        break
+                    }
+                }
+                _ = lfSum.fetchAdd(acc, .seqCst)
+            }
+            c += 1
+        }
+    }
+    assert(lfSum.load() == 160_400 && lfStack.isEmpty())
 
     println("sync_thread_ok")
     return 0

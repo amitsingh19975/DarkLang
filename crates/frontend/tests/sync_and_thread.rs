@@ -819,3 +819,302 @@ main :: fn() -> i64 {
 "#;
     assert_eq!(run_main(src).unwrap(), Value::Int(1));
 }
+
+#[test]
+fn signal_tree_works() {
+    let src = r#"
+use std.core.atomic.{ hasAtomic128 }
+use std.core.time.{ Duration }
+use std.sync.{ SignalTree, SignalWord }
+
+main :: fn() -> i64 {
+    // 1. Default SignalTree(64): u128 (2 words) when hasAtomic128(), else u64 (5 words).
+    #if hasAtomic128() {
+        assert(SignalTree(64).IS_128_BIT)
+        assert(SignalTree(64).WORD_COUNT == 2usize)
+    } else {
+        assert(!SignalTree(64).IS_128_BIT)
+        assert(SignalTree(64).WORD_COUNT == 5usize)
+    }
+
+    t := SignalTree(64).new()
+    assert(t.capacity() == 64usize)
+    assert(t.isEmpty())
+    assert(!t.isFull())
+    assert(t.count() == 0usize)
+    assert(t.tryAcquire().isNone())
+    assert(t.tryAcquirePermit().isNone())
+    assert(!t.get(0usize))
+    assert(!t.get(64usize))
+    assert(!t.set(64usize))
+    assert(!t.reset(0usize))
+
+    // Set/get/reset and hierarchical counts
+    assert(t.set(0usize))
+    assert(!t.set(0usize)) // duplicate set returns false
+    assert(t.set(31usize))
+    assert(t.set(32usize))
+    assert(t.set(63usize))
+    assert(t.count() == 4usize)
+    assert(t.get(0usize) && t.get(31usize) && t.get(32usize) && t.get(63usize))
+    assert(!t.get(1usize))
+    assert(t.getCount(1usize, 0usize) == 2usize) // left half [0..32)
+    assert(t.getCount(1usize, 1usize) == 2usize) // right half [32..64)
+
+    // withSlot holds the slot for the full callback and auto-releases on return
+    gotSlot := t.withSlot(fn(idx: usize) -> usize {
+        assert(idx == 0usize)
+        assert(t.count() == 3usize)
+        return idx
+    })
+    assert(gotSlot == 0usize && t.count() == 4usize && t.get(0usize))
+
+    // RAII SignalPermit auto-releases on last use (or explicit release), and forget() detaches
+    {
+        p := t.acquirePermit()
+        assert(t.count() == 3usize)
+        assert(p.index() == 0usize)
+    }
+    assert(t.count() == 4usize && t.get(0usize))
+    detached := t.acquirePermit().forget()
+    assert(detached == 0usize && t.count() == 3usize && !t.get(0usize))
+    assert(t.release(detached))
+
+    // tryAcquire claims lowest-index set leaves left-to-right
+    assert(t.tryAcquire() is .some(a0) && a0 == 0usize)
+    assert(t.tryAcquire() is .some(a1) && a1 == 31usize)
+    assert(t.tryAcquire() is .some(a2) && a2 == 32usize)
+    assert(t.tryAcquire() is .some(a3) && a3 == 63usize)
+    assert(t.tryAcquire().isNone())
+    assert(t.isEmpty())
+
+    // trySignalNext fills all 64 leaves sequentially and then returns .none
+    i: usize = 0usize
+    while i < 64usize {
+        assert(t.trySignalNext() is .some(slot) && slot == i)
+        i += 1usize
+    }
+    assert(t.isFull())
+    assert(t.count() == 64usize)
+    assert(t.trySignalNext().isNone())
+
+    // Timeout helpers on immediate non-empty / full states
+    assert(t.waitUntilNotEmptyTimeout(Duration.fromMillis(0u64)))
+    assert(!t.waitUntilNotFullTimeout(Duration.fromMillis(0u64)))
+    assert(t.signalNextTimeout(Duration.fromMillis(0u64)).isNone())
+
+    assert(t.reset(42usize))
+    assert(!t.isFull())
+    assert(t.count() == 63usize)
+    assert(t.waitUntilNotFullTimeout(Duration.fromMillis(0u64)))
+    assert(t.signalNext() == 42usize)
+    assert(t.isFull())
+
+    // 2. Explicit 64-bit lock-free fallback: SignalTree(64, u64) and SignalTree(256, u64)
+    assert(!SignalTree(64, u64).IS_128_BIT)
+    assert(SignalTree(64, u64).WORD_COUNT == 5usize)
+    t64 := SignalTree(64, u64).new()
+    t64.signalAll()
+    assert(t64.isFull())
+    assert(t64.count() == 64usize)
+    claimed: usize = 0usize
+    while t64.tryAcquire() is .some(_) {
+        claimed += 1usize
+    }
+    assert(claimed == 64usize && t64.isEmpty())
+    assert(t64.acquireTimeout(Duration.fromMillis(0u64)).isNone())
+    assert(t64.release(17usize))
+    assert(t64.acquire() == 17usize)
+
+    // 256-leaf tree on u64 exercises multi-word non-divisor width (width=3, perWord=21)
+    t256 := SignalTree(256, u64).new()
+    j: usize = 0usize
+    while j < 256usize {
+        assert(t256.trySignalNext() is .some(s) && s == j)
+        j += 1usize
+    }
+    assert(t256.isFull() && t256.count() == 256usize)
+    assert(t256.getCount(1usize, 0usize) == 128usize)
+    assert(t256.getCount(1usize, 1usize) == 128usize)
+    j = 0usize
+    while j < 256usize {
+        assert(t256.tryAcquire() is .some(s) && s == j)
+        j += 1usize
+    }
+    assert(t256.isEmpty())
+
+    // 3. Edge case: single-leaf SignalTree(1) and Display formatting on SignalTree(4)
+    t1 := SignalTree(1).new()
+    assert(t1.isEmpty())
+    assert(t1.trySignalNext() is .some(z0) && z0 == 0usize)
+    assert(t1.isFull() && t1.trySignalNext().isNone())
+    assert(t1.tryAcquire() is .some(z1) && z1 == 0usize)
+    assert(t1.isEmpty())
+
+    t4 := SignalTree(4).new()
+    _ = t4.set(1usize)
+    _ = t4.set(3usize)
+    rendered := f"{t4}"
+    rs := rendered.view()
+    assert(rs.contains("SignalTree(4):"))
+    assert(rs.contains("Level 0 [width: 3b, cap/node: 4]: [2]"))
+    assert(rs.contains("Level 2 [width: 1b, cap/node: 1]: [0, 1, 0, 1]"))
+
+    return 1
+}
+"#;
+    assert_eq!(run_main(src).unwrap(), Value::Int(1));
+}
+
+#[test]
+fn lockfree_containers_work() {
+    let src = r#"
+use std.core.atomic.{ hasAtomic128 }
+use std.core.mem.{ sizeOf }
+use std.string.{ String }
+use std.sync.{
+    SpscQueue,
+    MpmcQueue,
+    MpscQueue,
+    WorkStealDeque,
+    Steal,
+    LockFreeStack,
+}
+
+main :: fn() -> i64 {
+    // 0. Padding vs compact layout size check
+    assert(sizeOf(SpscQueue(i64, 8, false)) < sizeOf(SpscQueue(i64, 8, true)))
+    assert(sizeOf(MpmcQueue(i64, 8, false)) < sizeOf(MpmcQueue(i64, 8, true)))
+    assert(sizeOf(WorkStealDeque(i64, 8, false)) < sizeOf(WorkStealDeque(i64, 8, true)))
+    assert(sizeOf(LockFreeStack(i64, 8, false)) < sizeOf(LockFreeStack(i64, 8, true)))
+
+    // 1. SpscQueue: inline zero-alloc + batch + heap + owned String drop
+    sq := SpscQueue(i64, 4).new()
+    assert(sq.capacity() == 4usize && sq.isEmpty() && !sq.isFull())
+    assert(sq.tryPush(10) is .ok(_))
+    assert(sq.tryPush(20) is .ok(_))
+    assert(sq.tryPush(30) is .ok(_))
+    assert(sq.tryPush(40) is .ok(_))
+    assert(sq.isFull() && sq.len() == 4usize)
+    assert(sq.tryPush(50) is .err(50))
+    assert(sq.tryPop() is .some(10))
+    assert(sq.tryPop() is .some(20))
+    assert(sq.tryPush(50) is .ok(_))
+    assert(sq.tryPush(60) is .ok(_))
+    outBuf: [4]i64 = [0, 0, 0, 0]
+    outSl: Slice(i64) = outBuf
+    assert(sq.popBatch(inout outSl) == 4usize)
+    assert(outBuf[0] == 30 && outBuf[1] == 40 && outBuf[2] == 50 && outBuf[3] == 60)
+    assert(sq.isEmpty())
+
+    inBuf: [3]i64 = [7, 8, 9]
+    inSl: Slice(i64) = inBuf
+    assert(sq.pushBatch(inSl) == 3usize)
+    assert(sq.len() == 3usize)
+    sq.clear()
+    assert(sq.isEmpty())
+
+    sqHeap := SpscQueue(String).new(4usize)
+    assert(sqHeap.tryPush(String.fromStr("alpha")) is .ok(_))
+    assert(sqHeap.tryPush(String.fromStr("beta")) is .ok(_))
+    assert(sqHeap.tryPop() is .some(s0) && s0 == "alpha")
+    // Leave "beta" queued to verify @drop cleans up remaining owned values without leaking.
+
+    // 2. MpmcQueue: inline zero-alloc + heap + wraparound + owned String drop
+    mq := MpmcQueue(i64, 4).new()
+    assert(mq.capacity() == 4usize && mq.isEmpty())
+    assert(mq.tryPush(1) is .ok(_))
+    assert(mq.tryPush(2) is .ok(_))
+    assert(mq.tryPush(3) is .ok(_))
+    assert(mq.tryPush(4) is .ok(_))
+    assert(mq.isFull() && mq.tryPush(5) is .err(5))
+    assert(mq.tryPop() is .some(1))
+    assert(mq.tryPop() is .some(2))
+    assert(mq.tryPush(5) is .ok(_))
+    assert(mq.tryPush(6) is .ok(_))
+    assert(mq.tryPop() is .some(3))
+    assert(mq.tryPop() is .some(4))
+    assert(mq.tryPop() is .some(5))
+    assert(mq.tryPop() is .some(6))
+    assert(mq.tryPop().isNone() && mq.isEmpty())
+
+    mqHeap := MpmcQueue(String).new(3usize) // rounds up to 4
+    assert(mqHeap.capacity() == 4usize)
+    assert(mqHeap.tryPush(String.fromStr("mpmc-a")) is .ok(_))
+    assert(mqHeap.tryPush(String.fromStr("mpmc-b")) is .ok(_))
+    assert(mqHeap.tryPop() is .some(ms0) && ms0 == "mpmc-a")
+
+    // 3. MpscQueue: unbounded + single-splice pushBatch + owned String drop
+    mpsc := MpscQueue(i64).new()
+    assert(mpsc.isEmpty() && mpsc.len() == 0usize)
+    mpsc.push(100)
+    mpsc.push(200)
+    mpsc.pushBatch(inSl) // 7, 8, 9
+    assert(mpsc.len() == 5usize && !mpsc.isEmpty())
+    assert(mpsc.tryPop() is .some(100))
+    assert(mpsc.tryPop() is .some(200))
+    mOut: [4]i64 = [0, 0, 0, 0]
+    mOutSl: Slice(i64) = mOut
+    assert(mpsc.popBatch(inout mOutSl) == 3usize)
+    assert(mOut[0] == 7 && mOut[1] == 8 && mOut[2] == 9)
+    assert(mpsc.tryPop().isNone() && mpsc.isEmpty())
+
+    mpscStr := MpscQueue(String).new()
+    mpscStr.push(String.fromStr("mpsc-1"))
+    mpscStr.push(String.fromStr("mpsc-2"))
+    assert(mpscStr.tryPop() is .some(ps0) && ps0 == "mpsc-1")
+
+    // 4. WorkStealDeque: owner LIFO + thief FIFO + inline & heap + owned String drop
+    ws := WorkStealDeque(i64, 4).new()
+    assert(ws.capacity() == 4usize && ws.isEmpty())
+    assert(ws.tryPush(1) is .ok(_))
+    assert(ws.tryPush(2) is .ok(_))
+    assert(ws.tryPush(3) is .ok(_))
+    assert(ws.tryPush(4) is .ok(_))
+    assert(ws.isFull() && ws.tryPush(5) is .err(5))
+    assert(ws.steal() is .some(1))   // FIFO from top
+    assert(ws.tryPop() is .some(4))  // LIFO from bottom
+    assert(ws.trySteal() is .success(2))
+    assert(ws.tryPop() is .some(3))
+    assert(ws.trySteal() is .empty)
+    assert(ws.tryPop().isNone() && ws.isEmpty())
+
+    wsHeap := WorkStealDeque(String).new(4usize)
+    assert(wsHeap.tryPush(String.fromStr("ws-1")) is .ok(_))
+    assert(wsHeap.tryPush(String.fromStr("ws-2")) is .ok(_))
+    assert(wsHeap.steal() is .some(ws0) && ws0 == "ws-1")
+
+    // 5. LockFreeStack: default 128-bit DWCAS + explicit 64-bit fallback + slot recycling
+    #if hasAtomic128() {
+        assert(LockFreeStack(i64, 4).IS_128_BIT)
+    }
+    assert(!LockFreeStack(i64, 4, true, u64).IS_128_BIT)
+
+    st := LockFreeStack(i64, 4).new()
+    assert(st.capacity() == 4usize && st.isEmpty())
+    assert(st.tryPush(10) is .ok(_))
+    assert(st.tryPush(20) is .ok(_))
+    assert(st.tryPush(30) is .ok(_))
+    assert(st.tryPush(40) is .ok(_))
+    assert(st.isFull() && st.tryPush(50) is .err(50))
+    assert(st.tryPop() is .some(40))
+    assert(st.tryPop() is .some(30))
+    // Re-push exercises recycled freelist slots
+    assert(st.tryPush(300) is .ok(_))
+    assert(st.tryPush(400) is .ok(_))
+    assert(st.tryPop() is .some(400))
+    assert(st.tryPop() is .some(300))
+    assert(st.tryPop() is .some(20))
+    assert(st.tryPop() is .some(10))
+    assert(st.tryPop().isNone() && st.isEmpty())
+
+    st64 := LockFreeStack(String, 0usize, true, u64).new(4usize)
+    assert(st64.tryPush(String.fromStr("st-a")) is .ok(_))
+    assert(st64.tryPush(String.fromStr("st-b")) is .ok(_))
+    assert(st64.tryPop() is .some(ls0) && ls0 == "st-b")
+
+    return 1
+}
+"#;
+    assert_eq!(run_main(src).unwrap(), Value::Int(1));
+}

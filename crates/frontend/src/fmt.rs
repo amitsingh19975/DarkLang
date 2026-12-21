@@ -199,6 +199,8 @@ pub fn format_tree(tokens: &Tokens, tree: &Tree, opts: &FormatOptions) -> String
     let mut last_emitted_end: usize = 0;
     let mut prev_tok: Option<TokInfo> = None;
     let mut prev2_tok: Option<TokInfo> = None;
+    let mut last_tok: Option<TokInfo> = None;
+    let mut expr_cont_depth: Option<isize> = None;
 
     let count_newlines = |from: usize, to: usize| -> usize {
         if to <= from || from >= src.len() {
@@ -265,6 +267,7 @@ pub fn format_tree(tokens: &Tokens, tree: &Tree, opts: &FormatOptions) -> String
             if !out.is_empty() && nl >= 2 && !out.ends_with("\n\n") {
                 out.push('\n');
                 out_line += 1;
+                expr_cont_depth = None;
             }
             prev_tok = None;
             prev2_tok = None;
@@ -324,6 +327,7 @@ pub fn format_tree(tokens: &Tokens, tree: &Tree, opts: &FormatOptions) -> String
             last_emitted_end = raw_end;
             prev2_tok = prev_tok;
             prev_tok = Some(infos[end_ti]);
+            last_tok = prev_tok;
             ti = end_ti + 1;
             continue;
         }
@@ -344,7 +348,14 @@ pub fn format_tree(tokens: &Tokens, tree: &Tree, opts: &FormatOptions) -> String
             let raw_end = infos[end_ti].end;
             if at_line_start {
                 let leading = leading_close_dedent(&infos, ti, &open_stack, &plan);
-                push_indent(&mut out, &unit, (depth - leading).max(0));
+                let extra = line_continuation_indent(
+                    depth,
+                    leading,
+                    last_tok,
+                    tok,
+                    &mut expr_cont_depth,
+                );
+                push_indent(&mut out, &unit, (depth - leading + extra).max(0));
                 at_line_start = false;
             } else if let Some(p) = prev_tok
                 && cst_needs_space(src, &infos, ti, prev2_tok, p, tok, infos.get(ti + 1).copied())
@@ -355,6 +366,7 @@ pub fn format_tree(tokens: &Tokens, tree: &Tree, opts: &FormatOptions) -> String
             last_emitted_end = raw_end;
             prev2_tok = prev_tok;
             prev_tok = Some(infos[end_ti]);
+            last_tok = prev_tok;
             ti = end_ti + 1;
             continue;
         }
@@ -363,7 +375,14 @@ pub fn format_tree(tokens: &Tokens, tree: &Tree, opts: &FormatOptions) -> String
         let next_tok = infos.get(ti + 1).copied();
         if at_line_start {
             let leading = leading_close_dedent(&infos, ti, &open_stack, &plan);
-            push_indent(&mut out, &unit, (depth - leading).max(0));
+            let extra = line_continuation_indent(
+                depth,
+                leading,
+                last_tok,
+                tok,
+                &mut expr_cont_depth,
+            );
+            push_indent(&mut out, &unit, (depth - leading + extra).max(0));
             at_line_start = false;
         } else if let Some(p) = prev_tok
             && cst_needs_space(src, &infos, ti, prev2_tok, p, tok, next_tok)
@@ -397,6 +416,7 @@ pub fn format_tree(tokens: &Tokens, tree: &Tree, opts: &FormatOptions) -> String
         }
 
         last_emitted_end = tok.end;
+        last_tok = Some(tok);
         if plan.break_after[ti] {
             out.push('\n');
             out_line += 1;
@@ -808,6 +828,52 @@ fn push_indent(out: &mut String, unit: &str, level: isize) {
     }
 }
 
+fn is_trailing_cont_tok(tok: TokInfo) -> bool {
+    matches!(tok.kind, Tok::Eq | Tok::ColonColon | Tok::FatArrow)
+        || (tok.kind == Tok::Operator && tok.node_kind == K::Binary)
+}
+
+fn is_leading_cont_tok(tok: TokInfo) -> bool {
+    (tok.kind == Tok::Operator && tok.node_kind == K::Binary)
+        || (tok.kind == Tok::Dot && tok.node_kind == K::Member)
+}
+
+fn line_continuation_indent(
+    depth: isize,
+    leading: isize,
+    last_tok: Option<TokInfo>,
+    tok: TokInfo,
+    expr_cont_depth: &mut Option<isize>,
+) -> isize {
+    let base = (depth - leading).max(0);
+    if leading > 0 {
+        if let Some(d) = *expr_cont_depth {
+            if base < d {
+                *expr_cont_depth = None;
+                return 0;
+            }
+            return 1;
+        }
+        return 0;
+    }
+    if last_tok.is_some_and(is_trailing_cont_tok) {
+        if expr_cont_depth.is_none_or(|d| base > d) {
+            *expr_cont_depth = Some(base);
+        }
+        return 1;
+    }
+    if is_leading_cont_tok(tok) {
+        return if *expr_cont_depth == Some(base) { 2 } else { 1 };
+    }
+    if let Some(d) = *expr_cont_depth {
+        if base > d {
+            return 1;
+        }
+        *expr_cont_depth = None;
+    }
+    0
+}
+
 fn is_control_keyword(s: &str) -> bool {
     matches!(
         s,
@@ -1002,9 +1068,12 @@ fn cst_needs_space(
     {
         return false;
     }
-    // Calls and indexing: `foo(x)`, `xs[i]`, `fn(a: i64)`, `enum($T)`, `@unsafe(c)`, `builtin.mask.is(T)` stay tight;
-    // `if (x)` / `return (a, b)` get a space.
+    // Calls and indexing: `foo(x)`, `xs[i]`, `out[i]`, `fn(a: i64)`, `enum($T)`, `@unsafe(c)`, `builtin.mask.is(T)`
+    // stay tight; `if (x)`, `return (a, b)`, `out []u8` get a space.
     if matches!(cur.kind, Tok::LParen | Tok::LBracket) {
+        if matches!(cur.node_kind, K::Index | K::Call) && prev.kind == Tok::Identifier {
+            return false;
+        }
         return match prev.kind {
             Tok::Identifier => {
                 is_paren_spaced_keyword(p_text)
@@ -1142,6 +1211,47 @@ opt :: fn(key: str, value: str) -> PackageOption from (key, value) = .{
         let src = "//! Module doc.\n\nuse.export .int\nuse.syntax .syntax\nuse .ops\n\n// section\n\nMaskType :: fn(T: type) -> bool = builtin.mask.is(T)\nxs :: fn(a: []T, b: [4]i32, c: []$U) -> []T = a\n! :: fn.op.prefix(a: bool) -> bool {\n    return #ir(%t = true) {\n        %r = arith.xori %a, %t : i1\n        scf.yield %r : i1\n    }\n}\nToken :: struct.opaque\nOption :: enum($T: type) { none, some(T), `union` }\nIndex :: trait($mode: Access = .in) {\n    @unsafe(mode == .inout)\n    index :: fn(mode self, ...[Self.Rank] i: usize) -> mode Self.Elem = item.index(...i)\n}\nisSome :: fn(self) -> bool = match self { .some(_) => true, .none => return@ret .none }\nrun :: fn() {\n    n := 0usize + 45u8 + 1.0f32\n    s := c\"hello\"\n    flags := parse(Flags, .{\n        name = \"fmt\",\n    }) ?? { |err| return report(err) }\n}\n";
         let once = format_source(src, &FormatOptions::default());
         assert_eq!(once, src);
+    }
+
+    #[test]
+    fn indents_multiline_expr_bodies_and_keeps_contextual_keyword_indexing_tight() {
+        let src = "\
+SignalTreeValid :: fn($Nodes: usize, $Word: type) -> bool =
+Nodes.isPowerOfTwo()
+&& AtomicInt(Word)
+&& !Word.Info.flags.signed
+&& treeLevels(Nodes) <= Word.Info.bits.to(usize)
+
+fill :: fn(n: usize) -> [4]usize {
+    out: [4]usize = [0, 0, 0, 0]
+    out[0] = n
+    return out
+}
+
+takeOut :: fn(buf: out []u8) {
+    _ = buf
+}
+";
+        let expected = "\
+SignalTreeValid :: fn($Nodes: usize, $Word: type) -> bool =
+    Nodes.isPowerOfTwo()
+        && AtomicInt(Word)
+        && !Word.Info.flags.signed
+        && treeLevels(Nodes) <= Word.Info.bits.to(usize)
+
+fill :: fn(n: usize) -> [4]usize {
+    out: [4]usize = [0, 0, 0, 0]
+    out[0] = n
+    return out
+}
+
+takeOut :: fn(buf: out []u8) {
+    _ = buf
+}
+";
+        let once = format_source(src, &FormatOptions::default());
+        assert_eq!(once, expected);
+        assert_eq!(format_source(&once, &FormatOptions::default()), once);
     }
 
     #[test]

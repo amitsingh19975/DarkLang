@@ -196,6 +196,19 @@ main :: fn() -> i64 {
         assert(sbig.fetchMax(50i128) == -100i128 && sbig.load() == 50i128)
     }
 
+    // 5.5. Nullable atomic pointer: Atomic(Option(Ptr(i64))) / Atomic(?*i64).
+    assert(Atomic(Option(Ptr(i64))).IS_LOCK_FREE)
+    v1: i64 = 101
+    v2: i64 = 202
+    optPtr := Atomic(Option(Ptr(i64))).new(.none)
+    assert(optPtr.load(.acquire).isNone())
+    assert(optPtr.compareExchange(.none, .some(Ptr.of(v1)), .acqRel, .acquire) is .ok(prev0) && prev0.isNone())
+    assert(optPtr.load(.acquire) is .some(p1) && unsafe { p1.read() } == 101)
+    assert(optPtr.swap(.some(Ptr.of(v2)), .acqRel) is .some(prev1) && prev1 == Ptr.of(v1))
+    assert(optPtr.load(.acquire) is .some(p2) && unsafe { p2.read() } == 202)
+    optPtr.store(.none, .release)
+    assert(optPtr.load(.acquire).isNone())
+
     // 6. Hardware & compiler fences.
     fence()
     fence(.acqRel)

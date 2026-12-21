@@ -1,0 +1,363 @@
+//! Wait-free single-producer, single-consumer (SPSC) bounded ring-buffer queue ([`SpscQueue`]).
+//!
+//! Designed for maximum throughput and minimal latency between one producer thread and one
+//! consumer thread:
+//! - **Zero CAS / RMW instructions**: uses only `.acquire` / `.release` loads and stores.
+//! - **Shadow cursor caching**: producer caches `head` and consumer caches `tail`, avoiding
+//!   cross-core cache-line bounces until the cached view appears full or empty.
+//! - **Compile-time storage & layout tuning**:
+//!   - `$Cap > 0`: inline fixed-capacity array (zero heap allocation, compile-time bitmask).
+//!   - `$Cap == 0` (default): runtime power-of-two capacity allocated via `context.allocator`.
+//!   - `$Padded == true` (default): separates producer, consumer, and buffer onto distinct cache
+//!     lines (`@align(.cacheline)`). Set `$Padded = false` for compact memory footprint.
+//! - **Batch transfers**: [`SpscQueue.pushBatch`] and [`SpscQueue.popBatch`] amortize atomic
+//!   fences across entire slices for `Copy` element types.
+//!
+//! # Examples
+//!
+//! ```dark check
+//! use std.sync.{ SpscQueue }
+//!
+//! q := SpscQueue(i64, 16).new()
+//! assert(q.tryPush(10) is .ok(_))
+//! assert(q.tryPush(20) is .ok(_))
+//! assert(q.tryPop() is .some(10))
+//! assert(q.tryPop() is .some(20))
+//! assert(q.tryPop().isNone())
+//! ```
+
+use std.allocator.{ Align, Allocator }
+use std.context.{ context }
+use std.core.assert.{ panic }
+use std.core.atomic.{ Atomic, Ordering }
+use std.core.base
+use std.core.compiler.{ target }
+use std.core.dyn.{ Dyn }
+use std.core.int
+use std.core.loc.{ Loc }
+use std.core.marker.{ Copy, Move, Send, Sync }
+use std.core.mem.{ Uninit, alignOf, sizeOf, zeroed }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+use std.core.slice.{ Slice }
+
+@private(file)
+spscAlign :: fn($Padded: bool, $Fallback: usize) -> usize =
+    if Padded { target().cacheLineSize } else { Fallback }
+
+@private(file)
+SpscHeapBuf :: struct($T: type) {
+    buf: Ptr(Uninit(T)),
+    cap: usize,
+    mask: usize,
+    alloc: Dyn(Allocator),
+}
+
+@private(file)
+SpscStorage :: fn($T: type, $Cap: usize) -> type =
+    #if Cap > 0usize { [Cap]Uninit(T) } else { SpscHeapBuf(T) }
+
+/// Compile-time predicate: `true` if `Cap` is valid for [`SpscQueue`] (`0` for heap allocation,
+/// or a power of two `>= 2` for inline storage).
+SpscValid :: fn($Cap: usize) -> bool =
+    Cap == 0usize || (Cap >= 2usize && Cap.isPowerOfTwo())
+
+/// Wait-free single-producer, single-consumer bounded ring-buffer queue.
+///
+/// Address-stable (`: ~Move`) so producer and consumer threads can safely share references
+/// (`in self` or via [`std.sync.Arc`]).
+///
+/// > [!IMPORTANT]
+/// > At most one thread may call push methods concurrently, and at most one thread may call
+/// > pop methods concurrently. For multiple producers or consumers, use [`std.sync.MpscQueue`]
+/// > or [`std.sync.MpmcQueue`].
+SpscQueue :: struct(
+    /// Element type stored in the queue.
+    $T: type,
+    /// Inline power-of-two capacity (`>= 2`) for zero-allocation storage, or `0` for heap storage.
+    $Cap: usize = 0usize,
+    /// When `true` (default), aligns producer, consumer, and buffer to separate cache lines.
+    $Padded: bool = true,
+): ~Move {
+    @private(file)
+    @align(spscAlign(Padded, alignOf(Atomic(usize))))
+    tail: Atomic(usize),
+    @private(file)
+    headCache: Atomic(usize),
+    @private(file)
+    @align(spscAlign(Padded, alignOf(Atomic(usize))))
+    head: Atomic(usize),
+    @private(file)
+    tailCache: Atomic(usize),
+    @private(file)
+    @align(spscAlign(Padded, 8usize))
+    storage: SpscStorage(T, Cap),
+}
+
+extend SpscQueue($T, $Cap, $Padded): Send where Send(T) && SpscValid(Cap) {}
+extend SpscQueue($T, $Cap, $Padded): Sync where Send(T) && SpscValid(Cap) {}
+
+/// Inline fixed-capacity constructor (`Cap > 0`, zero heap allocation).
+extend SpscQueue($T, $Cap, $Padded) where Cap > 0usize && SpscValid(Cap) {
+    /// Creates a new inline zero-allocation [`SpscQueue`] with compile-time capacity `Cap`.
+    @inline
+    new :: fn()
+    /// An empty inline [`SpscQueue`].
+    -> Self = unsafe { zeroed(Self) }
+}
+
+/// Heap-backed constructor (`Cap == 0`, runtime power-of-two capacity).
+extend SpscQueue($T, $Cap, $Padded) where Cap == 0usize {
+    /// Creates a new heap-backed [`SpscQueue`] with capacity at least [`capacity`]
+    /// (rounded up to a power of two, minimum `2`), allocated from `context.allocator`.
+    new :: fn(
+        /// Minimum number of elements the ring buffer can hold without blocking.
+        capacity: usize,
+        /// Caller source location for allocation diagnostics.
+        at: Loc = #loc,
+    )
+    /// An empty heap-backed [`SpscQueue`].
+    -> Self {
+        cap := if capacity < 2usize { 2usize } else { capacity.nextPowerOfTwo() }
+        bytes := cap * sizeOf(Uninit(T))
+        a := context.allocator
+        buf := if bytes == 0usize {
+            unsafe { Ptr(Uninit(T)).fromAddr(alignOf(Uninit(T)).to(u64)) }
+        } else {
+            match a.alloc(bytes, Align.of(Uninit(T)), at = at) {
+                .some(sl) => sl.asPtr().cast(Uninit(T)),
+                .none => panic("SpscQueue.new: out of memory"),
+            }
+        }
+        return .{
+            tail = Atomic(usize).new(0usize),
+            headCache = Atomic(usize).new(0usize),
+            head = Atomic(usize).new(0usize),
+            tailCache = Atomic(usize).new(0usize),
+            storage = SpscHeapBuf(T).{
+                buf = buf,
+                cap = cap,
+                mask = cap - 1usize,
+                alloc = a,
+            },
+        }
+    }
+}
+
+extend SpscQueue($T, $Cap, $Padded) where SpscValid(Cap) {
+    /// Returns the fixed ring-buffer capacity of this queue.
+    @inline(.always)
+    capacity :: fn(
+        /// Shared reference to the queue.
+        in self,
+    )
+    /// Maximum number of elements that can be buffered simultaneously.
+    -> usize {
+        #if Cap > 0usize {
+            return Cap
+        } else {
+            return self.storage.cap
+        }
+    }
+
+    /// Returns the approximate number of elements currently buffered in the queue.
+    @inline(.always)
+    len :: fn(
+        /// Shared reference to the queue.
+        in self,
+    )
+    /// Approximate element count (`tail - head`).
+    -> usize {
+        t := self.tail.load(.acquire)
+        h := self.head.load(.acquire)
+        return t -% h
+    }
+
+    /// Returns `true` if the queue currently appears empty.
+    @inline(.always)
+    isEmpty :: fn(
+        /// Shared reference to the queue.
+        in self,
+    )
+    /// `true` when `head == tail`.
+    -> bool = self.len() == 0usize
+
+    /// Returns `true` if the queue currently appears full.
+    @inline(.always)
+    isFull :: fn(
+        /// Shared reference to the queue.
+        in self,
+    )
+    /// `true` when `len() >= capacity()`.
+    -> bool = self.len() >= self.capacity()
+
+    /// Attempts to push [`value`] into the queue without blocking (producer-only).
+    @inline
+    tryPush :: fn(
+        /// Shared reference to the queue.
+        in self,
+        /// Element to enqueue; returned inside `.err(value)` if the queue is full.
+        value: move T,
+    )
+    /// `.ok(())` on success, or `.err(value)` if the queue is full.
+    -> Result((), T) {
+        cap := self.capacity()
+        t := self.tail.load(.relaxed)
+        h := self.headCache.load(.relaxed)
+        if (t -% h) >= cap {
+            h = self.head.load(.acquire)
+            self.headCache.store(h, .relaxed)
+            if (t -% h) >= cap {
+                return .err(value)
+            }
+        }
+        slot := self.slotPtr(t & (cap - 1usize))
+        unsafe { slot.*.write(move value) }
+        self.tail.store(t +% 1usize, .release)
+        return .ok(())
+    }
+
+    /// Attempts to pop the oldest element from the queue without blocking (consumer-only).
+    @inline
+    tryPop :: fn(
+        /// Shared reference to the queue.
+        in self,
+    )
+    /// `.some(value)` if an element was available, or `.none` if the queue is empty.
+    -> Option(T) {
+        cap := self.capacity()
+        h := self.head.load(.relaxed)
+        t := self.tailCache.load(.relaxed)
+        if h == t {
+            t = self.tail.load(.acquire)
+            self.tailCache.store(t, .relaxed)
+            if h == t {
+                return .none
+            }
+        }
+        slot := self.slotPtr(h & (cap - 1usize))
+        val := unsafe { slot.cast(T).read() }
+        self.head.store(h +% 1usize, .release)
+        return .some(val)
+    }
+
+    /// Drains and drops all elements currently buffered in the queue (consumer-only).
+    clear :: fn(
+        /// Shared reference to the queue.
+        in self,
+    ) {
+        while self.tryPop() is .some(_) {}
+    }
+
+    @private(file)
+    @inline(.always)
+    slotPtr :: fn(in self, idx: usize) -> Ptr(Uninit(T)) {
+        #if Cap > 0usize {
+            return unsafe { Ptr.of(self.storage).cast(Uninit(T)).add(idx) }
+        } else {
+            return unsafe { self.storage.buf.add(idx) }
+        }
+    }
+
+    @drop
+    drop :: fn(move self) {
+        #if T.Info.flags.needsDrop {
+            h := self.head.load(.relaxed)
+            t := self.tail.load(.relaxed)
+            mask := self.capacity() - 1usize
+            while h != t {
+                slot := self.slotPtr(h & mask)
+                unsafe { _ = slot.cast(T).read() }
+                h = h +% 1usize
+            }
+        }
+        #if Cap == 0usize {
+            bytes := self.storage.cap * sizeOf(Uninit(T))
+            if bytes > 0usize {
+                a := self.storage.alloc
+                unsafe {
+                    a.free(
+                        Slice(u8).fromRaw(self.storage.buf.cast(u8), bytes),
+                        Align.of(Uninit(T)),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// Batch transfer operations for `Copy` elements, amortizing atomic fences across entire slices.
+extend SpscQueue($T, $Cap, $Padded) where Copy(T) && SpscValid(Cap) {
+    /// Pushes as many elements as fit from [`items`] with a single `.release` store (producer-only).
+    pushBatch :: fn(
+        /// Shared reference to the queue.
+        in self,
+        /// Slice of elements to enqueue in order.
+        items: Slice(T),
+    )
+    /// Number of elements actually enqueued (`0..=items.len()`).
+    -> usize {
+        if items.len() == 0usize {
+            return 0usize
+        }
+        cap := self.capacity()
+        t := self.tail.load(.relaxed)
+        h := self.headCache.load(.relaxed)
+        avail := cap - (t -% h)
+        if avail < items.len() {
+            h = self.head.load(.acquire)
+            self.headCache.store(h, .relaxed)
+            avail = cap - (t -% h)
+        }
+        n := if items.len() < avail { items.len() } else { avail }
+        if n == 0usize {
+            return 0usize
+        }
+        mask := cap - 1usize
+        i: usize = 0usize
+        while i < n {
+            slot := self.slotPtr((t +% i) & mask)
+            unsafe { slot.*.write(items[i]) }
+            i += 1usize
+        }
+        self.tail.store(t +% n, .release)
+        return n
+    }
+
+    /// Pops up to `dst.len()` elements into [`dst`] with a single `.release` store (consumer-only).
+    popBatch :: fn(
+        /// Shared reference to the queue.
+        in self,
+        /// Destination slice to fill with dequeued elements.
+        dst: inout Slice(T),
+    )
+    /// Number of elements actually dequeued (`0..=dst.len()`).
+    -> usize {
+        if dst.len() == 0usize {
+            return 0usize
+        }
+        cap := self.capacity()
+        h := self.head.load(.relaxed)
+        t := self.tailCache.load(.relaxed)
+        avail := t -% h
+        if avail < dst.len() {
+            t = self.tail.load(.acquire)
+            self.tailCache.store(t, .relaxed)
+            avail = t -% h
+        }
+        n := if dst.len() < avail { dst.len() } else { avail }
+        if n == 0usize {
+            return 0usize
+        }
+        mask := cap - 1usize
+        i: usize = 0usize
+        while i < n {
+            slot := self.slotPtr((h +% i) & mask)
+            dst[i] = unsafe { slot.cast(T).read() }
+            i += 1usize
+        }
+        self.head.store(h +% n, .release)
+        return n
+    }
+}

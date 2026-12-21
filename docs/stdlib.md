@@ -99,7 +99,8 @@ Zero-color async runtime: normal functions suspend automatically when called ins
 ## Concurrency & Synchronization
 
 - **`std.thread`**: `spawn`, `JoinHandle`, `sleep`, `yieldNow`, `current`, `availableParallelism`.
-- **`std.sync`**: `Atomic`, `Mutex`, `RwLock`, `Condvar`, `OnceLock`, `Barrier`, `Semaphore` — backed by a unified address-keyed park/wake layer that suspends coroutines inside `std.async` and uses OS futex outside it.
+- **`std.sync`**: `Atomic` (8/16/32/64/128-bit integers, `bool`, `Ptr(T)`, and nullable `Option(Ptr(T))` / `?*T`), `Mutex`, `RwLock`, `Condvar`, `OnceLock`, `Barrier`, `Latch`, `Semaphore`, `SignalTree` & RAII `SignalPermit` (`SignalWord`: native 128-bit atomic word when `hasAtomic128()` is true, with 64-bit lock-free fallback) — backed by a unified address-keyed park/wake layer that suspends coroutines inside `std.async` and uses OS futex outside it.
+- **Lock-free containers (`std.sync`)**: `SpscQueue`, `MpmcQueue`, `MpscQueue`, `WorkStealDeque` (`Steal`), and `LockFreeStack` (`StackWord`: 128-bit DWCAS with 64-bit tagged-index fallback) — with consistent compile-time tuning (`$Cap` for zero-alloc inline vs. heap storage, `$Padded` for cache-line isolation vs. compact footprint) and `Copy` batch transfers.
 - **`std.sync.channel`**: bounded and unbounded multi-producer / multi-consumer channels (`Sender`, `Receiver`, `channel`, `bounded`) with cooperative async integration.
 
 ---

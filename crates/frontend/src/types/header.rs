@@ -4251,12 +4251,29 @@ fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: Node
 fn record_with_params(
     f: &mut Folder<'_>,
     e: EntityId,
-    env: Env,
+    mut env: Env,
     decl: NodeId,
     rec: NodeId,
     params: Vec<Generic>,
     variant: Option<IdentifierId>,
 ) -> Result<Header, Stop> {
+    let type_ty = f.s.types.type_type();
+    let self_args: Vec<CtValue> = params
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            if p.ty == type_ty {
+                CtValue::Type(f.s.types.intern(Type::Param { owner: e, index: i as u16 }))
+            } else {
+                CtValue::Param { owner: e, index: i as u16 }
+            }
+        })
+        .collect();
+    let self_ty = f.s.types.intern(Type::Nominal {
+        entity: e,
+        args: self_args.into_boxed_slice(),
+    });
+    env.bind(f.s.common.self_type, CtValue::Type(self_ty));
     let repr = repr_attrs(f, env.file, decl);
     let is_generic = !params.is_empty();
     let (struct_align, struct_align_expr, struct_align_node) =
@@ -4403,9 +4420,7 @@ fn record_with_params(
         let field_mode = mode(f, env.file, ty_node);
         let ty = if is_generic {
             let saved_generic = f.generic;
-            if f.s.entities.is_anon_record(e) {
-                f.generic = true;
-            }
+            f.generic = true;
             let res = f.ty(&env, ty_node);
             f.generic = saved_generic;
             match res {
