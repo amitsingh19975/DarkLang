@@ -16,6 +16,7 @@ use super::{
     code::{Bin, Dv, FBin, FPred, Mem, Pred, Sh},
     heap,
 };
+use crate::vm::RuntimeFn;
 use crate::parser::ir::types::FloatKind;
 
 extern "C" fn jit_bump_alloc(bytes: usize) -> usize {
@@ -182,7 +183,8 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
     }
     let param_slots = expand_param_slots(bc)?;
 
-    let is_leaf = bc.calls.is_empty();
+    let is_leaf = bc.calls.is_empty()
+        && !bc.extra.iter().any(|e| matches!(e, ExtraOp::Runtime { .. }));
     let scratch0 = u16::try_from(bc.slots).ok()?;
     let scratch1 = u16::try_from(bc.slots + 1).ok()?;
     let mut b = B::new(bc.ops.len(), is_leaf);
@@ -544,6 +546,110 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                     if kind == FloatKind::F32 {
                         b.f64_to_f32_bits(scratch0, d);
                         b.f32_bits_to_f64(d, scratch0);
+                    }
+                }
+                ExtraOp::Runtime { which, ref args, ret } => {
+                    let addr = match which {
+                        RuntimeFn::Malloc => heap::native_malloc as *const () as usize,
+                        RuntimeFn::Calloc => heap::native_calloc as *const () as usize,
+                        RuntimeFn::AlignedAlloc => heap::native_aligned_alloc as *const () as usize,
+                        RuntimeFn::Realloc => heap::native_realloc as *const () as usize,
+                        RuntimeFn::Free => heap::native_free as *const () as usize,
+                        RuntimeFn::PosixMemalign => heap::native_posix_memalign as *const () as usize,
+                        RuntimeFn::Memcpy => heap::native_memcpy as *const () as usize,
+                        _ => return None,
+                    };
+                    let ret_slot = (ret != NONE16).then_some(ret);
+                    b.call_c(addr, args, false, ret_slot)?;
+                }
+                ExtraOp::WConst { d: (d_lo, d_hi), v } => {
+                    b.const_i64(d_lo, v as u64 as i64);
+                    b.const_i64(d_hi, (v >> 64) as u64 as i64);
+                }
+                ExtraOp::WBin { op, d: (d_lo, d_hi), a: (a_lo, a_hi), b: (b_lo, b_hi), bits }
+                    if bits > 64 && bits <= 128 =>
+                {
+                    let hi_bits = bits - 64;
+                    match op {
+                        Bin::Add => {
+                            b.add64(scratch1, a_lo, b_lo);
+                            b.cmp64(Cond::Ult, scratch0, scratch1, a_lo);
+                            b.copy1(d_lo, scratch1);
+                            b.add64(d_hi, a_hi, b_hi);
+                            b.add64(d_hi, d_hi, scratch0);
+                        }
+                        Bin::Sub => {
+                            b.cmp64(Cond::Ult, scratch0, a_lo, b_lo);
+                            b.sub64(d_lo, a_lo, b_lo);
+                            b.sub64(d_hi, a_hi, b_hi);
+                            b.sub64(d_hi, d_hi, scratch0);
+                        }
+                        Bin::And => {
+                            b.and64(d_lo, a_lo, b_lo);
+                            b.and64(d_hi, a_hi, b_hi);
+                        }
+                        Bin::Or => {
+                            b.or64(d_lo, a_lo, b_lo);
+                            b.or64(d_hi, a_hi, b_hi);
+                        }
+                        Bin::Xor => {
+                            b.xor64(d_lo, a_lo, b_lo);
+                            b.xor64(d_hi, a_hi, b_hi);
+                        }
+                        Bin::Mul => return None,
+                    }
+                    if hi_bits < 64 {
+                        b.const_i64(scratch0, bit_mask(hi_bits) as i64);
+                        b.and64(d_hi, d_hi, scratch0);
+                    }
+                }
+                ExtraOp::WCmp { pred: pred @ (Pred::Eq | Pred::Ne), d, a: (a_lo, a_hi), b: (b_lo, b_hi), bits }
+                    if bits > 64 && bits <= 128 =>
+                {
+                    let hi_bits = bits - 64;
+                    b.xor64(scratch0, a_lo, b_lo);
+                    b.xor64(scratch1, a_hi, b_hi);
+                    if hi_bits < 64 {
+                        b.const_i64(d, bit_mask(hi_bits) as i64);
+                        b.and64(scratch1, scratch1, d);
+                    }
+                    b.or64(scratch0, scratch0, scratch1);
+                    b.const_i64(scratch1, 0);
+                    b.cmp64(if matches!(pred, Pred::Eq) { Cond::Eq } else { Cond::Ne }, d, scratch0, scratch1);
+                }
+                ExtraOp::WCast { signed, d: (d_lo, d_hi), s: (s_lo, _), from, to }
+                    if (1..=64).contains(&from) && to > 64 && to <= 128 =>
+                {
+                    let hi_bits = to - 64;
+                    if signed {
+                        if from < 64 {
+                            b.sext64(d_lo, s_lo, from as u8);
+                        } else {
+                            b.copy1(d_lo, s_lo);
+                        }
+                        b.ashr64_imm(d_hi, d_lo, 63);
+                        if hi_bits < 64 {
+                            b.const_i64(scratch0, bit_mask(hi_bits) as i64);
+                            b.and64(d_hi, d_hi, scratch0);
+                        }
+                    } else {
+                        if from < 64 {
+                            b.const_i64(scratch0, bit_mask(from) as i64);
+                            b.and64(d_lo, s_lo, scratch0);
+                        } else {
+                            b.copy1(d_lo, s_lo);
+                        }
+                        b.const_i64(d_hi, 0);
+                    }
+                }
+                ExtraOp::WCast { d: (d_lo, _), s: (s_lo, _), from, to, .. }
+                    if from > 64 && from <= 128 && (1..=64).contains(&to) =>
+                {
+                    if to < 64 {
+                        b.const_i64(scratch0, bit_mask(to) as i64);
+                        b.and64(d_lo, s_lo, scratch0);
+                    } else {
+                        b.copy1(d_lo, s_lo);
                     }
                 }
                 ExtraOp::AllocaConst { d, bytes } => b.alloca_const(d, bytes, jit_bump_alloc),

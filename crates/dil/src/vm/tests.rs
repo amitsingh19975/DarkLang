@@ -4843,3 +4843,51 @@ module {
         "caller with struct arg + callee alloca + load32/store32/shl/div/rem/sitofp should JIT"
     );
 }
+
+#[test]
+fn bytecode_jit_runs_heap_runtime_and_i128_ops() {
+    let src = r#"
+module {
+  func.func private @malloc(i64) -> !llvm.ptr attributes {lib = "c", cc = "c"}
+  func.func private @free(!llvm.ptr) -> () attributes {lib = "c", cc = "c"}
+
+  func.func @heap_and_wide(%x: i64, %y: i64) -> i64 {
+    %c16 = arith.constant 16 : i64
+    %buf = func.call @malloc(%c16) : (i64) -> !llvm.ptr
+    llvm.store %x, %buf : i64, !llvm.ptr
+    %ld = llvm.load %buf : !llvm.ptr -> i64
+    func.call @free(%buf) : (!llvm.ptr) -> ()
+    %wx = arith.extsi %ld : i64 to i128
+    %wy = arith.extsi %y : i64 to i128
+    %wsum = arith.addi %wx, %wy : i128
+    %wdiff = arith.subi %wsum, %wy : i128
+    %eq = arith.cmpi eq, %wdiff, %wx : i128
+    %out64 = arith.trunci %wsum : i128 to i64
+    %c1 = arith.constant 1 : i64
+    %c0 = arith.constant 0 : i64
+    %bonus = arith.select %eq, %c1, %c0 : i64
+    %res = arith.addi %out64, %bonus : i64
+    func.return %res : i64
+  }
+}
+"#;
+    let vm = Vm::new();
+    vm.add_source(src).unwrap();
+    assert!(vm.runs_on_bytecode("heap_and_wide"));
+    assert_eq!(
+        vm.call("heap_and_wide", &[Value::Int(100), Value::Int(23)]),
+        Ok(Value::Int(124))
+    );
+    #[cfg(all(
+        not(debug_assertions),
+        any(
+            all(target_arch = "aarch64", unix),
+            all(target_arch = "x86_64", unix),
+            all(target_arch = "riscv64", unix),
+        )
+    ))]
+    assert!(
+        vm.runs_on_jit("heap_and_wide"),
+        "heap_and_wide with malloc/free + i128 add/sub/eq/extsi/trunci should JIT"
+    );
+}
