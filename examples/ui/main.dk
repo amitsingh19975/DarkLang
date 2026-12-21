@@ -8,6 +8,7 @@
 //!
 //! Run with:
 //!   dark run ./examples/ui                                # interactive TUI (`[p]` snapshots to `ui_frame.ppm`)
+//!   dark run ./examples/ui -- --window                    # interactive native OS window (`std.window` + `std.gfx`)
 //!   dark run ./examples/ui -- --ppm ui_frame.ppm          # render UI dashboard directly to a PPM image
 //!   dark run ./examples/ui -- --ppm-mandelbrot hud.ppm    # render UI HUD overlaid on a Mandelbrot set
 //!   dark run ./examples/ui -- --mandelbrot mandelbrot.ppm # render a standalone 800x600 Mandelbrot set PPM
@@ -28,6 +29,7 @@ use .ui.{
 }
 use .tui_renderer.{ TuiEvent, runTui }
 use .ppm_renderer.{ renderPpm, renderMandelbrotPpm }
+use .window_renderer.{ WindowUiEvent, runWindow }
 
 AppState :: struct {
     count: Signal(i64),
@@ -43,12 +45,24 @@ buildDashboard :: fn(in s: AppState, backendName: str) {
     isPaused := s.paused.get()
 
     vstack(gap = 1.0) {
-        panel(title = "Dark UI  •  Emitter + Signals + context.user + tempScope", accent = .cyan) {
-            text("Renderer-agnostic f32 layout tree; zero bloat in std.context.Context", bold = true)
+        panel(
+            title = "Dark UI  •  Emitter + Signals + context.user + tempScope",
+            accent = .cyan,
+        ) {
+            text(
+                "Renderer-agnostic f32 layout tree; zero bloat in std.context.Context",
+                bold = true,
+            )
             if isPaused {
-                text("PAUSED  •  Press [Space] resume, [+/-] counter, [p] PPM, [q] quit", fg = .yellow)
+                text(
+                    "PAUSED  •  Press [Space] resume, [+/-] counter, [p] PPM, [q] quit",
+                    fg = .yellow,
+                )
             } else {
-                text("LIVE    •  Press [+/-] counter, [Space] pause, [p] PPM, [q] quit", dim = true)
+                text(
+                    "LIVE    •  Press [+/-] counter, [Space] pause, [p] PPM, [q] quit",
+                    dim = true,
+                )
             }
         }
 
@@ -94,7 +108,9 @@ main :: fn(args: []str) {
     i := 1usize
     while i < args.len() {
         arg := args[i]
-        if arg == "--ppm" {
+        if arg == "--window" {
+            mode = "window"
+        } else if arg == "--ppm" {
             mode = "ppm"
             if i + 1usize < args.len() {
                 outPath = args[i + 1usize]
@@ -114,6 +130,49 @@ main :: fn(args: []str) {
             }
         }
         i += 1usize
+    }
+
+    if mode == "window" {
+        runWindow(
+            &session,
+            &state,
+            buildUi = { |s| buildDashboard(s, "WindowRenderer (std.window + std.gfx)") },
+            onEvent = { |s, ev|
+                match ev {
+                    .key(k) => match k {
+                        .q | .escape => return false,
+                        .equal | .up => {
+                            s.count.set(s.count.get() + 1i64)
+                        },
+                        .minus | .down => {
+                            s.count.set(s.count.get() - 1i64)
+                        },
+                        .space => {
+                            s.paused.set(!s.paused.get())
+                        },
+                        .p => {
+                            snap := UiSession.new()
+                            renderPpm(
+                                &snap,
+                                s,
+                                buildUi = { |st| buildDashboard(st, "PpmRenderer (Snapshot)") },
+                                path = "ui_frame.ppm",
+                            )
+                        },
+                        _ => {},
+                    },
+                    .tick => {
+                        if !s.paused.get() {
+                            nextCpu := s.cpu.get() + 0.03f32
+                            s.cpu.set(if nextCpu > 0.95f32 { 0.25f32 } else { nextCpu })
+                        }
+                    },
+                }
+                return true
+            },
+        )
+        dropDefaultTempAllocator()
+        return
     }
 
     if mode == "ppm" {

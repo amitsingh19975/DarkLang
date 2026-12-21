@@ -794,6 +794,20 @@ bitmap5x7 :: fn(ch: u8) -> [7]u8 {
         b'%' => [0b11001, 0b11010, 0b00100, 0b00100, 0b01011, 0b10011, 0b00000],
         b'(' => [0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010],
         b')' => [0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000],
+        b';' => [0b00000, 0b01100, 0b01100, 0b00000, 0b01100, 0b00100, 0b01000],
+        b'=' => [0b00000, 0b00000, 0b11111, 0b00000, 0b11111, 0b00000, 0b00000],
+        b'[' => [0b01110, 0b01000, 0b01000, 0b01000, 0b01000, 0b01000, 0b01110],
+        b']' => [0b01110, 0b00010, 0b00010, 0b00010, 0b00010, 0b00010, 0b01110],
+        b'`' => [0b01000, 0b00100, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000],
+        b'_' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b11111],
+        b'*' => [0b00000, 0b10101, 0b01110, 0b11111, 0b01110, 0b10101, 0b00000],
+        b'?' => [0b01110, 0b10001, 0b00001, 0b00110, 0b00100, 0b00000, 0b00100],
+        b'\'' => [0b00100, 0b00100, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000],
+        b'"' => [0b01010, 0b01010, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000],
+        b'<' => [0b00010, 0b00100, 0b01000, 0b10000, 0b01000, 0b00100, 0b00010],
+        b'>' => [0b01000, 0b00100, 0b00010, 0b00001, 0b00010, 0b00100, 0b01000],
+        b'|' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
+        0xB7u8 => [0b00000, 0b00000, 0b00100, 0b01110, 0b00100, 0b00000, 0b00000], // bullet •
         b' ' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000],
         _ => [0b11111, 0b10001, 0b10101, 0b10101, 0b10101, 0b10001, 0b11111],
     }
@@ -836,8 +850,8 @@ extend BitmapTextBackend: TextBackend {
             lineEndByte := i
 
             while i < n {
-                ch := bytes[i]
-                if ch == b'\n' {
+                b0 := bytes[i]
+                if b0 == b'\n' {
                     lineEndByte = i
                     i += 1usize
                     break
@@ -846,11 +860,37 @@ extend BitmapTextBackend: TextBackend {
                     break
                 }
 
-                if ch != b' ' {
+                // Decode UTF-8 byte sequence length and map common punctuation (•, —, –).
+                charLen := if b0 < 0x80u8 {
+                    1usize
+                } else if (b0 & 0xE0u8) == 0xC0u8 {
+                    2usize
+                } else if (b0 & 0xF0u8) == 0xE0u8 {
+                    3usize
+                } else {
+                    4usize
+                }
+                if i + charLen > n {
+                    charLen = n - i
+                }
+
+                glyphByte := b0
+                if charLen == 3usize && b0 == 0xE2u8 && bytes[i + 1usize] == 0x80u8 {
+                    b2 := bytes[i + 2usize]
+                    if b2 == 0xA2u8 {
+                        glyphByte = 0xB7u8 // U+2022 bullet •
+                    } else if b2 == 0x93u8 || b2 == 0x94u8 {
+                        glyphByte = b'-' // U+2013/U+2014 en/em dash
+                    }
+                } else if charLen > 1usize {
+                    glyphByte = b'?'
+                }
+
+                if glyphByte != b' ' {
                     layout.glyphs.push(.{
                         key = .{
                             fontInstanceId = instId,
-                            glyphId = ch.to(u32),
+                            glyphId = glyphByte.to(u32),
                             sizeQuarterPx = sizeQ,
                             subpixelBin = 0u8,
                             _pad = 0u8,
@@ -863,7 +903,7 @@ extend BitmapTextBackend: TextBackend {
                     })
                 }
                 x += advance
-                i += 1usize
+                i += charLen
                 lineEndByte = i
             }
 
