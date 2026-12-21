@@ -4045,7 +4045,9 @@ impl<'a> Checker<'a> {
                             Some((ext, ext_args)) => self.subst(p.ty, *ext, ext_args),
                             None => p.ty,
                         };
-                        if matches!(self.s.types.get(pty), Type::Param { .. } | Type::Dependent { .. }) {
+                        if p.bound.is_some()
+                            || matches!(self.s.types.get(pty), Type::Param { .. } | Type::Dependent { .. })
+                        {
                             arg_fits(v, ct)
                         } else {
                             arg_fits(v, pty)
@@ -4177,9 +4179,17 @@ impl<'a> Checker<'a> {
     /// Resolves a deferred generic call or operator (`b: Box(i32) = Box.empty()`, `o: Option(i64) = makeNone()`,
     /// `x: i64 = 1 + 2 * 3`, `x: i64 = add(1, 2)`) using `expected`.
     pub(super) fn fit_deferred_call(&mut self, at: NodeId, call: NodeId, expected: TypeId) -> Result<(), Visit> {
-        let Some(pending) = self.walk.deferred_calls.remove(&call) else {
+        let Some(mut pending) = self.walk.deferred_calls.remove(&call) else {
             return Err(Visit::Error);
         };
+        for (_, v) in &mut pending.args {
+            if let Val::DeferredCall(c) = *v
+                && self.side.state(c) == NodeState::Done
+                && let Some(t) = self.side.ty(c)
+            {
+                *v = Val::Typed(t);
+            }
+        }
         let res = self.fit_deferred_call_inner(at, call, expected, &pending);
         if matches!(res, Err(Visit::Wait(_) | Visit::Blocked)) {
             self.walk.deferred_calls.insert(call, pending);
@@ -4256,9 +4266,17 @@ impl<'a> Checker<'a> {
     ///   **statement-boundary wall** (`E278: NeedsType`).
     /// - If all binders were reached by arguments but no overload fits (`1 + 1.5`), reports `NoOverload`.
     pub(super) fn settle_deferred_call(&mut self, at: NodeId, call: NodeId) -> Result<TypeId, Visit> {
-        let Some(pending) = self.walk.deferred_calls.remove(&call) else {
+        let Some(mut pending) = self.walk.deferred_calls.remove(&call) else {
             return Err(Visit::Error);
         };
+        for (_, v) in &mut pending.args {
+            if let Val::DeferredCall(c) = *v
+                && self.side.state(c) == NodeState::Done
+                && let Some(t) = self.side.ty(c)
+            {
+                *v = Val::Typed(t);
+            }
+        }
         let res = self.settle_deferred_call_inner(at, call, &pending);
         if matches!(res, Err(Visit::Wait(_) | Visit::Blocked)) {
             self.walk.deferred_calls.insert(call, pending);

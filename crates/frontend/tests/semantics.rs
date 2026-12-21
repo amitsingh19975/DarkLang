@@ -53,9 +53,26 @@ fn compile_with_config(
         })
         .expect("`main` declared");
     let lowered = lower(&mut fe, &[main]);
-    let report = consumer.take();
+    let report = strip_ansi(&consumer.take());
     let res = lowered.map(|p| (p.built, p.roots[0].1.clone()));
     (res, report)
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            for next in chars.by_ref() {
+                if next == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn optimize(built: &mut dark_lang_dil::builder::Built) {
@@ -123,7 +140,7 @@ fn lowered_text(src: &str) -> (String, String) {
     };
     // the ownership checks run when the program is loaded
     let loaded = Vm::new().add_built(&built).err().unwrap_or_default();
-    (built.text(), format!("{report}{loaded}"))
+    (built.text(), strip_ansi(&format!("{report}{loaded}")))
 }
 
 #[test]
@@ -199,9 +216,9 @@ main :: fn() -> i64 {
 fn a_call_tagged_invalidates_views_says_it_may_reallocate() {
     let (_, tagged) = lowered_text(&GROW.replace("%TAG%", "@semantics(invalidates_views)"));
     assert!(tagged.contains("cannot call `grow` on `a` because it may reallocate"), "{tagged}");
-    // untagged it is an ordinary write under a borrow
+    // untagged it is an ordinary call write under a borrow
     let (_, plain) = lowered_text(&GROW.replace("%TAG%", ""));
-    assert!(plain.contains("cannot assign to `a` because it is borrowed"), "{plain}");
+    assert!(plain.contains("cannot call `grow` on `a` because `a` is borrowed"), "{plain}");
     // `writes_elements` is the author's word that the layout stays: the view survives the call
     let (_, kept) = lowered_text(&GROW.replace("%TAG%", "@semantics(writes_elements)"));
     assert!(kept.is_empty(), "{kept}");

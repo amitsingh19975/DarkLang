@@ -796,10 +796,10 @@ impl<'a> Folder<'a> {
         if is_ir_body {
             return self.fail(env, n, Problem::NeedsVm);
         }
-        // For non-`core`, non-`Code`, non-type-level, runtime-typed functions with an imperative
-        // block body, route to the DIL VM rather than falling back to the AST block interpreter.
+        // For non-`core`, non-type-level, runtime-typed functions with an imperative block body
+        // (including `Code`-returning macro functions), route to the DIL VM rather than falling
+        // back to the AST block interpreter.
         if block_body.is_some()
-            && !h.is_code_fn()
             && !self.generic
             && env.vars.is_empty()
             && vm_ret_ty.is_some_and(|rt| {

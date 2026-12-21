@@ -141,13 +141,9 @@ extend $E where E.Info.kind == .variants && isPlain(E) {
         return unsafe { first.cast(FixedArray(E, variantCount(E))).read() }
     }
 
-    /// The variant's value ([`raw`](Self.raw)) converted to `U`, where that loses nothing: `Color.red.to(u32)`.
+    /// The variant's value ([`raw`](Self.raw)) converted to `U`, where that loses nothing: `Color.red.to(u32)` or `wide: i64 = Status.ok.to()`.
     @inline(.always)
     to :: fn(self, $U: type) -> U where To(EnumRaw(E), U) = self.raw().to(U)
-
-    /// [`to`](Self.to) with `U` from where the value goes.
-    @inline(.always)
-    to :: fn(self) -> $U where To(EnumRaw(E), U) = self.raw().to(U)
 
     /// The variant's value converted to `U` where it may not fit: `Status.ok.to(u8, .try)`.
     @inline(.always)

@@ -5390,6 +5390,7 @@ main :: fn() -> i64 {
 fn core_mem_and_slice_bulk_ops_run_at_runtime_and_comptime() {
     let src = "
 mem :: use std.core.mem
+use std.core.algo
 use std.core.ptr.{ Ptr }
 
 Empty :: struct {}
@@ -5444,9 +5445,9 @@ evalMemAndSlice :: fn() -> i64 {
     s.reverse()  // [5, 4, 3, 2, 1]
     if s[0] != 5 || s[1] != 4 || s[2] != 3 || s[3] != 2 || s[4] != 1 { return -8 }
     s.reverse()  // [1, 2, 3, 4, 5]
-    s.rotateLeft(2) // [3, 4, 5, 1, 2]
+    s.rotate(left = 2) // [3, 4, 5, 1, 2]
     if s[0] != 3 || s[1] != 4 || s[2] != 5 || s[3] != 1 || s[4] != 2 { return -9 }
-    s.rotateRight(2) // [1, 2, 3, 4, 5]
+    s.rotate(right = 2) // [1, 2, 3, 4, 5]
     if s[0] != 1 || s[1] != 2 || s[2] != 3 || s[3] != 4 || s[4] != 5 { return -10 }
 
     parts := s.splitAt(2)
@@ -6245,6 +6246,7 @@ main :: fn() -> i64 {
 
     let bad_zeroinit = r#"
 mem :: use std.core.mem
+use std.core.algo
 use std.core.ptr.{ Ptr }
 main :: fn() -> i64 {
     _ = mem.zeroInit(Ptr(u8))
@@ -6393,7 +6395,7 @@ fn runtime_type_info_detail_any_vtable_info_and_comptime_debug_fields() {
     let src = r#"
 use std.core.reflection.{ TypeInfo, TypeDetail, typeInfo }
 use std.core.dyn.{ Dyn }
-use std.core.fmt.{ Writer, Format, Debug, debugFields }
+use std.core.fmt.{ Writer, Format, Display, showFields }
 use std.any.{ Any }
 use std.context.{ Context }
 use std.collections.{ Vec }
@@ -6435,10 +6437,10 @@ extend Point: Greet {
     code :: fn(self) -> i64 = self.x + self.y
 }
 
-// Custom Debug leaf + Writer sink for testing `std.core.fmt.debugFields` end-to-end
+// Custom Display leaf + Writer sink for testing `std.core.fmt.showFields` end-to-end
 Flag :: struct { on: bool }
-extend Flag {
-    debug :: fn(self, w: inout Dyn(Writer), f: Format) {
+extend Flag: Display {
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
         if self.on { w.write("ON".asBytes()) } else { w.write("OFF".asBytes()) }
     }
 }
@@ -6588,10 +6590,10 @@ main :: fn() -> i64 {
     // 6. Compile-time reflection `#for m in r.members` + `x.#insert(m.ident())`
     if sumStructFields(pt) != 42 { return 40 }
 
-    // 7. `std.core.fmt.debugFields` end-to-end on `Pair`
+    // 7. `std.core.fmt.showFields` end-to-end on `Pair`
     bw := BufWriter.{ buf = Vec(u8).new() }
     pair := Pair.{ first = Flag.{ on = true }, second = false }
-    debugFields(pair, &bw, Format.{})
+    showFields(pair, &bw, Format.{})
     gotStr := unsafe { str.fromBytesUnchecked(bw.buf.asView()) }
     if gotStr != "Pair { first: ON, second: false }" { return 41 }
 

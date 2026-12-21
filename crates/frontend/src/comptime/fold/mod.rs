@@ -1187,13 +1187,7 @@ impl<'a> Folder<'a> {
             }
             K::Paren => return self.fold_expected(env, tree.child(n, 0), Some(exp_ty)),
             K::Block => {
-                let in_core = self.s.workspace.core == Some(self.s.sources.get(env.file).package);
-                if !in_core
-                    && !self.generic
-                    && env.vars.is_empty()
-                    && !self.allow_ct_escape
-                    && self.is_vm_runtime_type(exp_ty)?
-                {
+                if self.should_defer_to_vm(env) && self.is_vm_runtime_type(exp_ty)? {
                     return self.fail(env, n, Problem::NeedsVm);
                 }
                 let mut local = env.clone();
@@ -1208,12 +1202,8 @@ impl<'a> Folder<'a> {
                     Some(BuiltinForm::If | BuiltinForm::CtIf)
                 ) =>
             {
-                let in_core = self.s.workspace.core == Some(self.s.sources.get(env.file).package);
                 if tree.builtin_form(n) == Some(BuiltinForm::If)
-                    && !in_core
-                    && !self.generic
-                    && env.vars.is_empty()
-                    && !self.allow_ct_escape
+                    && self.should_defer_to_vm(env)
                     && self.is_vm_runtime_type(exp_ty)?
                 {
                     return self.fail(env, n, Problem::NeedsVm);
@@ -1230,12 +1220,8 @@ impl<'a> Folder<'a> {
                     Some(BuiltinForm::Match | BuiltinForm::CtMatch)
                 ) =>
             {
-                let in_core = self.s.workspace.core == Some(self.s.sources.get(env.file).package);
                 if tree.builtin_form(n) == Some(BuiltinForm::Match)
-                    && !in_core
-                    && !self.generic
-                    && env.vars.is_empty()
-                    && !self.allow_ct_escape
+                    && self.should_defer_to_vm(env)
                     && self.is_vm_runtime_type(exp_ty)?
                 {
                     return self.fail(env, n, Problem::NeedsVm);

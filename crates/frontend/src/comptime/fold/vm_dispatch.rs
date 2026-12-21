@@ -33,7 +33,7 @@ impl<'a> Folder<'a> {
         nested_binder_tys: &[Option<TypeId>],
         ret_ty: TypeId,
     ) -> Result<Option<(CtValue, bool)>, Stop> {
-        use crate::types::header::{Mode, ParamKind};
+        use crate::types::header::ParamKind;
         use crate::units::entity::{Flavour, InstanceOf};
 
         let fn_entity = *self.s.entities.get(f);
@@ -47,7 +47,6 @@ impl<'a> Folder<'a> {
         }
         if h.extern_.as_ref().is_some_and(|e| !e.pure)
             || (!h.nested_binders.is_empty() && nested_binder_tys.len() != h.nested_binders.len())
-            || matches!(h.result_mode, Mode::Inout)
         {
             return Ok(None);
         }
@@ -91,9 +90,6 @@ impl<'a> Folder<'a> {
             };
             match p.kind {
                 ParamKind::Run | ParamKind::Pack => {
-                    if matches!(p.mode, Mode::Inout | Mode::Out) && !env.vars.is_empty() {
-                        return Ok(None);
-                    }
                     if let Some(crate::types::header::Variadic::Inferred { count_binder, .. }) =
                         p.variadic
                     {
