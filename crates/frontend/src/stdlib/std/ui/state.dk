@@ -4,9 +4,10 @@
 //! while giving every declarative widget direct access to the active [`Theme`], focus/hover/scroll
 //! state, dirty tracking, and accessibility announcements.
 
-use std.allocator.{ Align }
+use std.allocator.{ Align, TempRegion, dropDefaultTempAllocator }
 use std.any.{ AnyView }
 use std.collections.dict.{ Dict }
+use std.collections.vec.{ Vec }
 use std.context.{ context }
 use std.core.assert.{ assert }
 use std.core.base
@@ -98,12 +99,16 @@ extend State($T) {
     @inline signalPtr :: fn(in self) -> Ptr(Signal(T)) = self.ptr
 }
 
-/// Type-erased heap slot owned by [`UiSession`] for view-local `useState` cells.
+/// Type-erased bump-allocated slot owned by [`UiSession.stateRegion`] for view-local `useState` cells.
 @private(file)
 StateSlot :: struct {
     ptr: Ptr(u8),
-    size: usize,
-    align: usize,
+    dropFn: fn.thin(Ptr(u8)),
+}
+
+@private(file)
+dropSignalRaw :: fn($T: type, raw: Ptr(u8)) {
+    _ = unsafe { raw.cast(Signal(T)).read() }
 }
 
 // MARK: UiSession (Long-Lived Interaction, Theme & A11y State)
@@ -138,8 +143,14 @@ UiSession :: struct {
     scrollOffsets: Dict(UiId, f32x2) = .new(),
     /// Persistent text-field caret byte offsets keyed by [`UiId`].
     caretOffsets: Dict(UiId, usize) = .new(),
+    /// Persistent text-field selection anchor byte offsets keyed by [`UiId`].
+    selectionAnchors: Dict(UiId, usize) = .new(),
     /// View-local `useState` cells keyed by [`UiId`], persisted across frames.
     localState: Dict(UiId, StateSlot) = .new(),
+    /// Creation-order list of allocated `useState` slots for LIFO destruction on `UiSession.drop`.
+    stateSlots: Vec(StateSlot) = .new(),
+    /// Dedicated virtual-memory bump region owning all `useState` backing storage (isolated from per-frame `context.temp`).
+    stateRegion: TempRegion = .empty(),
 
     /// Latest accessibility tree snapshot built during layout.
     a11yTree: A11yTree = .new(),
@@ -182,9 +193,20 @@ extend UiSession {
     /// Returns the stored caret byte offset for text field [`id`].
     caretOf :: fn(in self, id: UiId, defaultPos: usize) -> usize = self.caretOffsets.get(id) ?? defaultPos
 
-    /// Updates the stored caret byte offset for text field [`id`] and marks the session dirty.
+    /// Returns the stored selection anchor byte offset for text field [`id`].
+    selectionAnchorOf :: fn(in self, id: UiId, defaultPos: usize) -> usize = self.selectionAnchors.get(id) ?? defaultPos
+
+    /// Moves the caret to [`pos`] and collapses any active selection.
     setCaret :: fn(inout self, id: UiId, pos: usize) {
         _ = self.caretOffsets.insert(id, pos)
+        _ = self.selectionAnchors.insert(id, pos)
+        self.markDirty()
+    }
+
+    /// Sets both selection [`anchor`] and [`caret`] byte offsets for text field [`id`].
+    setSelection :: fn(inout self, id: UiId, anchor: usize, caret: usize) {
+        _ = self.selectionAnchors.insert(id, anchor)
+        _ = self.caretOffsets.insert(id, caret)
         self.markDirty()
     }
 
@@ -209,7 +231,9 @@ extend UiSession {
         }
         sz := sizeOf(Signal(T)).max(1usize)
         al := Align.of(Signal(T))
-        bufOpt: Option([]u8) = context.allocator.alloc(sz, al, #loc)
+        prevRegion := self.stateRegion.swapIn()
+        bufOpt: Option([]u8) = context.temp.alloc(sz, al, #loc)
+        self.stateRegion = prevRegion.swapIn()
         buf := match bufOpt {
             .some(b) => b,
             .none => panic("out of memory allocating std.ui.State"),
@@ -219,7 +243,12 @@ extend UiSession {
         slotIdx := self.nextSignalSlot
         self.nextSignalSlot = slotIdx + 1usize
         unsafe { sigPtr.write(Signal(T).{ slot = slotIdx, value = initial }) }
-        _ = self.localState.insert(id, .{ ptr = raw, size = sz, align = alignOf(Signal(T)).max(1usize) })
+        slot := StateSlot.{
+            ptr = raw,
+            dropFn = { [] |p: Ptr(u8)| dropSignalRaw(T, p) },
+        }
+        _ = self.localState.insert(id, slot)
+        self.stateSlots.push(slot)
         return .{ ptr = sigPtr }
     }
 
@@ -238,7 +267,9 @@ extend UiSession {
         }
         sz := sizeOf(Signal(T)).max(1usize)
         al := Align.of(Signal(T))
-        bufOpt: Option([]u8) = context.allocator.alloc(sz, al, #loc)
+        prevRegion := self.stateRegion.swapIn()
+        bufOpt: Option([]u8) = context.temp.alloc(sz, al, #loc)
+        self.stateRegion = prevRegion.swapIn()
         buf := match bufOpt {
             .some(b) => b,
             .none => panic("out of memory allocating std.ui.State"),
@@ -248,8 +279,30 @@ extend UiSession {
         slotIdx := self.nextSignalSlot
         self.nextSignalSlot = slotIdx + 1usize
         unsafe { sigPtr.write(Signal(T).{ slot = slotIdx, value = init() }) }
-        _ = self.localState.insert(id, .{ ptr = raw, size = sz, align = alignOf(Signal(T)).max(1usize) })
+        slot := StateSlot.{
+            ptr = raw,
+            dropFn = { [] |p: Ptr(u8)| dropSignalRaw(T, p) },
+        }
+        _ = self.localState.insert(id, slot)
+        self.stateSlots.push(slot)
         return .{ ptr = sigPtr }
+    }
+
+    @drop
+    drop :: fn(move self) {
+        // Run destructors for all view-local `State(T)` cells in LIFO order (e.g. `String`, `Vec`),
+        // then release the session's virtual-memory `TempRegion` in O(1).
+        i := self.stateSlots.len()
+        while i > 0usize {
+            i -= 1usize
+            slot := unsafe { self.stateSlots.getUnchecked(i) }
+            slot.dropFn(slot.ptr)
+        }
+        if self.stateRegion.base != 0usize {
+            prevRegion := self.stateRegion.swapIn()
+            dropDefaultTempAllocator()
+            _ = prevRegion.swapIn()
+        }
     }
 }
 

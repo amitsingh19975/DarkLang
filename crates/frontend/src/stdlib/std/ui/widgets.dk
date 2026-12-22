@@ -16,6 +16,7 @@ use std.gfx.layout.{ Align, DisplayMode, Justify, Length, Overflow }
 use std.gfx.text.{ FontWeight }
 use std.string.{ String }
 use std.ui.a11y.{ A11yAction, A11yProps, A11yRole, UiId }
+use std.ui.platform.{ clipboardGet, clipboardSet, isLineJumpMod, isPrimaryShortcutMod, isWordJumpMod }
 use std.ui.runtime.{ UiFrame, UiHarness, UiNode, UiNodeKind, activeFrame }
 use std.ui.state.{ Signal, State, activeSession, activeTheme }
 use std.ui.style.{ Style }
@@ -495,8 +496,86 @@ slider :: fn(
     }
 }
 
+@private(file)
+isWordByte :: fn(b: u8) -> bool =
+    (b >= 48u8 && b <= 57u8)
+        || (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+        || b == 95u8
+        || b >= 0x80u8
+
+@private(file)
+prevCharBoundary :: fn(bytes: []u8, pos: usize) -> usize {
+    if pos == 0usize { return 0usize }
+    i := pos.min(bytes.len()) - 1usize
+    while i > 0usize && (unsafe { bytes.getUnchecked(i) } & 0xC0u8) == 0x80u8 {
+        i -= 1usize
+    }
+    return i
+}
+
+@private(file)
+nextCharBoundary :: fn(bytes: []u8, pos: usize) -> usize {
+    n := bytes.len()
+    if pos >= n { return n }
+    i := pos + 1usize
+    while i < n && (unsafe { bytes.getUnchecked(i) } & 0xC0u8) == 0x80u8 {
+        i += 1usize
+    }
+    return i
+}
+
+@private(file)
+prevWordBoundary :: fn(bytes: []u8, pos: usize) -> usize {
+    i := pos.min(bytes.len())
+    while i > 0usize {
+        p := prevCharBoundary(bytes, i)
+        if isWordByte(unsafe { bytes.getUnchecked(p) }) { break }
+        i = p
+    }
+    while i > 0usize {
+        p := prevCharBoundary(bytes, i)
+        if !isWordByte(unsafe { bytes.getUnchecked(p) }) { break }
+        i = p
+    }
+    return i
+}
+
+@private(file)
+nextWordBoundary :: fn(bytes: []u8, pos: usize) -> usize {
+    n := bytes.len()
+    i := pos.min(n)
+    while i < n && !isWordByte(unsafe { bytes.getUnchecked(i) }) {
+        i = nextCharBoundary(bytes, i)
+    }
+    while i < n && isWordByte(unsafe { bytes.getUnchecked(i) }) {
+        i = nextCharBoundary(bytes, i)
+    }
+    return i
+}
+
+@private(file)
+replaceByteRange :: fn(bytes: []u8, lo: usize, hi: usize, insert: str) -> String {
+    n := bytes.len()
+    a := lo.min(n)
+    b := hi.min(n).max(a)
+    ins := insert.asBytes()
+    out := String.withCapacity(a + ins.len() + (n - b))
+    if a > 0usize {
+        out.pushStr(unsafe { str.fromBytesUnchecked(bytes[0usize..a]) })
+    }
+    if ins.len() > 0usize {
+        out.pushStr(insert)
+    }
+    if b < n {
+        out.pushStr(unsafe { str.fromBytesUnchecked(bytes[b..n]) })
+    }
+    return out
+}
+
 /// Editable single-line text field bound directly to a reactive `Signal(String)`.
-/// Supports keyboard typing, backspace, Left/Right/Home/End caret movement, and `A11yAction.setValue`.
+/// Supports caret-accurate UTF-8 typing, OS-native word/line jump & deletion (`Option`/`Cmd` on macOS,
+/// `Ctrl` on Windows/Linux), Shift selection, Select All, Cut/Copy/Paste, and `A11yAction.setValue`.
 textField :: fn(
     value: inout Signal(String),
     placeholder: str = "",
@@ -519,34 +598,163 @@ textField :: fn(
         if unsafe { f.*.pending.textInsertId } is .some(tid) && tid == id {
             ins := unsafe { f.*.pending.textInsert.view() }
             if ins.len() > 0usize {
-                cur := String.from(value.value.view())
-                cur.pushStr(ins)
-                nLen := cur.len()
-                value.set(move cur)
-                unsafe { s.*.setCaret(id, nLen) }
+                bytes := value.value.asBytes()
+                curLen := bytes.len()
+                caret := unsafe { s.*.caretOf(id, curLen) }.min(curLen)
+                anchor := unsafe { s.*.selectionAnchorOf(id, caret) }.min(curLen)
+                lo := anchor.min(caret)
+                hi := anchor.max(caret)
+                next := replaceByteRange(bytes, lo, hi, ins)
+                newCaret := lo + ins.len()
+                value.set(move next)
+                unsafe { s.*.setCaret(id, newCaret) }
             }
         }
         if unsafe { f.*.pending.textKey } is .some(tk) && tk.0 == id {
-            curLen := value.value.len()
-            caret := unsafe { s.*.caretOf(id, curLen) }
-            match tk.1 {
-                .backspace => {
-                    if curLen > 0usize {
-                        bytes := value.value.asBytes()
-                        next := String.from(unsafe { str.fromBytesUnchecked(bytes[0usize..(curLen - 1usize)]) })
-                        value.set(move next)
-                        unsafe { s.*.setCaret(id, curLen - 1usize) }
-                    }
-                },
-                .left => {
-                    if caret > 0usize { unsafe { s.*.setCaret(id, caret - 1usize) } }
-                },
-                .right => {
-                    if caret < curLen { unsafe { s.*.setCaret(id, caret + 1usize) } }
-                },
-                .home => unsafe { s.*.setCaret(id, 0usize) },
-                .end => unsafe { s.*.setCaret(id, curLen) },
-                _ => {},
+            bytes := value.value.asBytes()
+            curLen := bytes.len()
+            caret := unsafe { s.*.caretOf(id, curLen) }.min(curLen)
+            anchor := unsafe { s.*.selectionAnchorOf(id, caret) }.min(curLen)
+            lo := anchor.min(caret)
+            hi := anchor.max(caret)
+            hasSel := lo != hi
+            k := tk.1
+            mods := tk.2
+
+            if isPrimaryShortcutMod(mods) {
+                match k {
+                    .a => unsafe { s.*.setSelection(id, 0usize, curLen) },
+                    .c => {
+                        if hasSel {
+                            clipboardSet(unsafe { str.fromBytesUnchecked(bytes[lo..hi]) })
+                        }
+                    },
+                    .x => {
+                        if hasSel {
+                            clipboardSet(unsafe { str.fromBytesUnchecked(bytes[lo..hi]) })
+                            next := replaceByteRange(bytes, lo, hi, "")
+                            value.set(move next)
+                            unsafe { s.*.setCaret(id, lo) }
+                        }
+                    },
+                    .v => {
+                        pasted := clipboardGet()
+                        if pasted.len() > 0usize {
+                            pLen := pasted.len()
+                            next := replaceByteRange(bytes, lo, hi, pasted.view())
+                            value.set(move next)
+                            unsafe { s.*.setCaret(id, lo + pLen) }
+                        }
+                    },
+                    .left => {
+                        if mods.shift {
+                            unsafe { s.*.setSelection(id, anchor, 0usize) }
+                        } else {
+                            unsafe { s.*.setCaret(id, 0usize) }
+                        }
+                    },
+                    .right => {
+                        if mods.shift {
+                            unsafe { s.*.setSelection(id, anchor, curLen) }
+                        } else {
+                            unsafe { s.*.setCaret(id, curLen) }
+                        }
+                    },
+                    .backspace => {
+                        delLo := if hasSel { lo } else { 0usize }
+                        delHi := if hasSel { hi } else { caret }
+                        if delLo < delHi {
+                            next := replaceByteRange(bytes, delLo, delHi, "")
+                            value.set(move next)
+                            unsafe { s.*.setCaret(id, delLo) }
+                        }
+                    },
+                    _ => {},
+                }
+            } else {
+                match k {
+                    .backspace => {
+                        if hasSel {
+                            next := replaceByteRange(bytes, lo, hi, "")
+                            value.set(move next)
+                            unsafe { s.*.setCaret(id, lo) }
+                        } else if caret > 0usize {
+                            delStart := if isLineJumpMod(mods) {
+                                0usize
+                            } else if isWordJumpMod(mods) {
+                                prevWordBoundary(bytes, caret)
+                            } else {
+                                prevCharBoundary(bytes, caret)
+                            }
+                            next := replaceByteRange(bytes, delStart, caret, "")
+                            value.set(move next)
+                            unsafe { s.*.setCaret(id, delStart) }
+                        }
+                    },
+                    .delete => {
+                        if hasSel {
+                            next := replaceByteRange(bytes, lo, hi, "")
+                            value.set(move next)
+                            unsafe { s.*.setCaret(id, lo) }
+                        } else if caret < curLen {
+                            delEnd := if isWordJumpMod(mods) {
+                                nextWordBoundary(bytes, caret)
+                            } else {
+                                nextCharBoundary(bytes, caret)
+                            }
+                            next := replaceByteRange(bytes, caret, delEnd, "")
+                            value.set(move next)
+                            unsafe { s.*.setCaret(id, caret) }
+                        }
+                    },
+                    .left => {
+                        target := if isLineJumpMod(mods) {
+                            0usize
+                        } else if isWordJumpMod(mods) {
+                            prevWordBoundary(bytes, caret)
+                        } else if !mods.shift && hasSel {
+                            lo
+                        } else {
+                            prevCharBoundary(bytes, caret)
+                        }
+                        if mods.shift {
+                            unsafe { s.*.setSelection(id, anchor, target) }
+                        } else {
+                            unsafe { s.*.setCaret(id, target) }
+                        }
+                    },
+                    .right => {
+                        target := if isLineJumpMod(mods) {
+                            curLen
+                        } else if isWordJumpMod(mods) {
+                            nextWordBoundary(bytes, caret)
+                        } else if !mods.shift && hasSel {
+                            hi
+                        } else {
+                            nextCharBoundary(bytes, caret)
+                        }
+                        if mods.shift {
+                            unsafe { s.*.setSelection(id, anchor, target) }
+                        } else {
+                            unsafe { s.*.setCaret(id, target) }
+                        }
+                    },
+                    .home => {
+                        if mods.shift {
+                            unsafe { s.*.setSelection(id, anchor, 0usize) }
+                        } else {
+                            unsafe { s.*.setCaret(id, 0usize) }
+                        }
+                    },
+                    .end => {
+                        if mods.shift {
+                            unsafe { s.*.setSelection(id, anchor, curLen) }
+                        } else {
+                            unsafe { s.*.setCaret(id, curLen) }
+                        }
+                    },
+                    _ => {},
+                }
             }
         }
     }

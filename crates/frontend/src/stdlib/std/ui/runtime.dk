@@ -113,8 +113,8 @@ PendingInput :: struct {
     dragRatio: Option((UiId, f32)) = .none,
     /// Focused slider increment/decrement step (`+1` or `-1`).
     stepDelta: Option((UiId, i32)) = .none,
-    /// Focused text field key press (backspace, arrows, home, end).
-    textKey: Option((UiId, Key)) = .none,
+    /// Focused text field key press with modifiers (arrows, backspace, delete, Cmd/Ctrl/Option shortcuts).
+    textKey: Option((UiId, Key, Modifiers)) = .none,
     /// Focused text field UTF-8 text insertion.
     textInsertId: Option(UiId) = .none,
     textInsert: String,
@@ -703,9 +703,23 @@ extend UiFrame {
                 inner := r.inset(Insets.symmetric(h = 10.0, v = 6.0))
                 canvas.pushClip(inner, CornerRadius.zero())
                 origin := f32x2.new(inner.x, inner.y + (inner.h - layout.bounds.h).max(0.0) * 0.5)
+                if isFocused && hasText {
+                    len := self.nodes[idx].label.len()
+                    caretPos := session.caretOf(id, len).min(len)
+                    anchorPos := session.selectionAnchorOf(id, caretPos).min(len)
+                    if anchorPos != caretPos {
+                        lo := anchorPos.min(caretPos)
+                        hi := anchorPos.max(caretPos)
+                        rLo := layout.caretRect(lo, 1.5)
+                        rHi := layout.caretRect(hi, 1.5)
+                        selRect := Rect.new(rLo.x, rLo.y, (rHi.x - rLo.x).max(2.0), rLo.h)
+                        canvas.fillRect(selRect.offset(origin), Paint.color(th.accent.mulAlpha(0.35)))
+                    }
+                }
                 canvas.drawText(layout, origin)
                 if isFocused {
-                    caretPos := session.caretOf(id, self.nodes[idx].label.len())
+                    len := self.nodes[idx].label.len()
+                    caretPos := session.caretOf(id, len).min(len)
                     caret := layout.caretRect(if hasText { caretPos } else { 0usize }, 1.5)
                     canvas.fillRect(caret.offset(origin), Paint.color(th.borderFocus))
                 }
@@ -870,7 +884,7 @@ extend UiFrame {
                                 }
                             },
                             .textField => {
-                                self.pending.textKey = .some((fid, k))
+                                self.pending.textKey = .some((fid, k, mods))
                                 session.markDirty()
                             },
                             _ => {},
@@ -991,6 +1005,7 @@ extend UiHarness {
         vp := self.viewport
 
         unsafe {
+            frameMark := context.temp.regionStart()
             framePtr.*.clear()
             prev := context.user
             withSess := prev.with(AnyView.of(sessionPtr))
@@ -1007,6 +1022,7 @@ extend UiHarness {
             dl := canvas.finish()
             rendererPtr.*.render(dl, vp.size(), &tbPtr.*, &atlasPtr.*)
             sessionPtr.*.markRendered()
+            context.temp.regionEnd(frameMark)
         }
     }
 

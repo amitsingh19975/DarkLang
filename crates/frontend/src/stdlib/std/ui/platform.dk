@@ -1,7 +1,47 @@
-//! Platform-specific accessibility and runtime integrations for `std.ui`.
+//! Platform-specific accessibility, clipboard, and OS-native keyboard conventions for `std.ui`.
 
+use std.core.base
 use std.core.compiler.{ target }
+use std.core.str.{ str }
+use std.string.{ String }
+use std.window.{ Modifiers }
+use.syntax std.core.syntax
 
 using #if target().isApple() {
     use.export std.ui.platform.apple.a11y.{ AppleA11yBackend }
+    use std.ui.platform.apple.clipboard.{ appleClipboardGet, appleClipboardSet }
+
+    /// Returns `true` when the OS primary shortcut modifier is held (`Cmd` on macOS).
+    @inline isPrimaryShortcutMod :: fn(mods: Modifiers) -> bool = mods.meta && !mods.ctrl
+
+    /// Returns `true` when the OS word-navigation/deletion modifier is held (`Option` on macOS).
+    @inline isWordJumpMod :: fn(mods: Modifiers) -> bool = mods.alt && !mods.meta
+
+    /// Returns `true` when the OS line-start/end modifier is held (`Cmd` on macOS).
+    @inline isLineJumpMod :: fn(mods: Modifiers) -> bool = mods.meta && !mods.alt
+
+    /// Reads plain UTF-8 text from the native OS clipboard.
+    clipboardGet :: fn() -> String = appleClipboardGet()
+
+    /// Writes plain UTF-8 [`text`] to the native OS clipboard.
+    clipboardSet :: fn(text: str) {
+        appleClipboardSet(text)
+    }
+} else {
+    /// Returns `true` when the OS primary shortcut modifier is held (`Ctrl` on Windows/Linux).
+    @inline isPrimaryShortcutMod :: fn(mods: Modifiers) -> bool = mods.ctrl && !mods.meta
+
+    /// Returns `true` when the OS word-navigation/deletion modifier is held (`Ctrl` on Windows/Linux).
+    @inline isWordJumpMod :: fn(mods: Modifiers) -> bool = mods.ctrl && !mods.alt
+
+    /// Returns `true` when the OS line-start/end modifier is held (`false` on Windows/Linux — use `Home`/`End`).
+    @inline isLineJumpMod :: fn(mods: Modifiers) -> bool = false
+
+    /// Reads plain UTF-8 text from the OS clipboard (no-op fallback).
+    clipboardGet :: fn() -> String = String.new()
+
+    /// Writes plain UTF-8 [`text`] to the OS clipboard (no-op fallback).
+    clipboardSet :: fn(text: str) {
+        _ = text
+    }
 }

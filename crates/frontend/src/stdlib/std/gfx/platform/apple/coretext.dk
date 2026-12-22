@@ -52,6 +52,8 @@ CachedFont :: struct {
 CoreTextBackend :: struct {
     /// Default font PostScript/family name (`"system"` uses the native macOS UI font, e.g. SF Pro).
     familyName: String = String.from("system"),
+    /// Display HiDPI scale factor (`1.0` for standard, `2.0` for Retina).
+    scale: f32 = 1.0,
     /// Cache mapping `(fontInstanceId << 16 | sizeQuarterPx)` -> retained `CTFontRef`.
     fontCache: Dict(u64, CachedFont) = .new(),
 }
@@ -311,8 +313,11 @@ extend CoreTextBackend: TextBackend {
             ct.CTFontGetAdvancesForGlyphs(fontRef, 0u32, Ptr.of(gid), Ptr.of(adv), 1i64)
         }
 
-        w := adv.width.to(f32).ceil().max(sizePx * 0.6).to(u32).max(2u32) + 2u32
-        h := (ascent + descent).ceil().max(sizePx).to(u32).max(2u32)
+        sc := self.scale.max(1.0)
+        logW := adv.width.to(f32).ceil().max(sizePx * 0.6) + 2.0
+        logH := (ascent + descent).ceil().max(sizePx)
+        w := (logW * sc).ceil().to(u32).max(2u32)
+        h := (logH * sc).ceil().to(u32).max(2u32)
 
         buf := Vec(u8).withCapacity((w * h).to(usize))
         for _ in 0usize..(w * h).to(usize) {
@@ -332,6 +337,9 @@ extend CoreTextBackend: TextBackend {
             )
         }
         unsafe {
+            if sc != 1.0 {
+                ct.CGContextScaleCTM(ctx, sc.to(f64), sc.to(f64))
+            }
             ct.CGContextSetGrayFillColor(ctx, 1.0, 1.0)
             ct.CGContextSetShouldAntialias(ctx, true)
             pos := ct.CGPoint.{ x = 1.0, y = descent.to(f64) }

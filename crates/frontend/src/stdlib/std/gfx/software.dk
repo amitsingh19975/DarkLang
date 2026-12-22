@@ -188,12 +188,20 @@ extend SoftwareRenderer {
         x1 := vis.maxX().ceil().to(i32).min(self.width.to(i32))
         y1 := vis.maxY().ceil().to(i32).min(self.height.to(i32))
 
-        // Fast axis-aligned solid-fill scanline paths (rect clip, identity or pure translation).
-        isTranslateOnly := transform.a == 1.0 && transform.b == 0.0 && transform.c == 0.0 && transform.d == 1.0
+        // Fast axis-aligned solid-fill scanline paths (rect clip, identity, translation, or uniform HiDPI scale).
+        isAxisAligned := transform.b == 0.0 && transform.c == 0.0 && transform.a > 0.0 && transform.d > 0.0
+        uniformScale := (transform.a - transform.d).abs() < 0.0001
         uniformR := radius.tl == radius.tr && radius.tl == radius.br && radius.tl == radius.bl
-        if isTranslateOnly && clip.radius.isZero() && uniformR {
+        if isAxisAligned && uniformScale && clip.radius.isZero() && uniformR {
             if paint is .solid(baseCol) {
-                tRect := Rect.new(rect.x + transform.tx, rect.y + transform.ty, rect.w, rect.h)
+                sc := transform.a
+                tRect := Rect.new(
+                    rect.x * sc + transform.tx,
+                    rect.y * sc + transform.ty,
+                    rect.w * sc,
+                    rect.h * sc,
+                )
+                tRadius := CornerRadius.all(radius.tl * sc)
                 premul := baseCol.mulAlpha(opacity).toPremul()
                 if premul.rgba.w <= 0.0 {
                     return
@@ -201,7 +209,7 @@ extend SoftwareRenderer {
                 opaque := premul.rgba.w >= 1.0
 
                 // Zero-radius solid axis-aligned rect: skip SDF & sqrt completely.
-                if radius.isZero() {
+                if tRadius.isZero() {
                     if opaque {
                         for py in y0..y1 {
                             rowOff := (py.to(u32) * self.width).to(usize)
@@ -226,7 +234,7 @@ extend SoftwareRenderer {
                 // 4-pixel-wide SIMD scanline path for uniform rounded rectangles.
                 // Rows strictly inside the vertical flat band `[flatY0..flatY1]` have constant coverage = 1
                 // across the entire horizontal interior `[flatX0..flatX1]` (skipping SDF/sqrt completely!).
-                r := radius.tl.max(0.0).min((tRect.w * 0.5).min(tRect.h * 0.5).max(0.0))
+                r := tRadius.tl.max(0.0).min((tRect.w * 0.5).min(tRect.h * 0.5).max(0.0))
                 flatY0 := (tRect.y + r + 1.0).ceil().to(i32).max(y0)
                 flatY1 := (tRect.maxY() - r - 1.0).floor().to(i32).min(y1)
                 flatX0 := (tRect.x + 1.0).ceil().to(i32).max(x0)
@@ -236,7 +244,7 @@ extend SoftwareRenderer {
                     if py >= flatY0 && py < flatY1 && flatX0 < flatX1 {
                         fy := py.to(f32) + 0.5
                         for px in x0..flatX0 {
-                            cov := sdfCoverage(roundedRectSdf(f32x2.new(px.to(f32) + 0.5, fy), tRect, radius))
+                            cov := sdfCoverage(roundedRectSdf(f32x2.new(px.to(f32) + 0.5, fy), tRect, tRadius))
                             if cov > 0.0 {
                                 idx := rowOff + px.to(usize)
                                 if cov >= 1.0 && opaque {
@@ -257,7 +265,7 @@ extend SoftwareRenderer {
                             }
                         }
                         for px in flatX1..x1 {
-                            cov := sdfCoverage(roundedRectSdf(f32x2.new(px.to(f32) + 0.5, fy), tRect, radius))
+                            cov := sdfCoverage(roundedRectSdf(f32x2.new(px.to(f32) + 0.5, fy), tRect, tRadius))
                             if cov > 0.0 {
                                 idx := rowOff + px.to(usize)
                                 if cov >= 1.0 && opaque {
@@ -321,7 +329,7 @@ extend SoftwareRenderer {
                         px += 4
                     }
                     while px < x1 {
-                        cov := sdfCoverage(roundedRectSdf(f32x2.new(px.to(f32) + 0.5, fy), tRect, radius))
+                        cov := sdfCoverage(roundedRectSdf(f32x2.new(px.to(f32) + 0.5, fy), tRect, tRadius))
                         if cov > 0.0 {
                             idx := rowOff + px.to(usize)
                             if cov >= 1.0 && opaque {
@@ -374,17 +382,31 @@ extend SoftwareRenderer {
         x1 := vis.maxX().ceil().to(i32).min(self.width.to(i32))
         y1 := vis.maxY().ceil().to(i32).min(self.height.to(i32))
 
-        isTranslateOnly := transform.a == 1.0 && transform.b == 0.0 && transform.c == 0.0 && transform.d == 1.0
-        if isTranslateOnly && clip.radius.isZero() {
+        isAxisAligned := transform.b == 0.0 && transform.c == 0.0 && transform.a > 0.0 && transform.d > 0.0
+        uniformScale := (transform.a - transform.d).abs() < 0.0001
+        if isAxisAligned && uniformScale && clip.radius.isZero() {
             if paint is .solid(baseCol) {
-                tRect := Rect.new(rect.x + transform.tx, rect.y + transform.ty, rect.w, rect.h)
+                sc := transform.a
+                tRect := Rect.new(
+                    rect.x * sc + transform.tx,
+                    rect.y * sc + transform.ty,
+                    rect.w * sc,
+                    rect.h * sc,
+                )
+                tRadius := CornerRadius.{
+                    tl = radius.tl * sc,
+                    tr = radius.tr * sc,
+                    br = radius.br * sc,
+                    bl = radius.bl * sc,
+                }
+                tHalfW := (stroke.width * sc * 0.5).max(0.5)
                 premul := baseCol.mulAlpha(opacity).toPremul()
                 if premul.rgba.w <= 0.0 {
                     return
                 }
-                // Skip the hollow interior where `roundedRectSdf` is strictly below `-(halfW + 1.5)`.
-                maxR := radius.tl.max(radius.tr).max(radius.br).max(radius.bl).max(0.0)
-                inset := halfW + 1.5
+                // Skip the hollow interior where `roundedRectSdf` is strictly below `-(tHalfW + 1.5)`.
+                maxR := tRadius.tl.max(tRadius.tr).max(tRadius.br).max(tRadius.bl).max(0.0)
+                inset := tHalfW + 1.5
                 holeY0 := (tRect.y + maxR.max(inset)).ceil().to(i32).max(y0)
                 holeY1 := (tRect.maxY() - maxR.max(inset)).floor().to(i32).min(y1)
                 holeX0 := (tRect.x + inset).ceil().to(i32).max(x0)
@@ -399,7 +421,7 @@ extend SoftwareRenderer {
                             px = holeX1
                             if px >= x1 { break }
                         }
-                        d := roundedRectSdf(f32x2.new(px.to(f32) + 0.5, fy), tRect, radius).abs() - halfW
+                        d := roundedRectSdf(f32x2.new(px.to(f32) + 0.5, fy), tRect, tRadius).abs() - tHalfW
                         cov := sdfCoverage(d)
                         if cov > 0.0 {
                             idx := rowOff + px.to(usize)
@@ -455,22 +477,39 @@ extend SoftwareRenderer {
         invBlur := 1.0 / (blur * 1.5)
         shadowPremul := shadow.color.mulAlpha(opacity).toPremul()
 
-        if isId && clip.radius.isZero() {
-            // Fast path: interior flat band where `d <= -halfBlur` has constant weight 1.0 (skip SDF + sqrt!).
-            maxR := radius.tl.max(radius.tr).max(radius.br).max(radius.bl).max(0.0)
-            flatPad := maxR + halfBlur + 1.0
-            flatX0 := (shifted.x + flatPad).ceil().to(i32).max(x0)
-            flatX1 := (shifted.maxX() - flatPad).floor().to(i32).min(x1)
-            flatY0 := (shifted.y + flatPad).ceil().to(i32).max(y0)
-            flatY1 := (shifted.maxY() - flatPad).floor().to(i32).min(y1)
+        isAxisAligned := transform.b == 0.0 && transform.c == 0.0 && transform.a > 0.0 && transform.d > 0.0
+        uniformScale := (transform.a - transform.d).abs() < 0.0001
+        if isAxisAligned && uniformScale && clip.radius.isZero() {
+            // Fast path: interior flat band where `d <= -tHalfBlur` has constant weight 1.0 (skip SDF + sqrt!).
+            sc := transform.a
+            tShifted := Rect.new(
+                shifted.x * sc + transform.tx,
+                shifted.y * sc + transform.ty,
+                shifted.w * sc,
+                shifted.h * sc,
+            )
+            tRadius := CornerRadius.{
+                tl = radius.tl * sc,
+                tr = radius.tr * sc,
+                br = radius.br * sc,
+                bl = radius.bl * sc,
+            }
+            tHalfBlur := halfBlur * sc
+            tInvBlur := invBlur / sc
+            maxR := tRadius.tl.max(tRadius.tr).max(tRadius.br).max(tRadius.bl).max(0.0)
+            flatPad := maxR + tHalfBlur + 1.0
+            flatX0 := (tShifted.x + flatPad).ceil().to(i32).max(x0)
+            flatX1 := (tShifted.maxX() - flatPad).floor().to(i32).min(x1)
+            flatY0 := (tShifted.y + flatPad).ceil().to(i32).max(y0)
+            flatY1 := (tShifted.maxY() - flatPad).floor().to(i32).min(y1)
             for py in y0..y1 {
                 rowOff := (py.to(u32) * self.width).to(usize)
                 fy := py.to(f32) + 0.5
                 inFlatY := py >= flatY0 && py < flatY1 && flatX0 < flatX1
                 if inFlatY {
                     for px in x0..flatX0 {
-                        d := roundedRectSdf(f32x2.new(px.to(f32) + 0.5, fy), shifted, radius)
-                        t := 1.0 - (d + halfBlur) * invBlur
+                        d := roundedRectSdf(f32x2.new(px.to(f32) + 0.5, fy), tShifted, tRadius)
+                        t := 1.0 - (d + tHalfBlur) * tInvBlur
                         if t > 0.0 {
                             clamped := if t > 1.0 { 1.0 } else { t }
                             idx := rowOff + px.to(usize)
@@ -482,8 +521,8 @@ extend SoftwareRenderer {
                         unsafe { self.pixels.getUnchecked(idx) = self.pixels.getUnchecked(idx).blendOver(shadowPremul) }
                     }
                     for px in flatX1..x1 {
-                        d := roundedRectSdf(f32x2.new(px.to(f32) + 0.5, fy), shifted, radius)
-                        t := 1.0 - (d + halfBlur) * invBlur
+                        d := roundedRectSdf(f32x2.new(px.to(f32) + 0.5, fy), tShifted, tRadius)
+                        t := 1.0 - (d + tHalfBlur) * tInvBlur
                         if t > 0.0 {
                             clamped := if t > 1.0 { 1.0 } else { t }
                             idx := rowOff + px.to(usize)
@@ -492,8 +531,8 @@ extend SoftwareRenderer {
                     }
                 } else {
                     for px in x0..x1 {
-                        d := roundedRectSdf(f32x2.new(px.to(f32) + 0.5, fy), shifted, radius)
-                        t := 1.0 - (d + halfBlur) * invBlur
+                        d := roundedRectSdf(f32x2.new(px.to(f32) + 0.5, fy), tShifted, tRadius)
+                        t := 1.0 - (d + tHalfBlur) * tInvBlur
                         if t > 0.0 {
                             clamped := if t > 1.0 { 1.0 } else { t }
                             idx := rowOff + px.to(usize)

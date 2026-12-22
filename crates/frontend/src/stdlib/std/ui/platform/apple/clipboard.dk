@@ -1,0 +1,65 @@
+//! macOS native clipboard bridge (`NSPasteboard`) for `std.ui`.
+
+use std.collections.vec.{ Vec }
+use std.core.base
+use std.core.ptr.{ Ptr }
+use std.core.str.{ str }
+use std.string.{ String }
+use.syntax std.core.syntax
+
+pb :: use @objc(
+    "<AppKit/AppKit.h>",
+    "<Foundation/Foundation.h>",
+    framework = ["AppKit", "Foundation"],
+    code = "
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+static inline void dark_mac_clipboard_set(const uint8_t *bytes, size_t len) {
+    @autoreleasepool {
+        NSString *s = [[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding];
+        if (!s) return;
+        NSPasteboard *board = [NSPasteboard generalPasteboard];
+        [board clearContents];
+        [board setString:s forType:NSPasteboardTypeString];
+    }
+}
+
+static inline size_t dark_mac_clipboard_get(uint8_t *outBuf, size_t cap) {
+    @autoreleasepool {
+        NSPasteboard *board = [NSPasteboard generalPasteboard];
+        NSString *s = [board stringForType:NSPasteboardTypeString];
+        if (!s) return 0;
+        const char *utf8 = [s UTF8String];
+        if (!utf8) return 0;
+        size_t len = strlen(utf8);
+        if (outBuf && cap > 0) {
+            size_t n = len < cap ? len : cap;
+            memcpy(outBuf, utf8, n);
+        }
+        return len;
+    }
+}
+",
+)
+
+/// Writes UTF-8 [`text`] to the macOS system pasteboard (`Cmd+C` / `Cmd+X`).
+appleClipboardSet :: fn(text: str) {
+    bytes := text.asBytes()
+    unsafe { pb.dark_mac_clipboard_set(bytes.asPtr(), bytes.len().to(u64)) }
+}
+
+/// Reads the current UTF-8 text from the macOS system pasteboard (`Cmd+V`), or returns empty string.
+appleClipboardGet :: fn() -> String {
+    len := unsafe { pb.dark_mac_clipboard_get(Ptr(u8).fromAddr(0u64), 0u64) }.to(usize)
+    if len == 0usize {
+        return String.new()
+    }
+    buf := Vec(u8).withCapacity(len)
+    for _ in 0usize..len {
+        buf.push(0u8)
+    }
+    _ = unsafe { pb.dark_mac_clipboard_get(buf.asSlice().asPtr(), len.to(u64)) }
+    return String.from(unsafe { str.fromBytesUnchecked(buf.asSlice()) })
+}

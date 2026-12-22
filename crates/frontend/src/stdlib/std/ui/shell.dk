@@ -9,7 +9,7 @@
 use std.any.{ AnyView }
 use std.context.{ context }
 use std.core.base
-use std.core.geom.{ Rect }
+use std.core.geom.{ Affine2, Rect, Size }
 use std.core.geom.vec
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
@@ -89,11 +89,16 @@ extend NativeShell {
         }
         w := win.width()
         h := win.height()
+        scale := win.scaleFactor().max(1.0)
+        physW := (w.to(f32) * scale + 0.5).to(u32).max(1u32)
+        physH := (h.to(f32) * scale + 0.5).to(u32).max(1u32)
+        tb := defaultTextBackend()
+        tb.scale = scale
         return .some(.{
             window = win,
-            renderer = SoftwareRenderer.new(w, h),
-            textBackend = defaultTextBackend(),
-            atlas = GlyphAtlas.new(1024u32, 1024u32),
+            renderer = SoftwareRenderer.new(physW, physH),
+            textBackend = tb,
+            atlas = GlyphAtlas.new(2048u32, 2048u32),
             a11y = NoopA11yBackend.{},
             theme = config.theme,
         })
@@ -119,9 +124,21 @@ extend NativeShell {
                     .closeRequested => self.window.close(),
                     .resized(w, h) => {
                         if w > 0u32 && h > 0u32 {
-                            self.renderer.resize(w, h)
+                            sc := self.window.scaleFactor().max(1.0)
+                            pw := (w.to(f32) * sc + 0.5).to(u32).max(1u32)
+                            ph := (h.to(f32) * sc + 0.5).to(u32).max(1u32)
+                            self.renderer.resize(pw, ph)
                             needRender = true
                         }
+                    },
+                    .scaleFactorChanged(sc) => {
+                        eff := sc.max(1.0)
+                        self.textBackend.scale = eff
+                        self.atlas = GlyphAtlas.new(2048u32, 2048u32)
+                        pw := (self.window.width().to(f32) * eff + 0.5).to(u32).max(1u32)
+                        ph := (self.window.height().to(f32) * eff + 0.5).to(u32).max(1u32)
+                        self.renderer.resize(pw, ph)
+                        needRender = true
                     },
                     .mouseMoved(p) => {
                         lastMouseMove = .some(p)
@@ -147,6 +164,7 @@ extend NativeShell {
 
             didRender := false
             if needRender || session.isDirty() {
+                frameMark := context.temp.regionStart()
                 vp := Rect.new(0.0, 0.0, self.window.width().to(f32), self.window.height().to(f32))
                 withSession(&session) {
                     frame.clear()
@@ -160,18 +178,34 @@ extend NativeShell {
                 frame.computeLayoutAndA11yWith(vp, &session, &self.textBackend)
                 self.a11y.updateTree(session.a11yTree)
 
+                scale := self.window.scaleFactor().max(1.0)
+                physW := (self.window.width().to(f32) * scale + 0.5).to(u32).max(1u32)
+                physH := (self.window.height().to(f32) * scale + 0.5).to(u32).max(1u32)
+                if self.renderer.width != physW || self.renderer.height != physH {
+                    self.renderer.resize(physW, physH)
+                }
                 self.renderer.clear(session.theme.bg)
                 canvas := Canvas.new()
+                if scale != 1.0 {
+                    canvas.pushTransform(Affine2.scale(scale, scale))
+                }
                 frame.paint(&canvas, &self.textBackend, session)
+                if scale != 1.0 {
+                    canvas.popTransform()
+                }
                 dl := canvas.finish()
                 winPtr := Ptr.of(self.window)
                 renPtr := Ptr.of(self.renderer)
                 tbPtr := Ptr.of(self.textBackend)
                 atlasPtr := Ptr.of(self.atlas)
-                unsafe { winPtr.*.renderAndPresent(&renPtr.*, dl, &tbPtr.*, &atlasPtr.*) }
+                unsafe {
+                    renPtr.*.render(dl, Size.new(physW.to(f32), physH.to(f32)), &tbPtr.*, &atlasPtr.*)
+                    winPtr.*.present(renPtr.*)
+                }
                 session.markRendered()
                 needRender = false
                 didRender = true
+                unsafe { context.temp.regionEnd(frameMark) }
             }
 
             budgetUs := if didRender || session.activeId is .some(_) { 8000u128 } else { 16000u128 }
@@ -203,9 +237,21 @@ extend NativeShell {
                     .closeRequested => self.window.close(),
                     .resized(w, h) => {
                         if w > 0u32 && h > 0u32 {
-                            self.renderer.resize(w, h)
+                            sc := self.window.scaleFactor().max(1.0)
+                            pw := (w.to(f32) * sc + 0.5).to(u32).max(1u32)
+                            ph := (h.to(f32) * sc + 0.5).to(u32).max(1u32)
+                            self.renderer.resize(pw, ph)
                             needRender = true
                         }
+                    },
+                    .scaleFactorChanged(sc) => {
+                        eff := sc.max(1.0)
+                        self.textBackend.scale = eff
+                        self.atlas = GlyphAtlas.new(2048u32, 2048u32)
+                        pw := (self.window.width().to(f32) * eff + 0.5).to(u32).max(1u32)
+                        ph := (self.window.height().to(f32) * eff + 0.5).to(u32).max(1u32)
+                        self.renderer.resize(pw, ph)
+                        needRender = true
                     },
                     .mouseMoved(p) => {
                         lastMouseMove = .some(p)
@@ -244,15 +290,30 @@ extend NativeShell {
                 frame.computeLayoutAndA11yWith(vp, &session, &self.textBackend)
                 self.a11y.updateTree(session.a11yTree)
 
+                scale := self.window.scaleFactor().max(1.0)
+                physW := (self.window.width().to(f32) * scale + 0.5).to(u32).max(1u32)
+                physH := (self.window.height().to(f32) * scale + 0.5).to(u32).max(1u32)
+                if self.renderer.width != physW || self.renderer.height != physH {
+                    self.renderer.resize(physW, physH)
+                }
                 self.renderer.clear(session.theme.bg)
                 canvas := Canvas.new()
+                if scale != 1.0 {
+                    canvas.pushTransform(Affine2.scale(scale, scale))
+                }
                 frame.paint(&canvas, &self.textBackend, session)
+                if scale != 1.0 {
+                    canvas.popTransform()
+                }
                 dl := canvas.finish()
                 winPtr := Ptr.of(self.window)
                 renPtr := Ptr.of(self.renderer)
                 tbPtr := Ptr.of(self.textBackend)
                 atlasPtr := Ptr.of(self.atlas)
-                unsafe { winPtr.*.renderAndPresent(&renPtr.*, dl, &tbPtr.*, &atlasPtr.*) }
+                unsafe {
+                    renPtr.*.render(dl, Size.new(physW.to(f32), physH.to(f32)), &tbPtr.*, &atlasPtr.*)
+                    winPtr.*.present(renPtr.*)
+                }
                 session.markRendered()
                 needRender = false
                 didRender = true

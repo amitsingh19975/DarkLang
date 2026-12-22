@@ -33,6 +33,7 @@ typedef struct {
     uint32_t width;
     uint32_t height;
     float scaleFactor;
+    uint32_t pendingTextChar;
     uint8_t open;
     uint8_t closeNotified;
 } DarkMacWin;
@@ -198,6 +199,13 @@ static inline int32_t dark_mac_win_poll_event(DarkMacWin *w, DarkMacEvent *out) 
             return 1;
         }
 
+        if (w->pendingTextChar != 0) {
+            out->kind = 10; // textInput
+            out->a = w->pendingTextChar;
+            w->pendingTextChar = 0;
+            return 1;
+        }
+
         NSApplication *app = [NSApplication sharedApplication];
         for (;;) {
             NSEvent *ev = [app nextEventMatchingMask:NSEventMaskAny
@@ -246,6 +254,16 @@ static inline int32_t dark_mac_win_poll_event(DarkMacWin *w, DarkMacEvent *out) 
                 case NSEventTypeKeyDown:
                     out->kind = 8;
                     out->a = (uint32_t)[ev keyCode];
+                    if ((out->mods & (2u | 8u)) == 0) {
+                        NSString *chars = [ev characters];
+                        if (chars != nil && [chars length] > 0) {
+                            uint32_t cp = (uint32_t)[chars characterAtIndex:0];
+                            // Printable BMP characters, excluding DEL (127) and macOS PUA function/arrow keys.
+                            if (cp >= 32u && cp != 127u && (cp < 0xF700u || cp > 0xF8FFu)) {
+                                w->pendingTextChar = cp;
+                            }
+                        }
+                    }
                     return 1;
                 case NSEventTypeKeyUp:
                     out->kind = 9;
@@ -435,6 +453,10 @@ extend MacWindow {
             7i32 => .some(.mouseWheel(pos, mods)),
             8i32 => .some(.keyDown(decodeMacKeyCode(ev.a), mods)),
             9i32 => .some(.keyUp(decodeMacKeyCode(ev.a), mods)),
+            10i32 => match char.fromU32(ev.a) {
+                .some(ch) => .some(.textInput(ch)),
+                .none => .none,
+            },
             _ => .none,
         }
     }
