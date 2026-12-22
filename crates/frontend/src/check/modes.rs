@@ -4059,7 +4059,7 @@ impl<'a> Checker<'a> {
             }
             K::Assign => {
                 let (lhs, rhs) = (t.child(n, 0), t.child(n, 1));
-                self.scan_closure_body(
+                self.scan_closure_move_expr(
                     rhs,
                     lo,
                     hi,
@@ -4083,6 +4083,140 @@ impl<'a> Checker<'a> {
                     outer_state,
                     closures,
                 );
+            }
+            K::Var => {
+                let init = t.child(n, 3);
+                if t.kind(init) != K::None {
+                    self.scan_closure_move_expr(
+                        init,
+                        lo,
+                        hi,
+                        is_move,
+                        closed_list,
+                        explicit_items,
+                        recorded_outer,
+                        summary,
+                        outer_state,
+                        closures,
+                    );
+                }
+            }
+            K::Return => {
+                let (_, value) = t.return_parts(n);
+                if t.kind(value) != K::None {
+                    self.scan_closure_move_expr(
+                        value,
+                        lo,
+                        hi,
+                        is_move,
+                        closed_list,
+                        explicit_items,
+                        recorded_outer,
+                        summary,
+                        outer_state,
+                        closures,
+                    );
+                }
+            }
+            K::Yield => {
+                let val = t.yield_value(n);
+                if t.kind(val) != K::None {
+                    self.scan_closure_move_expr(
+                        val,
+                        lo,
+                        hi,
+                        is_move,
+                        closed_list,
+                        explicit_items,
+                        recorded_outer,
+                        summary,
+                        outer_state,
+                        closures,
+                    );
+                }
+            }
+            K::Break => {
+                let value = t.child(n, 1);
+                if t.kind(value) != K::None {
+                    self.scan_closure_move_expr(
+                        value,
+                        lo,
+                        hi,
+                        is_move,
+                        closed_list,
+                        explicit_items,
+                        recorded_outer,
+                        summary,
+                        outer_state,
+                        closures,
+                    );
+                }
+            }
+            K::Tuple | K::Array => {
+                let children: SmallVec<[NodeId; 4]> = t.nodes(n).collect();
+                for c in children {
+                    self.scan_closure_move_expr(
+                        c,
+                        lo,
+                        hi,
+                        is_move,
+                        closed_list,
+                        explicit_items,
+                        recorded_outer,
+                        summary,
+                        outer_state,
+                        closures,
+                    );
+                }
+            }
+            K::StructLit | K::ImplicitStruct => {
+                let children: SmallVec<[NodeId; 4]> = t.nodes(n).collect();
+                for c in children {
+                    if t.kind(c) == K::FieldInit {
+                        let val = t.child(c, 1);
+                        if !self.is_borrowed_struct_field(n, c) {
+                            self.scan_closure_move_expr(
+                                val,
+                                lo,
+                                hi,
+                                is_move,
+                                closed_list,
+                                explicit_items,
+                                recorded_outer,
+                                summary,
+                                outer_state,
+                                closures,
+                            );
+                        } else {
+                            self.scan_closure_body(
+                                val,
+                                lo,
+                                hi,
+                                is_move,
+                                closed_list,
+                                explicit_items,
+                                recorded_outer,
+                                summary,
+                                outer_state,
+                                closures,
+                            );
+                        }
+                    } else if t.kind(c) == K::StructBase {
+                        let base = t.child(c, 0);
+                        self.scan_closure_body(
+                            base,
+                            lo,
+                            hi,
+                            is_move,
+                            closed_list,
+                            explicit_items,
+                            recorded_outer,
+                            summary,
+                            outer_state,
+                            closures,
+                        );
+                    }
+                }
             }
             K::Binary => {
                 let (lhs, rhs) = (t.child(n, 0), t.child(n, 1));
@@ -4653,6 +4787,59 @@ impl<'a> Checker<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn scan_closure_move_expr(
+        &mut self,
+        expr: NodeId,
+        lo: usize,
+        hi: usize,
+        is_move: bool,
+        closed_list: u8,
+        explicit_items: &FastMap<NodeId, (CaptureKind, NodeId, TypeId)>,
+        recorded_outer: &mut FastMap<NodeId, usize>,
+        summary: &mut ClosureSummary,
+        outer_state: &mut ModeState,
+        closures: &mut ClosureTracker,
+    ) {
+        let mut inner = expr;
+        while self.tree.kind(inner) == K::Paren {
+            inner = self.tree.child(inner, 0);
+        }
+        if let Some((decl, _, _)) = self.resolve_decl_for_capture(inner)
+            && (explicit_items.contains_key(&decl) || decl.index() < lo || decl.index() > hi)
+        {
+            let ty = self.expr_type(inner).unwrap_or_else(|| self.s.types.error());
+            if !self.is_copy_in_fn(ty) {
+                self.record_outer_use(
+                    inner,
+                    decl,
+                    ty,
+                    false,
+                    true,
+                    is_move,
+                    closed_list,
+                    explicit_items,
+                    recorded_outer,
+                    summary,
+                    outer_state,
+                );
+                return;
+            }
+        }
+        self.scan_closure_body(
+            expr,
+            lo,
+            hi,
+            is_move,
+            closed_list,
+            explicit_items,
+            recorded_outer,
+            summary,
+            outer_state,
+            closures,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn record_place_mutation(
         &mut self,
         lhs: NodeId,
@@ -4843,8 +5030,10 @@ impl<'a> Checker<'a> {
 
         if let Some(&slot) = recorded_outer.get(&decl) {
             let cur = &mut summary.captures[slot];
-            // Escalate InBorrow -> InoutBorrow / ByValue if later uses need stronger mode.
-            if cur.kind == CaptureKind::InBorrow && kind != CaptureKind::InBorrow {
+            // Escalate InBorrow -> InoutBorrow / ByValue, and InoutBorrow -> ByValue if later uses move it.
+            if (cur.kind == CaptureKind::InBorrow && kind != CaptureKind::InBorrow)
+                || (cur.kind == CaptureKind::InoutBorrow && kind == CaptureKind::ByValue)
+            {
                 cur.kind = kind;
             }
         } else {

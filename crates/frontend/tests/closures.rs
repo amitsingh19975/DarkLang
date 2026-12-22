@@ -724,3 +724,80 @@ main :: fn() -> i64 {
     let (val, _ir) = run(src, &[]);
     assert_eq!(val, Value::Int(42));
 }
+
+#[test]
+fn moving_non_copy_capture_in_assign_var_return_requires_move_closure() {
+    // Regression test: moving a captured non-Copy value via assignment (`x.items = lines`),
+    // local binding (`y := lines`), struct literal (`Boxed.{ items = lines }`), or `return`
+    // inside a closure must mark the closure as `ClosureReqMode::Move` and reject passing it
+    // to an `in` / `inout` closure parameter (preventing silent shallow copy + double-free).
+    let bad = r#"
+use std.core.base
+use std.core.ptr.{ Ptr }
+
+Owned :: struct {
+    id: i64,
+}
+
+extend Owned {
+    @drop
+    drop :: fn(move self) {}
+}
+
+Holder :: struct {
+    item: Owned,
+}
+
+Cell :: struct($T: type) {
+    ptr: Ptr(T),
+}
+
+extend Cell($T) {
+    mutate :: fn(in self, f: inout fn(inout T)) {
+        unsafe { f(&self.ptr.*) }
+    }
+}
+
+runInout :: fn(f: inout fn()) { f() }
+runRet :: fn(f: in fn() -> Owned) -> Owned = f()
+
+badAssign :: fn(c: Cell(Holder)) {
+    val := Owned.{ id = 1 }
+    c.mutate { |inout h|
+        h.item = val
+    }
+}
+
+badVar :: fn() {
+    val := Owned.{ id = 2 }
+    runInout {
+        moved := val
+        _ = moved
+    }
+}
+
+badStructLit :: fn() {
+    val := Owned.{ id = 3 }
+    runInout {
+        h := Holder.{ item = val }
+        _ = h
+    }
+}
+
+badReturn :: fn() -> Owned {
+    val := Owned.{ id = 4 }
+    return runRet {
+        return val
+    }
+}
+"#;
+    let rep = check_only(bad);
+    let norm: String = rep.split_whitespace().collect::<Vec<_>>().join(" ");
+    let hits = norm
+        .matches("closure consumes a captured value and requires a `move` function parameter")
+        .count();
+    assert_eq!(
+        hits, 4,
+        "expected 4 ClosureModeViolation diagnostics (assign, var, struct lit, return), got {hits}:\n{rep}"
+    );
+}
