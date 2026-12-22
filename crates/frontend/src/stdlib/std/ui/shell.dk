@@ -7,6 +7,7 @@
 //! and [`NativeShell`].
 
 use std.any.{ AnyView }
+use std.collections.vec.{ Vec }
 use std.context.{ context }
 use std.core.base
 use std.core.geom.{ Affine2, Rect, Size }
@@ -155,6 +156,7 @@ extend UiDriver {
         if !self.needRender && !self.session.isDirty() {
             return false
         }
+        self.session.viewportSize = f32x2.new(viewport.w, viewport.h)
         frameMark := context.temp.regionStart()
         framePtr := Ptr.of(self.frame)
         sessionPtr := Ptr.of(self.session)
@@ -206,6 +208,16 @@ extend UiDriver {
         unsafe { context.temp.regionEnd(frameMark) }
         return true
     }
+}
+
+/// Secondary native OS window managed by [`NativeShell`] for a `.detached` [`panel`].
+@private(file)
+DetachedWindowHost :: struct {
+    id: UiId,
+    window: Window,
+    renderer: SoftwareRenderer,
+    frame: UiFrame,
+    needRender: bool = true,
 }
 
 // MARK: NativeShell (OS Window + Native OS Font + Software/Metal Presentation)
@@ -264,6 +276,7 @@ extend NativeShell {
     ) {
         driver := UiDriver.new(self.theme)
         driver.session.safeArea = self.window.safeAreaInsets()
+        detachedHosts := Vec(DetachedWindowHost).new()
 
         while self.window.isOpen() {
             frameStart := Instant.now()
@@ -295,6 +308,44 @@ extend NativeShell {
                 }
             }
 
+            // Poll events for all detached native OS panel windows into the shared `UiSession`.
+            {
+                hostBase := detachedHosts.asSlice().asPtr()
+                hostCount := detachedHosts.len()
+                for hi in 0usize..hostCount {
+                    hPtr := unsafe { hostBase.add(hi) }
+                    sessPtr := Ptr.of(driver.session)
+                    while unsafe { hPtr.*.window.pollEvent() } is .some(ev) {
+                        match ev {
+                            .closeRequested => {
+                                unsafe {
+                                    hPtr.*.window.close()
+                                    sessPtr.*.closedDetachedPanels.push(hPtr.*.id)
+                                }
+                                driver.needRender = true
+                            },
+                            .resized(w, h) => {
+                                if w > 0u32 && h > 0u32 {
+                                    sc := unsafe { hPtr.*.window.scaleFactor().max(1.0) }
+                                    pw := (w.to(f32) * sc + 0.5).to(u32).max(1u32)
+                                    ph := (h.to(f32) * sc + 0.5).to(u32).max(1u32)
+                                    unsafe {
+                                        hPtr.*.renderer.resize(pw, ph)
+                                        hPtr.*.needRender = true
+                                    }
+                                }
+                            },
+                            _ => {
+                                unsafe {
+                                    hPtr.*.frame.dispatchWindowEvent(ev, &sessPtr.*)
+                                    hPtr.*.needRender = true
+                                }
+                            },
+                        }
+                    }
+                }
+            }
+
             while self.a11y.pollAction() is .some(act) {
                 driver.dispatchA11yAction(act.0, act.1)
             }
@@ -308,11 +359,125 @@ extend NativeShell {
             tbPtr := Ptr.of(self.textBackend)
             atlasPtr := Ptr.of(self.atlas)
             a11yPtr := Ptr.of(self.a11y)
+            driver.session.renderTarget = .main
             didRender := unsafe {
                 driver.tick(vp, scale, &tbPtr.*, &renPtr.*, &atlasPtr.*, &a11yPtr.*, &view)
             }
+            driver.session.closedDetachedPanels.clear()
             if didRender {
                 unsafe { winPtr.*.present(renPtr.*) }
+            }
+
+            // Reconcile detached native OS windows with `driver.session.detachedPanels`.
+            // 1. Open any newly requested detached panel windows.
+            for si in 0usize..driver.session.detachedPanels.len() {
+                specId := driver.session.detachedPanels[si].id
+                exists := false
+                for hi in 0usize..detachedHosts.len() {
+                    if detachedHosts[hi].id == specId {
+                        exists = true
+                        break
+                    }
+                }
+                if !exists {
+                    specTitle := driver.session.detachedPanels[si].title.view()
+                    specRect := driver.session.detachedPanels[si].rect
+                    dw := specRect.w.to(u32).max(240u32)
+                    dh := specRect.h.to(u32).max(180u32)
+                    if Window.open(WindowConfig.{ title = specTitle, width = dw, height = dh }) is .ok(dwin) {
+                        dsc := dwin.scaleFactor().max(1.0)
+                        dpw := (dwin.width().to(f32) * dsc + 0.5).to(u32).max(1u32)
+                        dph := (dwin.height().to(f32) * dsc + 0.5).to(u32).max(1u32)
+                        detachedHosts.push(DetachedWindowHost.{
+                            id = specId,
+                            window = dwin,
+                            renderer = SoftwareRenderer.new(dpw, dph),
+                            frame = UiFrame.new(),
+                            needRender = true,
+                        })
+                    }
+                }
+            }
+
+            // 2. Close & remove detached windows that were re-attached, hidden, or closed.
+            ri := detachedHosts.len()
+            while ri > 0usize {
+                ri -= 1usize
+                hid := detachedHosts[ri].id
+                stillWanted := false
+                for si in 0usize..driver.session.detachedPanels.len() {
+                    if driver.session.detachedPanels[si].id == hid {
+                        stillWanted = true
+                        break
+                    }
+                }
+                if !stillWanted || !detachedHosts[ri].window.isOpen() {
+                    _ = detachedHosts.swapRemove(ri)
+                }
+            }
+
+            // 3. Render each open detached native OS panel window sharing the same `UiSession`.
+            {
+                hostBase2 := detachedHosts.asSlice().asPtr()
+                hostCount2 := detachedHosts.len()
+                for hi in 0usize..hostCount2 {
+                    hPtr := unsafe { hostBase2.add(hi) }
+                    if didRender || unsafe { hPtr.*.needRender } || driver.session.isDirty() {
+                        sessPtr := Ptr.of(driver.session)
+                        frameMark := context.temp.regionStart()
+                        dw := unsafe { hPtr.*.window.width().to(f32) }
+                        dh := unsafe { hPtr.*.window.height().to(f32) }
+                        dvp := Rect.new(0.0, 0.0, dw, dh)
+                        dsc := unsafe { hPtr.*.window.scaleFactor().max(1.0) }
+                        dpw := (dw * dsc + 0.5).to(u32).max(1u32)
+                        dph := (dh * dsc + 0.5).to(u32).max(1u32)
+                        unsafe {
+                            sessPtr.*.renderTarget = .detached(hPtr.*.id)
+                            sessPtr.*.viewportSize = f32x2.new(dw, dh)
+                            versionBefore := sessPtr.*.version
+                            withSession(&sessPtr.*) {
+                                hPtr.*.frame.clear()
+                                fPtr := Ptr.of(hPtr.*.frame)
+                                prev := context.user
+                                context.user = prev.with(AnyView.of(fPtr))
+                                view()
+                                context.user = prev
+                            }
+                            hPtr.*.frame.pending.clear()
+                            if sessPtr.*.version != versionBefore {
+                                driver.needRender = true
+                                withSession(&sessPtr.*) {
+                                    hPtr.*.frame.clear()
+                                    fPtr := Ptr.of(hPtr.*.frame)
+                                    prev := context.user
+                                    context.user = prev.with(AnyView.of(fPtr))
+                                    view()
+                                    context.user = prev
+                                }
+                            }
+                            hPtr.*.frame.computeLayoutAndA11yWith(dvp, &sessPtr.*, &tbPtr.*)
+                            if hPtr.*.renderer.width != dpw || hPtr.*.renderer.height != dph {
+                                hPtr.*.renderer.resize(dpw, dph)
+                            }
+                            hPtr.*.renderer.clear(sessPtr.*.theme.bg)
+                            dcanvas := Canvas.new()
+                            if dsc != 1.0 {
+                                dcanvas.pushTransform(Affine2.scale(dsc, dsc))
+                            }
+                            hPtr.*.frame.paint(&dcanvas, &tbPtr.*, sessPtr.*)
+                            if dsc != 1.0 {
+                                dcanvas.popTransform()
+                            }
+                            ddl := dcanvas.finish()
+                            hPtr.*.renderer.render(ddl, Size.new(dpw.to(f32), dph.to(f32)), &tbPtr.*, &atlasPtr.*)
+                            hPtr.*.window.present(hPtr.*.renderer)
+                            hPtr.*.needRender = false
+                            sessPtr.*.renderTarget = .main
+                            context.temp.regionEnd(frameMark)
+                        }
+                        didRender = true
+                    }
+                }
             }
 
             budgetUs := if didRender || driver.session.activeId is .some(_) || driver.session.hasActiveAnimations() {
@@ -325,6 +490,10 @@ extend NativeShell {
                 sleep(Duration.fromMicros((budgetUs - elapsedUs).to(u64)))
             }
         }
+
+        // Cleanly close any remaining detached panel windows when the main window exits
+        // (`Window.drop` automatically closes each native OS window).
+        detachedHosts.clear()
     }
 
     /// Runs the interactive shell loop with an externally initialized state value [`S`].

@@ -1,0 +1,176 @@
+//! Interactive `std.ui` Attachable / Detachable Sub-Windows & Tabbed Docking Showcase.
+//!
+//! Run with:
+//!   dark run ./examples/ui_dock
+//!
+//! Features demonstrated:
+//! - Automatic **tabbed docking** (`Inspector` + `Layers` share `.docked(.right)`)
+//! - **Floating windows-within-a-window** with draggable Liquid Glass title bar, corner resize grip,
+//!   and live edge drop-zone preview to re-attach
+//! - **True native OS multi-window detach** (`Pop Out` opens a real OS window sharing the exact same
+//!   `UiSession` — dragging sliders in the detached OS window updates the main canvas live at 120Hz!)
+//! - **Lockable panels** (`detachable = false` keeps `Palette` inside the main window)
+
+use std.core.geom.{ Insets, Rect }
+use std.gfx.color.{ Color, CornerRadius, Paint }
+use std.ui.{
+    Align,
+    DockSlot,
+    Elevation,
+    PanelMode,
+    Style,
+    Theme,
+    Tone,
+    Variant,
+    activeTheme,
+    badge,
+    button,
+    card,
+    checkbox,
+    customCanvas,
+    divider,
+    dockSpace,
+    heading,
+    hstack,
+    panel,
+    runApp,
+    slider,
+    spacer,
+    text,
+    toggle,
+    toolbar,
+    usePanel,
+    useState,
+    vstack,
+    workspace,
+}
+
+main :: fn() {
+    runApp(
+        title = "Dark std.ui — Attachable & Detachable Panels",
+        width = 980u32,
+        height = 640u32,
+    ) {
+        opacity := useState(0.85f32)
+        radius := useState(18.0f32)
+        showGrid := useState(true)
+        accentTint := useState(true)
+
+        // Inspector & Layers start docked in `.right` -> automatically tabbed together!
+        inspector := usePanel(
+            title = "Inspector",
+            initial = .docked(.right),
+            dockSize = 280.0,
+            floatRect = Rect.new(540.0, 90.0, 300.0, 320.0),
+            detachable = true,
+            key = "panel-inspector",
+        )
+        layers := usePanel(
+            title = "Layers",
+            initial = .docked(.right),
+            dockSize = 280.0,
+            floatRect = Rect.new(480.0, 140.0, 280.0, 260.0),
+            detachable = true,
+            key = "panel-layers",
+        )
+        // Tool Palette starts floating in-window and cannot detach into an OS window (`detachable = false`).
+        palette := usePanel(
+            title = "Tools (In-App Only)",
+            initial = .floating(Rect.new(44.0, 110.0, 240.0, 200.0)),
+            dockSize = 220.0,
+            floatRect = Rect.new(44.0, 110.0, 240.0, 200.0),
+            detachable = false,
+            key = "panel-tools",
+        )
+
+        vstack(gap = 10.0, padding = .all(14.0), flex = 1.0, style = .{ bg = .some(Paint.color(activeTheme().bg)) }) {
+            // Top Liquid Glass toolbar to show/hide or re-dock panels anytime
+            toolbar(elevation = .glass, key = "top-bar") {
+                heading("Docking & Multi-Window Studio", size = 16.0)
+                badge("Live Shared State")
+                spacer()
+                if button(if inspector.isVisible() { "Hide Inspector" } else { "Show Inspector" }, variant = .tonal, size = .sm, key = "tb-insp") {
+                    if inspector.isVisible() { inspector.hide() } else { inspector.show() }
+                }
+                if button(if layers.isVisible() { "Hide Layers" } else { "Show Layers" }, variant = .tonal, size = .sm, key = "tb-lay") {
+                    if layers.isVisible() { layers.hide() } else { layers.show() }
+                }
+                if button(if palette.isVisible() { "Hide Tools" } else { "Show Tools" }, variant = .outline, tone = .neutral, size = .sm, key = "tb-tools") {
+                    if palette.isVisible() { palette.hide() } else { palette.show() }
+                }
+            }
+
+            dockSpace(flex = 1.0, key = "main-dock") {
+                workspace(gap = 12.0, flex = 1.0) {
+                    card(gap = 12.0, flex = 1.0, elevation = .flat) {
+                        hstack(align = .center) {
+                            heading("Live Canvas", size = 15.0)
+                            spacer()
+                            text("Try Float, Drag-to-Edge, Tabs, and Pop Out!", muted = true, size = 12.0)
+                        }
+                        op := opacity.get()
+                        rad := radius.get()
+                        gridOn := showGrid.get()
+                        useAcc := accentTint.get()
+                        bgCol := activeTheme().surfaceInset
+                        cardCol := if useAcc { activeTheme().accent } else { activeTheme().success }
+                        gridCol := activeTheme().border.withAlpha(0.35)
+
+                        customCanvas(
+                            width = 580.0,
+                            height = 380.0,
+                            style = .{ bg = .some(Paint.color(bgCol)), radius = .all(12.0) },
+                        ) { |canvas|
+                            if gridOn {
+                                for gx in 0usize..12usize {
+                                    x := 24.0 + gx.to(f32) * 48.0
+                                    canvas.fillRect(Rect.new(x, 0.0, 1.0, 380.0), Paint.color(gridCol))
+                                }
+                                for gy in 0usize..8usize {
+                                    y := 24.0 + gy.to(f32) * 48.0
+                                    canvas.fillRect(Rect.new(0.0, y, 580.0, 1.0), Paint.color(gridCol))
+                                }
+                            }
+                            canvas.fillRoundedRect(
+                                Rect.new(140.0, 95.0, 300.0, 190.0),
+                                CornerRadius.all(rad),
+                                Paint.color(cardCol.withAlpha(op)),
+                            )
+                        }
+                    }
+                }
+
+                // Panel 1: Inspector (attachable, tabbed, floatable, AND detachable to a real OS window!)
+                panel(inspector) {
+                    slider("Card Opacity", opacity, min = 0.1, max = 1.0, step = 0.05)
+                    slider("Corner Radius", radius, min = 0.0, max = 64.0, step = 2.0)
+                    divider()
+                    text("Pop this panel out into a second OS window — dragging sliders still updates the main canvas live!", muted = true, size = 12.0)
+                }
+
+                // Panel 2: Layers (shares `.right` dock slot with Inspector -> automatic tab bar!)
+                panel(layers) {
+                    checkbox("Show Background Grid", showGrid)
+                    toggle("Ocean Accent Fill", accentTint)
+                    divider()
+                    text("Docked in the same slot as Inspector — click the tabs above to switch, or Float/Pop Out independently.", muted = true, size = 12.0)
+                }
+
+                // Panel 3: Floating Tool Palette (`detachable = false`)
+                panel(palette) {
+                    text("Drag my title bar to move or dock near an edge. Resize from the bottom-right `::` grip.", muted = true, size = 12.0)
+                    hstack(gap = 6.0) {
+                        if button("Soft", variant = .tonal, size = .sm, key = "preset-soft") {
+                            radius.set(32.0)
+                            opacity.set(0.75)
+                        }
+                        if button("Sharp", variant = .outline, tone = .neutral, size = .sm, key = "preset-sharp") {
+                            radius.set(4.0)
+                            opacity.set(1.0)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

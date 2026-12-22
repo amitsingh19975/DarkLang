@@ -2664,8 +2664,18 @@ impl<'a> FnCx<'a> {
             None => SmallVec::new(),
         };
         if !b.is_terminated() {
-            self.lower_posts(lw, b, source, values.first().copied(), false)?;
-            b.ret(&values);
+            let diverged = v.is_some_and(|vid| {
+                let v_ty = self.concrete(core.node(vid).ty);
+                matches!(self.s.types.get(v_ty), crate::types::ty::Type::Never)
+                    || self.ir(lw, at, v_ty).ok().flatten().is_some()
+            });
+            if diverged && values.is_empty() {
+                // `v` diverged (e.g. every arm of `match` or `#if` already returned).
+                b.op("llvm.unreachable").build();
+            } else {
+                self.lower_posts(lw, b, source, values.first().copied(), false)?;
+                b.ret(&values);
+            }
         }
         Ok(None)
     }

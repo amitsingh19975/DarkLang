@@ -104,6 +104,8 @@ UiNode :: struct {
     disabled: bool = false,
     /// Whether this node can receive keyboard / a11y focus.
     focusable: bool = false,
+    /// Whether this node captures pointer hit-testing (e.g. panel drag title bars & resize grips).
+    interactive: bool = false,
     /// Optional image handle (for `.image`).
     imageId: Option(ImageId) = .none,
     /// Index into [`UiFrame.customLists`] for `.customCanvas` widgets.
@@ -520,7 +522,7 @@ extend UiFrame {
         while i > 0usize {
             i -= 1usize
             kind := self.nodes[i].kind
-            interactive := match kind {
+            interactive := self.nodes[i].interactive || match kind {
                 .button | .toggle | .checkbox | .slider | .textField | .scrollView => !self.nodes[i].disabled,
                 _ => false,
             }
@@ -1011,13 +1013,17 @@ extend UiFrame {
                     session.hoveredId = nextHover
                     session.markDirty()
                 }
-                // Live slider drag while primary button held.
+                // Live slider drag or custom interactive drag handle while primary button held.
                 if session.activeId is .some(aid) {
-                    if self.findNodeIndex(aid) is .some(idx) && self.nodes[idx].kind == .slider {
-                        r := self.layoutTree.rectOf(NodeId.{ raw = idx.to(u32) })
-                        if r.w > 0.0 {
-                            ratio := ((p.x - r.x) / r.w).clamp(0.0, 1.0)
-                            self.pending.dragRatio = .some((aid, ratio))
+                    if self.findNodeIndex(aid) is .some(idx) {
+                        if self.nodes[idx].kind == .slider {
+                            r := self.layoutTree.rectOf(NodeId.{ raw = idx.to(u32) })
+                            if r.w > 0.0 {
+                                ratio := ((p.x - r.x) / r.w).clamp(0.0, 1.0)
+                                self.pending.dragRatio = .some((aid, ratio))
+                                session.markDirty()
+                            }
+                        } else if self.nodes[idx].interactive {
                             session.markDirty()
                         }
                     }
@@ -1026,6 +1032,7 @@ extend UiFrame {
             .mouseDown(btn, p, _) => {
                 if btn != .left { return }
                 session.pointerPos = p
+                session.pointerDown = true
                 match self.hitTest(p) {
                     .some(idx) => {
                         id := self.nodes[idx].id
@@ -1054,6 +1061,7 @@ extend UiFrame {
             },
             .mouseUp(btn, p, _) => {
                 if btn != .left { return }
+                session.pointerDown = false
                 if session.activeId is .some(aid) {
                     if self.hitTest(p) is .some(idx) && self.nodes[idx].id == aid {
                         kind := self.nodes[idx].kind

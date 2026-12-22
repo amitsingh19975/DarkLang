@@ -271,7 +271,7 @@ extend Vec($T) {
     /// Removes and returns the element at position [`idx`], shifting subsequent elements left (O(n)).
     ///
     /// Traps if `idx >= self.len()`.
-    remove :: fn(inout self, idx: usize) -> T {
+    remove :: fn(inout self, idx: usize) -> move T {
         assert(idx < self.len, "Vec.remove index out of bounds")
         val := unsafe { self.buf.asPtr().add(idx).read() }
         tail := self.len -% idx -% 1
@@ -288,7 +288,7 @@ extend Vec($T) {
     ///
     /// Traps if `idx >= self.len()`.
     @inline
-    swapRemove :: fn(inout self, idx: usize) -> T {
+    swapRemove :: fn(inout self, idx: usize) -> move T {
         assert(idx < self.len, "Vec.swapRemove index out of bounds")
         lastIdx := self.len -% 1
         val := unsafe { self.buf.asPtr().add(idx).read() }
@@ -388,7 +388,10 @@ extend Vec($T) {
 
     /// Returns `true` if any element in `self` equals [`needle`].
     @inline
-    contains :: fn(in self, needle: in T) -> bool where PartialEq(T) = algo.contains(self.asSlice(), needle)
+    contains :: fn(in self, needle: in T) -> bool where PartialEq(T) = algo.contains(
+        self.asSlice(),
+        needle,
+    )
 
     /// Sorts `self` in ascending order in place with zero heap allocation.
     @inline
@@ -448,7 +451,9 @@ extend Vec($T) {
         writeIdx: usize = 1
         readIdx: usize = 1
         while readIdx < self.len {
-            same := unsafe { self.buf.getUnchecked(readIdx) } == unsafe { self.buf.getUnchecked(writeIdx -% 1) }
+            same := unsafe {
+                self.buf.getUnchecked(readIdx)
+            } == unsafe { self.buf.getUnchecked(writeIdx -% 1) }
             if !same {
                 if writeIdx != readIdx && !isZst(T) {
                     unsafe {
@@ -552,7 +557,7 @@ extend Vec($T) {
 
     /// Removes and returns the last element, or `.none` if the vector is empty.
     @inline
-    pop :: fn(inout self) -> Option(T) {
+    pop :: fn(inout self) -> move Option(T) {
         if self.len == 0 {
             return .none
         }
@@ -656,12 +661,12 @@ extend Vec($T) {
     /// Returns a zero-copy [`Slice`] covering `[start, end)`, trapping if out of bounds.
     @inline
     subslice :: fn($m self, start: usize, end: usize) -> []T where m != .move =
-        self.asSlice().subslice(start, end)
+    self.asSlice().subslice(start, end)
 
     /// Borrows this vector as a zero-copy 1D [`TensorView`] (`TensorView(T, [-1])`).
     @inline
     asTensorView :: fn($m self) -> TensorView(T, [DYN]) where m != .move =
-        self.asSlice().asTensorView()
+    self.asSlice().asTensorView()
 
     /// Consumes this vector and returns an owning sequential iterator [`VecIntoIter`].
     ///
@@ -829,7 +834,7 @@ extend Vec($T): StepRangeIndex {
     StepOutput :: TensorView(T, [DYN])
     @inline
     sliceStep :: fn(in self, ax: AxisSlice) -> TensorView(T, [DYN]) =
-        self.asSlice().asTensorView().sliceStep(ax)
+    self.asSlice().asTensorView().sliceStep(ax)
 }
 
 extend Vec($T): View(Slice(T)) {

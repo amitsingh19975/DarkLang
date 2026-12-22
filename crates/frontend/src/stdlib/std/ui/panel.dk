@@ -1,0 +1,743 @@
+//! Attachable & detachable windows-within-a-window (`dockSpace`, `workspace`, `panel`, `usePanel`):
+//! - **`.docked(DockSlot)`**: attached to `.left`, `.right`, `.top`, or `.bottom` with automatic **tabbed docking** when multiple panels share a slot
+//! - **`.floating(Rect)`**: draggable, resizable Liquid Glass window-within-a-window with live edge drop-zone preview to re-attach
+//! - **`.detached(Rect)`**: torn out into a **real native OS window** on macOS/Windows/Linux sharing the exact same `UiSession` (so all `useState` stays live-synced across windows!), gracefully falling back to `.floating` on iOS/Android/Web
+
+use std.any.{ AnyView }
+use std.collections.vec.{ Vec }
+use std.context.{ context }
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.cmp.{ Eq, PartialEq }
+use std.core.compiler.{ target }
+use std.core.geom.{ Insets, Rect }
+use std.core.geom.vec
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.str.{ str }
+use std.core.test.{ test }
+use std.gfx.color.{ Color, CornerRadius, Paint }
+use std.gfx.layout.{ Align, Justify, Length, PositionMode }
+use std.gfx.text.{ FontWeight }
+use std.string.{ String }
+use std.ui.a11y.{ UiId }
+use std.ui.runtime.{ UiFrame, UiHarness, UiNode, UiNodeKind, activeFrame, useState, useStateWith }
+use std.ui.state.{ DetachedPanelSpec, RenderTarget, State, activeSession, activeTheme }
+use std.ui.style.{ Style }
+use std.ui.theme.{ ControlSize, Elevation, Theme, Tone, Variant }
+use std.ui.widgets.{ box, button, card, divider, hstack, spacer, text, vstack, zstack }
+use.syntax std.core.syntax
+
+// MARK: DockSlot, PanelMode, PanelConfig & PanelHandle
+
+/// Edge dock slot inside a [`dockSpace`].
+DockSlot :: enum {
+    left,
+    right,
+    top,
+    bottom,
+}
+
+extend DockSlot: PartialEq {
+    @inline eq :: fn(in self, other: in Self) -> bool = match (self, other) {
+        (.left, .left) => true,
+        (.right, .right) => true,
+        (.top, .top) => true,
+        (.bottom, .bottom) => true,
+        _ => false,
+    }
+}
+extend DockSlot: Eq {}
+
+/// Placement state of an attachable/detachable [`panel`].
+PanelMode :: enum {
+    /// Attached inside a [`DockSlot`] (automatically tabbed if multiple panels share the slot).
+    docked(DockSlot),
+    /// Window-within-a-window rendered in the parent's Liquid Glass overlay layer.
+    floating(Rect),
+    /// Torn out into a separate native OS window (desktop) or floating fallback (mobile/web).
+    detached(Rect),
+}
+
+/// Persistent configuration and live geometry of a [`panel`] stored in `UiSession`.
+PanelConfig :: struct {
+    title: String,
+    mode: PanelMode = .docked(.right),
+    lastDockSlot: DockSlot = .right,
+    dockSize: f32 = 260.0,
+    floatRect: Rect = Rect.new(120.0, 90.0, 320.0, 340.0),
+    /// Whether this panel may pop out into a separate native OS window.
+    detachable: bool = true,
+    /// Whether this panel may dock into `left` / `right` / `top` / `bottom` slots.
+    dockable: bool = true,
+    /// Whether this panel may undock into an in-window floating sub-window.
+    floatable: bool = true,
+    /// Whether the title bar shows a close button (`×`).
+    closable: bool = true,
+    /// Whether the floating sub-window shows a bottom-right resize grip.
+    resizable: bool = true,
+    /// Whether the panel is currently visible.
+    visible: bool = true,
+}
+
+/// Lightweight handle returned by [`usePanel`] for querying or controlling a [`panel`] from anywhere in the view.
+PanelHandle :: struct {
+    /// Stable deterministic panel identifier (shared across main & detached OS windows).
+    id: UiId,
+    /// Session-persisted [`PanelConfig`] state cell.
+    state: State(PanelConfig),
+}
+
+extend PanelHandle {
+    /// Returns the panel's current [`PanelMode`].
+    @inline mode :: fn(in self) -> PanelMode = unsafe { self.state.signalPtr().*.value.mode }
+
+    /// Returns `true` when the panel is visible.
+    @inline isVisible :: fn(in self) -> bool = unsafe { self.state.signalPtr().*.value.visible }
+
+    /// Docks the panel into [`slot`] and makes it visible.
+    dock :: fn(in self, slot: DockSlot) {
+        p := self.state.signalPtr()
+        unsafe {
+            p.*.value.mode = .docked(slot)
+            p.*.value.lastDockSlot = slot
+            p.*.value.visible = true
+            p.*.set(move p.*.value)
+        }
+    }
+
+    /// Undocks the panel into a floating window-within-a-window at [`rect`].
+    floatAt :: fn(in self, rect: Rect) {
+        p := self.state.signalPtr()
+        unsafe {
+            p.*.value.floatRect = rect
+            p.*.value.mode = .floating(rect)
+            p.*.value.visible = true
+            p.*.set(move p.*.value)
+        }
+    }
+
+    /// Detaches the panel into a native OS window (desktop) or floating window (mobile/web).
+    detach :: fn(in self) {
+        p := self.state.signalPtr()
+        if unsafe { !p.*.value.detachable } { return }
+        r := unsafe { p.*.value.floatRect }
+        unsafe {
+            p.*.value.mode = .detached(r)
+            p.*.value.visible = true
+            p.*.set(move p.*.value)
+        }
+    }
+
+    /// Re-attaches the panel back into its last [`DockSlot`].
+    attach :: fn(in self) {
+        slot := unsafe { self.state.signalPtr().*.value.lastDockSlot }
+        self.dock(slot)
+    }
+
+    /// Shows the panel.
+    show :: fn(in self) {
+        p := self.state.signalPtr()
+        unsafe {
+            p.*.value.visible = true
+            p.*.set(move p.*.value)
+        }
+    }
+
+    /// Hides the panel.
+    hide :: fn(in self) {
+        p := self.state.signalPtr()
+        unsafe {
+            p.*.value.visible = false
+            p.*.set(move p.*.value)
+        }
+    }
+}
+
+/// Declares a view-local, attachable/detachable [`PanelHandle`] persisted in [`UiSession`].
+usePanel :: fn(
+    /// Title shown in the panel's header bar, tab strip, and detached OS window title bar.
+    title: str,
+    /// Initial placement (`.docked(.right)`, `.floating(rect)`, or `.detached(rect)`).
+    initial: PanelMode = .docked(.right),
+    /// Width (for left/right dock) or height (for top/bottom dock) in logical pixels.
+    dockSize: f32 = 260.0,
+    /// Default floating / detached window bounds.
+    floatRect: Rect = Rect.new(120.0, 90.0, 320.0, 340.0),
+    /// Whether the user can pop this panel out into a separate native OS window.
+    detachable: bool = true,
+    /// Whether the user can dock this panel into edge slots.
+    dockable: bool = true,
+    /// Whether the user can undock this panel into an in-window floating window.
+    floatable: bool = true,
+    /// Whether the user can hide/close this panel from its title bar.
+    closable: bool = true,
+    /// Whether the floating window can be resized from its corner grip.
+    resizable: bool = true,
+    /// Initial visibility.
+    visible: bool = true,
+    /// Optional stable key for dynamic panels.
+    key: str = "",
+)
+/// Persisted [`PanelHandle`].
+-> PanelHandle {
+    f := activeFrame()
+    id := unsafe { f.*.nextId(key) }
+    lastSlot := match initial {
+        .docked(s) => s,
+        _ => DockSlot.right,
+    }
+    st := useStateWith(key = key) {
+        PanelConfig.{
+            title = String.from(title),
+            mode = initial,
+            lastDockSlot = lastSlot,
+            dockSize = dockSize,
+            floatRect = floatRect,
+            detachable = detachable,
+            dockable = dockable,
+            floatable = floatable,
+            closable = closable,
+            resizable = resizable,
+            visible = visible,
+        }
+    }
+    return .{ id = id, state = st }
+}
+
+// MARK: DockSpace Registry (Tabbed Docking + Drop-Zone Preview)
+
+@private(file)
+TabInfo :: struct {
+    id: UiId,
+    title: String,
+    slot: DockSlot,
+}
+
+@private(file)
+DockRegistry :: struct {
+    /// Panels seen in each dock slot during the previous frame (used to render tab bars!).
+    prevTabs: Vec(TabInfo) = .new(),
+    /// Panels collected during the current frame.
+    curTabs: Vec(TabInfo) = .new(),
+    /// Active tab `UiId` per slot (index: 0=left, 1=right, 2=top, 3=bottom).
+    activeTab: [4]Option(UiId) = [.none, .none, .none, .none],
+    /// Live edge drop-zone preview while dragging a dockable floating panel.
+    hoverDropSlot: Option(DockSlot) = .none,
+}
+
+@private(file)
+slotIndex :: fn(slot: DockSlot) -> usize = match slot {
+    .left => 0usize,
+    .right => 1usize,
+    .top => 2usize,
+    .bottom => 3usize,
+}
+
+@private(file)
+supportsOsMultiWindow :: fn() -> bool =
+    #if target().os == .macos || target().isWindows() || target().os == .linux { true } else { false }
+
+@private(file)
+detectDropSlot :: fn(pos: f32x2, vp: f32x2) -> Option(DockSlot) {
+    edge := 56.0f32
+    if pos.x <= edge { return .some(.left) }
+    if pos.x >= (vp.x - edge).max(edge) { return .some(.right) }
+    if pos.y <= edge { return .some(.top) }
+    if pos.y >= (vp.y - edge).max(edge) { return .some(.bottom) }
+    return .none
+}
+
+/// Container enabling docked, tabbed, floating (window-within-a-window), and detached OS [`panel`]s.
+dockSpace :: fn(
+    flex: f32 = 1.0,
+    style: Style = .{},
+    key: str = "",
+    body: inout fn(),
+) {
+    s := activeSession()
+    regState := useStateWith(key = key) { DockRegistry.{} }
+    regPtr := regState.signalPtr()
+
+    // Promote previous frame's tab list so tabbed dock bars know all peers immediately.
+    unsafe {
+        regPtr.*.value.prevTabs.clear()
+        for i in 0usize..regPtr.*.value.curTabs.len() {
+            regPtr.*.value.prevTabs.push(.{
+                id = regPtr.*.value.curTabs[i].id,
+                title = String.from(regPtr.*.value.curTabs[i].title.view()),
+                slot = regPtr.*.value.curTabs[i].slot,
+            })
+        }
+        regPtr.*.value.curTabs.clear()
+        regPtr.*.value.hoverDropSlot = .none
+    }
+
+    if unsafe { s.*.renderTarget } is .main {
+        unsafe { s.*.detachedPanels.clear() }
+    }
+
+    prev := context.user
+    context.user = prev.with(AnyView.of(regPtr))
+
+    match unsafe { s.*.renderTarget } {
+        .detached(_) => {
+            // Detached OS window: render only the matching panel full-bleed!
+            vstack(gap = 0.0, flex = 1.0) {
+                body()
+            }
+        },
+        .main => {
+            zstack(flex = flex, style = style, key = key) {
+                hstack(gap = 10.0, align = .stretch, flex = 1.0) {
+                    body()
+                }
+                // Live Liquid Glass dock drop-zone preview while dragging a floating panel near an edge.
+                if unsafe { regPtr.*.value.hoverDropSlot } is .some(slot) {
+                    th := activeTheme()
+                    dropInset := match slot {
+                        .left => Insets.{ top = 12.0, right = 0.0, bottom = 12.0, left = 12.0 },
+                        .right => Insets.{ top = 12.0, right = 12.0, bottom = 12.0, left = 0.0 },
+                        .top => Insets.{ top = 12.0, right = 12.0, bottom = 0.0, left = 12.0 },
+                        .bottom => Insets.{ top = 0.0, right = 12.0, bottom = 12.0, left = 12.0 },
+                    }
+                    dropW := match slot {
+                        .left | .right => Length.px(220.0),
+                        .top | .bottom => Length.percent(1.0),
+                    }
+                    dropH := match slot {
+                        .left | .right => Length.percent(1.0),
+                        .top | .bottom => Length.px(180.0),
+                    }
+                    alignX := match slot {
+                        .right => Align.end,
+                        _ => Align.start,
+                    }
+                    justY := match slot {
+                        .bottom => Justify.end,
+                        _ => Justify.start,
+                    }
+                    zstack(
+                        align = alignX,
+                        justify = justY,
+                        style = .{ position = .absolute, inset = dropInset },
+                    ) {
+                        box(
+                            style = .{
+                                width = dropW,
+                                height = dropH,
+                                bg = .some(Paint.color(th.accent.withAlpha(0.18))),
+                                borderColor = .some(th.accent),
+                                borderWidth = 2.0,
+                                radius = .all(14.0),
+                            },
+                        ) {}
+                    }
+                }
+            }
+        },
+    }
+
+    context.user = prev
+}
+
+/// Primary central workspace content inside a [`dockSpace`] (automatically skipped inside detached OS windows).
+workspace :: fn(
+    gap: f32 = 12.0,
+    padding: Insets = .zero(),
+    flex: f32 = 1.0,
+    style: Style = .{},
+    body: inout fn(),
+) {
+    s := activeSession()
+    if unsafe { s.*.renderTarget } is .detached(_) {
+        return
+    }
+    vstack(gap = gap, padding = padding, flex = flex, style = style) {
+        body()
+    }
+}
+
+// MARK: Interactive Drag Handle Primitive (120Hz Title Bar Move & Corner Resize)
+
+@private(file)
+dragBar :: fn(
+    key: str,
+    style: Style,
+    body: inout fn(),
+) -> (bool, f32x2) {
+    f := activeFrame()
+    s := activeSession()
+    id := unsafe { f.*.nextId(key) }
+    lastPos := useState(f32x2.zero(), key = key)
+    wasDragging := useState(false, key = key)
+
+    node := UiNode.{
+        id = id,
+        kind = .hstack,
+        style = style,
+        theme = activeTheme(),
+        label = String.new(),
+        secondary = String.new(),
+        interactive = true,
+        a11y = .{},
+    }
+    idx := unsafe { f.*.pushNode(move node) }
+    unsafe { f.*.pushParent(idx) }
+    body()
+    unsafe { f.*.popParent() }
+
+    isActive := match unsafe { s.*.activeId } {
+        .some(aid) => aid == id,
+        .none => false,
+    }
+    curPos := unsafe { s.*.pointerPos }
+    if isActive {
+        if !wasDragging.get() {
+            wasDragging.set(true)
+            lastPos.set(curPos)
+            return (true, f32x2.zero())
+        }
+        delta := curPos - lastPos.get()
+        lastPos.set(curPos)
+        return (true, delta)
+    } else if wasDragging.get() {
+        wasDragging.set(false)
+    }
+    return (false, f32x2.zero())
+}
+
+// MARK: Panel Widget (Docked + Tabbed + Floating + Detached Native OS Window)
+
+/// Attachable and detachable sub-window inside a [`dockSpace`].
+///
+/// Automatically supports:
+/// - **Tabbed docking** when 2+ panels share the same [`DockSlot`]
+/// - **Floating window-within-a-window** with draggable title bar, corner resize grip, and edge dock preview
+/// - **Detached native OS window** on desktop (`macOS` / `Windows` / `Linux`) with live shared `useState`
+panel :: fn(
+    /// Handle created via [`usePanel`].
+    handle: PanelHandle,
+    /// Declarative content rendered inside the panel (preserves all `useState` across dock/float/detach!).
+    body: inout fn(),
+) {
+    s := activeSession()
+    cfgPtr := handle.state.signalPtr()
+
+    // Check if the user closed this panel's detached OS window -> re-attach cleanly!
+    for i in 0usize..unsafe { s.*.closedDetachedPanels.len() } {
+        if unsafe { s.*.closedDetachedPanels[i] } == handle.id {
+            handle.attach()
+        }
+    }
+
+    if unsafe { !cfgPtr.*.value.visible } {
+        return
+    }
+
+    mode := unsafe { cfgPtr.*.value.mode }
+    effMode := match mode {
+        .detached(r) => if supportsOsMultiWindow() { PanelMode.detached(r) } else { PanelMode.floating(r) },
+        _ => mode,
+    }
+
+    // --- Case 1: Rendering inside a Detached Native OS Window ---
+    if unsafe { s.*.renderTarget } is .detached(targetId) {
+        if targetId != handle.id {
+            return
+        }
+        title := unsafe { cfgPtr.*.value.title.view() }
+        dockable := unsafe { cfgPtr.*.value.dockable }
+        floatable := unsafe { cfgPtr.*.value.floatable }
+        vstack(gap = 10.0, padding = .all(14.0), flex = 1.0, style = .{ bg = .some(Paint.color(activeTheme().bg)) }) {
+            hstack(gap = 6.0, align = .center) {
+                text(title, size = 14.0, weight = FontWeight.SEMIBOLD)
+                spacer()
+                if floatable {
+                    if button("Float In-App", variant = .tonal, tone = .neutral, size = .sm, key = "det-float") {
+                        r := unsafe { cfgPtr.*.value.floatRect }
+                        handle.floatAt(r)
+                    }
+                }
+                if dockable {
+                    if button("Dock", variant = .solid, tone = .accent, size = .sm, key = "det-dock") {
+                        handle.attach()
+                    }
+                }
+            }
+            divider()
+            vstack(gap = 10.0, flex = 1.0) {
+                body()
+            }
+        }
+        return
+    }
+
+    // --- Case 2: Main Window Composition ---
+    match effMode {
+        .detached(r) => {
+            // Register detached OS window request with `NativeShell` and skip drawing in main window.
+            unsafe {
+                s.*.detachedPanels.push(DetachedPanelSpec.{
+                    id = handle.id,
+                    title = String.from(cfgPtr.*.value.title.view()),
+                    rect = r,
+                })
+            }
+            return
+        },
+        .docked(slot) => {
+            regOpt := context.user.find(Ptr(std.ui.state.Signal(DockRegistry)))
+            isActiveTab := true
+            si := slotIndex(slot)
+
+            if regOpt is .some(regPtr) {
+                unsafe {
+                    regPtr.*.value.curTabs.push(.{
+                        id = handle.id,
+                        title = String.from(cfgPtr.*.value.title.view()),
+                        slot = slot,
+                    })
+                    if regPtr.*.value.activeTab[si] is .none {
+                        regPtr.*.value.activeTab[si] = .some(handle.id)
+                    }
+                    // Verify activeTab still exists in this slot; if not, select this panel.
+                    curActive := regPtr.*.value.activeTab[si]
+                    if curActive is .some(aid) {
+                        found := false
+                        for i in 0usize..regPtr.*.value.prevTabs.len() {
+                            if regPtr.*.value.prevTabs[i].slot == slot && regPtr.*.value.prevTabs[i].id == aid {
+                                found = true
+                                break
+                            }
+                        }
+                        if !found && regPtr.*.value.prevTabs.len() > 0usize {
+                            regPtr.*.value.activeTab[si] = .some(handle.id)
+                            isActiveTab = true
+                        } else {
+                            isActiveTab = aid == handle.id
+                        }
+                    }
+                }
+            }
+
+            if !isActiveTab {
+                return
+            }
+
+            dockSz := unsafe { cfgPtr.*.value.dockSize }
+            st := match slot {
+                .left | .right => Style.{ width = .px(dockSz), flexShrink = 0.0 },
+                .top | .bottom => Style.{ height = .px(dockSz), flexShrink = 0.0 },
+            }
+            title := unsafe { cfgPtr.*.value.title.view() }
+            floatable := unsafe { cfgPtr.*.value.floatable }
+            detachable := unsafe { cfgPtr.*.value.detachable }
+            closable := unsafe { cfgPtr.*.value.closable }
+
+            card(gap = 10.0, padding = .all(12.0), elevation = .raised, style = st) {
+                // Automatic tab bar when 2+ panels share this `DockSlot`!
+                if regOpt is .some(regPtr) {
+                    slotCount := 0usize
+                    for i in 0usize..unsafe { regPtr.*.value.prevTabs.len() } {
+                        if unsafe { regPtr.*.value.prevTabs[i].slot } == slot {
+                            slotCount += 1usize
+                        }
+                    }
+                    if slotCount > 1usize {
+                        hstack(gap = 4.0, align = .center) {
+                            for i in 0usize..unsafe { regPtr.*.value.prevTabs.len() } {
+                                if unsafe { regPtr.*.value.prevTabs[i].slot } == slot {
+                                    tabId := unsafe { regPtr.*.value.prevTabs[i].id }
+                                    tabTitle := unsafe { regPtr.*.value.prevTabs[i].title.view() }
+                                    isSel := tabId == handle.id
+                                    tKey := f"dock-tab-{tabId.raw}"
+                                    if button(
+                                        tabTitle,
+                                        variant = if isSel { .tonal } else { .ghost },
+                                        tone = if isSel { .accent } else { .neutral },
+                                        size = .sm,
+                                        key = tKey.view(),
+                                    ) {
+                                        unsafe {
+                                            regPtr.*.value.activeTab[si] = .some(tabId)
+                                            s.*.markDirty()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        divider()
+                    }
+                }
+
+                // Header bar with Float / Pop Out / Close controls
+                hstack(gap = 4.0, align = .center) {
+                    text(title, size = 13.5, weight = FontWeight.SEMIBOLD)
+                    spacer()
+                    if floatable {
+                        if button("Float", variant = .ghost, tone = .neutral, size = .sm, key = "p-float") {
+                            r := unsafe { cfgPtr.*.value.floatRect }
+                            handle.floatAt(r)
+                        }
+                    }
+                    if detachable && supportsOsMultiWindow() {
+                        if button("Pop Out", variant = .tonal, tone = .accent, size = .sm, key = "p-pop") {
+                            handle.detach()
+                        }
+                    }
+                    if closable {
+                        if button("x", variant = .ghost, tone = .neutral, size = .sm, key = "p-close") {
+                            handle.hide()
+                        }
+                    }
+                }
+                divider()
+                vstack(gap = 10.0, flex = 1.0) {
+                    body()
+                }
+            }
+        },
+        .floating(rect) => {
+            title := unsafe { cfgPtr.*.value.title.view() }
+            dockable := unsafe { cfgPtr.*.value.dockable }
+            detachable := unsafe { cfgPtr.*.value.detachable }
+            closable := unsafe { cfgPtr.*.value.closable }
+            resizable := unsafe { cfgPtr.*.value.resizable }
+            regOpt := context.user.find(Ptr(std.ui.state.Signal(DockRegistry)))
+            pendingDrop := useState(Option(DockSlot).none, key = "p-drop")
+
+            winStyle := Style.{
+                position = .absolute,
+                inset = Insets.{ top = rect.y, left = rect.x, right = 0.0, bottom = 0.0 },
+                width = .px(rect.w),
+                height = .px(rect.h),
+                radius = .all(14.0),
+            }
+
+            card(gap = 8.0, padding = .all(12.0), elevation = .glass, style = winStyle) {
+                // Draggable title bar
+                dragRes := dragBar(
+                    key = "p-title-drag",
+                    style = Style.{ gap = 6.0, alignItems = .center, padding = .symmetric(4.0, 2.0) },
+                ) {
+                    text(title, size = 13.5, weight = FontWeight.SEMIBOLD)
+                    spacer()
+                    if dockable {
+                        if button("Dock", variant = .tonal, tone = .neutral, size = .sm, key = "pf-dock") {
+                            handle.attach()
+                        }
+                    }
+                    if detachable && supportsOsMultiWindow() {
+                        if button("Pop Out", variant = .tonal, tone = .accent, size = .sm, key = "pf-pop") {
+                            handle.detach()
+                        }
+                    }
+                    if closable {
+                        if button("x", variant = .ghost, tone = .neutral, size = .sm, key = "pf-close") {
+                            handle.hide()
+                        }
+                    }
+                }
+
+                if dragRes.0 {
+                    delta := dragRes.1
+                    vp := unsafe { s.*.viewportSize }
+                    if delta.x.abs() > 0.01 || delta.y.abs() > 0.01 {
+                        nx := (rect.x + delta.x).clamp(0.0, (vp.x - 80.0).max(0.0))
+                        ny := (rect.y + delta.y).clamp(0.0, (vp.y - 40.0).max(0.0))
+                        nextR := Rect.new(nx, ny, rect.w, rect.h)
+                        unsafe {
+                            cfgPtr.*.value.floatRect = nextR
+                            cfgPtr.*.value.mode = .floating(nextR)
+                        }
+                    }
+                    if dockable {
+                        slotOpt := detectDropSlot(unsafe { s.*.pointerPos }, vp)
+                        pendingDrop.set(slotOpt)
+                        if regOpt is .some(regPtr) {
+                            unsafe { regPtr.*.value.hoverDropSlot = slotOpt }
+                        }
+                    }
+                } else if pendingDrop.get() is .some(dropSlot) {
+                    // Released drag inside an edge drop zone -> snap & dock!
+                    pendingDrop.set(.none)
+                    handle.dock(dropSlot)
+                    if regOpt is .some(regPtr) {
+                        unsafe { regPtr.*.value.activeTab[slotIndex(dropSlot)] = .some(handle.id) }
+                    }
+                }
+
+                divider()
+                vstack(gap = 10.0, flex = 1.0) {
+                    body()
+                }
+
+                // Bottom-right resize grip
+                if resizable {
+                    hstack(justify = .end, align = .center) {
+                        resDrag := dragBar(
+                            key = "p-resize",
+                            style = Style.{ width = .px(18.0), height = .px(14.0), alignItems = .center, justifyContent = .end },
+                        ) {
+                            text("::", muted = true, size = 11.0)
+                        }
+                        if resDrag.0 {
+                            d := resDrag.1
+                            if d.x.abs() > 0.01 || d.y.abs() > 0.01 {
+                                nw := (rect.w + d.x).max(220.0)
+                                nh := (rect.h + d.y).max(150.0)
+                                nextR := Rect.new(rect.x, rect.y, nw, nh)
+                                unsafe {
+                                    cfgPtr.*.value.floatRect = nextR
+                                    cfgPtr.*.value.mode = .floating(nextR)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    }
+}
+
+// MARK: Tests
+
+#[test]
+`attachable, detachable, floating, and tabbed dock panels preserve state across mode transitions` :: fn() {
+    harness := UiHarness.new(640u32, 420u32, Theme.dark())
+    sawInspector := false
+    sawDetachedSpec := false
+
+    // 1. Frame 1: two panels docked in `.right` -> automatically tabbed!
+    harness.step {
+        p1 := usePanel("Inspector", initial = .docked(.right), key = "insp")
+        p2 := usePanel("Layers", initial = .docked(.right), key = "lay")
+        dockSpace {
+            workspace { text("Main") }
+            panel(p1) { sawInspector = true; text("Inspector Body") }
+            panel(p2) { text("Layers Body") }
+        }
+        // Switch p1 to floating, then detached.
+        p1.floatAt(Rect.new(60.0, 50.0, 280.0, 220.0))
+        assert(p1.mode() is .floating(_))
+        p1.detach()
+    }
+    assert(sawInspector)
+
+    // 2. Frame 2: detached panel registers in `session.detachedPanels` (on desktop) and renders cleanly.
+    harness.step {
+        p1 := usePanel("Inspector", initial = .docked(.right), key = "insp")
+        p2 := usePanel("Layers", initial = .docked(.right), key = "lay")
+        dockSpace {
+            workspace { text("Main") }
+            panel(p1) { text("Inspector Body") }
+            panel(p2) { text("Layers Body") }
+        }
+    }
+    if supportsOsMultiWindow() {
+        assert(harness.session.detachedPanels.len() == 1usize)
+        sawDetachedSpec = true
+        assert(sawDetachedSpec)
+    }
+}

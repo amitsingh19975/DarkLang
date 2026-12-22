@@ -23,6 +23,7 @@ use std.core.slice.{ Slice }
 use std.core.str.{ str }
 use std.core.test.{ test }
 use std.gfx.color.{ CornerRadius }
+use std.string.{ String }
 use std.sync.arc.{ Arc }
 use std.sync.mpsc.{ MpscQueue }
 use std.ui.a11y.{ A11yLive, A11yTree, UiId }
@@ -56,6 +57,21 @@ AppLifecycleEvent :: enum {
     lowMemory,
     /// Window / application is closing.
     closing,
+}
+
+/// Identifies whether the current composition pass is rendering the main OS window or a detached panel window.
+RenderTarget :: enum {
+    /// Primary application window.
+    main,
+    /// Secondary native OS window hosting the detached panel with [`UiId`].
+    detached(UiId),
+}
+
+/// Descriptor emitted during main-window composition for any panel currently in `.detached` mode.
+DetachedPanelSpec :: struct {
+    id: UiId,
+    title: String,
+    rect: Rect,
 }
 
 // MARK: Type-Erased Callback & Cross-Thread UiDispatcher
@@ -331,6 +347,16 @@ UiSession :: struct: ~Send, ~Sync {
     focusedId: Option(UiId) = .none,
     /// Last known pointer position in logical window pixels.
     pointerPos: f32x2 = [0.0, 0.0],
+    /// `true` while the primary mouse button or primary touch is pressed.
+    pointerDown: bool = false,
+    /// Current logical viewport size of the active window being rendered.
+    viewportSize: f32x2 = [800.0, 520.0],
+    /// Which OS window is currently being composed (`.main` or `.detached(panelId)`).
+    renderTarget: RenderTarget = .main,
+    /// Detached panels requested during the latest `.main` composition pass (managed by `NativeShell`).
+    detachedPanels: Vec(DetachedPanelSpec) = .new(),
+    /// Panel IDs whose detached OS window was closed by the user (signals `panel()` to re-attach).
+    closedDetachedPanels: Vec(UiId) = .new(),
     /// Current OS safe-area insets (notch, Dynamic Island, status/home bars on iOS/Android).
     safeArea: Insets = .zero(),
     /// Active primary touch finger ID for single-touch-to-pointer synthesis on mobile/tablet.

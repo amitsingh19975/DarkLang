@@ -504,7 +504,7 @@ extend Dict($K, $V) {
 
     /// Removes [`key`] if present and returns its stored value (dropping the stored key if needed).
     @inline
-    remove :: fn(inout self, key: K) -> Option(V) {
+    remove :: fn(inout self, key: K) -> move Option(V) {
         idx := self.findSlot(key)
         if idx == NOT_FOUND {
             return .none

@@ -1755,7 +1755,10 @@ impl Checks<'_> {
     /// (`inout`, `out`) keeps anything: what goes where a large result is wanted is the result, not kept.
     pub(super) fn kept(&self, f: OpId) -> Vec<(usize, usize)> {
         let Some(sig) = self.sigs.get(&f) else { return Vec::new() };
-        let lent = |into: usize| matches!(sig.params.get(into), Some(Some(Mode::Mut | Mode::Out)));
+        let lent = |into: usize| {
+            sig.result_slot.get(into) != Some(&true)
+                && matches!(sig.params.get(into), Some(Some(Mode::Mut | Mode::Out)))
+        };
         self.inferred().keeps.get(&f).into_iter().flatten().copied().filter(|&(into, _)| lent(into)).collect()
     }
 
