@@ -53,12 +53,19 @@ toneColor :: fn(in th: Theme, tone: Tone) -> Color = match tone {
 floatingGlassStyle :: fn(in th: Theme) -> GlassStyle {
     isLight := th.mode == .light
     return GlassStyle.regular(!isLight)
-        .withBlur(if isLight { 12.0 } else { 14.0 })
-        .withIor(1.50)
+        .withBlur(if isLight { 16.0 } else { 18.0 })
+        .withIor(1.48)
         .withThickness(14.0)
         .withRimWidth(5.0)
-        .withSpecular(if isLight { 0.90 } else { 1.10 })
-        .withTint(th.surface, if isLight { 0.28 } else { 0.22 })
+        .withSpecular(if isLight { 0.85 } else { 1.00 })
+        .withTint(th.surface, if isLight { 0.64 } else { 0.56 })
+}
+
+@private(file)
+selectedRowTextColor :: fn(in th: Theme) -> Color = if th.mode == .light {
+    th.accent
+} else {
+    th.text
 }
 
 @private(file)
@@ -270,7 +277,7 @@ actionButton :: fn(
 }
 
 /// SwiftUI `GlassEffectContainer`-style Liquid Glass droplet morph:
-/// two glass droplets smoothly merge and split via smooth-min SDF (`Canvas.drawLiquidGlassMorph`).
+/// capsule droplets smoothly split from and merge into the center trigger via smooth-min SDF (`Canvas.drawLiquidGlassMorph`).
 /// Returns `0` (none), `1` (center toggled), `2` (left clicked), `3` (right clicked).
 glassMorphDroplets :: fn(
     expanded: State(bool),
@@ -282,54 +289,92 @@ glassMorphDroplets :: fn(
     f := activeFrame()
     id := unsafe { f.*.nextId(key) }
     isOpen := expanded.get()
-    sep := animateForId(id, 1u64, if isOpen { 1.0f32 } else { 0.0f32 }, Animation.spatialDefault())
+    sep := animateForId(id, 1u64, if isOpen { 1.0f32 } else { 0.0f32 }, Animation.spatialDefault()).clamp(0.0, 1.12)
+    rotT := animateForId(id, 2u64, if isOpen { 1.0f32 } else { 0.0f32 }, Animation.spatialFast())
     action := 0i32
 
-    zstack(align = .center, justify = .center, style = .{ width = .px(230.0), height = .px(52.0) }, key = key) {
-        customCanvas(230.0, 52.0) { |canvas|
-            cy := 26.0f32
-            cx := 115.0f32
-            dx := 62.0 * sep
-            dSz := 40.0f32
-            rA := Rect.new(cx - dx - dSz * 0.5, cy - dSz * 0.5, dSz, dSz)
-            rB := Rect.new(cx + dx - dSz * 0.5, cy - dSz * 0.5, dSz, dSz)
-            rad := CornerRadius.all(dSz * 0.5)
-            canvas.drawShadow(rA, rad, Shadow.{ offset = f32x2.new(0.0, 4.0), blur = 12.0, spread = 0.0, color = Color.black().withAlpha(0.28), outerOnly = true })
-            canvas.drawShadow(rB, rad, Shadow.{ offset = f32x2.new(0.0, 4.0), blur = 12.0, spread = 0.0, color = Color.black().withAlpha(0.28), outerOnly = true })
-            if th.glassEnabled {
-                blendK := (24.0 * (1.0 - sep * 0.55)).max(4.0)
-                g := floatingGlassStyle(&th)
-                    .withTint(th.accent, if th.mode == .light { 0.24 } else { 0.34 })
-                    .withBlur(3.0)
-                    .withIor(1.56)
-                    .withRimWidth(7.0)
-                canvas.drawLiquidGlassMorph(rA, rad, rB, rad, blendK, g)
-            } else {
-                canvas.fillRoundedRect(rA, rad, Paint.color(th.surfaceHover))
-                canvas.strokeRect(rA, rad, Stroke.new(1.0), Paint.color(th.border))
-                canvas.fillRoundedRect(rB, rad, Paint.color(th.surfaceHover))
-                canvas.strokeRect(rB, rad, Stroke.new(1.0), Paint.color(th.border))
+    zstack(align = .center, justify = .center, style = .{ width = .px(252.0), height = .px(48.0) }, key = key) {
+        customCanvas(252.0, 48.0) { |canvas|
+            cy := 24.0f32
+            cx := 126.0f32
+            pillW := 38.0 + 26.0 * sep.clamp(0.0, 1.0) // 38px circle -> 64px capsule
+            pillH := 36.0f32
+            dx := 63.0 * sep
+            rA := Rect.new(cx - dx - pillW * 0.5, cy - pillH * 0.5, pillW, pillH)
+            rB := Rect.new(cx + dx - pillW * 0.5, cy - pillH * 0.5, pillW, pillH)
+            rad := CornerRadius.all(pillH * 0.5)
+            if sep > 0.02 {
+                canvas.drawShadow(rA, rad, Shadow.{ offset = f32x2.new(0.0, 3.0), blur = 10.0, spread = 0.0, color = Color.black().withAlpha(if th.mode == .light { 0.16 } else { 0.40 }), outerOnly = true })
+                canvas.drawShadow(rB, rad, Shadow.{ offset = f32x2.new(0.0, 3.0), blur = 10.0, spread = 0.0, color = Color.black().withAlpha(if th.mode == .light { 0.16 } else { 0.40 }), outerOnly = true })
+                if th.glassEnabled {
+                    // Liquid bridge smoothly pulls between droplets while close, then snaps cleanly apart.
+                    blendK := (26.0 * (1.0 - sep.clamp(0.0, 1.0) * 0.82)).max(0.0)
+                    g := floatingGlassStyle(&th)
+                        .withBlur(8.0)
+                        .withIor(1.52)
+                        .withRimWidth(5.5)
+                        .withTint(th.surface, if th.mode == .light { 0.55 } else { 0.52 })
+                    canvas.drawLiquidGlassMorph(rA, rad, rB, rad, blendK, g)
+                } else {
+                    canvas.fillRoundedRect(rA, rad, Paint.color(th.surfaceHover))
+                    canvas.fillRoundedRect(rB, rad, Paint.color(th.surfaceHover))
+                }
+                rimCol := if th.mode == .light { th.border.withAlpha(0.75) } else { Color.white().withAlpha(0.22) }
+                canvas.strokeRect(rA, rad, Stroke.new(1.0), Paint.color(rimCol))
+                canvas.strokeRect(rB, rad, Stroke.new(1.0), Paint.color(rimCol))
             }
         }
-        hstack(gap = 18.0, align = .center, justify = .center, style = .{ width = .px(230.0) }) {
-            if isOpen {
-                if button(leftLabel, variant = .ghost, tone = .neutral, size = .sm, style = .{ width = .px(48.0), padding = Insets.zero() }) {
+        hstack(gap = 12.0, align = .center, justify = .center, style = .{ width = .px(252.0) }) {
+            if sep > 0.35 {
+                itemAlpha := ((sep - 0.35) * 1.6).clamp(0.0, 1.0)
+                if button(
+                    leftLabel,
+                    variant = .ghost,
+                    tone = .neutral,
+                    size = .sm,
+                    style = .{ width = .px(64.0), height = .px(36.0), padding = Insets.zero(), radius = CornerRadius.all(18.0), opacity = itemAlpha },
+                ) {
                     action = 2i32
                 }
             }
-            if button(
-                if isOpen { "×" } else { "+" },
-                variant = .solid,
-                tone = .accent,
-                size = .sm,
-                style = .{ width = .px(36.0), height = .px(36.0), padding = Insets.zero(), radius = CornerRadius.all(18.0) },
-                a11y = .{ label = "Toggle Droplets" },
-            ) {
-                expanded.set(!isOpen)
-                action = 1i32
+            zstack(align = .center, justify = .center, style = .{ width = .px(38.0), height = .px(38.0) }) {
+                if button(
+                    "",
+                    variant = .solid,
+                    tone = .accent,
+                    size = .sm,
+                    style = .{ width = .px(38.0), height = .px(38.0), padding = Insets.zero(), radius = CornerRadius.all(19.0) },
+                    a11y = .{ label = "Toggle Droplets" },
+                ) {
+                    expanded.set(!isOpen)
+                    action = 1i32
+                }
+                customCanvas(16.0, 16.0) { |canvas|
+                    cx := 8.0f32
+                    cy := 8.0f32
+                    ang := rotT * 0.7853982f32
+                    ca := ang.cos()
+                    sa := ang.sin()
+                    r := 5.2f32
+                    hl := Path.new()
+                    hl.moveTo(f32x2.new(cx - r * ca, cy - r * sa))
+                    hl.lineTo(f32x2.new(cx + r * ca, cy + r * sa))
+                    canvas.strokePath(move hl, Stroke.{ width = 2.0, cap = .round, join = .round, miterLimit = 4.0 }, Paint.color(Theme.onColor(th.accent)))
+                    vl := Path.new()
+                    vl.moveTo(f32x2.new(cx + r * sa, cy - r * ca))
+                    vl.lineTo(f32x2.new(cx - r * sa, cy + r * ca))
+                    canvas.strokePath(move vl, Stroke.{ width = 2.0, cap = .round, join = .round, miterLimit = 4.0 }, Paint.color(Theme.onColor(th.accent)))
+                }
             }
-            if isOpen {
-                if button(rightLabel, variant = .ghost, tone = .neutral, size = .sm, style = .{ width = .px(48.0), padding = Insets.zero() }) {
+            if sep > 0.35 {
+                itemAlpha := ((sep - 0.35) * 1.6).clamp(0.0, 1.0)
+                if button(
+                    rightLabel,
+                    variant = .ghost,
+                    tone = .neutral,
+                    size = .sm,
+                    style = .{ width = .px(64.0), height = .px(36.0), padding = Insets.zero(), radius = CornerRadius.all(18.0), opacity = itemAlpha },
+                ) {
                     action = 3i32
                 }
             }
@@ -366,8 +411,9 @@ radioGroup :: fn(
                 if button(
                     options[i],
                     variant = .ghost,
-                    tone = if isSel { .accent } else { .neutral },
+                    tone = .neutral,
                     size = .sm,
+                    textColor = if isSel { .some(selectedRowTextColor(&th)) } else { .none },
                     style = .{
                         width = .percent(1.0),
                         alignItems = .start,
@@ -522,15 +568,16 @@ picker :: fn(
                             align = .center,
                             style = .{
                                 width = .percent(1.0),
-                                bg = if isSel { .some(Paint.color(th.accent.withAlpha(0.14))) } else { .none },
+                                bg = if isSel { .some(Paint.color(th.accent.withAlpha(if th.mode == .light { 0.16 } else { 0.24 }))) } else { .none },
                                 radius = th.controlRadius,
                             },
                         ) {
                             if button(
                                 items[i],
                                 variant = .ghost,
-                                tone = if isSel { .accent } else { .neutral },
+                                tone = .neutral,
                                 size = .sm,
+                                textColor = if isSel { .some(selectedRowTextColor(&th)) } else { .none },
                                 style = .{
                                     width = .percent(1.0),
                                     alignItems = .start,
@@ -543,7 +590,7 @@ picker :: fn(
                             }
                             if isSel {
                                 hstack(justify = .end, style = .{ width = .percent(1.0), padding = Insets.{ top = 0.0, right = 10.0, bottom = 0.0, left = 0.0 } }) {
-                                    text("✓", role = .caption, color = .some(th.accent))
+                                    text("✓", role = .caption, color = .some(selectedRowTextColor(&th)))
                                 }
                             }
                         }
@@ -909,15 +956,16 @@ splitButton :: fn(
                             align = .center,
                             style = .{
                                 width = .percent(1.0),
-                                bg = if isSel { .some(Paint.color(th.accent.withAlpha(0.14))) } else { .none },
+                                bg = if isSel { .some(Paint.color(th.accent.withAlpha(if th.mode == .light { 0.16 } else { 0.24 }))) } else { .none },
                                 radius = th.controlRadius,
                             },
                         ) {
                             if button(
                                 items[i],
                                 variant = .ghost,
-                                tone = if isSel { tone } else { .neutral },
+                                tone = .neutral,
                                 size = .sm,
+                                textColor = if isSel { .some(selectedRowTextColor(&th)) } else { .none },
                                 style = .{
                                     width = .percent(1.0),
                                     alignItems = .start,
@@ -930,7 +978,7 @@ splitButton :: fn(
                             }
                             if isSel {
                                 hstack(justify = .end, style = .{ width = .percent(1.0), padding = Insets.{ top = 0.0, right = 10.0, bottom = 0.0, left = 0.0 } }) {
-                                    text("✓", role = .caption, color = .some(th.accent))
+                                    text("✓", role = .caption, color = .some(selectedRowTextColor(&th)))
                                 }
                             }
                         }
@@ -1111,7 +1159,7 @@ floatingTabBar :: fn(
                 },
             ) {
                 fg := if isSel {
-                    Option(Color).some(if th.mode == .light { th.accent } else { th.accent.scaleExposure(1.22) })
+                    Option(Color).some(selectedRowTextColor(&th))
                 } else {
                     Option(Color).none
                 }
@@ -1201,6 +1249,7 @@ alertDialog :: fn(
     elevation: Elevation = .glass,
     key: str = "",
 ) -> bool {
+    th := activeTheme()
     confirmed := false
     animatedVisibility(open.get(), anim = Animation.spatialDefault(), key = key) { |prog|
         scrimAlpha := (0.48 * prog).clamp(0.0, 0.48)
@@ -1223,6 +1272,7 @@ alertDialog :: fn(
                 style = .{
                     width = .px(320.0),
                     radius = CornerRadius.all(20.0),
+                    glass = .some(floatingGlassStyle(&th)),
                     opacity = cardOpacity,
                     scale = 0.92 + 0.08 * prog,
                 },
@@ -1341,6 +1391,7 @@ commandPalette :: fn(
                 style = .{
                     width = .px(420.0),
                     radius = CornerRadius.all(18.0),
+                    glass = .some(floatingGlassStyle(&th)),
                     opacity = cardOpacity,
                     scale = 0.94 + 0.06 * prog,
                 },

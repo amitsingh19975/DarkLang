@@ -220,7 +220,7 @@ extend Theme {
     /// color using perceptual OKLab lightness (`L`).
     @inline onColor :: fn(bg: Color) -> Color {
         l := bg.toOklab().l()
-        return if l > 0.64 { Color.hex(0x0B1020u32) } else { Color.white() }
+        return if l > 0.72 { Color.hex(0x0B1020u32) } else { Color.white() }
     }
 
     /// Generates a complete, perceptually balanced [`Theme`] from a single [`seed`] accent color
