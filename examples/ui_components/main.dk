@@ -10,6 +10,7 @@
 //!   `toggle`, `checkbox`, `slider`, `textField`
 //! - Overlays & Motion: `sheet`, `toast`, `viewTransition`, `transitionId`, `Animation.bouncy` / `spatialFast`
 
+use std.collections.vec.{ Vec }
 use std.core.geom.{ Insets, Rect }
 use std.core.geom.vec
 use std.gfx.color.{ Color, CornerRadius, Paint }
@@ -30,7 +31,9 @@ use std.ui.{
     GlassVariant,
     Icons,
     Justify,
+    Length,
     LoadingVariant,
+    ScrollAlign,
     State,
     Style,
     Theme,
@@ -85,14 +88,178 @@ use std.ui.{
     toggle,
     toolbar,
     useAnimate,
+    useScrollState,
     useState,
     useStateWith,
     viewTransition,
+    virtualList,
+    virtualListFor,
     vstack,
     withAnimations,
     withGlass,
     withTheme,
     zstack,
+}
+
+VirtualFeedItem :: struct {
+    id: u64,
+    title: String,
+    subtitle: String,
+}
+
+appendU64 :: fn(inout out: String, n: u64) {
+    if n >= 10u64 {
+        appendU64(&out, n / 10u64)
+    }
+    digits := ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+    out.pushStr(digits[(n % 10u64).to(usize)])
+}
+
+makeInitialFeed :: fn() -> Vec(VirtualFeedItem) {
+    v := Vec(VirtualFeedItem).new()
+    for i in 0u64..80u64 {
+        t := String.from("Feed Item #")
+        appendU64(&t, i + 1u64)
+        sub := if i == 42u64 {
+            String.from("Pinned target · KeyPath id = \\Self.id")
+        } else if (i % 3u64) == 0u64 {
+            String.from("Auto-measured variable height row")
+        } else {
+            String.from("Virtualized · O(visible) nodes")
+        }
+        v.push(VirtualFeedItem.{ id = 1000u64 + i, title = t, subtitle = sub })
+    }
+    return v
+}
+
+virtualListPage :: fn(lastAction: State(String)) {
+    infCount := useState(120usize, key = "vl-inf-count")
+    infScroll := useScrollState("vl-inf-scroll")
+
+    feedItems := useStateWith(key = "vl-feed-items") { makeInitialFeed() }
+    nextPrependId := useState(999u64, key = "vl-next-id")
+    feedScroll := useScrollState("vl-feed-scroll")
+
+    grid(columns = 2u32, gap = 14.0, flex = 1.0) {
+        // Left: Infinite Auto-Measured Virtual List (no itemHeight required!)
+        card(gap = 10.0, elevation = .raised, style = .{ height = Length.px(520.0) }) {
+            hstack(gap = 8.0, align = .center) {
+                heading("Infinite Virtual List", role = .headline)
+                spacer()
+                cntLabel := String.from("")
+                appendU64(&cntLabel, infCount.get().to(u64))
+                cntLabel.pushStr(" rows")
+                badge(cntLabel.view(), tone = .accent)
+            }
+            text("Auto-measured via LazyFenwick (no itemHeight). Scroll to bottom to auto-load +100 rows.", role = .caption, muted = true)
+
+            hstack(gap = 8.0, align = .center) {
+                if button("Top", variant = .tonal, size = .sm, key = "vl-top") {
+                    infScroll.scrollToTop(animated = true)
+                }
+                if button("Animate -> #60", variant = .tonal, tone = .accent, size = .sm, key = "vl-mid") {
+                    infScroll.animateScrollToItem(60usize, align = .center)
+                }
+                if button("Bottom (+100)", variant = .outline, size = .sm, key = "vl-bot") {
+                    infScroll.scrollToBottom(animated = true)
+                }
+            }
+
+            range := infScroll.visibleRange()
+            meta := String.from("First visible: #")
+            appendU64(&meta, infScroll.firstVisibleItemIndex().to(u64))
+            meta.pushStr(" · Mounted: ")
+            appendU64(&meta, range.0.to(u64))
+            meta.pushStr("..")
+            appendU64(&meta, range.1.to(u64))
+            text(meta.view(), role = .caption2, muted = true)
+
+            nearEnd := virtualList(
+                itemCount = infCount.get(),
+                gap = 6.0,
+                overscan = 3usize,
+                state = .some(infScroll),
+                nearEndThreshold = 180.0,
+                key = "vl-inf",
+            ) { |idx|
+                title := String.from("Infinite Row #")
+                appendU64(&title, idx.to(u64))
+                if listRow(
+                    title.view(),
+                    subtitle = "Auto-measured · O(visible) nodes",
+                    key = "vl-row",
+                ) {
+                    msg := String.from("Clicked Infinite Row #")
+                    appendU64(&msg, idx.to(u64))
+                    lastAction.set(msg)
+                }
+            }
+            if nearEnd && infCount.get() < 10_000usize {
+                infCount.set(infCount.get() + 100usize)
+            }
+        }
+
+        // Right: KeyPath-Identified `virtualListFor` (`id = \Self.id`) + `animateScrollToId`
+        card(gap = 10.0, elevation = .raised, style = .{ height = Length.px(520.0) }) {
+            hstack(gap = 8.0, align = .center) {
+                heading("KeyPath virtualListFor", role = .headline)
+                spacer()
+                badge("id = \\Self.id", tone = .success)
+            }
+            text("Stable UiId & cached heights by item ID across prepends, plus SwiftUI-style scrollToId.", role = .caption, muted = true)
+
+            hstack(gap = 8.0, align = .center) {
+                if button("Prepend Item", variant = .tonal, tone = .success, size = .sm, key = "vl-prep") {
+                    nid := nextPrependId.get()
+                    nextPrependId.set(if nid > 1u64 { nid - 1u64 } else { 1u64 })
+                    feedItems.mutate(fn(inout vec: Vec(VirtualFeedItem)) {
+                        next := Vec(VirtualFeedItem).new()
+                        t := String.from("Prepended #")
+                        appendU64(&t, nid)
+                        next.push(VirtualFeedItem.{
+                            id = nid,
+                            title = t,
+                            subtitle = String.from("Inserted at index 0 — existing IDs preserved"),
+                        })
+                        for i in 0usize..vec.len() {
+                            next.push(VirtualFeedItem.{
+                                id = vec[i].id,
+                                title = String.from(vec[i].title.view()),
+                                subtitle = String.from(vec[i].subtitle.view()),
+                            })
+                        }
+                        vec = next
+                    })
+                    lastAction.set(String.from("Prepended new item at index 0"))
+                }
+                if button("Scroll to Pinned (#43)", variant = .tonal, tone = .accent, size = .sm, key = "vl-pin") {
+                    feedScroll.animateScrollToId(1042u64, align = .center)
+                    lastAction.set(String.from("Animated scroll to KeyPath id 1042"))
+                }
+            }
+
+            feedItems.withRef { |vec|
+                _ = virtualListFor(
+                    items = vec.asSlice(),
+                    id = \Self.id,
+                    gap = 6.0,
+                    overscan = 3usize,
+                    state = .some(feedScroll),
+                    key = "vl-kp",
+                ) { |item, _idx|
+                    if listRow(
+                        item.title.view(),
+                        subtitle = item.subtitle.view(),
+                        key = "vl-kp-row",
+                    ) {
+                        msg := String.from("Selected ")
+                        msg.pushStr(item.title.view())
+                        lastAction.set(msg)
+                    }
+                }
+            }
+        }
+    }
 }
 
 svgIconsPage :: fn(lastAction: State(String)) {
@@ -886,7 +1053,7 @@ main :: fn() {
 
                     // Section Tabs with sliding indicator
                     hstack(gap = 10.0, align = .center, style = .{ flexShrink = 0.0 }) {
-                        sections := ["Buttons", "Controls", "Typography", "Overlays", "Glass", "Extended", "Morphs", "Icons"]
+                        sections := ["Buttons", "Controls", "Typography", "Overlays", "Glass", "Extended", "Morphs", "Icons", "Virtual"]
                         tabs(tabIdx, sections.asSlice(), tone = .accent, key = "gal-tabs")
                     }
 
@@ -899,6 +1066,7 @@ main :: fn() {
                         5usize => "extended",
                         6usize => "morphs",
                         7usize => "icons",
+                        8usize => "virtual",
                         _ => "buttons",
                     }
                     viewTransition(routeKey, anim = Animation.effectsFast(), key = "gal-route") {
@@ -917,6 +1085,7 @@ main :: fn() {
                             5usize => extendedControlsPage(lastAction),
                             6usize => morphsAndOverlaysPage(showAlert, showCmd, lastAction),
                             7usize => svgIconsPage(lastAction),
+                            8usize => virtualListPage(lastAction),
                             _ => buttonsAndChipsPage(lastAction),
                         }
                     }
