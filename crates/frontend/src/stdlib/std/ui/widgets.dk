@@ -11,7 +11,7 @@ use std.core.geom.vec
 use std.core.option.{ Option }
 use std.core.str.{ str }
 use std.core.test.{ test }
-use std.gfx.color.{ Color, CornerRadius, Paint }
+use std.gfx.color.{ BlurDirection, BlurMaterial, Color, CornerRadius, GlassStyle, Paint }
 use std.gfx.display_list.{ Canvas, ImageId }
 use std.gfx.layout.{ Align, DisplayMode, Justify, Length, Overflow }
 use std.gfx.text.{ FontWeight }
@@ -260,6 +260,41 @@ toolbar :: fn(
             body()
         }
     }
+}
+
+/// iOS / macOS vibrancy blur container (`ultraThin`, `thin`, `regular`, `thick`, `ultraThick`, `chrome`),
+/// automatically adapting to Light, Dark, and High-Contrast accessibility modes.
+blurBox :: fn(
+    material: BlurMaterial = .regular,
+    gap: f32 = 8.0,
+    padding: Insets = .all(14.0),
+    flex: f32 = 0.0,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+    body: inout fn(),
+) {
+    th := activeTheme()
+    st := style
+    if st.glass is .none {
+        st.glass = .some(
+            if th.mode == .highContrast {
+                GlassStyle.opaque(th.surface)
+            } else {
+                GlassStyle.material(material, dark = th.mode != .light)
+            },
+        )
+    }
+    card(
+        gap = gap,
+        padding = padding,
+        flex = flex,
+        elevation = .glass,
+        style = st,
+        key = key,
+        a11y = a11y,
+        body = &body,
+    )
 }
 
 /// Scrollable vertical container persisting its scroll offset across frames in [`UiSession`].

@@ -17,10 +17,14 @@ use std.string.{ String }
 use std.ui.{
     Align,
     Animation,
+    BlurDirection,
+    BlurMaterial,
     ControlSize,
     Density,
     Elevation,
     FontRole,
+    GlassStyle,
+    GlassVariant,
     Justify,
     State,
     Style,
@@ -30,6 +34,7 @@ use std.ui.{
     Variant,
     activeTheme,
     badge,
+    blurBox,
     box,
     button,
     card,
@@ -376,6 +381,92 @@ overlaysAndMotionPage :: fn(
     }
 }
 
+liquidGlassLabPage :: fn(
+    glassPreset: State(usize),
+    glassBlur: State(f32),
+    glassIor: State(f32),
+    glassThickness: State(f32),
+    glassDispersion: State(f32),
+    glassTintOpacity: State(f32),
+) {
+    th := activeTheme()
+    grid(columns = 2u32, gap = 14.0, flex = 1.0) {
+        card(gap = 8.0, elevation = .raised) {
+            heading("Liquid Glass Optics Controls", role = .headline)
+            text("Convex Squircle bevel + 3D Snell's Law refraction + Schlick Fresnel + dynamic luminance.", role = .caption, muted = true)
+
+            presets := ["Regular", "Clear", "Tinted", "UltraThin", "Thick"]
+            segmentedControl(glassPreset, presets.asSlice(), variant = .solid, key = "gl-preset")
+
+            slider("Blur Radius (0-28px)", glassBlur, min = 0.0, max = 28.0, step = 1.0, key = "gl-blur")
+            slider("Index of Refraction (1.0-1.9)", glassIor, min = 1.0, max = 1.9, step = 0.02, key = "gl-ior")
+            slider("Glass Thickness (0-32px)", glassThickness, min = 0.0, max = 32.0, step = 1.0, key = "gl-thick")
+            slider("Chromatic Dispersion (0-1)", glassDispersion, min = 0.0, max = 1.0, step = 0.05, key = "gl-disp")
+            slider("Tint Opacity (0-0.8)", glassTintOpacity, min = 0.0, max = 0.8, step = 0.04, key = "gl-tint")
+        }
+
+        card(gap = 10.0, elevation = .raised) {
+            heading("Live Optical Preview", role = .headline)
+            text("Watch curved-bevel lensing, RGB spectral dispersion, and Fresnel catchlights bend the colorful backdrop.", role = .caption, muted = true)
+
+            zstack(flex = 1.0, align = .center, justify = .center, style = .{ height = .px(280.0), radius = .all(14.0) }) {
+                // Vivid high-contrast geometric backdrop so refraction & dispersion are unmistakably visible.
+                customCanvas(width = 430.0, height = 276.0, style = .{ radius = .all(14.0) }) { |canvas|
+                    canvas.fillRoundedRect(Rect.new(0.0, 0.0, 430.0, 276.0), CornerRadius.all(14.0), Paint.color(Color.hex(0x0B1120u32)))
+                    // Diagonal vibrant stripes & orbs behind the glass
+                    canvas.fillRoundedRect(Rect.new(24.0, 20.0, 120.0, 120.0), CornerRadius.all(60.0), Paint.color(Color.hex(0x3B82F6u32)))
+                    canvas.fillRoundedRect(Rect.new(150.0, 36.0, 130.0, 130.0), CornerRadius.all(65.0), Paint.color(Color.hex(0xEC4899u32)))
+                    canvas.fillRoundedRect(Rect.new(280.0, 24.0, 124.0, 124.0), CornerRadius.all(62.0), Paint.color(Color.hex(0xF59E0Bu32)))
+                    canvas.fillRoundedRect(Rect.new(70.0, 130.0, 130.0, 120.0), CornerRadius.all(60.0), Paint.color(Color.hex(0x10B981u32)))
+                    canvas.fillRoundedRect(Rect.new(230.0, 134.0, 140.0, 118.0), CornerRadius.all(59.0), Paint.color(Color.hex(0x8B5CF6u32)))
+                    // Crisp horizontal/vertical grid lines that bend visibly inside the glass rim
+                    for gi in 0usize..9usize {
+                        gx := 28.0 + gi.to(f32) * 46.0
+                        canvas.fillRect(Rect.new(gx, 0.0, 2.0, 276.0), Paint.color(Color.white().withAlpha(0.28)))
+                    }
+                    for gj in 0usize..6usize {
+                        gy := 24.0 + gj.to(f32) * 44.0
+                        canvas.fillRect(Rect.new(0.0, gy, 430.0, 2.0), Paint.color(Color.white().withAlpha(0.28)))
+                    }
+                    // iOS progressive / variable edge blur along the bottom strip
+                    canvas.progressiveBlur(
+                        Rect.new(0.0, 212.0, 430.0, 64.0),
+                        CornerRadius.{ tl = 0.0, tr = 0.0, br = 14.0, bl = 14.0 },
+                        22.0,
+                        .bottomToTop,
+                        Color.black().withAlpha(0.28),
+                    )
+                }
+
+                // Floating Liquid Glass lens card centered right over the vivid backdrop!
+                vstack(align = .center, justify = .center, flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0) }) {
+                    card(
+                        gap = 8.0,
+                        padding = .all(20.0),
+                        elevation = .glass,
+                        style = .{
+                            width = .px(310.0),
+                            radius = .all(26.0),
+                        },
+                    ) {
+                        hstack(align = .center) {
+                            heading("Liquid Glass", role = .title3)
+                            spacer()
+                            badge("Optical", tone = .accent)
+                        }
+                        text("Convex Squircle bevel + 3D Snell's Law refraction + Schlick Fresnel rim.", role = .caption)
+                        hstack(gap = 8.0, align = .center) {
+                            _ = button("Tonal Action", variant = .tonal, tone = .accent, size = .sm, key = "gl-act")
+                            _ = button("Primary", variant = .solid, tone = .accent, size = .sm, key = "gl-sol")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    _ = th
+}
+
 main :: fn() {
     runApp(
         title = "Dark std.ui — Complete Component Gallery",
@@ -390,7 +481,55 @@ main :: fn() {
         showSheet := useState(false)
         showToast := useState(false)
         toastToneIdx := useState(1usize)
+        glassPreset := useState(0usize)
+        lastGlassPreset := useState(0usize)
+        glassBlur := useState(14.0f32)
+        glassIor := useState(1.48f32)
+        glassThickness := useState(16.0f32)
+        glassDispersion := useState(0.20f32)
+        glassTintOpacity := useState(0.48f32)
         lastAction := useStateWith { String.from("Interact with any control to see spring animations") }
+
+        if glassPreset.get() != lastGlassPreset.get() {
+            lastGlassPreset.set(glassPreset.get())
+            match glassPreset.get() {
+                1usize => {
+                    glassBlur.set(2.0f32)
+                    glassIor.set(1.54f32)
+                    glassThickness.set(22.0f32)
+                    glassDispersion.set(0.30f32)
+                    glassTintOpacity.set(0.14f32)
+                },
+                2usize => {
+                    glassBlur.set(15.0f32)
+                    glassIor.set(1.48f32)
+                    glassThickness.set(16.0f32)
+                    glassDispersion.set(0.20f32)
+                    glassTintOpacity.set(0.28f32)
+                },
+                3usize => {
+                    glassBlur.set(10.0f32)
+                    glassIor.set(1.0f32)
+                    glassThickness.set(0.0f32)
+                    glassDispersion.set(0.0f32)
+                    glassTintOpacity.set(0.22f32)
+                },
+                4usize => {
+                    glassBlur.set(28.0f32)
+                    glassIor.set(1.0f32)
+                    glassThickness.set(0.0f32)
+                    glassDispersion.set(0.0f32)
+                    glassTintOpacity.set(0.68f32)
+                },
+                _ => {
+                    glassBlur.set(14.0f32)
+                    glassIor.set(1.48f32)
+                    glassThickness.set(16.0f32)
+                    glassDispersion.set(0.20f32)
+                    glassTintOpacity.set(0.48f32)
+                },
+            }
+        }
 
         seed := match seedIdx.get() {
             1usize => Color.hex(0x8B5CF6u32),
@@ -408,7 +547,22 @@ main :: fn() {
             2usize => Density.touch,
             _ => Density.comfortable,
         }
-        curTheme := Theme.fromSeed(seed, mode, density).withTextScale(textScalePct.get().to(f32) * 0.01)
+        baseTheme := Theme.fromSeed(seed, mode, density).withTextScale(textScalePct.get().to(f32) * 0.01)
+        isDark := mode != .light
+        baseGlass := match glassPreset.get() {
+            1usize => GlassStyle.clear(isDark),
+            2usize => GlassStyle.tinted(baseTheme.accent, isDark),
+            3usize => GlassStyle.material(.ultraThin, isDark),
+            4usize => GlassStyle.material(.thick, isDark),
+            _ => GlassStyle.regular(isDark).withTint(baseTheme.surface, glassTintOpacity.get()),
+        }
+        customGlass := baseGlass
+            .withBlur(glassBlur.get())
+            .withIor(glassIor.get())
+            .withThickness(glassThickness.get())
+            .withDispersion(glassDispersion.get())
+            .withTint(baseGlass.tint, glassTintOpacity.get())
+        curTheme := baseTheme.withGlass(customGlass)
 
         withTheme(curTheme) {
             zstack(flex = 1.0, style = .{ bg = .some(Paint.color(activeTheme().bg)) }) {
@@ -440,9 +594,9 @@ main :: fn() {
                         }
                     }
 
-                    // Section Tabs with sliding FLIP indicator
+                    // Section Tabs with sliding indicator
                     hstack(gap = 10.0, align = .center) {
-                        sections := ["Buttons & Chips", "Controls & Canvas", "Typography & Surfaces", "Overlays & Motion"]
+                        sections := ["Buttons & Chips", "Controls & Canvas", "Typography", "Overlays & Motion", "Liquid Glass"]
                         tabs(tabIdx, sections.asSlice(), tone = .accent, key = "gal-tabs")
                         spacer()
                         statusStr := lastAction.withRef { |s| String.from(s.view()) }
@@ -454,6 +608,7 @@ main :: fn() {
                         1usize => "controls",
                         2usize => "typography",
                         3usize => "overlays",
+                        4usize => "glass",
                         _ => "buttons",
                     }
                     viewTransition(routeKey, anim = Animation.effectsFast(), key = "gal-route") {
@@ -461,6 +616,14 @@ main :: fn() {
                             1usize => controlsAndCanvasPage(),
                             2usize => typographyAndSurfacesPage(),
                             3usize => overlaysAndMotionPage(showSheet, showToast, toastToneIdx),
+                            4usize => liquidGlassLabPage(
+                                glassPreset,
+                                glassBlur,
+                                glassIor,
+                                glassThickness,
+                                glassDispersion,
+                                glassTintOpacity,
+                            ),
                             _ => buttonsAndChipsPage(lastAction),
                         }
                     }

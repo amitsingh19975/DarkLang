@@ -12,7 +12,7 @@ use std.core.geom.vec
 use std.core.option.{ Option }
 use std.core.test.{ test }
 use.syntax std.core.syntax
-use std.gfx.color.{ BlendMode, Color, CornerRadius, Paint, Shadow, Stroke }
+use std.gfx.color.{ BlendMode, BlurDirection, Color, CornerRadius, GlassStyle, Paint, Shadow, Stroke }
 use std.gfx.path.{ Path }
 use std.gfx.text.{ PositionedGlyph, TextLayout }
 
@@ -37,8 +37,12 @@ DrawCmd :: enum {
     fillRect(Rect, CornerRadius, Paint),
     strokeRect(Rect, CornerRadius, Stroke, Paint),
     drawShadow(Rect, CornerRadius, Shadow),
-    /// Blurs existing framebuffer pixels behind `(rect, cornerRadius)` by `blurRadius` logical px (Liquid Glass).
+    /// Blurs existing framebuffer pixels behind `(rect, cornerRadius)` by `blurRadius` logical px.
     backdropBlur(Rect, CornerRadius, f32),
+    /// Renders physical Adaptive Liquid Glass (blur + curved-bevel refraction + chromatic dispersion + Fresnel rim).
+    liquidGlass(Rect, CornerRadius, GlassStyle),
+    /// Renders an iOS-style progressive / variable edge blur smoothly fading from `maxBlur` to sharp.
+    progressiveBlur(Rect, CornerRadius, f32, BlurDirection, Color),
 
     /// References a [`Path`] stored in [`DisplayList.paths`] by index.
     fillPath(u32, Paint),
@@ -165,10 +169,29 @@ extend Canvas {
         self.list.cmds.push(.drawShadow(rect, radius, shadow))
     }
 
-    /// Blurs the already-rendered backdrop behind `(rect, radius)` for Liquid Glass surfaces.
+    /// Blurs the already-rendered backdrop behind `(rect, radius)` for translucent surfaces.
     backdropBlur :: fn(inout self, rect: Rect, radius: CornerRadius, blurRadius: f32) {
         if blurRadius > 0.5 {
             self.list.cmds.push(.backdropBlur(rect, radius, blurRadius))
+        }
+    }
+
+    /// Renders physical Adaptive Liquid Glass over the already-rendered backdrop behind `(rect, radius)`.
+    drawLiquidGlass :: fn(inout self, rect: Rect, radius: CornerRadius, glass: GlassStyle) {
+        self.list.cmds.push(.liquidGlass(rect, radius, glass))
+    }
+
+    /// Renders an iOS-style progressive / variable blur fading smoothly from `maxBlur` to sharp along `direction`.
+    progressiveBlur :: fn(
+        inout self,
+        rect: Rect,
+        radius: CornerRadius,
+        maxBlur: f32,
+        direction: BlurDirection = .topToBottom,
+        tint: Color = Color.transparent(),
+    ) {
+        if maxBlur > 0.5 {
+            self.list.cmds.push(.progressiveBlur(rect, radius, maxBlur, direction, tint))
         }
     }
 

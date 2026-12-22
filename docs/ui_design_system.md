@@ -46,6 +46,39 @@ hstack(gap = 8.0) {
 }
 ```
 
+### 2.3 Adaptive Liquid Glass (`GlassStyle` & `GlassVariant`)
+Modeled after Apple's SwiftUI Liquid Glass (`glassEffect`), `std.gfx` and `std.ui` implement a physical optical glass rasterizer (`Canvas.drawLiquidGlass` / `SoftwareRenderer.rasterLiquidGlass`):
+1. **Separable SIMD Gaussian Backdrop Blur** (`blurRadius`, O(1) per pixel).
+2. **Convex Squircle Bevel Heightfield + 3D Snell's Law Refraction** (`ior`, `thickness`, `rimWidth`) — uses $h(x) = (1 - (1 - x)^4)^{1/4}$ and true 3D Snell's law ray refraction across the glass thickness for crisp meniscus lensing at the rim while keeping the flat interior calm.
+3. **Spectral Chromatic Dispersion** (`dispersion`) — evaluates Snell's law at spread R/G/B indices of refraction along the curved bevel.
+4. **Dynamic Backdrop Luminance Adaptation & Vibrance** (`adaptiveLuminance`, `saturation`, `tint`, `tintOpacity`) — samples average luminance behind the glass to auto-balance tint and specular contrast over changing content.
+5. **Razor-Thin Schlick Fresnel Specular Rim & Hover Lift** (`specularIntensity`, `hoverAmount`) — crisp 1.65px directional catchlight + subtle SwiftUI-style hover lift.
+
+Presets & customization via `Theme.withGlass(...)` or per-widget `Style.glass`:
+```dark
+// Global theme glass preset: .regular, .clear, .tinted, or .opaque (auto in highContrast)
+th := Theme.dark().withGlass(
+    GlassStyle.clear(dark = true)
+        .withBlur(2.0)
+        .withIor(1.54)
+        .withThickness(22.0)
+        .withDispersion(0.30),
+)
+
+// Or per-widget override:
+card(elevation = .glass, style = .{ glass = .some(GlassStyle.tinted(activeTheme().accent)) }) {
+    heading("Crystal Card", role = .title3)
+}
+
+// iOS / macOS vibrancy blur materials (`ultraThin`, `thin`, `regular`, `thick`, `ultraThick`, `chrome`):
+blurBox(material = .ultraThin, padding = .all(14.0)) {
+    text("iOS UltraThin Material")
+}
+
+// iOS progressive / variable edge blur in Canvas:
+canvas.progressiveBlur(rect, CornerRadius.zero(), 22.0, .bottomToTop, Color.black().withAlpha(0.25))
+```
+
 ---
 
 ## 3. Core Component Catalog

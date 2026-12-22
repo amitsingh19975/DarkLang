@@ -13,9 +13,10 @@ use std.core.marker.{ Send, Sync }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
 use std.core.str.{ str }
-use std.gfx.color.{ Color, CornerRadius, LinearGradient, Paint, Shadow, Stroke }
+use std.gfx.color.{ Color, CornerRadius, GlassStyle, LineCap, LineJoin, LinearGradient, Paint, Shadow, Stroke }
 use std.gfx.display_list.{ Canvas, DisplayList, DrawCmd, ImageId }
 use std.gfx.layout.{ Align, DisplayMode, FlexDirection, LayoutStyle, LayoutTree, Measurer, NodeId, Overflow }
+use std.gfx.path.{ Path }
 use std.gfx.software.{ SoftwareRenderer }
 use std.gfx.text.{ BitmapTextBackend, FontWeight, GlyphAtlas, TextBackend, TextLayoutOptions, TextStyle, layoutTextFitting }
 use std.hash.{ DefaultHasher, Hasher }
@@ -242,8 +243,14 @@ extend FrameMeasurer($TB): Measurer {
                         TextLayoutOptions.singleLine(),
                     )
                 }
-                lead := if kind == .toggle { 54.0f32 } else { 30.0f32 }
-                Size.new(lead + layout.bounds.w.ceil(), 26.0)
+                isTouch := th.density == .touch
+                lead := if kind == .toggle {
+                    if isTouch { 66.0f32 } else { 54.0f32 }
+                } else {
+                    if isTouch { 34.0f32 } else { 30.0f32 }
+                }
+                h := if isTouch { 36.0f32 } else { 26.0f32 }
+                Size.new(lead + layout.bounds.w.ceil(), h)
             },
             .badge => {
                 st := TextStyle.{ size = th.fontSizeSm, color = th.accentText }
@@ -256,7 +263,7 @@ extend FrameMeasurer($TB): Measurer {
                 }
                 Size.new(layout.bounds.w.ceil() + 16.0, 22.0)
             },
-            .slider => Size.new(available.w.min(260.0).max(120.0), 34.0),
+            .slider => Size.new(available.w.min(260.0).max(120.0), if th.density == .touch { 48.0f32 } else { 36.0f32 }),
             .progressBar => Size.new(available.w.min(260.0).max(80.0), 14.0),
             .textField => Size.new(available.w.min(280.0).max(120.0), th.controlHeight(.md)),
             .divider => Size.new(available.w, 12.0),
@@ -730,23 +737,12 @@ extend UiFrame {
                             offset = f32x2.new(0.0, 8.0),
                             blur = 20.0,
                             spread = 0.0,
-                            color = Color.black().withAlpha(if th.mode == .light { 0.10 } else { 0.35 }),
+                            color = Color.black().withAlpha(if th.mode == .light { 0.12 } else { 0.36 }),
                         })
-                        if th.glassBlur > 0.5 {
-                            canvas.backdropBlur(r, rad, th.glassBlur)
-                        }
-                        if st.bg is .none {
-                            canvas.fillRoundedRect(r, rad, Paint.color(th.glassFill))
-                        }
-                        if st.borderColor is .none {
-                            rimGrad := LinearGradient.new(
-                                r.origin(),
-                                f32x2.new(r.x, r.maxY()),
-                                th.glassRim,
-                                th.border.withAlpha(0.35),
-                                .linearSrgb,
-                            )
-                            canvas.strokeRect(r, rad, Stroke.new(1.0), .linearGradient(rimGrad))
+                        g := st.glass ?? th.glass
+                        canvas.drawLiquidGlass(r, rad, g)
+                        if st.borderColor is .none && th.mode == .light {
+                            canvas.strokeRect(r, rad, Stroke.new(1.0), Paint.color(th.border.withAlpha(0.55)))
                         }
                     },
                 }
@@ -904,7 +900,7 @@ extend UiFrame {
                         fgCol = if dis { th.textMuted } else if tone == .neutral { th.text } else { toneCol }
                     },
                     .ghost => {
-                        if !dis && (hoverT > 0.005 || pt > 0.005) {
+                        if !dis && self.nodes[idx].textColor is .none && (hoverT > 0.005 || pt > 0.005) {
                             bgHover := th.surfaceHover.toOklab().lerp(th.surfaceActive.toOklab(), pt).toLinearSrgb()
                             alpha := hoverT.max(pt).clamp(0.0, 1.0)
                             canvas.fillRoundedRect(r, rad, Paint.color(bgHover.mulAlpha(alpha)))
@@ -912,17 +908,15 @@ extend UiFrame {
                         fgCol = if dis { th.textMuted } else if tone == .neutral { th.text } else { toneCol }
                     },
                     .glass => {
-                        if th.glassBlur > 0.5 {
-                            canvas.backdropBlur(r, rad, th.glassBlur * 0.75)
+                        g := st.glass ?? th.glass
+                        g = g.withBlur(g.blurRadius * 0.75).withRimWidth((g.rimWidth * 0.75).max(3.0))
+                        if !dis {
+                            g = g.withHover(hoverT - pt * 0.35)
                         }
-                        gFill := if hoverT <= 0.001 && pt <= 0.001 {
-                            th.glassFill
-                        } else {
-                            c1 := th.glassFill.toOklab().lerp(th.glassFill.scaleExposure(1.15).toOklab(), hoverT)
-                            c1.lerp(th.glassFill.scaleExposure(0.90).toOklab(), pt).toLinearSrgb()
+                        canvas.drawLiquidGlass(r, rad, g)
+                        if th.mode == .light {
+                            canvas.strokeRect(r, rad, Stroke.new(1.0), Paint.color(th.border.withAlpha(0.55)))
                         }
-                        canvas.fillRoundedRect(r, rad, Paint.color(gFill))
-                        canvas.strokeRect(r, rad, Stroke.new(1.0), Paint.color(th.glassRim))
                         fgCol = if dis { th.textMuted } else if tone == .neutral { th.text } else { toneCol }
                     },
                 }
@@ -957,19 +951,37 @@ extend UiFrame {
                 tCol := tRaw.clamp(0.0, 1.0)
                 pressT := self.nodes[idx].animPress.clamp(0.0, 1.2)
                 hoverT := self.nodes[idx].animHover.clamp(0.0, 1.0)
-                track := Rect.new(r.x, r.y + (r.h - 22.0).max(0.0) * 0.5, 42.0, 22.0)
+                isTouch := th.density == .touch
+                trackW := if isTouch { 54.0f32 } else { 42.0f32 }
+                trackH := if isTouch { 30.0f32 } else { 22.0f32 }
+                trackR := trackH * 0.5
+                track := Rect.new(r.x, r.y + (r.h - trackH).max(0.0) * 0.5, trackW, trackH)
                 offCol := th.surfaceHover.toOklab().lerp(th.surfaceActive.toOklab(), hoverT).toLinearSrgb()
                 trackCol := offCol.toOklab().lerp(th.accent.toOklab(), tCol).toLinearSrgb()
-                canvas.fillRoundedRect(track, CornerRadius.all(11.0), Paint.color(trackCol))
+                canvas.fillRoundedRect(track, CornerRadius.all(trackR), Paint.color(trackCol))
                 if isFocusVisible {
-                    canvas.strokeRect(track.grow(2.0), CornerRadius.all(13.0), Stroke.new(2.0), Paint.color(th.borderFocus))
+                    canvas.strokeRect(track.grow(2.0), CornerRadius.all(trackR + 2.0), Stroke.new(2.0), Paint.color(th.borderFocus))
                 }
-                // SwiftUI + M3 Expressive squishy thumb stretch while pressed.
-                knobW := 16.0 + 5.0 * pressT
+                // SwiftUI iOS 26 squishy capsule knob + clear refractive Liquid Glass lens while pressed.
+                knobH := trackH - 6.0
+                stretch := if isTouch { 8.0f32 } else { 5.0f32 }
+                knobW := knobH + stretch * pressT
                 travel := (track.w - 6.0 - knobW).max(0.0)
                 knobX := (track.x + 3.0) + travel * tRaw.clamp(-0.06, 1.06)
-                knob := Rect.new(knobX, track.y + 3.0, knobW, 16.0)
-                canvas.fillRoundedRect(knob, CornerRadius.all(8.0), Paint.color(Color.white()))
+                knob := Rect.new(knobX, track.y + 3.0, knobW, knobH)
+                knobRad := CornerRadius.all(knobH * 0.5)
+                canvas.drawShadow(knob, knobRad, Shadow.{
+                    offset = f32x2.new(0.0, 1.5),
+                    blur = 4.0,
+                    spread = 0.0,
+                    color = Color.black().withAlpha(0.28),
+                })
+                if pressT > 0.25 && th.mode != .highContrast {
+                    lens := GlassStyle.clear(th.mode != .light).withBlur(1.5).withIor(1.52).withThickness(14.0).withRimWidth(5.0)
+                    canvas.drawLiquidGlass(knob, knobRad, lens)
+                } else {
+                    canvas.fillRoundedRect(knob, knobRad, Paint.color(Color.white()))
+                }
 
                 if self.nodes[idx].label.len() > 0usize {
                     ts := TextStyle.{ size = th.fontSizeMd, color = th.text }
@@ -982,35 +994,45 @@ extend UiFrame {
                 checkColT := checkT.clamp(0.0, 1.0)
                 pressT := self.nodes[idx].animPress.clamp(0.0, 1.2)
                 hoverT := self.nodes[idx].animHover.clamp(0.0, 1.0)
-                baseBox := Rect.new(r.x, r.y + (r.h - 18.0).max(0.0) * 0.5, 18.0, 18.0)
+                baseSz := if th.density == .touch { 22.0f32 } else { 18.0f32 }
+                baseBox := Rect.new(r.x, r.y + (r.h - baseSz).max(0.0) * 0.5, baseSz, baseSz)
                 boxScale := 1.0 - 0.10 * pressT
-                bw := 18.0 * boxScale
+                bw := baseSz * boxScale
                 boxRect := Rect.new(
-                    baseBox.x + (18.0 - bw) * 0.5,
-                    baseBox.y + (18.0 - bw) * 0.5,
+                    baseBox.x + (baseSz - bw) * 0.5,
+                    baseBox.y + (baseSz - bw) * 0.5,
                     bw,
                     bw,
                 )
-                rad := CornerRadius.all(4.5 * boxScale)
+                rad := CornerRadius.all(5.0 * boxScale)
                 offBg := th.surface.toOklab().lerp(th.surfaceHover.toOklab(), hoverT).toLinearSrgb()
                 fillCol := offBg.toOklab().lerp(th.accent.toOklab(), checkColT).toLinearSrgb()
                 canvas.fillRoundedRect(boxRect, rad, Paint.color(fillCol))
                 if checkColT < 0.99 {
                     canvas.strokeRect(boxRect, rad, Stroke.new(1.5), Paint.color(th.border.mulAlpha(1.0 - checkColT)))
                 }
-                // Bouncy spring inner check mark pop.
+                // Crisp spring-animated vector checkmark path.
                 if checkT > 0.05 {
-                    innerSz := (8.0 * checkT.clamp(0.0, 1.18) * boxScale).min(bw - 4.0).max(1.0)
-                    inner := Rect.new(
-                        boxRect.x + (bw - innerSz) * 0.5,
-                        boxRect.y + (bw - innerSz) * 0.5,
-                        innerSz,
-                        innerSz,
-                    )
-                    canvas.fillRoundedRect(inner, CornerRadius.all(2.0), Paint.color(Color.white().mulAlpha(checkColT)))
+                    s := checkT.clamp(0.0, 1.15)
+                    cx := boxRect.x + bw * 0.5
+                    cy := boxRect.y + bw * 0.5
+                    p0 := f32x2.new(cx + (0.24 - 0.5) * bw * s, cy + (0.52 - 0.5) * bw * s)
+                    p1 := f32x2.new(cx + (0.43 - 0.5) * bw * s, cy + (0.71 - 0.5) * bw * s)
+                    p2 := f32x2.new(cx + (0.77 - 0.5) * bw * s, cy + (0.31 - 0.5) * bw * s)
+                    chk := Path.new()
+                    chk.moveTo(p0)
+                    chk.lineTo(p1)
+                    chk.lineTo(p2)
+                    chkStroke := Stroke.{
+                        width = (bw * 0.125).max(1.8),
+                        cap = .round,
+                        join = .round,
+                        miterLimit = 4.0,
+                    }
+                    canvas.strokePath(chk, chkStroke, Paint.color(Color.white().mulAlpha(checkColT)))
                 }
                 if isFocusVisible {
-                    canvas.strokeRect(baseBox.grow(2.0), CornerRadius.all(6.0), Stroke.new(2.0), Paint.color(th.borderFocus))
+                    canvas.strokeRect(baseBox.grow(2.0), CornerRadius.all(7.0), Stroke.new(2.0), Paint.color(th.borderFocus))
                 }
                 if self.nodes[idx].label.len() > 0usize {
                     ts := TextStyle.{ size = th.fontSizeMd, color = th.text }
@@ -1021,34 +1043,53 @@ extend UiFrame {
             .slider => {
                 span := (self.nodes[idx].maxVal - self.nodes[idx].minVal).max(0.0001)
                 ratio := ((self.nodes[idx].animState - self.nodes[idx].minVal) / span).clamp(0.0, 1.0)
-                thumbScale := self.nodes[idx].animPress.clamp(0.85, 1.4)
+                thumbScale := self.nodes[idx].animPress.clamp(0.85, 1.35)
                 haloT := self.nodes[idx].animHover.clamp(0.0, 1.0)
+                isTouch := th.density == .touch
                 if self.nodes[idx].label.len() > 0usize {
                     ts := TextStyle.{ size = th.fontSizeSm, color = th.textMuted }
                     lbl := textBackend.layoutText(self.nodes[idx].label.view(), ts, TextLayoutOptions.singleLine())
                     canvas.drawText(lbl, f32x2.new(r.x, r.y))
                 }
-                trackY := r.maxY() - 12.0
-                track := Rect.new(r.x, trackY, r.w, 6.0)
-                canvas.fillRoundedRect(track, CornerRadius.all(3.0), Paint.color(th.surfaceHover))
+                trackH := if isTouch { 8.0f32 } else { 6.0f32 }
+                thumbBaseW := if isTouch { 34.0f32 } else { 22.0f32 }
+                thumbBaseH := if isTouch { 22.0f32 } else { 16.0f32 }
+                trackY := r.maxY() - (thumbBaseH * 0.5 + 3.0) - trackH * 0.5
+                track := Rect.new(r.x, trackY, r.w, trackH)
+                trackRad := CornerRadius.all(trackH * 0.5)
+                canvas.fillRoundedRect(track, trackRad, Paint.color(th.surfaceHover))
                 if ratio > 0.0 {
-                    fill := Rect.new(track.x, track.y, track.w * ratio, track.h)
-                    canvas.fillRoundedRect(fill, CornerRadius.all(3.0), Paint.color(th.accent))
+                    fill := Rect.new(track.x, track.y, (track.w * ratio).max(trackH), trackH)
+                    canvas.fillRoundedRect(fill, trackRad, Paint.color(th.accent))
                 }
-                thumbCx := track.x + track.w * ratio
-                thumbCy := trackY + 3.0
-                if haloT > 0.01 {
-                    haloD := 26.0 * thumbScale
-                    halo := Rect.new(thumbCx - haloD * 0.5, thumbCy - haloD * 0.5, haloD, haloD)
-                    canvas.fillRoundedRect(halo, CornerRadius.all(haloD * 0.5), Paint.color(th.accent.mulAlpha(0.22 * haloT)))
+                thumbW := thumbBaseW * thumbScale
+                thumbH := thumbBaseH * thumbScale
+                halfTw := thumbW * 0.5
+                thumbCx := (track.x + halfTw) + (track.w - thumbW).max(0.0) * ratio
+                thumbCy := trackY + trackH * 0.5
+                thumb := Rect.new(thumbCx - halfTw, thumbCy - thumbH * 0.5, thumbW, thumbH)
+                thumbRad := CornerRadius.all(thumbH * 0.5)
+                if haloT > 0.01 && !isActive {
+                    canvas.fillRoundedRect(thumb.grow(4.0), CornerRadius.all(thumbH * 0.5 + 4.0), Paint.color(th.accent.mulAlpha(0.16 * haloT)))
                 }
-                thumbD := 16.0 * thumbScale
-                thumb := Rect.new(thumbCx - thumbD * 0.5, thumbCy - thumbD * 0.5, thumbD, thumbD)
-                canvas.fillRoundedRect(thumb, CornerRadius.all(thumbD * 0.5), Paint.color(Color.white()))
-                if isFocusVisible {
-                    canvas.strokeRect(thumb.grow(2.0), CornerRadius.all(thumbD * 0.5 + 2.0), Stroke.new(2.0), Paint.color(th.borderFocus))
+                canvas.drawShadow(thumb, thumbRad, Shadow.{
+                    offset = f32x2.new(0.0, if isActive { 4.0 } else { 2.0 }),
+                    blur = if isActive { 10.0 } else { 5.0 },
+                    spread = 0.0,
+                    color = Color.black().withAlpha(if th.mode == .light { 0.18 } else { 0.38 }),
+                })
+                // iOS 26 / macOS 26 signature behavior: thumb morphs into a clear refractive Liquid Glass lens while dragging!
+                if isActive && th.mode != .highContrast {
+                    lens := GlassStyle.clear(th.mode != .light).withBlur(1.5).withIor(1.54).withThickness(18.0).withRimWidth(6.0).withSpecular(1.0)
+                    canvas.drawLiquidGlass(thumb, thumbRad, lens)
                 } else {
-                    canvas.strokeRect(thumb, CornerRadius.all(thumbD * 0.5), Stroke.new(1.5), Paint.color(th.accent))
+                    canvas.fillRoundedRect(thumb, thumbRad, Paint.color(Color.white()))
+                    if th.mode == .light {
+                        canvas.strokeRect(thumb, thumbRad, Stroke.new(1.0), Paint.color(th.border.withAlpha(0.6)))
+                    }
+                }
+                if isFocusVisible {
+                    canvas.strokeRect(thumb.grow(2.0), CornerRadius.all(thumbH * 0.5 + 2.0), Stroke.new(2.0), Paint.color(th.borderFocus))
                 }
             },
             .textField => {
@@ -1115,6 +1156,9 @@ extend UiFrame {
                             .fillRect(sr, srad, spaint) => canvas.fillRoundedRect(sr, srad, spaint),
                             .strokeRect(sr, srad, sstr, spaint) => canvas.strokeRect(sr, srad, sstr, spaint),
                             .drawShadow(sr, srad, ssh) => canvas.drawShadow(sr, srad, ssh),
+                            .backdropBlur(sr, srad, sb) => canvas.backdropBlur(sr, srad, sb),
+                            .liquidGlass(sr, srad, sg) => canvas.drawLiquidGlass(sr, srad, sg),
+                            .progressiveBlur(sr, srad, sb, sd, stc) => canvas.progressiveBlur(sr, srad, sb, sd, stc),
                             .pushTransform(st2) => canvas.pushTransform(st2),
                             .popTransform => canvas.popTransform(),
                             .pushOpacity(sa) => canvas.pushOpacity(sa),

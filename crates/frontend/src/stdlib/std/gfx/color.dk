@@ -853,6 +853,277 @@ BlendMode :: enum {
     screen,
 }
 
+/// iOS / macOS vibrancy blur material presets (SwiftUI `Material` / `UIBlurEffect.Style`).
+BlurMaterial :: enum {
+    /// Lightest frost (`ultraThinMaterial`) — preserves vivid backdrop detail.
+    ultraThin,
+    /// Light translucent frost (`thinMaterial`).
+    thin,
+    /// Standard balanced iOS blur (`regularMaterial`).
+    regular,
+    /// Heavy frosted surface (`thickMaterial`) for legible overlays.
+    thick,
+    /// Near-opaque frosted surface (`ultraThickMaterial`).
+    ultraThick,
+    /// High-vibrancy navigation bar / dock chrome (`systemChromeMaterial`).
+    chrome,
+}
+
+/// Direction for iOS-style progressive / variable edge blur (`Canvas.progressiveBlur`).
+BlurDirection :: enum {
+    /// Strongest blur at top edge, smoothly fading to sharp at bottom (e.g. top nav bar).
+    topToBottom,
+    /// Strongest blur at bottom edge, smoothly fading to sharp at top (e.g. bottom tab bar).
+    bottomToTop,
+    /// Strongest blur at left edge, smoothly fading to sharp at right.
+    leftToRight,
+    /// Strongest blur at right edge, smoothly fading to sharp at left.
+    rightToLeft,
+}
+
+/// Optical material preset modeled after Apple's SwiftUI Liquid Glass (`glassEffect`).
+GlassVariant :: enum {
+    /// Balanced frosted blur + curved-bevel refraction, subtle dispersion, and directional Fresnel rim.
+    regular,
+    /// Ultra-clear crystal lens with minimal blur, stronger optical refraction, and crisp specular rim.
+    clear,
+    /// Richly tinted translucent glass with boosted backdrop vibrancy.
+    tinted,
+    /// Accessibility fallback (High-Contrast / Reduce Transparency): solid opaque surface.
+    opaque,
+}
+
+/// Configurable physical optical parameters for Adaptive Liquid Glass rendering
+/// (Convex Squircle heightfield + 3D Snell's Law refraction + Schlick Fresnel + dynamic luminance adaptation).
+GlassStyle :: struct {
+    /// Material preset (`.regular`, `.clear`, `.tinted`, `.opaque`).
+    variant: GlassVariant = .regular,
+    /// Frosted backdrop blur radius in logical pixels (`0.0..=32.0`).
+    blurRadius: f32 = 14.0,
+    /// Index of Refraction (`1.0` = air / no bend, `1.48–1.52` = optical crown glass, up to `2.0`).
+    ior: f32 = 1.48,
+    /// Optical glass thickness in logical pixels controlling Snell's Law ray displacement (`0.0..=36.0`).
+    thickness: f32 = 16.0,
+    /// Chromatic dispersion (spectral IOR spread between R/G/B along the curved bevel, `0.0..=1.0`).
+    dispersion: f32 = 0.20,
+    /// Convex squircle bevel width from the edge in logical pixels (`4.0..=20.0`).
+    rimWidth: f32 = 9.0,
+    /// Backdrop color vibrance multiplier (`0.8..=1.8`, `1.0` = neutral).
+    saturation: f32 = 1.24,
+    /// Directional Schlick Fresnel specular rim intensity (`0.0..=1.5`).
+    specularIntensity: f32 = 0.72,
+    /// Surface tint color blended over the refracted backdrop.
+    tint: Color = Color.linear(0.03, 0.04, 0.07, 1.0),
+    /// Base opacity of `tint` (`0.0..=1.0`).
+    tintOpacity: f32 = 0.48,
+    /// Automatically adapts tint & specular rim to the average luminance of content behind the glass.
+    adaptiveLuminance: bool = true,
+    /// Smooth interactive hover lift (`0.0..=1.0`, driven by `effectsFast` spring).
+    hoverAmount: f32 = 0.0,
+}
+
+extend GlassStyle {
+    /// Balanced Liquid Glass preset (`.regular`), modeled after macOS/iOS 26 SwiftUI `.glassEffect(.regular)`.
+    @inline regular :: fn(dark: bool = true) -> Self = .{
+        variant = .regular,
+        blurRadius = 14.0,
+        ior = 1.48,
+        thickness = 16.0,
+        dispersion = 0.20,
+        rimWidth = 9.0,
+        saturation = if dark { 1.24 } else { 1.18 },
+        specularIntensity = if dark { 0.72 } else { 0.88 },
+        tint = if dark { Color.linear(0.03, 0.04, 0.07, 1.0) } else { Color.white() },
+        tintOpacity = if dark { 0.48 } else { 0.58 },
+        adaptiveLuminance = true,
+    }
+
+    /// Ultra-clear crystal Liquid Glass preset (`.clear`) with crisp Snell meniscus lensing and minimal frost.
+    @inline clear :: fn(dark: bool = true) -> Self = .{
+        variant = .clear,
+        blurRadius = 2.0,
+        ior = 1.54,
+        thickness = 22.0,
+        dispersion = 0.30,
+        rimWidth = 11.0,
+        saturation = 1.30,
+        specularIntensity = 0.92,
+        tint = if dark { Color.linear(0.04, 0.05, 0.09, 1.0) } else { Color.white() },
+        tintOpacity = if dark { 0.14 } else { 0.20 },
+        adaptiveLuminance = true,
+    }
+
+    /// Richly tinted Liquid Glass preset (`.tinted`) colored by [`tint`].
+    @inline tinted :: fn(tint: Color, dark: bool = true) -> Self = .{
+        variant = .tinted,
+        blurRadius = 15.0,
+        ior = 1.48,
+        thickness = 16.0,
+        dispersion = 0.20,
+        rimWidth = 9.0,
+        saturation = 1.28,
+        specularIntensity = 0.76,
+        tint = tint,
+        tintOpacity = if dark { 0.28 } else { 0.22 },
+        adaptiveLuminance = true,
+    }
+
+    /// iOS / macOS vibrancy blur material preset (`ultraThin`, `thin`, `regular`, `thick`, `ultraThick`, `chrome`).
+    @inline material :: fn(mat: BlurMaterial, dark: bool = true) -> Self {
+        tintCol := if dark { Color.linear(0.03, 0.04, 0.06, 1.0) } else { Color.white() }
+        return match mat {
+            .ultraThin => .{
+                variant = .regular,
+                blurRadius = 10.0,
+                ior = 1.0,
+                thickness = 0.0,
+                dispersion = 0.0,
+                rimWidth = 4.0,
+                saturation = if dark { 1.38 } else { 1.25 },
+                specularIntensity = if dark { 0.25 } else { 0.40 },
+                tint = tintCol,
+                tintOpacity = if dark { 0.22 } else { 0.34 },
+                adaptiveLuminance = true,
+            },
+            .thin => .{
+                variant = .regular,
+                blurRadius = 16.0,
+                ior = 1.0,
+                thickness = 0.0,
+                dispersion = 0.0,
+                rimWidth = 4.0,
+                saturation = if dark { 1.32 } else { 1.22 },
+                specularIntensity = if dark { 0.28 } else { 0.42 },
+                tint = tintCol,
+                tintOpacity = if dark { 0.36 } else { 0.48 },
+                adaptiveLuminance = true,
+            },
+            .regular => .{
+                variant = .regular,
+                blurRadius = 22.0,
+                ior = 1.0,
+                thickness = 0.0,
+                dispersion = 0.0,
+                rimWidth = 4.0,
+                saturation = if dark { 1.26 } else { 1.18 },
+                specularIntensity = if dark { 0.30 } else { 0.45 },
+                tint = tintCol,
+                tintOpacity = if dark { 0.52 } else { 0.62 },
+                adaptiveLuminance = true,
+            },
+            .thick => .{
+                variant = .regular,
+                blurRadius = 28.0,
+                ior = 1.0,
+                thickness = 0.0,
+                dispersion = 0.0,
+                rimWidth = 4.0,
+                saturation = if dark { 1.18 } else { 1.14 },
+                specularIntensity = if dark { 0.32 } else { 0.48 },
+                tint = tintCol,
+                tintOpacity = if dark { 0.68 } else { 0.76 },
+                adaptiveLuminance = true,
+            },
+            .ultraThick => .{
+                variant = .regular,
+                blurRadius = 32.0,
+                ior = 1.0,
+                thickness = 0.0,
+                dispersion = 0.0,
+                rimWidth = 4.0,
+                saturation = 1.10,
+                specularIntensity = if dark { 0.34 } else { 0.50 },
+                tint = tintCol,
+                tintOpacity = if dark { 0.82 } else { 0.88 },
+                adaptiveLuminance = true,
+            },
+            .chrome => .{
+                variant = .regular,
+                blurRadius = 24.0,
+                ior = 1.0,
+                thickness = 0.0,
+                dispersion = 0.0,
+                rimWidth = 4.0,
+                saturation = if dark { 1.48 } else { 1.32 },
+                specularIntensity = if dark { 0.35 } else { 0.52 },
+                tint = tintCol,
+                tintOpacity = if dark { 0.56 } else { 0.68 },
+                adaptiveLuminance = true,
+            },
+        }
+    }
+
+    /// Opaque accessibility fallback (`.opaque`) used in High-Contrast / Reduce Transparency modes.
+    @inline opaque :: fn(surface: Color) -> Self = .{
+        variant = .opaque,
+        blurRadius = 0.0,
+        ior = 1.0,
+        thickness = 0.0,
+        dispersion = 0.0,
+        rimWidth = 0.0,
+        saturation = 1.0,
+        specularIntensity = 0.0,
+        tint = surface,
+        tintOpacity = 1.0,
+        adaptiveLuminance = false,
+    }
+
+    @inline withBlur :: fn(self, blurRadius: f32) -> Self {
+        out := self
+        out.blurRadius = blurRadius.clamp(0.0, 32.0)
+        return out
+    }
+
+    @inline withIor :: fn(self, ior: f32) -> Self {
+        out := self
+        out.ior = ior.clamp(1.0, 2.0)
+        return out
+    }
+
+    @inline withThickness :: fn(self, thickness: f32) -> Self {
+        out := self
+        out.thickness = thickness.clamp(0.0, 36.0)
+        return out
+    }
+
+    @inline withDispersion :: fn(self, dispersion: f32) -> Self {
+        out := self
+        out.dispersion = dispersion.clamp(0.0, 1.0)
+        return out
+    }
+
+    @inline withRimWidth :: fn(self, rimWidth: f32) -> Self {
+        out := self
+        out.rimWidth = rimWidth.clamp(3.0, 20.0)
+        return out
+    }
+
+    @inline withSaturation :: fn(self, saturation: f32) -> Self {
+        out := self
+        out.saturation = saturation.clamp(0.8, 1.8)
+        return out
+    }
+
+    @inline withSpecular :: fn(self, specularIntensity: f32) -> Self {
+        out := self
+        out.specularIntensity = specularIntensity.clamp(0.0, 1.5)
+        return out
+    }
+
+    @inline withTint :: fn(self, tint: Color, opacity: f32) -> Self {
+        out := self
+        out.tint = tint
+        out.tintOpacity = opacity.clamp(0.0, 1.0)
+        return out
+    }
+
+    @inline withHover :: fn(self, hoverAmount: f32) -> Self {
+        out := self
+        out.hoverAmount = hoverAmount.clamp(0.0, 1.0)
+        return out
+    }
+}
+
 // MARK: Tests
 
 #[test]

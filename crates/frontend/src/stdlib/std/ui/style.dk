@@ -4,7 +4,7 @@ use std.core.base
 use std.core.geom.{ Insets }
 use std.core.geom.vec
 use std.core.option.{ Option }
-use std.gfx.color.{ Color, CornerRadius, Paint, Shadow }
+use std.gfx.color.{ Color, CornerRadius, GlassStyle, Paint, Shadow }
 use std.gfx.layout.{ Align, AlignSelf, DisplayMode, FlexDirection, FlexWrap, Justify, LayoutStyle, Length, Overflow, PositionMode }
 use std.ui.anim.{ Animation }
 use.syntax std.core.syntax
@@ -68,6 +68,8 @@ Style :: struct {
     radius: CornerRadius = .zero(),
     /// Optional drop shadow.
     shadow: Option(Shadow) = .none,
+    /// Optional per-widget Adaptive Liquid Glass configuration override (for `Elevation.glass` / `Variant.glass`).
+    glass: Option(GlassStyle) = .none,
     /// Group opacity multiplier (`0.0..=1.0`).
     opacity: f32 = 1.0,
     /// Centered uniform scale transform (`1.0` = identity, great for spring press/enter effects).

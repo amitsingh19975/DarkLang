@@ -12,7 +12,7 @@
 
 // MARK: Shared Geometry, Color, Layout & Typography
 use.export std.core.geom.{ Insets, Rect, Size }
-use.export std.gfx.color.{ Color, CornerRadius, Paint, Shadow }
+use.export std.gfx.color.{ BlurDirection, BlurMaterial, Color, CornerRadius, GlassStyle, GlassVariant, Paint, Shadow }
 use.export std.gfx.layout.{ Align, AlignSelf, DisplayMode, FlexWrap, Justify, Length, Overflow }
 use.export std.gfx.text.{ FontWeight }
 
@@ -94,6 +94,7 @@ use.export std.ui.theme.{ ControlSize, Density, Elevation, FontRole, Theme, Them
 use.export std.ui.panel.{ DockSlot, PanelConfig, PanelHandle, PanelMode, dockSpace, panel, usePanel, workspace }
 use.export std.ui.widgets.{
     badge,
+    blurBox,
     box,
     button,
     card,

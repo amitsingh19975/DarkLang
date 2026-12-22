@@ -8,7 +8,7 @@ use std.core.assert.{ assert }
 use std.core.base
 use std.core.compiler.{ target }
 use std.core.test.{ test }
-use std.gfx.color.{ Color, CornerRadius, Oklch }
+use std.gfx.color.{ Color, CornerRadius, GlassStyle, GlassVariant, Oklch }
 use std.gfx.text.{ FontWeight }
 use.syntax std.core.syntax
 
@@ -202,6 +202,8 @@ Theme :: struct {
     cardRadius: CornerRadius = .all(14.0),
     /// Default backdrop blur radius (logical px) for `.glass` surfaces.
     glassBlur: f32 = 14.0,
+    /// Full physical Adaptive Liquid Glass configuration (blur, refraction, dispersion, vibrancy, Fresnel rim).
+    glass: GlassStyle = GlassStyle.regular(true),
 }
 
 extend Theme {
@@ -255,6 +257,7 @@ extend Theme {
                     surfaceInset = Oklch.new(0.14, 0.016, hue, 1.0).toLinearSrgb(),
                     glassFill = Oklch.new(0.23, 0.024, hue, 0.68).toLinearSrgb(),
                     glassRim = Color.white().withAlpha(0.18),
+                    glass = GlassStyle.regular(true).withTint(Oklch.new(0.18, 0.020, hue, 1.0).toLinearSrgb(), 0.56),
                     border = Oklch.new(0.35, 0.026, hue, 1.0).toLinearSrgb(),
                     borderFocus = Oklch.new(0.76, chroma.max(0.14), hue, 1.0).toLinearSrgb(),
                     text = Oklch.new(0.95, 0.008, hue, 1.0).toLinearSrgb(),
@@ -291,6 +294,7 @@ extend Theme {
                     surfaceInset = Oklch.new(0.95, 0.008, hue, 1.0).toLinearSrgb(),
                     glassFill = Color.white().withAlpha(0.72),
                     glassRim = Color.white().withAlpha(0.85),
+                    glass = GlassStyle.regular(false),
                     border = Oklch.new(0.84, 0.014, hue, 1.0).toLinearSrgb(),
                     borderFocus = accent,
                     text = Oklch.new(0.18, 0.018, hue, 1.0).toLinearSrgb(),
@@ -340,6 +344,7 @@ extend Theme {
                     danger = danger,
                     dangerSubtle = danger.withAlpha(0.24),
                     glassBlur = 0.0,
+                    glass = GlassStyle.opaque(Color.hex(0x0F1422u32)),
                 }
             },
         }
@@ -403,6 +408,18 @@ extend Theme {
         next.fontSizeLg = (self.baseFontSize * 1.15 * eff).max(8.0)
         next.fontSizeTitle = (self.baseFontSize * 1.65 * eff).max(8.0)
         return next
+    }
+
+    /// Returns a copy of `self` with [`glass`] applied as the theme's Adaptive Liquid Glass configuration.
+    withGlass :: fn(in self, glass: GlassStyle) -> Self {
+        out := self
+        out.glass = if self.mode == .highContrast {
+            GlassStyle.opaque(self.surface)
+        } else {
+            glass
+        }
+        out.glassBlur = out.glass.blurRadius
+        return out
     }
 
     /// Computes optical concentric corner radius (`(outer - inset).max(4.0)`), matching SwiftUI Liquid Glass.
