@@ -32,6 +32,7 @@ use std.ui.{
     button,
     card,
     divider,
+    groupedList,
     heading,
     hstack,
     isCompact,
@@ -40,6 +41,7 @@ use std.ui.{
     responsive,
     runPreview,
     scrollView,
+    searchBar,
     spacer,
     text,
     toggle,
@@ -56,12 +58,19 @@ responsiveApp :: fn() {
     showSheet := useState(false, key = "app-sh")
     showActions := useState(false, key = "app-act")
     syncOn := useState(true, key = "app-sync")
+    query := useStateWith(key = "app-q") { String.from("") }
     lastMsg := useStateWith(key = "app-msg") { String.from("Tap any item or sheet button") }
 
     navItems := ["Inbox", "Explore", "Settings"]
     navIcons := [Icons.inbox(), Icons.compass(), Icons.settings()]
-    itemTitles := ["Liquid Glass Specs", "Mobile Adaptive Sheets", "Hot Reload Watcher"]
-    itemSubs := ["Snell refraction & rims", "Bottom sheet -> Desktop modal", "Cross-platform std.fs_watch"]
+    itemTitles := ["Liquid Glass Specs", "Mobile Adaptive Sheets", "Hot Reload Watcher", "Metal GPU Pipeline"]
+    itemSubs := [
+        "Snell refraction & rims",
+        "Bottom sheet -> Desktop modal",
+        "Cross-platform std.fs_watch",
+        "Zero-CGImage 120Hz CAMetalLayer",
+    ]
+    itemBadges := ["New", "", "", "GPU"]
 
     zstack(flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0) }) {
         adaptiveNavigation(
@@ -77,7 +86,12 @@ responsiveApp :: fn() {
                 0usize => {
                     vstack(gap = 0.0, flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0) }) {
                         if !isCompact() || !showDetail.get() {
-                            if navigationBar("Inbox", trailingLabel = "Sheet", key = "nb-inbox") == 2i32 {
+                            if navigationBar(
+                                "Inbox",
+                                trailingLabel = "Sheet",
+                                trailingIcon = Icons.add(),
+                                key = "nb-inbox",
+                            ) == 2i32 {
                                 showSheet.set(true)
                             }
                         }
@@ -85,22 +99,55 @@ responsiveApp :: fn() {
                             showDetail,
                             backTitle = "Inbox",
                             detailTitle = itemTitles[selectedItem.get()],
-                            sidebarWidth = 224.0,
+                            sidebarWidth = 228.0,
                             key = "app-split",
                             sidebar = {
-                                for i in 0usize..3usize {
-                                    rowKey := f"row-{i}"
-                                    if listRow(
-                                        itemTitles[i],
-                                        subtitle = itemSubs[i],
-                                        initials = if i == 0usize { "LG" } else if i == 1usize { "AS" } else { "HR" },
-                                        status = if i == 0usize { AvatarStatus.online } else { AvatarStatus.none },
-                                        showChevron = isCompact(),
-                                        selected = !isCompact() && selectedItem.get() == i,
-                                        key = rowKey.view(),
-                                    ) {
-                                        selectedItem.set(i)
-                                        showDetail.set(true)
+                                if isCompact() {
+                                    searchBar(query, placeholder = "Search inbox...", shortcut = "", key = "mob-search")
+                                }
+                                groupedList(header = "PRIORITY", key = "gl-prio") {
+                                    for i in 0usize..2usize {
+                                        rowKey := f"row-{i}"
+                                        if listRow(
+                                            itemTitles[i],
+                                            subtitle = itemSubs[i],
+                                            initials = if i == 0usize { "LG" } else { "AS" },
+                                            status = if i == 0usize { AvatarStatus.online } else { AvatarStatus.none },
+                                            badgeText = if isCompact() { itemBadges[i] } else { "" },
+                                            badgeTone = .accent,
+                                            showChevron = isCompact(),
+                                            selected = !isCompact() && selectedItem.get() == i,
+                                            grouped = true,
+                                            key = rowKey.view(),
+                                        ) {
+                                            selectedItem.set(i)
+                                            showDetail.set(true)
+                                        }
+                                        if i == 0usize {
+                                            divider(style = .{ padding = Insets.{ top = 0.0, right = 12.0, bottom = 0.0, left = 60.0 } })
+                                        }
+                                    }
+                                }
+                                groupedList(header = "WORKSPACE", key = "gl-work") {
+                                    for i in 2usize..4usize {
+                                        rowKey := f"row-{i}"
+                                        if listRow(
+                                            itemTitles[i],
+                                            subtitle = itemSubs[i],
+                                            initials = if i == 2usize { "HR" } else { "MT" },
+                                            badgeText = if isCompact() { itemBadges[i] } else { "" },
+                                            badgeTone = .success,
+                                            showChevron = isCompact(),
+                                            selected = !isCompact() && selectedItem.get() == i,
+                                            grouped = true,
+                                            key = rowKey.view(),
+                                        ) {
+                                            selectedItem.set(i)
+                                            showDetail.set(true)
+                                        }
+                                        if i == 2usize {
+                                            divider(style = .{ padding = Insets.{ top = 0.0, right = 12.0, bottom = 0.0, left = 60.0 } })
+                                        }
                                     }
                                 }
                             },

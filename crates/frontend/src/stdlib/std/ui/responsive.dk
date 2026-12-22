@@ -13,7 +13,7 @@ use std.core.geom.{ Insets, Rect, Size }
 use std.core.geom.vec
 use std.core.option.{ Option }
 use.syntax std.core.syntax
-use std.gfx.color.{ Color, CornerRadius, Paint, Stroke }
+use std.gfx.color.{ Color, CornerRadius, Paint, Shadow, Stroke }
 use std.gfx.layout.{ Align, Justify, Length, Overflow }
 use std.gfx.path.{ Path }
 use std.gfx.text.{ FontWeight }
@@ -134,61 +134,222 @@ adaptiveGrid :: fn(
     }
 }
 
-// MARK: Mobile-First Navigation Bar
+// MARK: Mobile-First Navigation Bar & Inset Grouped List
 
-/// Top navigation bar that respects safe-area top insets on mobile and adapts cleanly to desktop.
+/// Top navigation bar that adapts between iOS 26 / M3 Expressive Large Title headers on mobile
+/// and compact macOS toolbars on desktop.
+///
+/// - **Mobile top-level** (`.compact`, no `backLabel`, `largeTitle = true`): borderless Large Title
+///   header with optional circular Liquid Glass icon action button (`trailingIcon`) or pill button.
+/// - **Mobile pushed detail** (`.compact`, `backLabel` non-empty): floating glass back pill + title.
+/// - **Desktop** (`.medium` / `.expanded`): compact surface header bar.
+///
 /// Returns `1` when the leading/back button is pressed, `2` when the trailing action is pressed, `0` otherwise.
 navigationBar :: fn(
     title: str,
     backLabel: str = "",
     trailingLabel: str = "",
+    trailingIcon: str = "",
+    largeTitle: bool = true,
     key: str = "",
 ) -> i32 {
     th := activeTheme()
     sa := safeAreaInsets()
     compact := isCompact()
-    topPad := sa.top + if compact { 6.0f32 } else { 10.0f32 }
     result := 0i32
 
-    hstack(
-        gap = 8.0,
-        align = .center,
-        justify = .spaceBetween,
-        style = .{
-            width = .percent(1.0),
-            flexShrink = 0.0,
-            padding = Insets.{ top = topPad, right = 14.0, bottom = 10.0, left = 14.0 },
-            bg = .some(Paint.color(th.surface)),
-            borderColor = .some(th.border),
-            borderWidth = 1.0,
-        },
-        key = key,
-    ) {
-        hstack(gap = 4.0, align = .center) {
+    if compact {
+        isLarge := largeTitle && backLabel.len() == 0usize
+        topPad := sa.top + if isLarge { 10.0f32 } else { 6.0f32 }
+        hstack(
+            gap = 8.0,
+            align = .center,
+            justify = .spaceBetween,
+            style = .{
+                width = .percent(1.0),
+                flexShrink = 0.0,
+                padding = Insets.{ top = topPad, right = 16.0, bottom = if isLarge { 6.0 } else { 10.0 }, left = 16.0 },
+            },
+            key = key,
+        ) {
             if backLabel.len() > 0usize {
-                hstack(gap = 2.0, align = .center) {
-                    iconPath(Icons.chevronLeft(), size = 18.0, color = .some(th.accent))
+                hstack(gap = 8.0, align = .center) {
+                    // Floating iOS 26 Liquid Glass back pill
+                    zstack(
+                        align = .center,
+                        style = .{
+                            bg = .some(Paint.color(th.surface)),
+                            borderColor = .some(th.border),
+                            borderWidth = 1.0,
+                            radius = CornerRadius.all(999.0),
+                        },
+                    ) {
+                        if button(
+                            backLabel,
+                            variant = .ghost,
+                            tone = .accent,
+                            size = .sm,
+                            style = .{
+                                padding = Insets.{ top = 5.0, right = 12.0, bottom = 5.0, left = 26.0 },
+                                radius = CornerRadius.all(999.0),
+                            },
+                            key = "nav-back",
+                        ) {
+                            result = 1i32
+                        }
+                        hstack(justify = .start, align = .center, style = .{ padding = Insets.{ top = 0.0, right = 0.0, bottom = 0.0, left = 6.0 } }) {
+                            iconPath(Icons.chevronLeft(), size = 18.0, color = .some(th.accent))
+                        }
+                    }
+                    heading(title, role = .headline, shrinkToFit = true)
+                }
+            } else {
+                heading(title, role = if isLarge { .largeTitle } else { .headline }, shrinkToFit = true)
+            }
+
+            if trailingIcon.len() > 0usize {
+                // Circular iOS 26 / M3 Expressive glass icon button
+                zstack(
+                    align = .center,
+                    justify = .center,
+                    style = .{
+                        width = .px(36.0),
+                        height = .px(36.0),
+                        flexShrink = 0.0,
+                        bg = .some(Paint.color(th.surface)),
+                        borderColor = .some(th.border),
+                        borderWidth = 1.0,
+                        radius = CornerRadius.all(18.0),
+                    },
+                ) {
                     if button(
-                        backLabel,
+                        "",
                         variant = .ghost,
                         tone = .accent,
                         size = .sm,
-                        style = .{ padding = Insets.symmetric(h = 4.0, v = 4.0) },
-                        key = "nav-back",
+                        style = .{ width = .px(36.0), height = .px(36.0), padding = Insets.zero(), radius = CornerRadius.all(18.0) },
+                        key = "nav-trail",
+                        a11y = .{ label = if trailingLabel.len() > 0usize { trailingLabel } else { "Action" } },
                     ) {
-                        result = 1i32
+                        result = 2i32
                     }
+                    iconPath(trailingIcon, size = 18.0, color = .some(th.accent))
+                }
+            } else if trailingLabel.len() > 0usize {
+                if button(
+                    trailingLabel,
+                    variant = .tonal,
+                    tone = .accent,
+                    size = .sm,
+                    style = .{ radius = CornerRadius.all(999.0) },
+                    key = "nav-trail",
+                ) {
+                    result = 2i32
                 }
             }
-            heading(title, role = if compact { .headline } else { .title3 }, shrinkToFit = true)
         }
-        if trailingLabel.len() > 0usize {
-            if button(trailingLabel, variant = .tonal, tone = .accent, size = .sm, key = "nav-trail") {
-                result = 2i32
+    } else {
+        topPad := sa.top + 10.0f32
+        hstack(
+            gap = 8.0,
+            align = .center,
+            justify = .spaceBetween,
+            style = .{
+                width = .percent(1.0),
+                flexShrink = 0.0,
+                padding = Insets.{ top = topPad, right = 16.0, bottom = 10.0, left = 16.0 },
+                bg = .some(Paint.color(th.surface)),
+                borderColor = .some(th.border),
+                borderWidth = 1.0,
+            },
+            key = key,
+        ) {
+            hstack(gap = 6.0, align = .center) {
+                if backLabel.len() > 0usize {
+                    hstack(gap = 2.0, align = .center) {
+                        iconPath(Icons.chevronLeft(), size = 18.0, color = .some(th.accent))
+                        if button(
+                            backLabel,
+                            variant = .ghost,
+                            tone = .accent,
+                            size = .sm,
+                            style = .{ padding = Insets.symmetric(h = 4.0, v = 4.0) },
+                            key = "nav-back",
+                        ) {
+                            result = 1i32
+                        }
+                    }
+                }
+                heading(title, role = .title3, shrinkToFit = true)
+            }
+            if trailingLabel.len() > 0usize {
+                if button(
+                    trailingLabel,
+                    variant = .tonal,
+                    tone = .accent,
+                    size = .sm,
+                    style = .{ radius = CornerRadius.all(999.0) },
+                    key = "nav-trail",
+                ) {
+                    result = 2i32
+                }
+            } else if trailingIcon.len() > 0usize {
+                zstack(align = .center, justify = .center, style = .{ width = .px(32.0), height = .px(32.0) }) {
+                    if button("", variant = .tonal, tone = .accent, size = .sm, style = .{ width = .px(32.0), height = .px(32.0), padding = Insets.zero(), radius = CornerRadius.all(16.0) }, key = "nav-trail") {
+                        result = 2i32
+                    }
+                    iconPath(trailingIcon, size = 16.0, color = .some(th.accent))
+                }
             }
         }
     }
     return result
+}
+
+/// iOS 26 Inset Grouped List / Material 3 Expressive Segmented List container.
+///
+/// Wraps `listRow(..., grouped = true)` items in a clean, borderless rounded surface (`20px` radius
+/// on mobile, `14px` on desktop) with optional uppercase section header and footer.
+groupedList :: fn(
+    header: str = "",
+    footer: str = "",
+    key: str = "",
+    body: inout fn(),
+) {
+    th := activeTheme()
+    compact := isCompact()
+    rad := if compact { CornerRadius.all(20.0) } else { CornerRadius.all(14.0) }
+    vstack(gap = 6.0, style = .{ width = .percent(1.0) }, key = key) {
+        if header.len() > 0usize {
+            text(
+                header,
+                role = .caption2,
+                weight = .some(FontWeight.{ value = 600.0 }),
+                muted = true,
+                style = .{ padding = Insets.{ top = 4.0, right = 14.0, bottom = 0.0, left = 14.0 } },
+            )
+        }
+        vstack(
+            gap = 2.0,
+            style = .{
+                width = .percent(1.0),
+                padding = Insets.all(4.0),
+                bg = .some(Paint.color(th.surface)),
+                radius = rad,
+                overflow = .clip,
+            },
+        ) {
+            body()
+        }
+        if footer.len() > 0usize {
+            text(
+                footer,
+                role = .caption2,
+                muted = true,
+                style = .{ padding = Insets.{ top = 0.0, right = 14.0, bottom = 2.0, left = 14.0 } },
+            )
+        }
+    }
 }
 
 // MARK: Adaptive Sheet (Bottom Sheet on Mobile -> Centered Modal on Desktop)
@@ -465,21 +626,40 @@ adaptiveNavigation :: fn(
     hasIcons := icons.len() == items.len()
 
     if compact {
-        // Mobile: content stacked above a floating bottom tab bar.
-        vstack(gap = 0.0, flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0) }, key = key) {
-            vstack(gap = 0.0, flex = 1.0, style = .{ width = .percent(1.0), overflow = .clip }) {
-                body()
-            }
-            hstack(
-                justify = .center,
-                align = .center,
+        // Mobile (iOS 26 / M3 Expressive): full-height content with floating Liquid Glass tab capsule
+        // overlaid cleanly above the home indicator so content scrolls seamlessly underneath.
+        zstack(flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0) }, key = key) {
+            vstack(
+                gap = 0.0,
+                flex = 1.0,
                 style = .{
                     width = .percent(1.0),
-                    flexShrink = 0.0,
-                    padding = Insets.{ top = 6.0, right = 10.0, bottom = 8.0 + sa.bottom, left = 10.0 },
+                    height = .percent(1.0),
+                    padding = Insets.{ top = 0.0, right = 0.0, bottom = 68.0 + sa.bottom, left = 0.0 },
+                    overflow = .clip,
                 },
             ) {
-                floatingTabBar(selected, items, icons = icons, badgeIndex = badgeIndex, badgeText = badgeText, elevation = elevation, key = key)
+                body()
+            }
+            vstack(
+                align = .center,
+                justify = .end,
+                style = .{
+                    width = .percent(1.0),
+                    height = .percent(1.0),
+                    padding = Insets.{ top = 0.0, right = 12.0, bottom = 6.0 + sa.bottom, left = 12.0 },
+                },
+            ) {
+                floatingTabBar(
+                    selected,
+                    items,
+                    icons = icons,
+                    badgeIndex = badgeIndex,
+                    badgeText = badgeText,
+                    stacked = true,
+                    elevation = elevation,
+                    key = key,
+                )
             }
         }
     } else {

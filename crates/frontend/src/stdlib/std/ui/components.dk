@@ -637,15 +637,11 @@ searchBar :: fn(
         },
         key = key,
     ) {
-        customCanvas(16.0, 16.0) { |canvas|
-            lens := Path.new()
-            lens.addCircle(f32x2.new(6.5, 6.5), 4.8)
-            canvas.strokePath(move lens, Stroke.{ width = 1.6, cap = .round, join = .round, miterLimit = 4.0 }, Paint.color(if isFocused { th.accent } else { th.textMuted }))
-            handle := Path.new()
-            handle.moveTo(f32x2.new(10.2, 10.2))
-            handle.lineTo(f32x2.new(14.2, 14.2))
-            canvas.strokePath(move handle, Stroke.{ width = 1.8, cap = .round, join = .round, miterLimit = 4.0 }, Paint.color(if isFocused { th.accent } else { th.textMuted }))
-        }
+        iconPath(
+            Icons.search(),
+            size = 18.0,
+            color = .some(if isFocused { th.accent } else { th.textMuted }),
+        )
         textField(
             query,
             placeholder = placeholder,
@@ -803,7 +799,8 @@ avatar :: fn(
     }
 }
 
-/// SwiftUI-style grouped list row with full-row clickable hitbox, optional selection highlight, avatar, subtitle, badge, and vector chevron.
+/// SwiftUI-style / M3 Expressive list row with full-row clickable hitbox, optional selection highlight,
+/// avatar, subtitle, badge, vector chevron, and `grouped` mode for inset grouped containers.
 listRow :: fn(
     title: str,
     subtitle: str = "",
@@ -813,24 +810,40 @@ listRow :: fn(
     badgeTone: Tone = .success,
     showChevron: bool = true,
     selected: bool = false,
+    grouped: bool = false,
     key: str = "",
 ) -> bool {
     th := activeTheme()
     clicked := false
     rowBg := if selected {
-        th.accent.withAlpha(if th.mode == .light { 0.12 } else { 0.20 })
+        th.accent.withAlpha(if th.mode == .light { 0.13 } else { 0.22 })
+    } else if grouped {
+        Color.transparent()
     } else {
         th.surface
     }
-    rowBorder := if selected { th.accent.withAlpha(0.55) } else { th.border }
+    rowBorder := if selected && !grouped {
+        th.accent.withAlpha(0.55)
+    } else if grouped {
+        Color.transparent()
+    } else {
+        th.border
+    }
+    rowRad := if grouped { CornerRadius.all(14.0) } else { th.controlRadius }
+    rowH := if subtitle.len() > 0usize {
+        if grouped { 58.0f32 } else { 52.0f32 }
+    } else {
+        if grouped { 46.0f32 } else { 40.0f32 }
+    }
+    avSz := if grouped { 34.0f32 } else { 32.0f32 }
     zstack(
         align = .center,
         style = .{
             width = .percent(1.0),
             bg = .some(Paint.color(rowBg)),
             borderColor = .some(rowBorder),
-            borderWidth = 1.0,
-            radius = th.controlRadius,
+            borderWidth = if grouped { 0.0 } else { 1.0 },
+            radius = rowRad,
             overflow = .clip,
         },
         key = key,
@@ -842,9 +855,9 @@ listRow :: fn(
             size = .sm,
             style = .{
                 width = .percent(1.0),
-                height = .px(if subtitle.len() > 0usize { 52.0 } else { 40.0 }),
+                height = .px(rowH),
                 padding = Insets.zero(),
-                radius = th.controlRadius,
+                radius = rowRad,
             },
             a11y = .{ label = title },
         ) {
@@ -856,13 +869,13 @@ listRow :: fn(
             justify = .spaceBetween,
             style = .{
                 width = .percent(1.0),
-                padding = Insets.symmetric(h = 10.0, v = 8.0),
+                padding = Insets.symmetric(h = if grouped { 10.0 } else { 10.0 }, v = 8.0),
                 overflow = .clip,
             },
         ) {
             hstack(gap = 10.0, align = .center, style = .{ flexGrow = 1.0, flexShrink = 1.0, overflow = .clip }) {
                 if initials.len() > 0usize {
-                    avatar(initials, size = 32.0, status = status)
+                    avatar(initials, size = avSz, status = status)
                 }
                 vstack(gap = 2.0, align = .start, style = .{ flexGrow = 1.0, flexShrink = 1.0, overflow = .clip }) {
                     text(
@@ -870,7 +883,7 @@ listRow :: fn(
                         role = .callout,
                         weight = .some(FontWeight.{ value = 600.0 }),
                         shrinkToFit = true,
-                        minFontSize = 10.5,
+                        minFontSize = 9.0,
                     )
                     if subtitle.len() > 0usize {
                         text(
@@ -878,7 +891,7 @@ listRow :: fn(
                             role = .caption,
                             muted = true,
                             shrinkToFit = true,
-                            minFontSize = 9.5,
+                            minFontSize = 8.5,
                         )
                     }
                 }
@@ -892,7 +905,7 @@ listRow :: fn(
                         iconPath(
                             Icons.chevronRight(),
                             size = 16.0,
-                            color = .some(if selected { th.accent } else { th.textMuted }),
+                            color = .some(if selected { th.accent } else { th.textMuted.withAlpha(0.65) }),
                         )
                     }
                 }
@@ -1149,30 +1162,46 @@ fabMenu :: fn(
 }
 
 /// SwiftUI iOS 26 Floating Liquid Glass Tab Bar with spring-gliding active glass pill indicator and optional badge.
+/// iOS 26 Liquid Glass / Material 3 Expressive floating tab bar capsule with spring-sliding active pill.
+///
+/// When `icons` are provided and `stacked` is `true` (default on mobile), renders authentic vertical
+/// icon-over-label tabs with corner notification badges, matching iOS 26 & Android M3 Expressive.
 floatingTabBar :: fn(
     selected: State(usize),
     items: []str,
     icons: []str = [],
     badgeIndex: Option(usize) = .none,
     badgeText: str = "",
+    stacked: bool = true,
     elevation: Elevation = .glass,
     key: str = "",
 ) {
     th := activeTheme()
     cur := selected.get()
-    pillCol := th.accent.withAlpha(if th.mode == .light { 0.16 } else { 0.24 })
+    pillCol := th.accent.withAlpha(if th.mode == .light { 0.15 } else { 0.22 })
     pillRad := CornerRadius.all(999.0)
     hasIcons := icons.len() == items.len()
+    useStacked := hasIcons && stacked
 
     card(
         elevation = elevation,
-        padding = Insets.all(5.0),
-        style = .{ radius = CornerRadius.all(999.0) },
+        padding = Insets.all(if useStacked { 5.0 } else { 5.0 }),
+        style = .{
+            radius = CornerRadius.all(999.0),
+            glass = if elevation == .glass { .some(floatingGlassStyle(&th)) } else { .none },
+            shadow = .some(Shadow.{
+                offset = f32x2.new(0.0, 6.0),
+                blur = 18.0,
+                spread = 0.0,
+                color = Color.black().withAlpha(if th.mode == .light { 0.14 } else { 0.42 }),
+                outerOnly = true,
+            }),
+        },
         key = key,
     ) {
         f := activeFrame()
         rowId := unsafe { f.*.nextId(key) }
-        rowNode := makeNode(rowId, .hstack, Style.{ gap = 4.0, alignItems = .center }, .{})
+        rowNode := makeNode(rowId, .hstack, Style.{ gap = if useStacked { 2.0 } else { 4.0 }, alignItems = .center }, .{})
         if cur < items.len() {
             rowNode.activeChildIdx = .some(cur)
             rowNode.indicatorColor = .some(pillCol)
@@ -1183,38 +1212,105 @@ floatingTabBar :: fn(
         for i in 0usize..items.len() {
             isSel := i == cur
             hasBadge := badgeIndex is .some(bi) && bi == i && badgeText.len() > 0usize
-            fgCol := if isSel { selectedRowTextColor(&th) } else { th.textMuted }
-            hstack(
-                gap = 4.0,
-                align = .center,
-                style = .{
-                    padding = Insets.symmetric(h = if hasIcons { 8.0 } else { 4.0 }, v = 0.0),
-                    radius = pillRad,
-                },
-            ) {
-                if hasIcons {
-                    iconPath(icons[i], size = 16.0, color = .some(fgCol))
-                }
-                fg := if isSel {
-                    Option(Color).some(selectedRowTextColor(&th))
-                } else {
-                    Option(Color).none
-                }
-                if button(
-                    items[i],
-                    variant = .ghost,
-                    tone = .neutral,
-                    size = .sm,
-                    textColor = fg,
+            fgCol := if isSel {
+                if th.mode == .light { th.accent } else { th.accent }
+            } else {
+                th.textMuted
+            }
+            if useStacked {
+                // Authentic mobile vertical icon-over-label tab with corner badge overlay.
+                zstack(
+                    align = .center,
+                    justify = .center,
                     style = .{
-                        padding = if hasIcons { Insets.symmetric(h = 4.0, v = 6.0) } else { Insets.symmetric(h = 10.0, v = 6.0) },
+                        width = .px(88.0),
+                        height = .px(48.0),
+                        flexShrink = 0.0,
                         radius = pillRad,
                     },
                 ) {
-                    selected.set(i)
+                    if button(
+                        "",
+                        variant = .ghost,
+                        tone = .neutral,
+                        size = .sm,
+                        style = .{
+                            width = .px(88.0),
+                            height = .px(48.0),
+                            padding = Insets.zero(),
+                            radius = pillRad,
+                        },
+                        a11y = .{ label = items[i] },
+                    ) {
+                        selected.set(i)
+                    }
+                    vstack(gap = 2.0, align = .center, justify = .center, style = .{ width = .px(88.0), padding = Insets.symmetric(h = 6.0, v = 4.0) }) {
+                        zstack(align = .center, justify = .center, style = .{ width = .px(32.0), height = .px(22.0) }) {
+                            iconPath(icons[i], size = 20.0, color = .some(fgCol))
+                            if hasBadge {
+                                hstack(
+                                    justify = .end,
+                                    align = .start,
+                                    style = .{ width = .px(36.0), height = .px(24.0) },
+                                ) {
+                                    box(
+                                        padding = Insets.symmetric(h = 4.5, v = 0.5),
+                                        style = .{
+                                            bg = .some(Paint.color(th.danger)),
+                                            radius = CornerRadius.all(999.0),
+                                        },
+                                    ) {
+                                        text(
+                                            badgeText,
+                                            role = .caption2,
+                                            weight = .some(FontWeight.{ value = 700.0 }),
+                                            color = .some(Theme.onColor(th.danger)),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        text(
+                            items[i],
+                            role = .caption2,
+                            weight = .some(FontWeight.{ value = if isSel { 600.0 } else { 500.0 } }),
+                            color = .some(fgCol),
+                        )
+                    }
                 }
-                if hasBadge {
-                    badge(badgeText, tone = .danger)
+            } else {
+                hstack(
+                    gap = 4.0,
+                    align = .center,
+                    style = .{
+                        padding = Insets.symmetric(h = if hasIcons { 8.0 } else { 4.0 }, v = 0.0),
+                        radius = pillRad,
+                    },
+                ) {
+                    if hasIcons {
+                        iconPath(icons[i], size = 16.0, color = .some(fgCol))
+                    }
+                    fg := if isSel {
+                        Option(Color).some(selectedRowTextColor(&th))
+                    } else {
+                        Option(Color).none
+                    }
+                    if button(
+                        items[i],
+                        variant = .ghost,
+                        tone = .neutral,
+                        size = .sm,
+                        textColor = fg,
+                        style = .{
+                            padding = if hasIcons { Insets.symmetric(h = 4.0, v = 6.0) } else { Insets.symmetric(h = 10.0, v = 6.0) },
+                            radius = pillRad,
+                        },
+                    ) {
+                        selected.set(i)
+                    }
+                    if hasBadge {
+                        badge(badgeText, tone = .danger)
+                    }
                 }
             }
         }
@@ -1558,7 +1654,7 @@ svgIcon :: fn(
     th := activeTheme()
     tint := color ?? if tone == .neutral { th.text } else { toneColor(&th, tone) }
     sz := size.max(8.0)
-    customCanvas(sz, sz, key = key) { |inout canvas|
+    customCanvas(sz, sz, style = .{ flexShrink = 0.0 }, key = key) { |inout canvas|
         doc := SvgDocument.parse(svg)
         doc.draw(&canvas, Rect.new(0.0, 0.0, sz, sz), tint = tint)
     }
@@ -1579,7 +1675,7 @@ iconPath :: fn(
     th := activeTheme()
     tint := color ?? if tone == .neutral { th.text } else { toneColor(&th, tone) }
     sz := size.max(8.0)
-    customCanvas(sz, sz, key = key) { |inout canvas|
+    customCanvas(sz, sz, style = .{ flexShrink = 0.0 }, key = key) { |inout canvas|
         drawSvgPath(&canvas, d, Rect.new(0.0, 0.0, sz, sz), tint, viewBoxSize = viewBoxSize, filled = filled, strokeWidth = strokeWidth)
     }
 }

@@ -165,6 +165,7 @@ use.export std.ui.responsive.{
     adaptiveSheet,
     adaptiveSplitView,
     adaptiveStack,
+    groupedList,
     isCompact,
     navigationBar,
     responsive,

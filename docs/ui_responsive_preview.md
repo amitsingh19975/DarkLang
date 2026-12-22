@@ -25,11 +25,12 @@ Helpers:
 
 | Component | Mobile (`.compact`) | Desktop (`.medium` / `.expanded`) |
 | :--- | :--- | :--- |
-| `adaptiveSheet(open, title)` | Full-width bottom sheet with grab handle, `22px` top corners, safe-area bottom inset, and `Expand`/`Half` toggle | Centered floating modal dialog with spring scale + scrim |
+| `adaptiveSheet(open, title)` | Full-width bottom sheet with `36×4px` grab handle, `24px` top corners, safe-area bottom inset, and `Expand`/`Half` toggle | Centered floating modal dialog with spring scale + scrim |
 | `adaptiveActionSheet(open, title, actions)` | iOS-style bottom grouped action stack + separated `Cancel` pill | Compact centered confirmation dialog |
-| `adaptiveNavigation(selected, items)` | Content above a floating Liquid Glass bottom tab bar with safe-area padding | Left navigation sidebar beside main content |
-| `adaptiveSplitView(showDetail, sidebar, detail)` | Single-pane master list → pushes to detail pane with `< Back` `navigationBar` | Side-by-side master-detail two-pane layout |
-| `navigationBar(title, backLabel, trailingLabel)` | Compact top bar respecting top `safeAreaInsets()` (Dynamic Island / status bar) | Standard desktop top bar |
+| `adaptiveNavigation(selected, items, icons)` | Full-height content with overlaid iOS 26 / M3 Expressive floating Liquid Glass tab bar capsule (vertical icon-over-label + corner badge overlay) | Left macOS/iPadOS navigation sidebar with vector icons + pill badges |
+| `adaptiveSplitView(showDetail, sidebar, detail)` | Single-pane inset grouped list → pushes to detail pane with floating glass `< Back` pill | Side-by-side master-detail two-pane layout with selected row highlight |
+| `navigationBar(title, backLabel, trailingLabel, trailingIcon, largeTitle)` | Borderless iOS 26 / M3 Expressive Large Title header + circular glass icon button (respecting Dynamic Island / status bar) | Compact desktop top bar |
+| `groupedList(header, footer)` | iOS 26 Inset Grouped / M3 Expressive Segmented container (`20px` concentric corners, indented hairlines) | Compact grouped list surface (`14px` corners) |
 
 Every adaptive overlay accepts `elevation: Elevation = .glass` (or `.raised` / `.overlay` / `.flat`) and respects `withGlassDisabled` and `withAnimationsDisabled`.
 
