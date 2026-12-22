@@ -496,18 +496,20 @@ picker :: fn(
     th := activeTheme()
     open := useState(false, key = key)
     upKey := f"{key}$up"
+    axKey := f"{key}$ax"
+    ayKey := f"{key}$ay"
     openUpward := useState(false, key = upKey.view())
+    anchorX := useState(0.0f32, key = axKey.view())
+    anchorY := useState(0.0f32, key = ayKey.view())
     isOpen := open.get()
     cur := selected.get().min(if items.len() > 0usize { items.len() - 1usize } else { 0usize })
     curLabel := if items.len() > 0usize { items[cur] } else { "Select" }
-    estMenuH := (14.0 + items.len().to(f32) * 30.0).max(60.0)
+    menuW := 168.0f32
+    estMenuH := (16.0 + items.len().to(f32) * 34.0).max(64.0)
 
     vstack(
         gap = 0.0,
-        style = .{
-            width = .percent(1.0),
-            zIndex = if isOpen { 50 } else { 0 },
-        },
+        style = .{ width = .percent(1.0) },
         key = key,
     ) {
         hstack(gap = 10.0, align = .center, justify = .spaceBetween, style = .{ width = .percent(1.0) }) {
@@ -529,11 +531,20 @@ picker :: fn(
                 ) {
                     if !isOpen {
                         s := activeSession()
-                        vpH := unsafe { s.*.viewportSize.y }
-                        py := unsafe { s.*.pointerPos.y }
-                        spaceBelow := vpH - (py + 20.0)
-                        spaceAbove := py - 20.0
-                        openUpward.set(spaceBelow < estMenuH && spaceAbove > spaceBelow)
+                        vp := unsafe { s.*.viewportSize }
+                        pos := unsafe { s.*.pointerPos }
+                        spaceBelow := vp.y - (pos.y + 18.0)
+                        spaceAbove := pos.y - 18.0
+                        flip := spaceBelow < estMenuH && spaceAbove > spaceBelow
+                        openUpward.set(flip)
+                        mx := (pos.x - menuW * 0.5).clamp(8.0, (vp.x - menuW - 8.0).max(8.0))
+                        my := if flip {
+                            (pos.y - estMenuH - 18.0).max(8.0)
+                        } else {
+                            (pos.y + 18.0).min((vp.y - estMenuH - 8.0).max(8.0))
+                        }
+                        anchorX.set(mx)
+                        anchorY.set(my)
                     }
                     open.set(!isOpen)
                 }
@@ -553,62 +564,83 @@ picker :: fn(
                 }
             }
         }
-        // SwiftUI trigger-to-menu morph: expands downward or automatically flips upward when near the bottom edge.
+        // Global root-level overlay portal (`modalLayer`) so the menu is NEVER clipped by parent cards/scrollViews
+        // and automatically closes on click-outside, flipping upward whenever near the bottom edge.
         flipUp := openUpward.get()
-        menuTop := if flipUp { -(estMenuH + 8.0) } else { 36.0 }
-        animDy := if flipUp { 26.0f32 } else { -26.0f32 }
+        mx := anchorX.get()
+        my := anchorY.get()
+        animDy := if flipUp { 18.0f32 } else { -18.0f32 }
         animatedVisibility(isOpen, anim = Animation.bouncy(), key = key) { |prog|
             p := prog.clamp(0.0, 1.15)
             shellOpacity := (prog * 2.4).clamp(0.0, 1.0)
             itemsOpacity := ((prog - 0.14) * 1.5).clamp(0.0, 1.0)
-            morphScale := 0.42 + 0.58 * p
-            morphRad := 22.0 - 8.0 * prog.clamp(0.0, 1.0)
-            card(
-                elevation = elevation,
-                padding = Insets.all(6.0),
-                gap = 2.0,
+            morphScale := 0.78 + 0.22 * p
+            morphRad := 18.0 - 4.0 * prog.clamp(0.0, 1.0)
+            modalLayer(
+                open,
+                align = .start,
+                justify = .start,
+                dismissOnOutsideClick = true,
                 style = .{
-                    position = .absolute,
-                    inset = Insets.{ top = menuTop, right = 0.0, bottom = 0.0, left = 0.0 },
                     width = .percent(1.0),
-                    zIndex = 60,
-                    radius = CornerRadius.all(morphRad),
-                    glass = .some(floatingGlassStyle(&th)),
-                    opacity = shellOpacity,
-                    scale = morphScale,
-                    offset = f32x2.new(42.0 * (1.0 - prog), animDy * (1.0 - prog)),
+                    height = .percent(1.0),
+                    zIndex = 80,
                 },
+                key = key,
             ) {
-                vstack(gap = 2.0, style = .{ width = .percent(1.0), opacity = itemsOpacity }) {
-                    for i in 0usize..items.len() {
-                        isSel := i == cur
-                        zstack(
-                            align = .center,
-                            style = .{
-                                width = .percent(1.0),
-                                bg = if isSel { .some(Paint.color(th.accent.withAlpha(if th.mode == .light { 0.16 } else { 0.24 }))) } else { .none },
-                                radius = th.controlRadius,
-                            },
-                        ) {
-                            if button(
-                                items[i],
-                                variant = .ghost,
-                                tone = .neutral,
-                                size = .sm,
-                                textColor = if isSel { .some(selectedRowTextColor(&th)) } else { .none },
+                card(
+                    elevation = elevation,
+                    padding = Insets.all(6.0),
+                    gap = 2.0,
+                    style = .{
+                        position = .absolute,
+                        inset = Insets.{ top = my, right = 0.0, bottom = 0.0, left = mx },
+                        width = .px(menuW),
+                        zIndex = 81,
+                        radius = CornerRadius.all(morphRad),
+                        glass = .some(floatingGlassStyle(&th)),
+                        opacity = shellOpacity,
+                        scale = morphScale,
+                        offset = f32x2.new(0.0, animDy * (1.0 - prog)),
+                    },
+                ) {
+                    f := activeFrame()
+                    // Menu card padding absorbs clicks so only clicks outside the menu dismiss it.
+                    unsafe {
+                        cardIdx := f.*.nodes.len() - 1usize
+                        f.*.nodes[cardIdx].interactive = true
+                    }
+                    vstack(gap = 2.0, style = .{ width = .percent(1.0), opacity = itemsOpacity }) {
+                        for i in 0usize..items.len() {
+                            isSel := i == cur
+                            zstack(
+                                align = .center,
                                 style = .{
                                     width = .percent(1.0),
-                                    alignItems = .start,
-                                    padding = Insets.{ top = 6.0, right = 26.0, bottom = 6.0, left = 10.0 },
+                                    bg = if isSel { .some(Paint.color(th.accent.withAlpha(if th.mode == .light { 0.16 } else { 0.24 }))) } else { .none },
                                     radius = th.controlRadius,
                                 },
                             ) {
-                                selected.set(i)
-                                open.set(false)
-                            }
-                            if isSel {
-                                hstack(justify = .end, style = .{ width = .percent(1.0), padding = Insets.{ top = 0.0, right = 10.0, bottom = 0.0, left = 0.0 } }) {
-                                    text("✓", role = .caption, color = .some(selectedRowTextColor(&th)))
+                                if button(
+                                    items[i],
+                                    variant = .ghost,
+                                    tone = .neutral,
+                                    size = .sm,
+                                    textColor = if isSel { .some(selectedRowTextColor(&th)) } else { .none },
+                                    style = .{
+                                        width = .percent(1.0),
+                                        alignItems = .start,
+                                        padding = Insets.{ top = 6.0, right = 26.0, bottom = 6.0, left = 10.0 },
+                                        radius = th.controlRadius,
+                                    },
+                                ) {
+                                    selected.set(i)
+                                    open.set(false)
+                                }
+                                if isSel {
+                                    hstack(justify = .end, style = .{ width = .percent(1.0), padding = Insets.{ top = 0.0, right = 10.0, bottom = 0.0, left = 0.0 } }) {
+                                        text("✓", role = .caption, color = .some(selectedRowTextColor(&th)))
+                                    }
                                 }
                             }
                         }

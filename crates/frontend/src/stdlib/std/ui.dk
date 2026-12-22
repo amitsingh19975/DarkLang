@@ -125,6 +125,8 @@ use.export std.ui.widgets.{
     spacer,
     tabs,
     text,
+    keyPressed,
+    textArea,
     textField,
     toast,
     toggle,

@@ -30,7 +30,8 @@ use std.ui.{
 }
 
 use .domain_models.{ CockpitState, StepStatus, fmtDollars }
-use .data_workspace.{ buildAgentShellCommand, dispatchBackgroundCommand, openFileInCodeLens }
+use .data_workspace.{ dispatchBackgroundCommand, openFileInCodeLens }
+use .ui_composer.{ agentComposer }
 
 activeTaskHeader :: fn(app: State(CockpitState), showCodeLens: State(bool)) {
     th := activeTheme()
@@ -213,38 +214,7 @@ cockpitView :: fn(
             }
         }
 
-        // Bottom Real Steering / Command Prompt Bar
-        card(
-            gap = 0.0,
-            padding = Insets.symmetric(12.0, 8.0),
-            elevation = .raised,
-            style = .{ flexShrink = 0.0 },
-        ) {
-            hstack(gap = 8.0, align = .center) {
-                iconPath(Icons.chevronRight(), size = 16.0, tone = .accent, key = "steer-icon")
-                textField(
-                    steerInput,
-                    placeholder = "Run shell cmd (e.g. git log -n 5, cargo check) or steer active agent...",
-                    style = .{ flexGrow = 1.0 },
-                    key = "steer-input",
-                )
-                badge("⌘K", tone = .neutral)
-                if button("Run", variant = .solid, tone = .accent, size = .sm, key = "steer-send") {
-                    raw := steerInput.withRef { |s| String.from(s.view()) }
-                    if raw.view().len() > 0usize {
-                        cmdStr := if raw.view() == "/verify" {
-                            String.from("git status -s && git diff --stat")
-                        } else if model.view() == "Local Git + Shell" || model.view() == "Shell Command" {
-                            String.from(raw.view())
-                        } else {
-                            buildAgentShellCommand(model.view(), raw.view())
-                        }
-                        stepLbl := f"Exec: {raw.view()}"
-                        dispatchBackgroundCommand(app, showToast, idx, stepLbl.view(), cmdStr.view())
-                        steerInput.set(String.from(""))
-                    }
-                }
-            }
-        }
+        // Bottom Modern AI Coding Agent Composer (Antigravity / Claude / T3 Code style)
+        agentComposer(app, steerInput, showCodeLens, showToast)
     }
 }

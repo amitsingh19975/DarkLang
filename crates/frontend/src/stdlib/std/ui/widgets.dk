@@ -702,6 +702,8 @@ modalLayer :: fn(
     open: State(bool),
     align: Align = .center,
     justify: Justify = .center,
+    dismissOnOutsideClick: bool = false,
+    dismissOnEscape: bool = true,
     style: Style = .{},
     key: str = "",
     body: inout fn(),
@@ -712,7 +714,25 @@ modalLayer :: fn(
     st.alignItems = align
     st.justifyContent = justify
     id := unsafe { f.*.modalId(open, key) }
-    idx := unsafe { f.*.pushNode(makeNode(id, .vstack, st, .{})) }
+    node := makeNode(id, .vstack, st, .{})
+    if dismissOnOutsideClick {
+        node.interactive = true
+    }
+    idx := unsafe { f.*.pushNode(move node) }
+    // Esc closes the layer on top, as in native dialogs and menus.
+    if dismissOnEscape && open.get() {
+        s := activeSession()
+        depth := unsafe { s.*.modalStack.len() }
+        if depth > 0usize && unsafe { s.*.modalStack[depth - 1usize].id } == id && keyPressed(.escape) {
+            open.set(false)
+        }
+    }
+    if dismissOnOutsideClick {
+        clickedBackdrop := isActiveId(id) || (unsafe { f.*.pending.activatedId } is .some(aid) && aid == id)
+        if clickedBackdrop {
+            open.set(false)
+        }
+    }
     unsafe { f.*.pushParent(idx) }
     body()
     unsafe { f.*.popParent() }
@@ -1155,20 +1175,39 @@ dragHandle :: fn(
     return info
 }
 
+/// Claims a press of [`key`] made this frame: `true` for the first caller only.
+/// [`primary`] is Cmd on Apple platforms and Ctrl elsewhere.
+keyPressed :: fn(key: Key, primary: bool = false, shift: bool = false) -> bool {
+    f := activeFrame()
+    if unsafe { f.*.pending.keyPress } is .some(p) {
+        mods := p.1
+        if p.0 == key && isPrimaryShortcutMod(mods) == primary && mods.shift == shift && !mods.alt {
+            unsafe { f.*.pending.keyPress = .none }
+            return true
+        }
+    }
+    return false
+}
+
 /// Editable single-line text field bound directly to a reactive `Signal(String)`.
+/// Returns `true` in the frame the text is submitted: `Enter`, or in a multiline field
+/// `Cmd`/`Ctrl`+`Enter` (plain `Enter` with [`submitOnEnter`], where `Shift`+`Enter` adds the line).
 /// Supports caret-accurate UTF-8 typing, OS-native word/line jump & deletion (`Option`/`Cmd` on macOS,
 /// `Ctrl` on Windows/Linux), Shift selection, Select All, Cut/Copy/Paste, and `A11yAction.setValue`.
 textField :: fn(
     value: inout Signal(String),
     placeholder: str = "",
     disabled: bool = false,
+    multiline: bool = false,
+    submitOnEnter: bool = false,
     style: Style = .{},
     key: str = "",
     a11y: A11yProps = .{},
-) {
+) -> bool {
     f := activeFrame()
     s := activeSession()
     id := unsafe { f.*.nextId(key) }
+    submitted := false
 
     if !disabled {
         if unsafe { f.*.pending.a11ySetValueId } is .some(aid) && aid == id {
@@ -1242,6 +1281,7 @@ textField :: fn(
                             unsafe { s.*.setCaret(id, curLen) }
                         }
                     },
+                    .enter => submitted = true,
                     .backspace => {
                         delLo := if hasSel { lo } else { 0usize }
                         delHi := if hasSel { hi } else { caret }
@@ -1328,6 +1368,17 @@ textField :: fn(
                             unsafe { s.*.setCaret(id, 0usize) }
                         }
                     },
+                    .enter => {
+                        newline := multiline && (mods.shift || !submitOnEnter)
+                        if !newline {
+                            submitted = true
+                        } else {
+                            next := replaceByteRange(bytes, lo, hi, "\n")
+                            newCaret := lo + 1usize
+                            value.set(move next)
+                            unsafe { s.*.setCaret(id, newCaret) }
+                        }
+                    },
                     .end => {
                         if mods.shift {
                             unsafe { s.*.setSelection(id, anchor, curLen) }
@@ -1348,11 +1399,13 @@ textField :: fn(
     node := makeNode(id, .textField, style, a11y)
     node.label = String.from(value.value.view())
     node.secondary = String.from(placeholder)
+    node.singleLine = !multiline
     node.animState = focusT
     node.animHover = hoverT
     node.disabled = disabled
     node.focusable = !disabled
     _ = unsafe { f.*.pushNode(move node) }
+    return submitted
 }
 
 /// Editable single-line text field bound directly to view-local `State(String)` (from `useStateWith`).
@@ -1360,14 +1413,75 @@ textField :: fn(
     value: State(String),
     placeholder: str = "",
     disabled: bool = false,
+    multiline: bool = false,
+    submitOnEnter: bool = false,
     style: Style = .{},
     key: str = "",
     a11y: A11yProps = .{},
-) {
+) -> bool {
     unsafe {
-        textField(
+        return textField(
             &value.ptr.*,
             placeholder = placeholder,
+            disabled = disabled,
+            multiline = multiline,
+            submitOnEnter = submitOnEnter,
+            style = style,
+            key = key,
+            a11y = a11y,
+        )
+    }
+}
+
+/// Editable multiline text area (`Enter` inserts newlines; auto-grows from `minHeight` to `maxHeight`).
+textArea :: fn(
+    value: inout Signal(String),
+    placeholder: str = "",
+    minHeight: f32 = 64.0,
+    maxHeight: f32 = 180.0,
+    disabled: bool = false,
+    submitOnEnter: bool = false,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+) -> bool {
+    st := style
+    if st.minHeight <= 0.0 {
+        st.minHeight = minHeight
+    }
+    if st.maxHeight <= 0.0 && maxHeight > 0.0 {
+        st.maxHeight = maxHeight
+    }
+    return textField(
+        &value,
+        placeholder = placeholder,
+        disabled = disabled,
+        multiline = true,
+        submitOnEnter = submitOnEnter,
+        style = st,
+        key = key,
+        a11y = a11y,
+    )
+}
+
+/// Editable multiline text area bound directly to view-local `State(String)` (from `useStateWith`).
+textArea :: fn(
+    value: State(String),
+    placeholder: str = "",
+    minHeight: f32 = 64.0,
+    maxHeight: f32 = 180.0,
+    disabled: bool = false,
+    submitOnEnter: bool = false,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+) -> bool {
+    unsafe {
+        return textArea(
+            &value.ptr.*,
+            placeholder = placeholder,
+            minHeight = minHeight,
+            maxHeight = maxHeight,
             disabled = disabled,
             style = style,
             key = key,

@@ -12,6 +12,7 @@ build :: fn(w: inout b.Workspace) {
     w.addFile("presentation/components/top_bar.dk", module = "ui_top_bar")
     w.addFile("presentation/components/task_rail.dk", module = "ui_task_rail")
     w.addFile("presentation/components/inspector_panel.dk", module = "ui_inspector")
+    w.addFile("presentation/components/agent_composer.dk", module = "ui_composer")
     w.addFile("presentation/screens/cockpit_screen.dk", module = "ui_cockpit")
     w.addFile("presentation/screens/diff_screen.dk", module = "ui_diff")
     w.addFile("presentation/screens/hygiene_screen.dk", module = "ui_hygiene")

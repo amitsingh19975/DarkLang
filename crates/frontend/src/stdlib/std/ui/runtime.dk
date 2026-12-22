@@ -169,6 +169,8 @@ PendingInput :: struct {
     stepDelta: Option((UiId, i32)) = .none,
     /// Focused text field key press with modifiers (arrows, backspace, delete, Cmd/Ctrl/Option shortcuts).
     textKey: Option((UiId, Key, Modifiers)) = .none,
+    /// A key press (other than Tab) nobody has claimed yet, read by `keyPressed`.
+    keyPress: Option((Key, Modifiers)) = .none,
     /// Focused text field UTF-8 text insertion.
     textInsertId: Option(UiId) = .none,
     textInsert: String,
@@ -190,6 +192,7 @@ extend PendingInput {
         self.dragRatio = .none
         self.stepDelta = .none
         self.textKey = .none
+        self.keyPress = .none
         self.textInsertId = .none
         self.textInsert.clear()
         self.a11ySetValueId = .none
@@ -362,7 +365,31 @@ extend FrameMeasurer($TB): Measurer {
             },
             .slider => Size.new(available.w.min(260.0).max(120.0), if th.density == .touch { 48.0f32 } else { 36.0f32 }),
             .progressBar => Size.new(available.w.min(260.0).max(80.0), 14.0),
-            .textField => Size.new(available.w.min(280.0).max(120.0), th.controlHeight(.md)),
+            .textField => {
+                if unsafe { self.nodesPtr.*[idx].singleLine } {
+                    Size.new(available.w.min(280.0).max(120.0), th.controlHeight(.md))
+                } else {
+                    w := available.w.max(120.0)
+                    ts := TextStyle.{ size = th.fontSizeMd, color = th.text }
+                    innerW := (w - 20.0).max(40.0)
+                    lay := unsafe {
+                        shown := if self.nodesPtr.*[idx].label.len() > 0usize {
+                            self.nodesPtr.*[idx].label.view()
+                        } else {
+                            self.nodesPtr.*[idx].secondary.view()
+                        }
+                        self.tbPtr.*.layoutText(shown, ts, TextLayoutOptions.wrapped(innerW))
+                    }
+                    minH := unsafe {
+                        if self.nodesPtr.*[idx].style.minHeight > 0.0 { self.nodesPtr.*[idx].style.minHeight } else { 64.0 }
+                    }
+                    maxH := unsafe {
+                        if self.nodesPtr.*[idx].style.maxHeight > 0.0 { self.nodesPtr.*[idx].style.maxHeight } else { 220.0 }
+                    }
+                    h := (lay.bounds.h + 18.0).clamp(minH, maxH)
+                    Size.new(w, h)
+                }
+            },
             .divider => Size.new(available.w, 12.0),
             _ => Size.zero(),
         }
@@ -787,6 +814,7 @@ extend UiFrame {
         }
         if restore is .some(focus) { session.focusedId = focus }
 
+        opened: Option(usize) = .none
         for i in 0usize..self.nodes.len() {
             if !self.nodes[i].style.modal { continue }
             id := self.nodes[i].id
@@ -796,9 +824,19 @@ extend UiFrame {
             }
             if !known {
                 open.push(ModalEntry.{ id = id, returnFocus = session.focusedId })
+                opened = .some(i)
             }
         }
         session.modalStack = open
+
+        // A dialog that just opened takes typing right away, as native dialogs do.
+        if opened is .some(root) {
+            if self.firstTextFieldIn(root) is .some(idx) {
+                session.focusedId = .some(self.nodes[idx].id)
+                self.updateTextInputActive(&session)
+                session.markDirty()
+            }
+        }
 
         // Stable sort by `zIndex`: among equals the later opened stays on top.
         self.modals.clear()
@@ -827,6 +865,20 @@ extend UiFrame {
                 session.endScrollDrag()
             }
         }
+    }
+
+    /// The first enabled text field inside node [`root`].
+    @private(file)
+    firstTextFieldIn :: fn(in self, root: usize) -> Option(usize) {
+        for i in 0usize..self.nodes.len() {
+            if self.nodes[i].kind != .textField || self.nodes[i].disabled { continue }
+            cur := self.nodes[i].parent
+            while cur is .some(ci) {
+                if ci == root { return .some(i) }
+                cur = self.nodes[ci].parent
+            }
+        }
+        return .none
     }
 
     /// Returns `true` if point [`p`] lies outside any clipping ancestor (`scrollView`, `card`, or
@@ -1580,11 +1632,20 @@ extend UiFrame {
                 shown := if hasText { self.nodes[idx].label.view() } else { self.nodes[idx].secondary.view() }
                 col := if hasText { th.text } else { th.textMuted }
                 ts := TextStyle.{ size = th.fontSizeMd, color = col }
-                layout := textBackend.layoutText(shown, ts, TextLayoutOptions.singleLine())
+                isSingle := self.nodes[idx].singleLine
+                inner := r.inset(Insets.symmetric(h = 10.0, v = if isSingle { 6.0 } else { 8.0 }))
+                layout := if isSingle {
+                    textBackend.layoutText(shown, ts, TextLayoutOptions.singleLine())
+                } else {
+                    textBackend.layoutText(shown, ts, TextLayoutOptions.wrapped(inner.w.max(40.0)))
+                }
 
-                inner := r.inset(Insets.symmetric(h = 10.0, v = 6.0))
                 canvas.pushClip(inner, CornerRadius.zero())
-                origin := f32x2.new(inner.x, inner.y + (inner.h - layout.bounds.h).max(0.0) * 0.5)
+                origin := if isSingle {
+                    f32x2.new(inner.x, inner.y + (inner.h - layout.bounds.h).max(0.0) * 0.5)
+                } else {
+                    f32x2.new(inner.x, inner.y)
+                }
                 if isFocused && hasText {
                     len := self.nodes[idx].label.len()
                     caretPos := session.caretOf(id, len).min(len)
@@ -1851,7 +1912,7 @@ extend UiFrame {
                 if session.activeId is .some(aid) {
                     if self.hitTest(p) is .some(idx) && self.nodes[idx].id == aid {
                         kind := self.nodes[idx].kind
-                        if kind == .button || kind == .toggle || kind == .checkbox {
+                        if kind == .button || kind == .toggle || kind == .checkbox || self.nodes[idx].interactive {
                             self.pending.activatedId = .some(aid)
                         }
                     }
@@ -1922,6 +1983,8 @@ extend UiFrame {
                     session.markDirty()
                     return
                 }
+                self.pending.keyPress = .some((k, mods))
+                session.markDirty()
                 if session.focusedId is .some(fid) {
                     if self.findNodeIndex(fid) is .some(idx) {
                         match self.nodes[idx].kind {
