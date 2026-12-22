@@ -1,0 +1,1464 @@
+//! Metal GPU renderer for a [`DisplayList`].
+//!
+//! Every shape is one instanced quad whose fragment shader evaluates the same signed distance
+//! functions as `std.gfx.software`, so the two renderers agree. Rounded clips are part of the
+//! instance, which keeps a whole UI in a few draw calls. Backdrop blur and Liquid Glass end the
+//! current pass, blur a half resolution copy of what is behind them, and continue.
+//!
+//! Text comes from the CPU [`GlyphAtlas`]; vector paths are rasterized once on the CPU into a
+//! mask atlas and reused. Rotated or skewed transforms draw the bounding box of rects, glyphs
+//! and images.
+
+use std.collections.dict.{ Dict }
+use std.collections.vec.{ Vec }
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.geom.{ Affine2, Rect, Size }
+use std.core.geom.vec
+use std.core.mem.{ copyNonOverlapping, sizeOf }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.str.{ str }
+use std.hash.{ DefaultHasher, Hasher }
+use.syntax std.core.syntax
+use std.gfx.backend.{ FrameRenderer }
+use std.gfx.color.{ BlurDirection, Color, ColorSpace, CornerRadius, GlassStyle, Paint, PremulRgba, Rgba8, Shadow }
+use std.gfx.display_list.{ Canvas, DisplayList, DrawCmd, ImageId }
+use std.gfx.image.{ ImageStore }
+use std.gfx.path.{ ContourRange, Path, expandStroke }
+use std.gfx.software.{ SoftwareRenderer }
+use std.gfx.text.{ GlyphAtlas, TextBackend }
+
+mtl :: use @objc(
+    "<Foundation/Foundation.h>",
+    "<Metal/Metal.h>",
+    "<QuartzCore/CAMetalLayer.h>",
+    "<AppKit/AppKit.h>",
+    framework = ["Metal", "QuartzCore", "AppKit", "Foundation"],
+    classes = [
+        "MTLDevice",
+        "MTLCommandQueue",
+        "MTLCommandBuffer",
+        "MTLRenderCommandEncoder",
+        "MTLBlitCommandEncoder",
+        "MTLBuffer",
+        "MTLTexture",
+        "MTLTextureDescriptor",
+        "MTLCompileOptions",
+        "MTLRenderPipelineDescriptor",
+        "MTLRenderPipelineColorAttachmentDescriptor",
+        "MTLRenderPipelineColorAttachmentDescriptorArray",
+        "MTLRenderPipelineState",
+        "MTLRenderPassDescriptor",
+        "MTLRenderPassColorAttachmentDescriptor",
+        "MTLRenderPassColorAttachmentDescriptorArray",
+        "MTLLibrary",
+        "MTLFunction",
+        "CAMetalLayer",
+        "CAMetalDrawable",
+        "MTLDrawable",
+        "NSView",
+        "NSString",
+        "NSError",
+    ],
+)
+
+// MARK: Shaders
+
+@private(file)
+SHADERS :: "
+#include <metal_stdlib>
+using namespace metal;
+
+struct Quad {
+    float4 bounds, shape, radii, color, color2, grad, a, b, c, uv, clip, clipRadii;
+};
+struct View { float2 invSize; float2 size; };
+struct VOut { float4 position [[position]]; uint id [[flat]]; };
+
+vertex VOut quadVertex(const device Quad* quads [[buffer(0)]], constant View& view [[buffer(1)]],
+                       uint vid [[vertex_id]], uint iid [[instance_id]]) {
+    float2 corners[6] = { {0,0}, {1,0}, {1,1}, {0,0}, {1,1}, {0,1} };
+    float4 b = quads[iid].bounds;
+    float2 p = mix(b.xy, b.zw, corners[vid]);
+    VOut o;
+    o.position = float4(p.x * view.invSize.x * 2.0 - 1.0, 1.0 - p.y * view.invSize.y * 2.0, 0.0, 1.0);
+    o.id = iid;
+    return o;
+}
+
+static float roundedSdf(float2 p, float4 rect, float4 radii) {
+    float2 half_ = rect.zw * 0.5;
+    float2 rel = p - (rect.xy + half_);
+    float r = rel.x >= 0.0 ? (rel.y >= 0.0 ? radii.z : radii.y) : (rel.y >= 0.0 ? radii.w : radii.x);
+    float cr = clamp(r, 0.0, max(min(half_.x, half_.y), 0.0));
+    float2 q = abs(rel) - half_ + cr;
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - cr;
+}
+static float coverage(float d) { return clamp(0.5 - d, 0.0, 1.0); }
+static float smin(float a, float b, float k) {
+    if (k <= 0.001) return min(a, b);
+    float h = max(k - abs(a - b), 0.0) / k;
+    return min(a, b) - h * h * k * 0.25;
+}
+
+static float3 toOklab(float3 c) {
+    float3 lms = float3(dot(c, float3(0.4122214708, 0.5363325363, 0.0514459929)),
+                        dot(c, float3(0.2119034982, 0.6806995451, 0.1073969566)),
+                        dot(c, float3(0.0883024619, 0.2817188376, 0.6299787005)));
+    lms = sign(lms) * pow(abs(lms), float3(1.0 / 3.0));
+    return float3(dot(lms, float3(0.2104542553, 0.7936177850, -0.0040720468)),
+                  dot(lms, float3(1.9779984951, -2.4285922050, 0.4505937099)),
+                  dot(lms, float3(0.0259040371, 0.7827717662, -0.8086757660)));
+}
+static float3 fromOklab(float3 c) {
+    float3 lms = float3(c.x + 0.3963377774 * c.y + 0.2158037573 * c.z,
+                        c.x - 0.1055613458 * c.y - 0.0638541728 * c.z,
+                        c.x - 0.0894841775 * c.y - 1.2914855480 * c.z);
+    lms = lms * lms * lms;
+    return float3(dot(lms, float3(4.0767416621, -3.3077115913, 0.2309699292)),
+                  dot(lms, float3(-1.2684380046, 2.6097574011, -0.3413193965)),
+                  dot(lms, float3(-0.0041960863, -0.7034186147, 1.7076147010)));
+}
+
+// Premultiplied paint at p: solid, or a gradient (a.w is 1 for linear light, 2 for Oklab).
+static float4 paintAt(const device Quad& q, float2 p, float cov) {
+    float4 c = q.color;
+    if (q.a.w > 0.5) {
+        float2 d = q.grad.zw - q.grad.xy;
+        float len = dot(d, d);
+        float t = len <= 0.000001 ? 0.0 : clamp(dot(p - q.grad.xy, d) / len, 0.0, 1.0);
+        if (q.a.w > 1.5) c = float4(fromOklab(mix(toOklab(q.color.rgb), toOklab(q.color2.rgb), t)), mix(q.color.a, q.color2.a, t));
+        else c = mix(q.color, q.color2, t);
+    }
+    float alpha = c.a * q.a.z * cov;
+    return float4(c.rgb * alpha, alpha);
+}
+
+fragment float4 quadFragment(VOut in [[stage_in]], const device Quad* quads [[buffer(0)]],
+                             constant View& view [[buffer(1)]],
+                             texture2d<float> glyphs [[texture(0)]], texture2d<float> masks [[texture(1)]],
+                             texture2d<float> raw [[texture(2)]], texture2d<float> blurred [[texture(3)]],
+                             texture2d<float> image [[texture(4)]]) {
+    constexpr sampler linear_(filter::linear, address::clamp_to_edge);
+    const device Quad& q = quads[in.id];
+    float2 p = in.position.xy;
+    if (p.x < q.clip.x || p.y < q.clip.y || p.x > q.clip.z || p.y > q.clip.w) discard_fragment();
+    float clipCov = 1.0;
+    if (any(q.clipRadii > 0.0)) {
+        clipCov = coverage(roundedSdf(p, float4(q.clip.xy, q.clip.zw - q.clip.xy), q.clipRadii));
+        if (clipCov <= 0.0) discard_fragment();
+    }
+    int kind = int(q.a.x);
+
+    if (kind == 0) {                                   // fill
+        return paintAt(q, p, coverage(roundedSdf(p, q.shape, q.radii))) * clipCov;
+    }
+    if (kind == 1) {                                   // stroke, a.y = half width
+        return paintAt(q, p, coverage(abs(roundedSdf(p, q.shape, q.radii)) - q.a.y)) * clipCov;
+    }
+    if (kind == 9) {                                   // analytic SDF capsule stroke: shape = (p0, p1), a.y = halfW
+        float2 pa = p - q.shape.xy, ba = q.shape.zw - q.shape.xy;
+        float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
+        float cov = coverage(length(pa - ba * h) - q.a.y);
+        if (q.c.x > 0.5) {
+            float prevCov = coverage(length(pa) - q.a.y);
+            cov = max(0.0, cov - prevCov);
+        }
+        if (cov <= 0.0) discard_fragment();
+        return paintAt(q, p, cov) * clipCov;
+    }
+    if (kind == 2) {                                   // shadow, a.y = blur, b = caster, c.x = outer only
+        float outer = 1.0;
+        if (q.c.x > 0.5) {
+            float d0 = roundedSdf(p, q.b, q.radii);
+            if (d0 <= -0.5) discard_fragment();
+            outer = clamp(d0 + 0.5, 0.0, 1.0);
+        }
+        float d = roundedSdf(p, q.shape, q.radii);
+        float t = clamp(1.0 - (d + q.a.y * 0.5) / (q.a.y * 1.5), 0.0, 1.0);
+        return paintAt(q, p, t * t * outer) * clipCov;
+    }
+    if (kind == 3 || kind == 5) {                      // glyph or path mask: shape = dst, uv = texels
+        float2 local = (p - q.shape.xy) / q.shape.zw;
+        if (any(local < 0.0) || any(local >= 1.0)) discard_fragment();
+        uint2 texel = uint2(q.uv.xy + min(floor(local * q.uv.zw), q.uv.zw - 1.0));
+        float mask = kind == 3 ? glyphs.read(texel).r : masks.read(texel).r;
+        return paintAt(q, p, mask) * clipCov;
+    }
+    if (kind == 4) {                                   // image, uv = normalized source rect
+        float2 local = (p - q.shape.xy) / q.shape.zw;
+        if (any(local < 0.0) || any(local >= 1.0)) discard_fragment();
+        return image.sample(linear_, q.uv.xy + local * q.uv.zw) * q.a.z * clipCov;
+    }
+
+    // Everything below reads the backdrop; uv is the region that was copied, in pixels.
+    float2 lo = q.uv.xy * view.invSize, hi = q.uv.zw * view.invSize;
+    // The blur is at half resolution: only the texels it wrote may be sampled.
+    float2 toHalf = 0.5 / floor((view.size + 1.0) * 0.5);
+    float2 blurLo = (floor(q.uv.xy * 0.5) * 2.0 + 1.0) * toHalf, blurHi = (ceil(q.uv.zw * 0.5) * 2.0 - 1.0) * toHalf;
+    float4 behind = blurred.sample(linear_, clamp(p * toHalf, blurLo, blurHi));
+
+    if (kind == 6) {                                   // backdrop blur
+        float cov = coverage(roundedSdf(p, q.shape, q.radii)) * q.a.z * clipCov;
+        return float4(behind.rgb * cov, cov);
+    }
+    if (kind == 8) {                                   // progressive blur, a.y = direction
+        float2 n = (p - q.shape.xy) / max(q.shape.zw, 1.0);
+        int dir = int(q.a.y);
+        float u = clamp(dir == 0 ? 1.0 - n.y : dir == 1 ? n.y : dir == 2 ? 1.0 - n.x : n.x, 0.0, 1.0);
+        float w = u * u * (3.0 - 2.0 * u);
+        if (w <= 0.001) discard_fragment();
+        float3 col = mix(raw.sample(linear_, p * view.invSize).rgb, behind.rgb, w);
+        col = mix(col, q.color.rgb, clamp(q.color.a, 0.0, 1.0) * w);
+        float cov = coverage(roundedSdf(p, q.shape, q.radii)) * q.a.z * clipCov;
+        return float4(col * cov, cov);
+    }
+
+    // kind 7: Liquid Glass. b = (rim, hairline, ior, thickness), c = (dispersion, saturation,
+    // specular, tint alpha). a.y = blend width of a second shape in grad / color2 (negative: none).
+    float4 shapeB = q.grad, radiiB = q.color2;
+    bool morph = q.a.y >= 0.0;
+    auto sdfAt = [&](float2 at) {
+        float d = roundedSdf(at, q.shape, q.radii);
+        return morph ? smin(d, roundedSdf(at, shapeB, radiiB), q.a.y) : d;
+    };
+    float d = sdfAt(p);
+    float cov = coverage(d) * q.a.z * clipCov;
+    if (cov <= 0.001) discard_fragment();
+
+    float spec = q.c.z, tintA = q.c.w, lift = q.a.w;
+    if (q.color.a > 0.5) {                             // adapt to the backdrop's brightness
+        float sum = 0.0;
+        for (int iy = 0; iy < 4; iy++)
+            for (int ix = 0; ix < 4; ix++) {
+                float2 at = q.shape.xy + q.shape.zw * (float2(ix, iy) + 0.5) / 4.0;
+                sum += dot(blurred.sample(linear_, clamp(at * toHalf, blurLo, blurHi)).rgb, float3(0.2126, 0.7152, 0.0722));
+            }
+        float adapt = clamp(sum / 16.0 - 0.25, -0.2, 0.4);
+        spec = clamp(spec * (1.0 - adapt * 0.25), 0.0, 2.0);
+        tintA = clamp(tintA + adapt * 0.12, 0.0, 0.92);
+    }
+
+    float3 bg = behind.rgb;
+    float glow = 0.0;
+    float rim = q.b.x;
+    if (d > -rim) {
+        float edge = max(-d, 0.0);
+        float a = 1.0 - clamp(edge / rim, 0.0, 1.0);
+        float a4 = a * a * a * a;
+        float h = sqrt(sqrt(max(1.0 - a4, 0.0001)));
+        float slope = (a * a * a) / (h * h * h + 0.06);
+        float2 grad = float2(sdfAt(p + float2(1, 0)) - d, sdfAt(p + float2(0, 1)) - d);
+        float2 n2 = grad / max(length(grad), 0.0001);
+        float inv = 1.0 / sqrt(slope * slope + 1.0);
+        float nz = inv, nxy = slope * inv;
+        float ior = q.b.z, thick = q.b.w;
+        if (ior > 1.005 && thick > 0.2) {
+            float depth = thick + h * rim;
+            float sin2 = max(1.0 - nz * nz, 0.0);
+            auto shift = [&](float index) {
+                float eta = 1.0 / index;
+                float cos2 = sqrt(max(1.0 - eta * eta * sin2, 0.04));
+                return ((cos2 - eta * nz) * nxy / cos2) * depth;
+            };
+            auto tap = [&](float amount) {
+                return raw.sample(linear_, clamp((p - n2 * amount) * view.invSize, lo, hi)).rgb;
+            };
+            float disp = q.c.x;
+            float3 refracted = disp > 0.01
+                ? float3(tap(shift(max(ior - disp * 0.1, 1.01))).r, tap(shift(ior)).g, tap(shift(ior + disp * 0.1)).b)
+                : tap(shift(ior));
+            bg = mix(bg, refracted, a * 0.78);
+        }
+        float hairline = q.b.y;
+        if (spec > 0.01 && edge < hairline) {
+            float hm = clamp(1.0 - edge / hairline, 0.0, 1.0);
+            float om = clamp(1.0 - nz, 0.0, 1.0);
+            float fresnel = 0.04 + 0.96 * om * om * om * om * om;
+            float ndl = dot(n2, float2(-0.55, -0.83));
+            glow = hm * hm * (0.12 + 0.58 * max(ndl, 0.0) + 0.24 * max(-ndl, 0.0) * 0.38) * (0.35 + 0.65 * fresnel) * spec;
+        }
+    }
+    float luma = dot(bg, float3(0.2126, 0.7152, 0.0722));
+    float3 col = max(luma + (bg - luma) * q.c.y, 0.0);
+    col = mix(col, q.color.rgb, tintA) + glow + lift;
+    return float4(col * cov, cov);
+}
+
+// Full screen passes.
+struct Pass { float2 step; float2 invSource; float2 lo; float2 hi; float sigma; float scale; };
+vertex float4 passVertex(uint vid [[vertex_id]]) {
+    float2 corners[3] = { {-1,-1}, {3,-1}, {-1,3} };
+    return float4(corners[vid], 0.0, 1.0);
+}
+fragment float4 blurFragment(float4 position [[position]], constant Pass& u [[buffer(0)]],
+                             texture2d<float> source [[texture(0)]]) {
+    constexpr sampler linear_(filter::linear, address::clamp_to_edge);
+    float2 p = position.xy * u.scale;
+    if (u.sigma <= 0.0) return source.sample(linear_, clamp(p, u.lo, u.hi) * u.invSource);
+    int taps = min(int(ceil(u.sigma * 2.5)), 32);
+    float4 sum = 0.0;
+    float total = 0.0;
+    for (int i = -taps; i <= taps; i++) {
+        float w = exp(-float(i * i) / (2.0 * u.sigma * u.sigma));
+        sum += source.sample(linear_, clamp(p + u.step * float(i), u.lo, u.hi) * u.invSource) * w;
+        total += w;
+    }
+    return sum / total;
+}
+fragment float4 copyFragment(float4 position [[position]], texture2d<float> source [[texture(0)]]) {
+    return source.read(uint2(position.xy));
+}
+"
+
+// MARK: Instance data
+
+/// One drawn quad; mirrors `Quad` in the shaders.
+@repr(c)
+@private(file)
+GpuQuad :: struct {
+    bounds: f32x4,
+    shape: f32x4,
+    radii: f32x4,
+    color: f32x4,
+    color2: f32x4,
+    grad: f32x4,
+    a: f32x4,
+    b: f32x4,
+    c: f32x4,
+    uv: f32x4,
+    clip: f32x4,
+    clipRadii: f32x4,
+}
+
+extend GpuQuad {
+    zero :: fn() -> Self {
+        z := f32x4.zero()
+        return .{ bounds = z, shape = z, radii = z, color = z, color2 = z, grad = z, a = z, b = z, c = z, uv = z, clip = z, clipRadii = z }
+    }
+}
+
+@repr(c)
+@private(file)
+ViewUniforms :: struct {
+    invSize: f32x2,
+    size: f32x2,
+}
+
+@repr(c)
+@private(file)
+PassUniforms :: struct {
+    step: f32x2,
+    invSource: f32x2,
+    lo: f32x2,
+    hi: f32x2,
+    sigma: f32,
+    scale: f32,
+}
+
+/// A backdrop region to blur before the quads that read it.
+@private(file)
+BlurStep :: struct {
+    region: Rect,
+    sigma: f32,
+}
+
+/// Work in submission order: the quads from `start` up to the next step, after an optional blur.
+@private(file)
+Step :: struct {
+    blur: Option(BlurStep),
+    start: u32,
+    image: Option(u32),
+}
+
+@private(file)
+Clip :: struct {
+    bounds: Rect,
+    radius: CornerRadius,
+}
+
+@private(file)
+MaskSlot :: struct {
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+}
+
+@private(file)
+MASK_SIZE :: 2048u32
+
+@inline
+@private(file)
+rect4 :: fn(r: Rect) -> f32x4 = f32x4.new(r.x, r.y, r.w, r.h)
+
+@inline
+@private(file)
+radii4 :: fn(r: CornerRadius, sc: f32) -> f32x4 = f32x4.new(r.tl * sc, r.tr * sc, r.br * sc, r.bl * sc)
+
+// MARK: Scene encoding
+
+/// The quads and blur steps of one frame, built on the CPU.
+@private(file)
+Scene :: struct {
+    quads: Vec(GpuQuad) = .new(),
+    steps: Vec(Step) = .new(),
+}
+
+extend Scene {
+    push :: fn(inout self, quad: move GpuQuad) {
+        if self.steps.len() == 0usize {
+            self.cut(.none, .none)
+        }
+        self.quads.push(quad)
+    }
+
+    /// Starts a new run of quads, after blurring or with another image bound.
+    cut :: fn(inout self, blur: Option(BlurStep), image: Option(u32)) {
+        self.steps.push(.{ blur = blur, start = self.quads.len().to(u32), image = image })
+    }
+}
+
+// MARK: MetalRenderer
+
+/// GPU implementation of the display list, drawing into an offscreen linear-light texture that
+/// is presented to a `CAMetalLayer` or read back.
+MetalRenderer :: struct {
+    device: mtl.MTLDevice,
+    queue: mtl.MTLCommandQueue,
+    quadPipeline: mtl.MTLRenderPipelineState,
+    blurPipeline: mtl.MTLRenderPipelineState,
+    copyPipeline: mtl.MTLRenderPipelineState,
+    layer: Option(mtl.CAMetalLayer),
+    width: u32,
+    height: u32,
+    target: Option(mtl.MTLTexture),
+    raw: Option(mtl.MTLTexture),
+    blurA: Option(mtl.MTLTexture),
+    blurB: Option(mtl.MTLTexture),
+    glyphTexture: Option(mtl.MTLTexture),
+    maskTexture: Option(mtl.MTLTexture),
+    masks: Dict(u64, MaskSlot),
+    maskX: u32,
+    maskY: u32,
+    maskRow: u32,
+    images: Vec(mtl.MTLTexture),
+    lastCommands: Option(mtl.MTLCommandBuffer),
+}
+
+@private(file)
+makePipeline :: fn(
+    dev: mtl.MTLDevice,
+    lib: mtl.MTLLibrary,
+    vertexName: str,
+    fragmentName: str,
+    format: u64,
+    blend: bool,
+) -> mtl.MTLRenderPipelineState ! str {
+    vName := unsafe { mtl.NSString.fromStr(vertexName) }
+    fName := unsafe { mtl.NSString.fromStr(fragmentName) }
+    vFn := match unsafe { lib.newFunctionWithName(vName) } {
+        .some(f) => f,
+        .none => return .err("missing vertex shader"),
+    }
+    fFn := match unsafe { lib.newFunctionWithName(fName) } {
+        .some(f) => f,
+        .none => return .err("missing fragment shader"),
+    }
+    desc := match unsafe { mtl.MTLRenderPipelineDescriptor.alloc() } {
+        .some(d) => match unsafe { d.init() } {
+            .some(inited) => inited,
+            .none => return .err("failed to init MTLRenderPipelineDescriptor"),
+        },
+        .none => return .err("failed to allocate MTLRenderPipelineDescriptor"),
+    }
+    unsafe {
+        desc.setVertexFunction(vFn)
+        desc.setFragmentFunction(fFn)
+    }
+    atts := unsafe { desc.colorAttachments() }
+    att := unsafe { atts.objectAtIndexedSubscript(0u64) }
+    unsafe {
+        att.setPixelFormat(format)
+        att.setBlendingEnabled(blend)
+        // Premultiplied source-over.
+        att.setSourceRGBBlendFactor(1u64)
+        att.setDestinationRGBBlendFactor(5u64)
+        att.setSourceAlphaBlendFactor(1u64)
+        att.setDestinationAlphaBlendFactor(5u64)
+    }
+    return match unsafe { dev.newRenderPipelineStateWithDescriptor(desc) } {
+        .ok(p) => .ok(p),
+        .err(msg) => .err(msg),
+    }
+}
+
+/// MTLPixelFormat values used here.
+@private(file)
+RGBA16_FLOAT :: 115u64
+@private(file)
+BGRA8_SRGB :: 81u64
+@private(file)
+R8_UNORM :: 10u64
+@private(file)
+RGBA32_FLOAT :: 125u64
+
+extend MetalRenderer {
+    /// Opens the default GPU and compiles the shaders.
+    new :: fn() -> Self ! str {
+        dev := match unsafe { mtl.MTLCreateSystemDefaultDevice() } {
+            .some(d) => d,
+            .none => return .err("no Metal GPU device available"),
+        }
+        queue := match unsafe { dev.newCommandQueue() } {
+            .some(q) => q,
+            .none => return .err("failed to create MTLCommandQueue"),
+        }
+        source := unsafe { mtl.NSString.fromStr(SHADERS) }
+        opts := match unsafe { mtl.MTLCompileOptions.alloc() } {
+            .some(o) => match unsafe { o.init() } {
+                .some(inited) => inited,
+                .none => return .err("failed to init MTLCompileOptions"),
+            },
+            .none => return .err("failed to allocate MTLCompileOptions"),
+        }
+        lib := match unsafe { dev.newLibraryWithSource_options(source, opts) } {
+            .ok(l) => l,
+            .err(msg) => return .err(msg),
+        }
+        quadPipeline := match makePipeline(dev, lib, "quadVertex", "quadFragment", RGBA16_FLOAT, true) {
+            .ok(p) => p,
+            .err(msg) => return .err(msg),
+        }
+        blurPipeline := match makePipeline(dev, lib, "passVertex", "blurFragment", RGBA16_FLOAT, false) {
+            .ok(p) => p,
+            .err(msg) => return .err(msg),
+        }
+        copyPipeline := match makePipeline(dev, lib, "passVertex", "copyFragment", BGRA8_SRGB, false) {
+            .ok(p) => p,
+            .err(msg) => return .err(msg),
+        }
+        return .ok(.{
+            device = dev,
+            queue = queue,
+            quadPipeline = quadPipeline,
+            blurPipeline = blurPipeline,
+            copyPipeline = copyPipeline,
+            layer = .none,
+            width = 0u32,
+            height = 0u32,
+            target = .none,
+            raw = .none,
+            blurA = .none,
+            blurB = .none,
+            glyphTexture = .none,
+            maskTexture = .none,
+            masks = .new(),
+            maskX = 0u32,
+            maskY = 0u32,
+            maskRow = 0u32,
+            images = .new(),
+            lastCommands = .none,
+        })
+    }
+
+    /// Puts a `CAMetalLayer` on an AppKit `NSView*` for `present`.
+    attachToAppKitView :: fn(inout self, nsViewPtr: Ptr(u8), width: u32, height: u32, scaleFactor: f32) {
+        layer := unsafe { mtl.CAMetalLayer.layer() }
+        unsafe {
+            layer.setDevice(self.device)
+            layer.setPixelFormat(BGRA8_SRGB)
+            layer.setFramebufferOnly(true)
+            view := mtl.NSView.fromId(.{ ptr = nsViewPtr })
+            view.setWantsLayer(true)
+            view.setLayer(layer)
+        }
+        self.layer = .some(layer)
+        self.resizeLayer(width, height, scaleFactor)
+    }
+
+    /// Updates the layer after a window resize; sizes are logical points.
+    resizeLayer :: fn(inout self, width: u32, height: u32, scaleFactor: f32) {
+        if self.layer is .some(layer) {
+            unsafe {
+                layer.setContentsScale(scaleFactor.to(f64))
+                layer.setDrawableSize(mtl.CGSize.{
+                    width = (width.to(f32) * scaleFactor).to(f64),
+                    height = (height.to(f32) * scaleFactor).to(f64),
+                })
+            }
+        }
+    }
+
+    @private(file)
+    newTexture :: fn(in self, format: u64, width: u32, height: u32, usage: u64, storage: u64) -> Option(mtl.MTLTexture) {
+        desc := unsafe {
+            mtl.MTLTextureDescriptor.texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                format, width.to(u64), height.to(u64), false,
+            )
+        }
+        unsafe {
+            desc.setUsage(usage)
+            desc.setStorageMode(storage)
+        }
+        return unsafe { self.device.newTextureWithDescriptor(desc) }
+    }
+
+    @private(file)
+    ensureTargets :: fn(inout self, width: u32, height: u32) {
+        if self.width == width && self.height == height && self.target is .some(_) {
+            return
+        }
+        self.width = width
+        self.height = height
+        // Render target | shader read, private to the GPU.
+        self.target = self.newTexture(RGBA16_FLOAT, width, height, 5u64, 2u64)
+        self.raw = self.newTexture(RGBA16_FLOAT, width, height, 5u64, 2u64)
+        halfW := ((width + 1u32) / 2u32).max(1u32)
+        halfH := ((height + 1u32) / 2u32).max(1u32)
+        self.blurA = self.newTexture(RGBA16_FLOAT, halfW, halfH, 5u64, 2u64)
+        self.blurB = self.newTexture(RGBA16_FLOAT, halfW, halfH, 5u64, 2u64)
+    }
+
+    @private(file)
+    upload :: fn(tex: mtl.MTLTexture, x: u32, y: u32, width: u32, height: u32, bytes: Ptr(u8), bytesPerRow: u32) {
+        region := mtl.MTLRegion.{
+            origin = mtl.MTLOrigin.{ x = x.to(u64), y = y.to(u64), z = 0u64 },
+            size = mtl.MTLSize.{ width = width.to(u64), height = height.to(u64), depth = 1u64 },
+        }
+        unsafe { tex.replaceRegion_mipmapLevel_withBytes_bytesPerRow(region, 0u64, bytes, bytesPerRow.to(u64)) }
+    }
+
+    // MARK: Paths
+
+    /// Finds or rasterizes the coverage mask of a flattened polygon and draws it as a quad.
+    @private(file)
+    drawPolygonsTile :: fn(
+        inout self,
+        scene: inout Scene,
+        in pts: Vec(f32x2),
+        in contours: Vec(ContourRange),
+        paintQuad: GpuQuad,
+        originX: f32,
+        originY: f32,
+        w: u32,
+        h: u32,
+        textBackend: inout some TextBackend,
+        atlas: inout GlyphAtlas,
+    ) {
+        hasher := DefaultHasher.new()
+        hasher.write(w.to(u64))
+        hasher.write(h.to(u64))
+        for i in 0usize..pts.len() {
+            p := pts[i]
+            // Quarter pixel precision, relative to the mask's corner.
+            hasher.write(((p.x - originX) * 4.0 + 0.5).to(i32).to(u64))
+            hasher.write(((p.y - originY) * 4.0 + 0.5).to(i32).to(u64))
+        }
+        for i in 0usize..contours.len() {
+            hasher.write(contours[i].len.to(u64))
+        }
+        key := hasher.finish()
+
+        slot := match self.masks.get(key) {
+            .some(s) => s,
+            .none => {
+                if self.maskX + w > MASK_SIZE {
+                    self.maskX = 0u32
+                    self.maskY += self.maskRow + 1u32
+                    self.maskRow = 0u32
+                }
+                if self.maskY + h > MASK_SIZE {
+                    // Full: start over, once the GPU is done reading the old masks.
+                    if self.lastCommands is .some(c) {
+                        unsafe { c.waitUntilCompleted() }
+                    }
+                    self.masks.clear()
+                    self.maskX = 0u32
+                    self.maskY = 0u32
+                    self.maskRow = 0u32
+                }
+                made := MaskSlot.{ x = self.maskX, y = self.maskY, w = w, h = h }
+                self.maskX += w + 1u32
+                self.maskRow = self.maskRow.max(h)
+
+                path := Path.new()
+                for i in 0usize..contours.len() {
+                    cr := contours[i]
+                    for k in 0usize..cr.len {
+                        p := pts[cr.start + k]
+                        local := f32x2.new(p.x - originX, p.y - originY)
+                        if k == 0usize { path.moveTo(local) } else { path.lineTo(local) }
+                    }
+                    path.close()
+                }
+                canvas := Canvas.new()
+                canvas.fillPath(move path, Paint.color(Color.white()))
+                list := canvas.finish()
+                scratch := SoftwareRenderer.new(w, h)
+                scratch.render(list, Size.new(w.to(f32), h.to(f32)), &textBackend, &atlas)
+                bytes := Vec(u8).withCapacity((w * h).to(usize))
+                for y in 0u32..h {
+                    for x in 0u32..w {
+                        alpha := scratch.linearPixelAt(x, y).rgba.w.clamp(0.0, 1.0)
+                        bytes.push((alpha * 255.0 + 0.5).to(u8))
+                    }
+                }
+                if self.maskTexture is .some(tex) {
+                    Self.upload(unsafe { tex.retain() }, made.x, made.y, w, h, bytes.asSlice().asPtr(), w)
+                }
+                _ = self.masks.insert(key, made)
+                made
+            },
+        }
+
+        q := paintQuad
+        q.a = f32x4.new(5.0, q.a.y, q.a.z, q.a.w)
+        q.shape = f32x4.new(originX, originY, slot.w.to(f32), slot.h.to(f32))
+        q.uv = f32x4.new(slot.x.to(f32), slot.y.to(f32), slot.w.to(f32), slot.h.to(f32))
+        q.bounds = f32x4.new(originX, originY, originX + slot.w.to(f32), originY + slot.h.to(f32))
+        scene.push(move q)
+    }
+
+    @private(file)
+    drawPolygons :: fn(
+        inout self,
+        scene: inout Scene,
+        in pts: Vec(f32x2),
+        in contours: Vec(ContourRange),
+        paintQuad: GpuQuad,
+        textBackend: inout some TextBackend,
+        atlas: inout GlyphAtlas,
+    ) {
+        if pts.len() < 3usize { return }
+        minX := pts[0].x
+        minY := pts[0].y
+        maxX := minX
+        maxY := minY
+        for i in 1usize..pts.len() {
+            p := pts[i]
+            minX = minX.min(p.x)
+            minY = minY.min(p.y)
+            maxX = maxX.max(p.x)
+            maxY = maxY.max(p.y)
+        }
+        // Clip polygon bbox to the render target so huge offscreen paths don't waste mask tiles.
+        vpW := self.width.to(f32)
+        vpH := self.height.to(f32)
+        if maxX < 0.0 || maxY < 0.0 || minX > vpW || minY > vpH { return }
+        originX := minX.floor().max(0.0)
+        originY := minY.floor().max(0.0)
+        endX := (maxX.ceil() + 1.0).min(vpW)
+        endY := (maxY.ceil() + 1.0).min(vpH)
+        fullW := (endX - originX).to(i32)
+        fullH := (endY - originY).to(i32)
+        if fullW <= 0 || fullH <= 0 { return }
+
+        if fullW <= 512 && fullH <= 512 {
+            self.drawPolygonsTile(
+                &scene,
+                pts,
+                contours,
+                paintQuad,
+                originX,
+                originY,
+                fullW.to(u32),
+                fullH.to(u32),
+                &textBackend,
+                &atlas,
+            )
+            return
+        }
+
+        // Tile paths larger than 512x512 physical px (common on 2x/3x Retina displays) into 512x512 chunks,
+        // skipping empty tiles that do not intersect any contour.
+        tileSize := 512i32
+        ty := 0i32
+        while ty < fullH {
+            th := (fullH - ty).min(tileSize)
+            tileY := originY + ty.to(f32)
+            tileMaxY := tileY + th.to(f32)
+            tx := 0i32
+            while tx < fullW {
+                tw := (fullW - tx).min(tileSize)
+                tileX := originX + tx.to(f32)
+                tileMaxX := tileX + tw.to(f32)
+                hit := false
+                for ci in 0usize..contours.len() {
+                    cr := contours[ci]
+                    if cr.len == 0usize { continue }
+                    cMinX := pts[cr.start].x
+                    cMinY := pts[cr.start].y
+                    cMaxX := cMinX
+                    cMaxY := cMinY
+                    for k in 1usize..cr.len {
+                        cp := pts[cr.start + k]
+                        cMinX = cMinX.min(cp.x)
+                        cMinY = cMinY.min(cp.y)
+                        cMaxX = cMaxX.max(cp.x)
+                        cMaxY = cMaxY.max(cp.y)
+                    }
+                    if cMaxX >= tileX && cMinX <= tileMaxX && cMaxY >= tileY && cMinY <= tileMaxY {
+                        hit = true
+                        break
+                    }
+                }
+                if hit {
+                    self.drawPolygonsTile(
+                        &scene,
+                        pts,
+                        contours,
+                        paintQuad,
+                        tileX,
+                        tileY,
+                        tw.to(u32),
+                        th.to(u32),
+                        &textBackend,
+                        &atlas,
+                    )
+                }
+                tx += tileSize
+            }
+            ty += tileSize
+        }
+    }
+
+    // MARK: Display list
+
+    @private(file)
+    build :: fn(
+        inout self,
+        in list: DisplayList,
+        textBackend: inout some TextBackend,
+        atlas: inout GlyphAtlas,
+        in images: ImageStore,
+    ) -> Scene {
+        scene := Scene.{}
+        viewport := Rect.new(0.0, 0.0, self.width.to(f32), self.height.to(f32))
+        transforms := Vec(Affine2).withCapacity(8usize)
+        transforms.push(Affine2.identity())
+        clips := Vec(Clip).withCapacity(8usize)
+        clips.push(.{ bounds = viewport, radius = CornerRadius.zero() })
+        opacities := Vec(f32).withCapacity(8usize)
+        opacities.push(1.0)
+        flatPts := Vec(f32x2).new()
+        flatContours := Vec(ContourRange).new()
+        strokePts := Vec(f32x2).new()
+        strokeContours := Vec(ContourRange).new()
+
+        for ci in 0usize..list.cmds.len() {
+            curT := unsafe { transforms.lastUnchecked() }
+            curClip := unsafe { clips.lastUnchecked() }
+            alpha := unsafe { opacities.lastUnchecked() }
+            sc := (curT.a * curT.a + curT.b * curT.b).sqrt().max(0.0001)
+
+            base := GpuQuad.zero()
+            b := curClip.bounds
+            base.clip = f32x4.new(b.x, b.y, b.maxX(), b.maxY())
+            base.clipRadii = radii4(curClip.radius, 1.0)
+            base.a = f32x4.new(0.0, 0.0, alpha, 0.0)
+            visible := alpha > 0.0 && !b.isEmpty()
+
+            match unsafe { list.cmds.getUnchecked(ci) } {
+                .pushTransform(t) => transforms.push(t.then(curT)),
+                .popTransform => {
+                    if transforms.len() > 1usize { _ = transforms.pop() }
+                },
+                .pushClip(r, radius) => {
+                    world := curT.applyRect(r)
+                    next := curClip.bounds.intersect(world) ?? Rect.zero()
+                    rsc := sc.max(1.0)
+                    s := CornerRadius.{ tl = radius.tl * rsc, tr = radius.tr * rsc, br = radius.br * rsc, bl = radius.bl * rsc }
+                    // A child flush with a rounded parent keeps the parent's corners.
+                    left := (next.x - b.x).abs() < 2.0
+                    right := (next.maxX() - b.maxX()).abs() < 2.0
+                    top := (next.y - b.y).abs() < 2.0
+                    bottom := (next.maxY() - b.maxY()).abs() < 2.0
+                    clips.push(.{
+                        bounds = next,
+                        radius = .{
+                            tl = if top && left { s.tl.max(curClip.radius.tl) } else { s.tl },
+                            tr = if top && right { s.tr.max(curClip.radius.tr) } else { s.tr },
+                            br = if bottom && right { s.br.max(curClip.radius.br) } else { s.br },
+                            bl = if bottom && left { s.bl.max(curClip.radius.bl) } else { s.bl },
+                        },
+                    })
+                },
+                .popClip => {
+                    if clips.len() > 1usize { _ = clips.pop() }
+                },
+                .pushOpacity(a) => opacities.push((alpha * a).clamp(0.0, 1.0)),
+                .popOpacity => {
+                    if opacities.len() > 1usize { _ = opacities.pop() }
+                },
+                .setBlendMode(_) => {},
+                .fillRect(rect, radius, paint) => {
+                    if visible {
+                        world := curT.applyRect(rect)
+                        q := base
+                        Self.setPaint(&q, paint, curT)
+                        q.shape = rect4(world)
+                        q.radii = radii4(radius, sc)
+                        q.bounds = f32x4.new(world.x - 1.0, world.y - 1.0, world.maxX() + 1.0, world.maxY() + 1.0)
+                        scene.push(move q)
+                    }
+                },
+                .strokeRect(rect, radius, stroke, paint) => {
+                    if visible {
+                        world := curT.applyRect(rect)
+                        half := (stroke.width * sc * 0.5).max(0.5)
+                        q := base
+                        Self.setPaint(&q, paint, curT)
+                        q.a = f32x4.new(1.0, half, q.a.z, q.a.w)
+                        q.shape = rect4(world)
+                        q.radii = radii4(radius, sc)
+                        pad := half + 1.0
+                        q.bounds = f32x4.new(world.x - pad, world.y - pad, world.maxX() + pad, world.maxY() + pad)
+                        scene.push(move q)
+                    }
+                },
+                .drawShadow(rect, radius, shadow) => {
+                    if visible {
+                        blur := shadow.blur.max(1.0) * sc
+                        world := curT.applyRect(rect.offset(shadow.offset).grow(shadow.spread))
+                        q := base
+                        q.color = shadow.color.rgba
+                        q.a = f32x4.new(2.0, blur, q.a.z, 0.0)
+                        q.shape = rect4(world)
+                        q.radii = radii4(radius, sc)
+                        q.b = rect4(curT.applyRect(rect))
+                        q.c = f32x4.new(if shadow.outerOnly { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0)
+                        pad := blur * 2.0
+                        q.bounds = f32x4.new(world.x - pad, world.y - pad, world.maxX() + pad, world.maxY() + pad)
+                        scene.push(move q)
+                    }
+                },
+                .backdropBlur(rect, radius, blurRadius) => {
+                    if visible && blurRadius > 0.5 && alpha > 0.01 {
+                        world := curT.applyRect(rect)
+                        q := base
+                        q.a = f32x4.new(6.0, 0.0, q.a.z, 0.0)
+                        q.shape = rect4(world)
+                        q.radii = radii4(radius, sc.max(1.0))
+                        self.backdrop(&scene, q, world, curClip.bounds, blurRadius * sc.max(1.0))
+                    }
+                },
+                .progressiveBlur(rect, radius, maxBlur, dir, tint) => {
+                    if visible && maxBlur > 0.5 {
+                        world := curT.applyRect(rect)
+                        direction: f32 = match dir {
+                            .topToBottom => 0.0,
+                            .bottomToTop => 1.0,
+                            .leftToRight => 2.0,
+                            .rightToLeft => 3.0,
+                        }
+                        q := base
+                        q.a = f32x4.new(8.0, direction, q.a.z, 0.0)
+                        q.color = tint.rgba
+                        q.shape = rect4(world)
+                        q.radii = radii4(radius, sc.max(1.0))
+                        self.backdrop(&scene, q, world, curClip.bounds, maxBlur * sc.max(1.0))
+                    }
+                },
+                .liquidGlass(rect, radius, glass) => {
+                    if visible && alpha > 0.005 {
+                        world := curT.applyRect(rect)
+                        if glass.variant == .opaque {
+                            q := base
+                            q.color = glass.tint.rgba
+                            q.shape = rect4(world)
+                            q.radii = radii4(radius, sc)
+                            q.bounds = f32x4.new(world.x - 1.0, world.y - 1.0, world.maxX() + 1.0, world.maxY() + 1.0)
+                            scene.push(move q)
+                        } else {
+                            gsc := sc.max(1.0)
+                            q := base
+                            q.shape = rect4(world)
+                            q.radii = radii4(radius, gsc)
+                            Self.setGlass(&q, glass, gsc)
+                            q.a = f32x4.new(7.0, -1.0, alpha, glass.hoverAmount.clamp(0.0, 1.0) * 0.045)
+                            self.backdrop(&scene, q, world, curClip.bounds, glass.blurRadius * gsc)
+                        }
+                    }
+                },
+                .liquidGlassMorph(rectA, radA, rectB, radB, blendK, glass) => {
+                    if visible && alpha > 0.005 {
+                        gsc := sc.max(1.0)
+                        wa := curT.applyRect(rectA)
+                        wb := curT.applyRect(rectB)
+                        k := (blendK * gsc).max(0.0)
+                        x0 := wa.x.min(wb.x) - k * 0.5
+                        y0 := wa.y.min(wb.y) - k * 0.5
+                        x1 := wa.maxX().max(wb.maxX()) + k * 0.5
+                        y1 := wa.maxY().max(wb.maxY()) + k * 0.5
+                        q := base
+                        q.shape = rect4(wa)
+                        q.radii = radii4(radA, gsc)
+                        Self.setGlass(&q, glass, gsc)
+                        q.grad = rect4(wb)
+                        q.color2 = radii4(radB, gsc)
+                        q.color = f32x4.new(q.color.x, q.color.y, q.color.z, 0.0)
+                        q.c = f32x4.new(0.0, q.c.y, q.c.z, q.c.w)
+                        q.a = f32x4.new(7.0, k, alpha, 0.0)
+                        self.backdrop(&scene, q, Rect.new(x0, y0, x1 - x0, y1 - y0), curClip.bounds, glass.blurRadius * gsc)
+                    }
+                },
+                .fillPath(pathIdx, paint) => {
+                    if visible {
+                        flatPts.clear()
+                        flatContours.clear()
+                        list.paths[pathIdx.to(usize)].flatten(curT, 8usize, &flatPts, &flatContours)
+                        q := base
+                        Self.setPaint(&q, paint, curT)
+                        self.drawPolygons(&scene, flatPts, flatContours, q, &textBackend, &atlas)
+                    }
+                },
+                .strokePath(pathIdx, stroke, paint) => {
+                    if visible {
+                        flatPts.clear()
+                        flatContours.clear()
+                        list.paths[pathIdx.to(usize)].flatten(curT, 8usize, &flatPts, &flatContours)
+                        // Scale stroke width by current transform (e.g. 2x Retina)
+                        scaleX := f32x2.new(curT.a, curT.b).length()
+                        scaleY := f32x2.new(curT.c, curT.d).length()
+                        sc := ((scaleX + scaleY) * 0.5).max(0.001)
+                        halfW := (stroke.width * sc * 0.5).max(0.5)
+                        pad := halfW + 1.5
+                        qBase := base
+                        Self.setPaint(&qBase, paint, curT)
+                        for ci in 0usize..flatContours.len() {
+                            cr := flatContours[ci]
+                            if cr.len < 2usize { continue }
+                            segCount := if cr.closed { cr.len } else { cr.len - 1usize }
+                            for si in 0usize..segCount {
+                                p0 := flatPts[cr.start + si]
+                                p1 := flatPts[cr.start + ((si + 1usize) % cr.len)]
+                                if (p1 - p0).lengthSquared() <= 0.0001 { continue }
+                                q := qBase
+                                q.a = f32x4.new(9.0, halfW, alpha, qBase.a.w)
+                                q.c = f32x4.new(if cr.closed || si > 0usize { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0)
+                                q.shape = f32x4.new(p0.x, p0.y, p1.x, p1.y)
+                                x0 := p0.x.min(p1.x) - pad
+                                y0 := p0.y.min(p1.y) - pad
+                                x1 := p0.x.max(p1.x) + pad
+                                y1 := p0.y.max(p1.y) + pad
+                                q.bounds = f32x4.new(x0.floor(), y0.floor(), x1.ceil(), y1.ceil())
+                                scene.push(move q)
+                            }
+                        }
+                    }
+                },
+                .drawGlyphRun(origin, range) => {
+                    if visible {
+                        for gi in range.start.to(usize)..range.end.to(usize) {
+                            g := list.glyphs[gi]
+                            if textBackend.rasterizeGlyph(g.key, &atlas) is .some(entry) {
+                                dst := curT.applyRect(Rect.at(origin + g.pos, g.size))
+                                px := entry.pixelRect
+                                if dst.w <= 0.0 || dst.h <= 0.0 || px.w == 0u32 || px.h == 0u32 { continue }
+                                q := base
+                                q.a = f32x4.new(3.0, 0.0, alpha, 0.0)
+                                q.color = g.color.rgba
+                                q.shape = rect4(dst)
+                                q.uv = f32x4.new(px.x.to(f32), px.y.to(f32), px.w.to(f32), px.h.to(f32))
+                                q.bounds = f32x4.new(dst.x.floor(), dst.y.floor(), dst.maxX().ceil(), dst.maxY().ceil())
+                                scene.push(move q)
+                            }
+                        }
+                    }
+                },
+                .drawImage(imgId, dst, srcUv) => {
+                    if visible && !dst.isEmpty() && self.ensureImage(imgId, images) {
+                        world := curT.applyRect(dst)
+                        q := base
+                        q.a = f32x4.new(4.0, 0.0, alpha, 0.0)
+                        q.shape = rect4(world)
+                        q.uv = rect4(srcUv)
+                        q.bounds = f32x4.new(world.x.floor(), world.y.floor(), world.maxX().ceil(), world.maxY().ceil())
+                        scene.cut(.none, .some(imgId.raw))
+                        scene.push(move q)
+                        scene.cut(.none, .none)
+                    }
+                },
+            }
+        }
+        return scene
+    }
+
+    @private(file)
+    setPaint :: fn(q: inout GpuQuad, paint: Paint, t: Affine2) {
+        match paint {
+            .solid(c) => q.color = c.rgba,
+            .linearGradient(g) => {
+                q.color = g.from.rgba
+                q.color2 = g.to.rgba
+                start := t.apply(g.start)
+                end := t.apply(g.end)
+                q.grad = f32x4.new(start.x, start.y, end.x, end.y)
+                mode: f32 = if g.interpolation == .oklab || g.interpolation == .oklch { 2.0 } else { 1.0 }
+                q.a = f32x4.new(q.a.x, q.a.y, q.a.z, mode)
+            },
+        }
+    }
+
+    @private(file)
+    setGlass :: fn(q: inout GpuQuad, glass: GlassStyle, sc: f32) {
+        tint := glass.tint.rgba
+        hover := glass.hoverAmount.clamp(0.0, 1.0)
+        // `color.a` tells the shader whether to adapt to the backdrop.
+        q.color = f32x4.new(tint.x, tint.y, tint.z, if glass.adaptiveLuminance { 1.0 } else { 0.0 })
+        q.b = f32x4.new((glass.rimWidth * sc).max(2.0), 1.65 * sc, glass.ior.clamp(1.0, 2.0), glass.thickness * sc)
+        q.c = f32x4.new(
+            glass.dispersion.clamp(0.0, 1.0),
+            glass.saturation.clamp(0.8, 1.8),
+            (glass.specularIntensity * (1.0 + hover * 0.25)).clamp(0.0, 2.0),
+            glass.tintOpacity.clamp(0.0, 0.92),
+        )
+    }
+
+    /// Queues the blur of what is behind [`world`], then the quad that reads it.
+    @private(file)
+    backdrop :: fn(inout self, scene: inout Scene, quad: GpuQuad, world: Rect, clip: Rect, blurRadius: f32) {
+        screen := Rect.new(0.0, 0.0, self.width.to(f32), self.height.to(f32))
+        inside := world.intersect(clip) ?? Rect.zero()
+        vis := inside.intersect(screen) ?? Rect.zero()
+        if vis.isEmpty() { return }
+        x0 := vis.x.floor()
+        y0 := vis.y.floor()
+        x1 := vis.maxX().ceil().min(self.width.to(f32))
+        y1 := vis.maxY().ceil().min(self.height.to(f32))
+        region := Rect.new(x0, y0, x1 - x0, y1 - y0)
+        if region.w <= 1.0 || region.h <= 1.0 { return }
+
+        // The CPU renderer's two box passes of radius r are close to a Gaussian of 0.82r; the
+        // blur runs at half resolution.
+        sigma: f32 = if blurRadius > 0.5 { (blurRadius * 0.5).clamp(1.0, 24.0) * 0.82 * 0.5 } else { 0.0 }
+        q := quad
+        q.uv = f32x4.new(x0 + 0.5, y0 + 0.5, x1 - 0.5, y1 - 0.5)
+        q.bounds = f32x4.new(x0, y0, x1, y1)
+        scene.cut(.some(.{ region = region, sigma = sigma }), .none)
+        scene.push(move q)
+    }
+
+    @private(file)
+    ensureImage :: fn(inout self, id: ImageId, in images: ImageStore) -> bool {
+        if id.raw.to(usize) >= images.len() { return false }
+        while self.images.len() <= id.raw.to(usize) {
+            i := self.images.len()
+            w := images.images[i].width.max(1u32)
+            h := images.images[i].height.max(1u32)
+            made := self.newTexture(RGBA32_FLOAT, w, h, 1u64, 0u64)
+            if made is .none { return false }
+            texels := Vec(PremulRgba).withCapacity((w * h).to(usize))
+            for y in 0u32..h {
+                for x in 0u32..w {
+                    uv := f32x2.new((x.to(f32) + 0.5) / w.to(f32), (y.to(f32) + 0.5) / h.to(f32))
+                    texels.push(images.sampleBilinear(.{ raw = i.to(u32) }, uv))
+                }
+            }
+            if made is .some(tex) {
+                Self.upload(unsafe { tex.retain() }, 0u32, 0u32, w, h, texels.asSlice().asPtr().cast(u8), w * 16u32)
+                self.images.push(unsafe { tex.retain() })
+            }
+        }
+        return true
+    }
+
+    // MARK: Submission
+
+    /// Draws [`list`] into the offscreen target of `width × height` pixels.
+    draw :: fn(
+        inout self,
+        in list: DisplayList,
+        width: u32,
+        height: u32,
+        clear: Color,
+        textBackend: inout some TextBackend,
+        atlas: inout GlyphAtlas,
+        in images: ImageStore,
+    ) -> bool {
+        if width == 0u32 || height == 0u32 { return false }
+        self.ensureTargets(width, height)
+        if self.maskTexture is .none {
+            self.maskTexture = self.newTexture(R8_UNORM, MASK_SIZE, MASK_SIZE, 1u64, 0u64)
+        }
+        scene := self.build(list, &textBackend, &atlas, images)
+
+        // Glyphs rasterized while building are uploaded before the GPU runs.
+        if atlas.width > 0u32 && atlas.height > 0u32 {
+            fresh := self.glyphTexture is .none
+            if fresh {
+                self.glyphTexture = self.newTexture(R8_UNORM, atlas.width, atlas.height, 1u64, 0u64)
+            }
+            if (fresh || atlas.dirty) && self.glyphTexture is .some(tex) {
+                Self.upload(unsafe { tex.retain() }, 0u32, 0u32, atlas.width, atlas.height, atlas.pixels.asSlice().asPtr(), atlas.width)
+                atlas.dirty = false
+            }
+        }
+
+        cmd := match unsafe { self.queue.commandBuffer() } {
+            .some(c) => c,
+            .none => return false,
+        }
+        quadBytes := (scene.quads.len().max(1usize)) * sizeOf(GpuQuad)
+        buffer := match unsafe { self.device.newBufferWithLength_options(quadBytes.to(u64), 0u64) } {
+            .some(buf) => buf,
+            .none => return false,
+        }
+        if scene.quads.len() > 0usize {
+            unsafe { copyNonOverlapping(buffer.contents().cast(GpuQuad), scene.quads.asSlice().asPtr(), scene.quads.len()) }
+        }
+
+        first := true
+        for si in 0usize..scene.steps.len() {
+            step := scene.steps[si]
+            end := if si + 1usize < scene.steps.len() { scene.steps[si + 1usize].start } else { scene.quads.len().to(u32) }
+            count := end - step.start
+            if step.blur is .some(blur) {
+                // The pass before must exist even if empty, so the target is cleared.
+                if first {
+                    self.encodeQuads(cmd, buffer, step.start, 0u32, .none, clear, true)
+                    first = false
+                }
+                self.encodeBlur(cmd, blur)
+            }
+            if count > 0u32 || first {
+                self.encodeQuads(cmd, buffer, step.start, count, step.image, clear, first)
+                first = false
+            }
+        }
+        if first {
+            self.encodeQuads(cmd, buffer, 0u32, 0u32, .none, clear, true)
+        }
+        unsafe { cmd.commit() }
+        self.lastCommands = .some(cmd)
+        return true
+    }
+
+    @private(file)
+    beginPass :: fn(cmd: mtl.MTLCommandBuffer, tex: mtl.MTLTexture, load: u64, clear: Color) -> Option(mtl.MTLRenderCommandEncoder) {
+        rpd := unsafe { mtl.MTLRenderPassDescriptor.renderPassDescriptor() }
+        atts := unsafe { rpd.colorAttachments() }
+        att := unsafe { atts.objectAtIndexedSubscript(0u64) }
+        c := clear.rgba
+        unsafe {
+            att.setTexture(tex)
+            att.setLoadAction(load)
+            att.setStoreAction(1u64)
+            att.setClearColor(mtl.MTLClearColor.{
+                red = (c.x * c.w).to(f64),
+                green = (c.y * c.w).to(f64),
+                blue = (c.z * c.w).to(f64),
+                alpha = c.w.to(f64),
+            })
+        }
+        return unsafe { cmd.renderCommandEncoderWithDescriptor(rpd) }
+    }
+
+    @private(file)
+    encodeQuads :: fn(
+        in self,
+        cmd: mtl.MTLCommandBuffer,
+        buffer: mtl.MTLBuffer,
+        start: u32,
+        count: u32,
+        image: Option(u32),
+        clear: Color,
+        first: bool,
+    ) {
+        target := match self.target {
+            .some(t) => unsafe { t.retain() },
+            .none => return,
+        }
+        // MTLLoadActionClear for the first pass, MTLLoadActionLoad after.
+        enc := match Self.beginPass(cmd, target, if first { 2u64 } else { 1u64 }, clear) {
+            .some(e) => e,
+            .none => return,
+        }
+        if count > 0u32 {
+            view := ViewUniforms.{
+                invSize = f32x2.new(1.0 / self.width.to(f32), 1.0 / self.height.to(f32)),
+                size = f32x2.new(self.width.to(f32), self.height.to(f32)),
+            }
+            unsafe {
+                enc.setRenderPipelineState(self.quadPipeline)
+                enc.setVertexBuffer_offset_atIndex(buffer, 0u64, 0u64)
+                enc.setFragmentBuffer_offset_atIndex(buffer, 0u64, 0u64)
+                enc.setVertexBytes_length_atIndex(Ptr.of(view).cast(u8), sizeOf(ViewUniforms).to(u64), 1u64)
+                enc.setFragmentBytes_length_atIndex(Ptr.of(view).cast(u8), sizeOf(ViewUniforms).to(u64), 1u64)
+                if self.glyphTexture is .some(t) { enc.setFragmentTexture_atIndex(t, 0u64) }
+                if self.maskTexture is .some(t) { enc.setFragmentTexture_atIndex(t, 1u64) }
+                if self.raw is .some(t) { enc.setFragmentTexture_atIndex(t, 2u64) }
+                if self.blurA is .some(t) { enc.setFragmentTexture_atIndex(t, 3u64) }
+                if image is .some(i) { enc.setFragmentTexture_atIndex(self.images[i.to(usize)], 4u64) }
+                enc.drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(3u64, 0u64, 6u64, count.to(u64), start.to(u64))
+            }
+        }
+        unsafe { enc.endEncoding() }
+    }
+
+    /// Copies the region behind a glass surface and blurs it into `blurA` at half resolution.
+    @private(file)
+    encodeBlur :: fn(in self, cmd: mtl.MTLCommandBuffer, step: BlurStep) {
+        if self.target is .none || self.raw is .none || self.blurA is .none || self.blurB is .none { return }
+        r := step.region
+        blit := match unsafe { cmd.blitCommandEncoder() } {
+            .some(e) => e,
+            .none => return,
+        }
+        origin := mtl.MTLOrigin.{ x = r.x.to(u64), y = r.y.to(u64), z = 0u64 }
+        size := mtl.MTLSize.{ width = r.w.to(u64), height = r.h.to(u64), depth = 1u64 }
+        if self.target is .some(from) && self.raw is .some(to) {
+            unsafe {
+                blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+                    from, 0u64, 0u64, origin, size, to, 0u64, 0u64, origin,
+                )
+            }
+        }
+        unsafe { blit.endEncoding() }
+
+        invFull := f32x2.new(1.0 / self.width.to(f32), 1.0 / self.height.to(f32))
+        halfW := ((self.width + 1u32) / 2u32).to(f32)
+        halfH := ((self.height + 1u32) / 2u32).to(f32)
+        invHalf := f32x2.new(1.0 / halfW, 1.0 / halfH)
+        lo := f32x2.new(r.x + 0.5, r.y + 0.5)
+        hi := f32x2.new(r.maxX() - 0.5, r.maxY() - 0.5)
+        // Centers of the first and last half resolution texels that `blurPass` writes.
+        halfLo := f32x2.new((r.x * 0.5).floor() + 0.5, (r.y * 0.5).floor() + 0.5)
+        halfHi := f32x2.new((r.maxX() * 0.5).ceil() - 0.5, (r.maxY() * 0.5).ceil() - 0.5)
+        // Downsample (positions are half resolution, so scale 2), then horizontal and vertical.
+        if self.raw is .some(src) && self.blurA is .some(dst) {
+            self.blurPass(cmd, src, dst, r, .{ step = f32x2.zero(), invSource = invFull, lo = lo, hi = hi, sigma = 0.0, scale = 2.0 })
+        }
+        if step.sigma > 0.0 {
+            if self.blurA is .some(src) && self.blurB is .some(dst) {
+                self.blurPass(cmd, src, dst, r, .{ step = f32x2.new(1.0, 0.0), invSource = invHalf, lo = halfLo, hi = halfHi, sigma = step.sigma, scale = 1.0 })
+            }
+            if self.blurB is .some(src) && self.blurA is .some(dst) {
+                self.blurPass(cmd, src, dst, r, .{ step = f32x2.new(0.0, 1.0), invSource = invHalf, lo = halfLo, hi = halfHi, sigma = step.sigma, scale = 1.0 })
+            }
+        }
+    }
+
+    @private(file)
+    blurPass :: fn(in self, cmd: mtl.MTLCommandBuffer, source: mtl.MTLTexture, dest: mtl.MTLTexture, region: Rect, uniforms: PassUniforms) {
+        halfW := unsafe { dest.width() }
+        halfH := unsafe { dest.height() }
+        x := (region.x * 0.5).floor().to(u64).min(halfW - 1u64)
+        y := (region.y * 0.5).floor().to(u64).min(halfH - 1u64)
+        w := ((region.maxX() * 0.5).ceil().to(u64)).min(halfW) - x
+        h := ((region.maxY() * 0.5).ceil().to(u64)).min(halfH) - y
+        if w == 0u64 || h == 0u64 { return }
+        enc := match Self.beginPass(cmd, dest, 1u64, Color.black()) {
+            .some(e) => e,
+            .none => return,
+        }
+        u := uniforms
+        unsafe {
+            enc.setRenderPipelineState(self.blurPipeline)
+            enc.setScissorRect(mtl.MTLScissorRect.{ x = x, y = y, width = w, height = h })
+            enc.setFragmentBytes_length_atIndex(Ptr.of(u).cast(u8), sizeOf(PassUniforms).to(u64), 0u64)
+            enc.setFragmentTexture_atIndex(source, 0u64)
+            enc.drawPrimitives_vertexStart_vertexCount(3u64, 0u64, 3u64)
+            enc.endEncoding()
+        }
+    }
+
+    /// Encodes the linear target into an sRGB texture.
+    @private(file)
+    encodeCopy :: fn(in self, cmd: mtl.MTLCommandBuffer, dest: mtl.MTLTexture, pipeline: mtl.MTLRenderPipelineState) {
+        source := match self.target {
+            .some(t) => unsafe { t.retain() },
+            .none => return,
+        }
+        enc := match Self.beginPass(cmd, dest, 0u64, Color.black()) {
+            .some(e) => e,
+            .none => return,
+        }
+        unsafe {
+            enc.setRenderPipelineState(pipeline)
+            enc.setFragmentTexture_atIndex(source, 0u64)
+            enc.drawPrimitives_vertexStart_vertexCount(3u64, 0u64, 3u64)
+            enc.endEncoding()
+        }
+    }
+
+    /// Shows the last `draw` in the attached layer.
+    present :: fn(inout self) -> bool {
+        layer := match self.layer {
+            .some(l) => unsafe { l.retain() },
+            .none => return false,
+        }
+        drawable := match unsafe { layer.nextDrawable() } {
+            .some(d) => d,
+            .none => return false,
+        }
+        cmd := match unsafe { self.queue.commandBuffer() } {
+            .some(c) => c,
+            .none => return false,
+        }
+        self.encodeCopy(cmd, unsafe { drawable.texture() }, unsafe { self.copyPipeline.retain() })
+        unsafe {
+            cmd.presentDrawable(mtl.MTLDrawable.fromId(drawable.asId()))
+            cmd.commit()
+        }
+        return true
+    }
+
+    /// Reads the last `draw` back as sRGB pixels, for screenshots and tests. Waits for the GPU.
+    readPixels :: fn(inout self) -> Vec(Rgba8) {
+        out := Vec(Rgba8).new()
+        tex := match self.newTexture(BGRA8_SRGB, self.width, self.height, 5u64, 0u64) {
+            .some(t) => t,
+            .none => return out,
+        }
+        cmd := match unsafe { self.queue.commandBuffer() } {
+            .some(c) => c,
+            .none => return out,
+        }
+        self.encodeCopy(cmd, unsafe { tex.retain() }, unsafe { self.copyPipeline.retain() })
+        unsafe {
+            cmd.commit()
+            cmd.waitUntilCompleted()
+        }
+        count := (self.width * self.height).to(usize)
+        bytes := Vec(u8).withCapacity(count * 4usize)
+        for _ in 0usize..count * 4usize {
+            bytes.push(0u8)
+        }
+        region := mtl.MTLRegion.{
+            origin = mtl.MTLOrigin.{ x = 0u64, y = 0u64, z = 0u64 },
+            size = mtl.MTLSize.{ width = self.width.to(u64), height = self.height.to(u64), depth = 1u64 },
+        }
+        unsafe {
+            tex.getBytes_bytesPerRow_fromRegion_mipmapLevel(bytes.asSlice().asPtr(), (self.width * 4u32).to(u64), region, 0u64)
+        }
+        for i in 0usize..count {
+            out.push(.{ r = bytes[i * 4usize + 2usize], g = bytes[i * 4usize + 1usize], b = bytes[i * 4usize], a = bytes[i * 4usize + 3usize] })
+        }
+        return out
+    }
+
+    /// Blocks until the GPU has finished the last frame.
+    wait :: fn(in self) {
+        if self.lastCommands is .some(c) {
+            unsafe { c.waitUntilCompleted() }
+        }
+    }
+}
+
+extend MetalRenderer: FrameRenderer {
+    renderFrame :: fn(
+        inout self,
+        in list: DisplayList,
+        width: u32,
+        height: u32,
+        clear: Color,
+        textBackend: inout some TextBackend,
+        atlas: inout GlyphAtlas,
+    ) {
+        emptyImages := ImageStore.new()
+        _ = self.draw(list, width, height, clear, &textBackend, &atlas, emptyImages)
+    }
+}

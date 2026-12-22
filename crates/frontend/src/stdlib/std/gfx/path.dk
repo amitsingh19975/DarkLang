@@ -267,10 +267,13 @@ extend Path {
                     c := if isId { cRaw } else { transform.apply(cRaw) }
                     to := if isId { toRaw } else { transform.apply(toRaw) }
                     ptIdx += 2
-                    outPoints.reserve(steps)
+                    polyLen := (c - cur).length() + (to - c).length()
+                    qSteps := ((polyLen * 0.25).to(usize)).clamp(steps, 48usize)
+                    invQ := 1.0 / qSteps.to(f32)
+                    outPoints.reserve(qSteps)
 
-                    for s in 1..=steps {
-                        t := s.to(f32) * invSteps
+                    for s in 1..=qSteps {
+                        t := s.to(f32) * invQ
                         u := 1.0 - t
                         p := cur * (u * u) + c * (2.0 * u * t) + to * (t * t)
                         outPoints.push(p)
@@ -285,9 +288,12 @@ extend Path {
                     c2 := if isId { c2Raw } else { transform.apply(c2Raw) }
                     to := if isId { toRaw } else { transform.apply(toRaw) }
                     ptIdx += 3
-                    outPoints.reserve(steps)
-                    for s in 1..=steps {
-                        t := s.to(f32) * invSteps
+                    polyLen := (c1 - cur).length() + (c2 - c1).length() + (to - c2).length()
+                    cSteps := ((polyLen * 0.25).to(usize)).clamp(steps, 64usize)
+                    invC := 1.0 / cSteps.to(f32)
+                    outPoints.reserve(cSteps)
+                    for s in 1..=cSteps {
+                        t := s.to(f32) * invC
                         u := 1.0 - t
                         uu := u * u
                         tt := t * t
@@ -369,6 +375,11 @@ expandStroke :: fn(
             if !cr.closed && stroke.cap == .square {
                 if s == 0usize { a = a - dir * halfW }
                 if s + 1usize == segCount { b = b + dir * halfW }
+            }
+            if stroke.join == .round {
+                overlap := halfW * 0.35
+                if cr.closed || s > 0usize { a = a - dir * overlap }
+                if cr.closed || s + 1usize < segCount { b = b + dir * overlap }
             }
 
             qStart := outPts.len()

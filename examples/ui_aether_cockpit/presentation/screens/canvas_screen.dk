@@ -1,8 +1,8 @@
-//! View 4 — Infinite Canvas (Dot-Grid Spatial Workspace with Draggable Cards & Live Bezier Arrows).
+//! View 4 — Infinite Canvas (True Infinite Dot-Grid, Pan/Zoom, Draggable Cards & Flicker-Free Arrows).
 
 use std.core.geom.{ Insets, Rect }
 use std.core.geom.vec
-use std.gfx.color.{ Color, CornerRadius, Paint, Stroke }
+use std.gfx.color.{ Color, CornerRadius, LineCap, LineJoin, Paint, Stroke }
 use std.gfx.display_list.{ Canvas }
 use std.gfx.layout.{ Align, Overflow, PositionMode }
 use std.gfx.path.{ Path }
@@ -17,6 +17,7 @@ use std.ui.{
     Tone,
     Variant,
     activeTheme,
+    activeViewport,
     badge,
     box,
     button,
@@ -34,63 +35,127 @@ use std.ui.{
 
 use .domain_models.{ CockpitState, makeDefaultCanvasNodes, triggerToast }
 
-drawArrow :: fn(inout canvas: Canvas, from: f32x2, to: f32x2, vertical: bool, col: Color) {
-    c1 := if vertical {
-        f32x2.new(from.x, from.y + (to.y - from.y) * 0.5)
+/// Connects two card rectangles using their facing sides with a smooth round-joined cubic Bezier
+/// and guaranteed non-degenerate arrowhead tangent — zero flicker, zero miter spikes at any angle.
+connectCards :: fn(
+    inout canvas: Canvas,
+    a: Rect,
+    b: Rect,
+    zoom: f32,
+    col: Color,
+) {
+    cxA := a.x + a.w * 0.5
+    cyA := a.y + a.h * 0.5
+    cxB := b.x + b.w * 0.5
+    cyB := b.y + b.h * 0.5
+    dx := cxB - cxA
+    dy := cyB - cyA
+
+    horizontal := dx.abs() >= dy.abs()
+    from := if horizontal {
+        if dx >= 0.0 { f32x2.new(a.x + a.w, cyA) } else { f32x2.new(a.x, cyA) }
     } else {
-        f32x2.new(from.x + (to.x - from.x) * 0.5, from.y)
+        if dy >= 0.0 { f32x2.new(cxA, a.y + a.h) } else { f32x2.new(cxA, a.y) }
     }
-    c2 := if vertical {
-        f32x2.new(to.x, to.y - (to.y - from.y) * 0.5)
+    to := if horizontal {
+        if dx >= 0.0 { f32x2.new(b.x, cyB) } else { f32x2.new(b.x + b.w, cyB) }
     } else {
-        f32x2.new(to.x - (to.x - from.x) * 0.5, to.y)
+        if dy >= 0.0 { f32x2.new(cxB, b.y) } else { f32x2.new(cxB, b.y + b.h) }
+    }
+
+    ux := if horizontal {
+        if dx >= 0.0 { 1.0f32 } else { -1.0f32 }
+    } else {
+        0.0f32
+    }
+    uy := if horizontal {
+        0.0f32
+    } else {
+        if dy >= 0.0 { 1.0f32 } else { -1.0f32 }
+    }
+
+    span := if horizontal { (to.x - from.x).abs() } else { (to.y - from.y).abs() }
+    pull := (span * 0.45).clamp(24.0 * zoom, 110.0 * zoom)
+
+    c1 := f32x2.new(from.x + ux * pull, from.y + uy * pull)
+    c2 := f32x2.new(to.x - ux * pull, to.y - uy * pull)
+
+    stroke := Stroke.{
+        width = 1.8,
+        cap = LineCap.round,
+        join = LineJoin.round,
+        miterLimit = 2.0,
     }
     p := Path.new()
     p.moveTo(from)
     p.cubicTo(c1, c2, to)
-    canvas.strokePath(move p, Stroke.new(1.8), Paint.color(col))
+    canvas.strokePath(move p, stroke, Paint.color(col))
 
-    // Oriented arrowhead aligned with arrival tangent (to - c2)
-    tx := to.x - c2.x
-    ty := to.y - c2.y
-    len := (tx * tx + ty * ty).sqrt().max(0.001)
-    ux := tx / len
-    uy := ty / len
     px := -uy
     py := ux
+    headLen := 8.5 * zoom.clamp(0.75, 1.25)
+    headHalf := 4.5 * zoom.clamp(0.75, 1.25)
 
     head := Path.new()
     head.moveTo(to)
-    head.lineTo(f32x2.new(to.x - ux * 8.5 + px * 4.5, to.y - uy * 8.5 + py * 4.5))
-    head.lineTo(f32x2.new(to.x - ux * 8.5 - px * 4.5, to.y - uy * 8.5 - py * 4.5))
+    head.lineTo(f32x2.new(to.x - ux * headLen + px * headHalf, to.y - uy * headLen + py * headHalf))
+    head.lineTo(f32x2.new(to.x - ux * headLen - px * headHalf, to.y - uy * headLen - py * headHalf))
     head.close()
     canvas.fillPath(move head, Paint.color(col))
 }
 
+/// Positive modulo `a mod m` in `[0, m)` for seamless infinite grid tiling.
+posMod :: fn(a: f32, m: f32) -> f32 {
+    if m <= 0.0 {
+        return 0.0
+    }
+    q := (a / m).floor()
+    r := a - q * m
+    return if r < 0.0 { r + m } else { r }
+}
+
 infiniteCanvasView :: fn(app: State(CockpitState), showToast: State(bool)) {
     th := activeTheme()
+    vp := activeViewport()
     zoom := app.withRef { |s| s.canvasZoom }
     zoomPct := (zoom * 100.0 + 0.5).to(i64)
     zoomStr := f"{zoomPct}%"
     nodeCount := app.withRef { |s| s.canvasNodes.len() }
 
+    // Infinite pan offset (in screen px)
+    panX := useState(0.0f32, key = "cv-pan-x")
+    panY := useState(0.0f32, key = "cv-pan-y")
+    panOriginX := useState(0.0f32, key = "cv-pox")
+    panOriginY := useState(0.0f32, key = "cv-poy")
+    panning := useState(false, key = "cv-panning")
+
+    // Active card drag state
     dragOriginX := useState(0.0f32, key = "cv-dox")
     dragOriginY := useState(0.0f32, key = "cv-doy")
     dragActive := useState(-1i64, key = "cv-dact")
 
+    curPanX := panX.get()
+    curPanY := panY.get()
+
+    // Size the canvas backing to cover the full viewport even when zoomed out or resized
+    canvasW := vp.x.max(1200.0)
+    canvasH := vp.y.max(800.0)
+
     vstack(gap = 10.0, flex = 1.0) {
         toolbar(gap = 8.0, elevation = .flat, style = .{ flexShrink = 0.0 }, key = "canvas-tb") {
-            badge("SPATIAL CANVAS", tone = .accent)
-            text("Drag any node card to rearrange the live execution topology.", role = .caption, muted = true)
+            badge("INFINITE CANVAS", tone = .accent)
+            text("Drag cards to rearrange · Drag background to pan infinitely", role = .caption, muted = true)
             spacer()
             if button("−", variant = .outline, tone = .neutral, size = .sm, key = "cv-zout") {
-                app.mutate { |inout s| s.canvasZoom = (s.canvasZoom - 0.1).max(0.6) }
+                app.mutate { |inout s| s.canvasZoom = (s.canvasZoom - 0.1).max(0.5) }
             }
             badge(zoomStr.view(), tone = .neutral)
             if button("+", variant = .outline, tone = .neutral, size = .sm, key = "cv-zin") {
-                app.mutate { |inout s| s.canvasZoom = (s.canvasZoom + 0.1).min(1.4) }
+                app.mutate { |inout s| s.canvasZoom = (s.canvasZoom + 0.1).min(1.8) }
             }
             if button("Reset", variant = .tonal, tone = .neutral, size = .sm, key = "cv-zrst") {
+                panX.set(0.0)
+                panY.set(0.0)
                 app.mutate { |inout s|
                     s.canvasZoom = 1.0
                     tTitle := if s.activeTaskIdx < s.tasks.len() {
@@ -105,7 +170,7 @@ infiniteCanvasView :: fn(app: State(CockpitState), showToast: State(bool)) {
                         s.dirtyFileCount,
                     )
                 }
-                triggerToast(app, showToast, "Canvas layout reset", tone = .neutral)
+                triggerToast(app, showToast, "Canvas layout & pan reset", tone = .neutral)
             }
         }
 
@@ -120,55 +185,85 @@ infiniteCanvasView :: fn(app: State(CockpitState), showToast: State(bool)) {
             },
         ) {
             zstack(flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0) }) {
-                n0x := app.withRef { |s| s.canvasNodes[0].x * zoom }
-                n0y := app.withRef { |s| s.canvasNodes[0].y * zoom }
+                // Layer 1: Infinite Pan Gesture + Full-Viewport Tiled Dot-Grid + Live Bezier Arrows
+                n0x := app.withRef { |s| s.canvasNodes[0].x * zoom + curPanX }
+                n0y := app.withRef { |s| s.canvasNodes[0].y * zoom + curPanY }
                 n0w := app.withRef { |s| s.canvasNodes[0].w * zoom }
                 n0h := app.withRef { |s| s.canvasNodes[0].h * zoom }
 
-                n1x := app.withRef { |s| s.canvasNodes[1].x * zoom }
-                n1y := app.withRef { |s| s.canvasNodes[1].y * zoom }
+                n1x := app.withRef { |s| s.canvasNodes[1].x * zoom + curPanX }
+                n1y := app.withRef { |s| s.canvasNodes[1].y * zoom + curPanY }
                 n1w := app.withRef { |s| s.canvasNodes[1].w * zoom }
                 n1h := app.withRef { |s| s.canvasNodes[1].h * zoom }
 
-                n2x := app.withRef { |s| s.canvasNodes[2].x * zoom }
-                n2y := app.withRef { |s| s.canvasNodes[2].y * zoom }
+                n2x := app.withRef { |s| s.canvasNodes[2].x * zoom + curPanX }
+                n2y := app.withRef { |s| s.canvasNodes[2].y * zoom + curPanY }
                 n2w := app.withRef { |s| s.canvasNodes[2].w * zoom }
                 n2h := app.withRef { |s| s.canvasNodes[2].h * zoom }
 
-                n3x := app.withRef { |s| s.canvasNodes[3].x * zoom }
-                n3y := app.withRef { |s| s.canvasNodes[3].y * zoom }
+                n3x := app.withRef { |s| s.canvasNodes[3].x * zoom + curPanX }
+                n3y := app.withRef { |s| s.canvasNodes[3].y * zoom + curPanY }
+                n3w := app.withRef { |s| s.canvasNodes[3].w * zoom }
                 n3h := app.withRef { |s| s.canvasNodes[3].h * zoom }
 
+                r0 := Rect.new(n0x, n0y, n0w, n0h)
+                r1 := Rect.new(n1x, n1y, n1w, n1h)
+                r2 := Rect.new(n2x, n2y, n2w, n2h)
+                r3 := Rect.new(n3x, n3y, n3w, n3h)
+
                 dotCol := th.border.withAlpha(0.75)
-                colA := th.accent.withAlpha(0.8)
-                colW := th.warning.withAlpha(0.75)
+                colA := th.accent.withAlpha(0.85)
+                colW := th.warning.withAlpha(0.80)
                 colS := th.success.withAlpha(0.85)
-                colM := th.textMuted.withAlpha(0.7)
+                colM := th.textMuted.withAlpha(0.75)
 
-                customCanvas(
-                    width = 900.0,
-                    height = 540.0,
+                bgPan := gestureArea(
                     style = .{ width = .percent(1.0), height = .percent(1.0) },
-                ) { |inout canvas|
-                    step := (24.0 * zoom).max(14.0)
-                    for gx in 0usize..38usize {
-                        for gy in 0usize..24usize {
-                            px := 16.0 + gx.to(f32) * step
-                            py := 16.0 + gy.to(f32) * step
-                            canvas.fillRoundedRect(Rect.new(px, py, 2.0, 2.0), CornerRadius.all(1.0), Paint.color(dotCol))
+                    key = "cv-bg-pan",
+                ) {
+                    customCanvas(
+                        width = canvasW,
+                        height = canvasH,
+                        style = .{ width = .percent(1.0), height = .percent(1.0) },
+                    ) { |inout canvas|
+                        // True infinite dot grid covering the entire visible surface with pan phase offset
+                        step := (24.0 * zoom).max(12.0)
+                        offX := posMod(curPanX, step)
+                        offY := posMod(curPanY, step)
+                        cols := (canvasW / step).to(usize) + 2usize
+                        rows := (canvasH / step).to(usize) + 2usize
+                        dotSz := (2.0 * zoom).clamp(1.5, 3.0)
+                        dotRad := CornerRadius.all(dotSz * 0.5)
+                        for gx in 0usize..cols {
+                            px := offX + gx.to(f32) * step
+                            for gy in 0usize..rows {
+                                py := offY + gy.to(f32) * step
+                                canvas.fillRoundedRect(Rect.new(px, py, dotSz, dotSz), dotRad, Paint.color(dotCol))
+                            }
                         }
-                    }
 
-                    drawArrow(&canvas, f32x2.new(n0x + n0w, n0y + n0h * 0.5), f32x2.new(n1x, n1y + n1h * 0.5), false, colA)
-                    drawArrow(&canvas, f32x2.new(n0x + n0w * 0.5, n0y + n0h), f32x2.new(n2x + n2w * 0.35, n2y), true, colW)
-                    drawArrow(&canvas, f32x2.new(n1x + n1w * 0.35, n1y + n1h), f32x2.new(n2x + n2w * 0.75, n2y), true, colM)
-                    drawArrow(&canvas, f32x2.new(n2x + n2w, n2y + n2h * 0.5), f32x2.new(n3x, n3y + n3h * 0.5), false, colS)
+                        // Flicker-free facing-side Bezier connectors with round line joins
+                        connectCards(&canvas, r0, r1, zoom, colA)
+                        connectCards(&canvas, r0, r2, zoom, colW)
+                        connectCards(&canvas, r1, r2, zoom, colM)
+                        connectCards(&canvas, r2, r3, zoom, colS)
+                    }
+                }
+                if bgPan.gesture == .press && dragActive.get() < 0i64 {
+                    panning.set(true)
+                    panOriginX.set(curPanX)
+                    panOriginY.set(curPanY)
+                } else if bgPan.gesture == .drag && panning.get() {
+                    panX.set(panOriginX.get() + bgPan.delta.x)
+                    panY.set(panOriginY.get() + bgPan.delta.y)
+                } else if bgPan.isReleased() && panning.get() {
+                    panning.set(false)
                 }
 
-                // Four Draggable Floating Cards
+                // Layer 2: Four Unbounded Draggable Floating Cards
                 for ni in 0usize..nodeCount {
-                    nx := app.withRef { |s| s.canvasNodes[ni].x * zoom }
-                    ny := app.withRef { |s| s.canvasNodes[ni].y * zoom }
+                    nx := app.withRef { |s| s.canvasNodes[ni].x * zoom + curPanX }
+                    ny := app.withRef { |s| s.canvasNodes[ni].y * zoom + curPanY }
                     nw := app.withRef { |s| s.canvasNodes[ni].w * zoom }
                     nh := app.withRef { |s| s.canvasNodes[ni].h * zoom }
                     nKind := app.withRef { |s| String.from(s.canvasNodes[ni].kind.view()) }
@@ -209,12 +304,13 @@ infiniteCanvasView :: fn(app: State(CockpitState), showToast: State(bool)) {
                             }
                         }
                         if g.gesture == .press {
+                            panning.set(false)
                             dragActive.set(ni.to(i64))
                             dragOriginX.set(app.withRef { |s| s.canvasNodes[ni].x })
                             dragOriginY.set(app.withRef { |s| s.canvasNodes[ni].y })
                         } else if g.gesture == .drag && dragActive.get() == ni.to(i64) {
-                            nextX := (dragOriginX.get() + g.delta.x / zoom).clamp(8.0, 620.0)
-                            nextY := (dragOriginY.get() + g.delta.y / zoom).clamp(8.0, 380.0)
+                            nextX := dragOriginX.get() + g.delta.x / zoom
+                            nextY := dragOriginY.get() + g.delta.y / zoom
                             app.mutate { |inout s|
                                 s.canvasNodes[ni].x = nextX
                                 s.canvasNodes[ni].y = nextY
