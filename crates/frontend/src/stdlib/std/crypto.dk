@@ -70,7 +70,7 @@ use.syntax std.core.syntax
 // MARK: RFC & NIST Test Vector Suite
 
 #[test]
-testDigestsAndBlake2b :: fn() {
+`crypto SHA-2 and BLAKE2b digests match RFC vectors` :: fn() {
     assert(toHex(sha1Str("abc").asSlice()).view() == "a9993e364706816aba3e25717850c26c9cd0d89d")
     assert(toHex(sha256Str("abc").asSlice()).view() == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
     assert(
@@ -94,7 +94,7 @@ testDigestsAndBlake2b :: fn() {
 }
 
 #[test]
-testHmacPbkdf2AndHkdf :: fn() {
+`crypto HMAC, PBKDF2, and HKDF match RFC vectors` :: fn() {
     // RFC 4231 Test Case 2
     mac256 := hmacSha256("Jefe".asBytes(), "what do ya want for nothing?".asBytes())
     assert(toHex(mac256.asSlice()).view() == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
@@ -119,7 +119,7 @@ testHmacPbkdf2AndHkdf :: fn() {
 }
 
 #[test]
-testAesGcmCbcAndChaCha20Poly1305 :: fn() {
+`crypto AES-GCM, AES-CBC, and ChaCha20-Poly1305 roundtrip` :: fn() {
     key := sha256Str("dark-crypto-key")
     nonce := [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8]
     aad := "header-v1".asBytes()
@@ -149,7 +149,7 @@ testAesGcmCbcAndChaCha20Poly1305 :: fn() {
 }
 
 #[test]
-testX25519AndBase64 :: fn() {
+`crypto X25519 key agreement and Base64 encoding` :: fn() {
     // RFC 7748 Section 6.1 X25519 Alice/Bob test vector
     aSkV := match fromHex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a") { .ok(v) => v, .err(_) => { assert(false); return } }
     bSkV := match fromHex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb") { .ok(v) => v, .err(_) => { assert(false); return } }

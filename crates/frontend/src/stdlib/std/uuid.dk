@@ -518,7 +518,7 @@ extend Uuid: Display {
 // MARK: Unit Tests
 
 #[test]
-testUuidV4 :: fn() {
+`uuid v4 sets RFC 9562 version and variant bits` :: fn() {
     a := Uuid.v4()
     b := Uuid.v4()
     assert(a.version() == 4u8)
@@ -531,7 +531,7 @@ testUuidV4 :: fn() {
 }
 
 #[test]
-testUuidV7 :: fn() {
+`uuid v7 embeds millisecond timestamp and sorts monotonically` :: fn() {
     u1 := Uuid.v7FromTimestamp(1700000000000u64)
     u2 := Uuid.v7FromTimestamp(1700000000500u64)
     assert(u1.version() == 7u8)
@@ -547,7 +547,7 @@ testUuidV7 :: fn() {
 }
 
 #[test]
-testUuidV5 :: fn() {
+`uuid v5 matches RFC 9562 DNS namespace vector` :: fn() {
     // RFC 9562 / RFC 4122 canonical test vector: NAMESPACE_DNS + "www.example.com"
     u := Uuid.v5Str(NAMESPACE_DNS, "www.example.com")
     assert(u.version() == 5u8)
@@ -556,7 +556,7 @@ testUuidV5 :: fn() {
 }
 
 #[test]
-testUuidParseAndFormat :: fn() {
+`uuid parse and canonical lowercase hyphenated formatting` :: fn() {
     canonical := "550e8400-e29b-41d4-a716-446655440000"
     u1 := match Uuid.parse(canonical) { .ok(v) => v, .err(_) => { assert(false); return } }
     u2 := match Uuid.parse("550E8400E29B41D4A716446655440000") { .ok(v) => v, .err(_) => { assert(false); return } }

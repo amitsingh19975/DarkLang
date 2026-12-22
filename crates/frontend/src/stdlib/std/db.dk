@@ -88,7 +88,7 @@ onAnyPrefs :: fn(in _ev: PrefsEvent) { gPrefsEventCount += 1i64 }
 onLaunchKey :: fn(in _ev: PrefsEvent) { gKeyEventCount += 1i64 }
 
 #[test]
-testDbOrmCrudAndEvents :: fn() {
+`db orm CRUD, transactions, and change events` :: fn() {
     gDbEventCount = 0i64
     gNoteEventCount = 0i64
 
@@ -169,7 +169,7 @@ testDbOrmCrudAndEvents :: fn() {
 }
 
 #[test]
-testSharedPreferencesAndEvents :: fn() {
+`shared preferences typed load, save, and change events` :: fn() {
     gPrefsEventCount = 0i64
     gKeyEventCount = 0i64
 
@@ -215,7 +215,7 @@ testSharedPreferencesAndEvents :: fn() {
 }
 
 #[test]
-testEncryptedPrefsAeadAndTamperDetection :: fn() {
+`encrypted prefs AEAD roundtrip and tamper detection` :: fn() {
     key := sha256Str("master-device-key")
     p := match Prefs.openInMemoryEncrypted(key) { .ok(s) => s, .err(_) => { assert(false); return } }
 

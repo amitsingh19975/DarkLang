@@ -75,7 +75,7 @@ useDbWatch :: fn(
 // MARK: Unit Tests
 
 #[test]
-testUsePrefsValuePersistsOnChange :: fn() {
+`usePrefsValue persists updates and triggers change events` :: fn() {
     p := match Prefs.openInMemory() { .ok(s) => s, .err(_) => { assert(false); return } }
     assert(p.set("dark_mode", false) is .ok(_))
 
