@@ -1008,10 +1008,11 @@ runApp :: fn(
     tb := BitmapTextBackend.new()
     atlas := GlyphAtlas.new(512u32, 512u32)
     a11y := NoopA11yBackend.{}
-    frameSleep := Duration.fromMillis(16u64)
     needRender := true
 
     while win.isOpen() {
+        frameStart := Instant.now()
+        lastMouseMove: Option(f32x2) = .none
         while win.pollEvent() is .some(ev) {
             match ev {
                 .closeRequested => win.close(),
@@ -1021,8 +1022,20 @@ runApp :: fn(
                         needRender = true
                     }
                 },
-                _ => frame.dispatchWindowEvent(ev, &session),
+                .mouseMoved(p) => {
+                    lastMouseMove = .some(p)
+                },
+                _ => {
+                    if lastMouseMove is .some(mp) {
+                        frame.dispatchWindowEvent(.mouseMoved(mp), &session)
+                        lastMouseMove = .none
+                    }
+                    frame.dispatchWindowEvent(ev, &session)
+                },
             }
+        }
+        if lastMouseMove is .some(mp) {
+            frame.dispatchWindowEvent(.mouseMoved(mp), &session)
         }
 
         while a11y.pollAction() is .some(act) {
@@ -1031,6 +1044,7 @@ runApp :: fn(
 
         if !win.isOpen() { break }
 
+        didRender := false
         if needRender || session.isDirty() {
             vp := Rect.new(0.0, 0.0, win.width().to(f32), win.height().to(f32))
             withSession(&session) {
@@ -1052,8 +1066,13 @@ runApp :: fn(
             win.renderAndPresent(&sw, dl, &tb, &atlas)
             session.markRendered()
             needRender = false
+            didRender = true
         }
 
-        sleep(frameSleep)
+        budgetUs := if didRender || session.activeId is .some(_) { 8000u128 } else { 16000u128 }
+        elapsedUs := frameStart.elapsed().asMicros()
+        if elapsedUs < budgetUs {
+            sleep(Duration.fromMicros((budgetUs - elapsedUs).to(u64)))
+        }
     }
 }
