@@ -74,6 +74,8 @@ UiDriver :: struct {
     needRender: bool = true,
     @private(file)
     lastMouseMove: Option(f32x2) = .none,
+    @private(file)
+    lastTick: Instant,
 }
 
 extend UiDriver {
@@ -82,6 +84,7 @@ extend UiDriver {
         session = UiSession.new(theme),
         frame = UiFrame.new(),
         needRender = true,
+        lastTick = Instant.now(),
     }
 
     /// Feeds a single OS window/touch/lifecycle [`Event`] into the driver, coalescing rapid mouse moves.
@@ -144,6 +147,10 @@ extend UiDriver {
         /// Declarative UI view function.
         view: inout fn(),
     ) -> bool {
+        dt := self.lastTick.elapsed().asMicros().to(f32) * 0.000001
+        self.lastTick = Instant.now()
+        _ = self.session.drainDispatcher()
+        _ = self.session.stepAnimations(dt)
         self.flushPendingEvents()
         if !self.needRender && !self.session.isDirty() {
             return false
@@ -159,6 +166,7 @@ extend UiDriver {
                 view()
                 context.user = prev
             }
+            sessionPtr.*.sweepUnmounted()
             framePtr.*.pending.clear()
             framePtr.*.computeLayoutAndA11yWith(viewport, &sessionPtr.*, &textBackend)
             a11y.updateTree(sessionPtr.*.a11yTree)
@@ -249,7 +257,10 @@ extend NativeShell {
             frameStart := Instant.now()
             while self.window.pollEvent() is .some(ev) {
                 match ev {
-                    .closeRequested => self.window.close(),
+                    .closeRequested => {
+                        driver.dispatchEvent(.closeRequested)
+                        self.window.close()
+                    },
                     .resized(w, h) => {
                         if w > 0u32 && h > 0u32 {
                             sc := self.window.scaleFactor().max(1.0)
@@ -292,7 +303,11 @@ extend NativeShell {
                 unsafe { winPtr.*.present(renPtr.*) }
             }
 
-            budgetUs := if didRender || driver.session.activeId is .some(_) { 8000u128 } else { 16000u128 }
+            budgetUs := if didRender || driver.session.activeId is .some(_) || driver.session.hasActiveAnimations() {
+                8000u128
+            } else {
+                16000u128
+            }
             elapsedUs := frameStart.elapsed().asMicros()
             if elapsedUs < budgetUs {
                 sleep(Duration.fromMicros((budgetUs - elapsedUs).to(u64)))
@@ -318,7 +333,10 @@ extend NativeShell {
             lastMouseMove: Option(f32x2) = .none
             while self.window.pollEvent() is .some(ev) {
                 match ev {
-                    .closeRequested => self.window.close(),
+                    .closeRequested => {
+                        driver.dispatchEvent(.closeRequested)
+                        self.window.close()
+                    },
                     .resized(w, h) => {
                         if w > 0u32 && h > 0u32 {
                             sc := self.window.scaleFactor().max(1.0)

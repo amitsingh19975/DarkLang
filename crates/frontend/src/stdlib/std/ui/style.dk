@@ -5,6 +5,7 @@ use std.core.geom.{ Insets }
 use std.core.option.{ Option }
 use std.gfx.color.{ Color, CornerRadius, Paint, Shadow }
 use std.gfx.layout.{ Align, AlignSelf, DisplayMode, FlexDirection, FlexWrap, Justify, LayoutStyle, Length, Overflow, PositionMode }
+use std.ui.anim.{ Animation }
 use.syntax std.core.syntax
 
 /// Unified layout and visual styling modifier accepted by `std.ui` containers and widgets.
@@ -68,6 +69,13 @@ Style :: struct {
     shadow: Option(Shadow) = .none,
     /// Group opacity multiplier (`0.0..=1.0`).
     opacity: f32 = 1.0,
+    /// CSS-style shared-element view transition name (`view-transition-name`).
+    ///
+    /// Any two widgets on different pages/routes sharing the same non-empty `transitionId`
+    /// automatically morph their bounds (`Rect`) and corner radius via interruptible spring physics.
+    transitionId: str = "",
+    /// Optional custom [`Animation`] for [`Style.transitionId`] morphs (defaults to `Animation.spatialDefault()`).
+    transitionAnim: Option(Animation) = .none,
 }
 
 extend Style {

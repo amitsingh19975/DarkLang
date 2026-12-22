@@ -34,10 +34,21 @@ use.export std.ui.a11y.{
     NoopA11yBackend,
     UiId,
 }
+use.export std.ui.anim.{
+    AnimTrack,
+    Animatable,
+    Animation,
+    Easing,
+    Spring,
+    TransitionSnapshot,
+}
 use.export std.ui.style.{ Style }
 use.export std.ui.state.{
+    AppLifecycleEvent,
+    AppPhase,
     Signal,
     State,
+    UiDispatcher,
     UiSession,
     activeSession,
     activeTheme,
@@ -47,7 +58,35 @@ use.export std.ui.state.{
     withSession,
     withTheme,
 }
-use.export std.ui.runtime.{ UiFrame, UiHarness, UiNode, UiNodeKind, activeFrame, useState, useStateWith }
+use.export std.ui.lifecycle.{
+    onAppLifecycle,
+    onChange,
+    onMount,
+    onUnmount,
+    useAppLifecycle,
+}
+use.export std.ui.task.{
+    CancelToken,
+    TaskState,
+    UiSender,
+    spawnBg,
+    useChannel,
+    useTask,
+}
+use.export std.ui.runtime.{
+    AnimController,
+    UiFrame,
+    UiHarness,
+    UiNode,
+    UiNodeKind,
+    activeFrame,
+    animatedVisibility,
+    useAnimate,
+    useAnimatable,
+    useState,
+    useStateWith,
+    viewTransition,
+}
 
 // MARK: Layer 3 — Component Library & Theme
 use.export std.ui.theme.{ Theme }

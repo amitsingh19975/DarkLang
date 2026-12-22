@@ -17,8 +17,9 @@ use std.gfx.layout.{ Align, DisplayMode, Justify, Length, Overflow }
 use std.gfx.text.{ FontWeight }
 use std.string.{ String }
 use std.ui.a11y.{ A11yAction, A11yProps, A11yRole, UiId }
+use std.ui.anim.{ Animation }
 use std.ui.platform.{ clipboardGet, clipboardSet, isLineJumpMod, isPrimaryShortcutMod, isWordJumpMod }
-use std.ui.runtime.{ UiFrame, UiHarness, UiNode, UiNodeKind, activeFrame }
+use std.ui.runtime.{ UiFrame, UiHarness, UiNode, UiNodeKind, activeFrame, animatedVisibility, useAnimate, viewTransition }
 use std.ui.state.{ Signal, State, activeSession, activeTheme, safeAreaInsets }
 use std.ui.style.{ Style }
 use std.ui.theme.{ Theme }
@@ -942,4 +943,106 @@ renderTestUi :: fn(inout s: TestUiState) {
         }
     }
     assert(harness.session.textInputActive)
+}
+
+#[test]
+`std.ui useAnimate, animatedVisibility, and CSS-style transitionId view transitions` :: fn() {
+    harness := UiHarness.new(120u32, 80u32, Theme.dark())
+    expanded := Signal(bool).new(false)
+
+    // 1. First frame: compact card on page "grid" with `transitionId = "hero"`.
+    harness.step {
+        route := if expanded.get() { "detail" } else { "grid" }
+        viewTransition(route) {
+            if expanded.get() {
+                card(style = .{
+                    width = .px(320.0),
+                    height = .px(180.0),
+                    transitionId = "hero",
+                }) {
+                    heading("Detail")
+                }
+            } else {
+                card(style = .{
+                    width = .px(120.0),
+                    height = .px(60.0),
+                    transitionId = "hero",
+                }) {
+                    text("Thumb")
+                }
+            }
+            animatedVisibility(expanded.get(), anim = Animation.spatialFast()) { |prog|
+                box(style = .{ opacity = prog }) {
+                    text("Caption")
+                }
+            }
+        }
+    }
+    assert(!harness.session.hasActiveAnimations())
+
+    // 2. Switch to "detail" route -> automatically starts FLIP spring on "hero" + fade + visibility!
+    expanded.set(true)
+    harness.step {
+        route := if expanded.get() { "detail" } else { "grid" }
+        viewTransition(route) {
+            if expanded.get() {
+                card(style = .{
+                    width = .px(320.0),
+                    height = .px(180.0),
+                    transitionId = "hero",
+                }) {
+                    heading("Detail")
+                }
+            } else {
+                card(style = .{
+                    width = .px(120.0),
+                    height = .px(60.0),
+                    transitionId = "hero",
+                }) {
+                    text("Thumb")
+                }
+            }
+            animatedVisibility(expanded.get(), anim = Animation.spatialFast()) { |prog|
+                box(style = .{ opacity = prog }) {
+                    text("Caption")
+                }
+            }
+        }
+    }
+    assert(harness.session.hasActiveAnimations())
+
+    // 3. Advance ~1.5s in 50ms analytical steps -> all springs & route fade settle cleanly back to 0% idle.
+    for _ in 0usize..35usize {
+        still := harness.advanceAnimations(0.05) {
+            route := if expanded.get() { "detail" } else { "grid" }
+            viewTransition(route) {
+                if expanded.get() {
+                    card(style = .{
+                        width = .px(320.0),
+                        height = .px(180.0),
+                        transitionId = "hero",
+                    }) {
+                        heading("Detail")
+                    }
+                } else {
+                    card(style = .{
+                        width = .px(120.0),
+                        height = .px(60.0),
+                        transitionId = "hero",
+                    }) {
+                        text("Thumb")
+                    }
+                }
+                animatedVisibility(expanded.get(), anim = Animation.spatialFast()) { |prog|
+                    box(style = .{ opacity = prog }) {
+                        text("Caption")
+                    }
+                }
+            }
+        }
+        if !still {
+            break
+        }
+    }
+    assert(!harness.session.hasActiveAnimations())
 }

@@ -1,0 +1,452 @@
+//! Frame-rate-independent SIMD animation engine for `std.ui`:
+//! - Exact closed-form analytical [`Spring`] solver (interruptible, unconditionally stable at any Hz)
+//! - Timed [`Easing`] / cubic-bezier [`Animation.tween`] curves
+//! - Unified 4-lane SIMD [`AnimTrack`] driving `f32`, `f32x2`, [`Color`] (in OKLab), [`Rect`],
+//!   [`CornerRadius`], and [`Insets`] via the [`Animatable`] trait
+//! - [`TransitionSnapshot`] for CSS-style zero-boilerplate `transitionId` cross-page view transitions
+
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.geom.{ Insets, Rect }
+use std.core.geom.vec
+use std.core.test.{ test }
+use std.gfx.color.{ Color, CornerRadius, Oklab }
+use.syntax std.core.syntax
+
+@private(file)
+TAU :: 6.283185307179586f32
+
+// MARK: Spring Physics (Closed-Form Analytical Damped Harmonic Oscillator)
+
+/// Critically, under-, or over-damped spring parameters modeled after Material 3 Expressive and SwiftUI.
+///
+/// Uses `(response, dampingRatio)` instead of raw stiffness/damping:
+/// - `response`: approximate duration (seconds) of one undamped oscillation (smaller = snappier).
+/// - `dampingRatio`: `< 1.0` bounces, `1.0` critically damped (fastest settle without overshoot), `> 1.0` sluggish.
+Spring :: struct {
+    /// Natural response period in seconds (`> 0.01`).
+    response: f32 = 0.35,
+    /// Damping ratio (`0.1..=2.0`). `1.0` = no overshoot; `0.65..0.85` = expressive bounce.
+    dampingRatio: f32 = 0.85,
+}
+
+extend Spring {
+    /// Constructs a custom [`Spring`] with [`response`] seconds and [`dampingRatio`].
+    @inline new :: fn(response: f32, dampingRatio: f32 = 0.85) -> Self = .{
+        response = response.max(0.01),
+        dampingRatio = dampingRatio.max(0.05),
+    }
+
+    /// Snappy spatial spring for small controls (toggles, checkboxes, press scale, shape morphs).
+    @inline spatialFast :: fn() -> Self = .{ response = 0.22, dampingRatio = 0.85 }
+
+    /// Default spatial spring for layout shifts, segmented indicators, sheets, and `transitionId` morphs.
+    @inline spatialDefault :: fn() -> Self = .{ response = 0.35, dampingRatio = 0.82 }
+
+    /// Deliberate spatial spring for full-screen modals and large hero transitions.
+    @inline spatialSlow :: fn() -> Self = .{ response = 0.50, dampingRatio = 0.85 }
+
+    /// Fast critically damped spring (zero overshoot) for hover/focus colors and opacity.
+    @inline effectsFast :: fn() -> Self = .{ response = 0.14, dampingRatio = 1.0 }
+
+    /// Default critically damped spring (zero overshoot) for theme crossfades and fades.
+    @inline effectsDefault :: fn() -> Self = .{ response = 0.24, dampingRatio = 1.0 }
+
+    /// Playful expressive spring with noticeable bounce.
+    @inline bouncy :: fn() -> Self = .{ response = 0.38, dampingRatio = 0.65 }
+
+    /// Advances 4 independent spring lanes in parallel using the exact closed-form analytical solution.
+    ///
+    /// Unconditionally stable at any frame rate (15Hz–240Hz) and preserves velocity when retargeted mid-flight.
+    step4 :: fn(
+        in self,
+        /// Current 4-lane position.
+        pos: f32x4,
+        /// Current 4-lane velocity (units/sec).
+        vel: f32x4,
+        /// Target 4-lane position.
+        target: f32x4,
+        /// Time step in seconds (`> 0`).
+        dt: f32,
+    )
+    /// Next `(position, velocity)` pair.
+    -> (f32x4, f32x4) {
+        if dt <= 0.0 {
+            return (pos, vel)
+        }
+        w := TAU / self.response.max(0.01)
+        z := self.dampingRatio.max(0.05)
+        x0 := pos - target
+
+        if z < 0.9999 {
+            // Underdamped oscillator
+            wd := w * (1.0 - z * z).sqrt()
+            zw := z * w
+            e := (-zw * dt).exp()
+            c := (wd * dt).cos()
+            s := (wd * dt).sin()
+            invWd := 1.0 / wd
+            a := x0
+            b := (vel + x0 * f32x4.splat(zw)) * f32x4.splat(invWd)
+
+            xNext := (a * f32x4.splat(c) + b * f32x4.splat(s)) * f32x4.splat(e)
+            vNext := (
+                (b * f32x4.splat(wd) - a * f32x4.splat(zw)) * f32x4.splat(c)
+                    - (a * f32x4.splat(wd) + b * f32x4.splat(zw)) * f32x4.splat(s)
+            ) * f32x4.splat(e)
+            return (target + xNext, vNext)
+        } else if z <= 1.0001 {
+            // Critically damped oscillator
+            e := (-w * dt).exp()
+            a := x0
+            b := vel + x0 * f32x4.splat(w)
+            ab := a + b * f32x4.splat(dt)
+            xNext := ab * f32x4.splat(e)
+            vNext := (b - ab * f32x4.splat(w)) * f32x4.splat(e)
+            return (target + xNext, vNext)
+        } else {
+            // Overdamped oscillator
+            alpha := w * (z * z - 1.0).sqrt()
+            r1 := -z * w + alpha
+            r2 := -z * w - alpha
+            e1 := (r1 * dt).exp()
+            e2 := (r2 * dt).exp()
+            invDiff := 1.0 / (r1 - r2)
+            c1 := (vel - x0 * f32x4.splat(r2)) * f32x4.splat(invDiff)
+            c2 := x0 - c1
+            xNext := c1 * f32x4.splat(e1) + c2 * f32x4.splat(e2)
+            vNext := c1 * f32x4.splat(r1 * e1) + c2 * f32x4.splat(r2 * e2)
+            return (target + xNext, vNext)
+        }
+    }
+}
+
+// MARK: Timed Easing Curves & Unified Animation Spec
+
+/// Timed easing curve for [`Animation.tween`].
+Easing :: enum {
+    linear,
+    easeIn,
+    easeOut,
+    easeInOut,
+    /// Material 3 emphasized decelerate curve (`cubic-bezier(0.2, 0.0, 0.0, 1.0)`).
+    emphasized,
+    /// Custom cubic-bezier control points `(x1, y1, x2, y2)`.
+    cubicBezier(f32, f32, f32, f32),
+}
+
+@private(file)
+sampleCubicBezier :: fn(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
+    if x <= 0.0 { return 0.0 }
+    if x >= 1.0 { return 1.0 }
+    // Solve B_x(t) = x via 5 Newton-Raphson iterations.
+    ax := 3.0 * x1 - 3.0 * x2 + 1.0
+    bx := 3.0 * x2 - 6.0 * x1
+    cx := 3.0 * x1
+    t := x
+    for _ in 0usize..5usize {
+        xt := ((ax * t + bx) * t + cx) * t - x
+        dx := (3.0 * ax * t + 2.0 * bx) * t + cx
+        if dx.abs() < 0.00001 { break }
+        t = (t - xt / dx).clamp(0.0, 1.0)
+    }
+    ay := 3.0 * y1 - 3.0 * y2 + 1.0
+    by := 3.0 * y2 - 6.0 * y1
+    cy := 3.0 * y1
+    return ((ay * t + by) * t + cy) * t
+}
+
+extend Easing {
+    /// Evaluates the easing curve at normalized time [`t`] in `[0, 1]`.
+    sample :: fn(in self, t: f32) -> f32 {
+        u := t.clamp(0.0, 1.0)
+        return match self {
+            .linear => u,
+            .easeIn => u * u * u,
+            .easeOut => {
+                inv := 1.0 - u
+                return 1.0 - inv * inv * inv
+            },
+            .easeInOut => if u < 0.5 {
+                4.0 * u * u * u
+            } else {
+                inv := -2.0 * u + 2.0
+                1.0 - inv * inv * inv * 0.5
+            },
+            .emphasized => sampleCubicBezier(0.2, 0.0, 0.0, 1.0, u),
+            .cubicBezier(x1, y1, x2, y2) => sampleCubicBezier(x1, y1, x2, y2, u),
+        }
+    }
+}
+
+/// Animation curve specification: physics [`Spring`], timed [`Easing`] tween, or instant `.snap`.
+Animation :: enum {
+    /// Interruptible analytical spring physics.
+    spring(Spring),
+    /// Fixed-duration `(seconds, easing)` tween.
+    tween(f32, Easing),
+    /// Instant jump with zero duration (also forced when `UiSession.reduceMotion` is `true`).
+    snap,
+}
+
+extend Animation {
+    @inline spatialFast :: fn() -> Self = .spring(Spring.spatialFast())
+    @inline spatialDefault :: fn() -> Self = .spring(Spring.spatialDefault())
+    @inline spatialSlow :: fn() -> Self = .spring(Spring.spatialSlow())
+    @inline effectsFast :: fn() -> Self = .spring(Spring.effectsFast())
+    @inline effectsDefault :: fn() -> Self = .spring(Spring.effectsDefault())
+    @inline bouncy :: fn() -> Self = .spring(Spring.bouncy())
+    @inline easeOut :: fn(duration: f32 = 0.2) -> Self = .tween(duration, .easeOut)
+    @inline emphasized :: fn(duration: f32 = 0.3) -> Self = .tween(duration, .emphasized)
+}
+
+// MARK: Animatable Trait (Zero-Overhead 4-Lane SIMD Encoding)
+
+/// Any UI value that can be smoothly animated by [`AnimTrack`] (4-lane SIMD).
+Animatable :: trait {
+    /// Encodes `self` into a 4-lane SIMD vector (colors encode in perceptual OKLabA).
+    toAnimVec :: fn(in self) -> f32x4
+    /// Decodes a 4-lane SIMD vector back into `Self`.
+    fromAnimVec :: fn(v: f32x4) -> Self
+    /// Convergence threshold for settling (smaller for normalized scalars/colors, larger for pixels).
+    animEpsilon :: fn() -> f32
+}
+
+extend f32: Animatable {
+    @inline toAnimVec :: fn(in self) -> f32x4 = f32x4.new(self, 0.0, 0.0, 0.0)
+    @inline fromAnimVec :: fn(v: f32x4) -> Self = v.x
+    @inline animEpsilon :: fn() -> f32 = 0.0005
+}
+
+extend f32x2: Animatable {
+    @inline toAnimVec :: fn(in self) -> f32x4 = f32x4.new(self.x, self.y, 0.0, 0.0)
+    @inline fromAnimVec :: fn(v: f32x4) -> Self = f32x2.new(v.x, v.y)
+    @inline animEpsilon :: fn() -> f32 = 0.05
+}
+
+extend Color: Animatable {
+    /// Converts to perceptual OKLabA so color animations never pass through muddy gray.
+    @inline toAnimVec :: fn(in self) -> f32x4 = self.toOklab().laba
+    @inline fromAnimVec :: fn(v: f32x4) -> Self = Oklab.{ laba = v }.toLinearSrgb()
+    @inline animEpsilon :: fn() -> f32 = 0.001
+}
+
+extend Rect: Animatable {
+    @inline toAnimVec :: fn(in self) -> f32x4 = f32x4.new(self.x, self.y, self.w, self.h)
+    @inline fromAnimVec :: fn(v: f32x4) -> Self = Rect.new(v.x, v.y, v.z.max(0.0), v.w.max(0.0))
+    @inline animEpsilon :: fn() -> f32 = 0.05
+}
+
+extend CornerRadius: Animatable {
+    @inline toAnimVec :: fn(in self) -> f32x4 = f32x4.new(self.tl, self.tr, self.br, self.bl)
+    @inline fromAnimVec :: fn(v: f32x4) -> Self = .{
+        tl = v.x.max(0.0),
+        tr = v.y.max(0.0),
+        br = v.z.max(0.0),
+        bl = v.w.max(0.0),
+    }
+    @inline animEpsilon :: fn() -> f32 = 0.05
+}
+
+extend Insets: Animatable {
+    @inline toAnimVec :: fn(in self) -> f32x4 = f32x4.new(self.top, self.right, self.bottom, self.left)
+    @inline fromAnimVec :: fn(v: f32x4) -> Self = .{
+        top = v.x,
+        right = v.y,
+        bottom = v.z,
+        left = v.w,
+    }
+    @inline animEpsilon :: fn() -> f32 = 0.05
+}
+
+// MARK: AnimTrack (Single 4-Lane SIMD Track Stored in UiSession)
+
+@private(file)
+maxAbs4 :: fn(v: f32x4) -> f32 {
+    a := v.abs()
+    return a.x.max(a.y).max(a.z).max(a.w)
+}
+
+/// Persistent 4-lane SIMD animation track owned by `UiSession`.
+AnimTrack :: struct {
+    /// Current interpolated value.
+    value: f32x4,
+    /// Starting value (used by timed tweens).
+    start: f32x4,
+    /// Desired target value.
+    target: f32x4,
+    /// Current velocity in units/sec (preserved across mid-flight spring retargets).
+    velocity: f32x4,
+    /// Active animation curve/spring.
+    spec: Animation,
+    /// Elapsed tween time in seconds.
+    elapsed: f32 = 0.0,
+    /// Settle tolerance for position and velocity.
+    epsilon: f32 = 0.001,
+    /// `true` while the track is in motion and needs redraws.
+    active: bool = false,
+}
+
+extend AnimTrack {
+    /// Creates a settled [`AnimTrack`] at [`initial`].
+    @inline new :: fn(initial: f32x4, epsilon: f32 = 0.001) -> Self = .{
+        value = initial,
+        start = initial,
+        target = initial,
+        velocity = f32x4.zero(),
+        spec = .snap,
+        elapsed = 0.0,
+        epsilon = epsilon,
+        active = false,
+    }
+
+    /// Immediately jumps the track to [`val`] and stops motion.
+    @inline snapTo :: fn(inout self, val: f32x4) {
+        self.value = val
+        self.start = val
+        self.target = val
+        self.velocity = f32x4.zero()
+        self.elapsed = 0.0
+        self.active = false
+    }
+
+    /// Retargets the track to [`nextTarget`] using [`spec`] (preserving spring velocity if already moving).
+    retarget :: fn(
+        inout self,
+        nextTarget: f32x4,
+        spec: Animation,
+        reduceMotion: bool = false,
+    ) {
+        if maxAbs4(nextTarget - self.target) <= self.epsilon * 0.25 {
+            return
+        }
+        if reduceMotion || spec is .snap {
+            self.snapTo(nextTarget)
+            return
+        }
+        self.start = self.value
+        self.target = nextTarget
+        self.spec = spec
+        self.elapsed = 0.0
+        self.active = true
+    }
+
+    /// Explicitly starts animating toward [`nextTarget`] with an optional initial [`velocity`] (e.g. gesture fling).
+    animateTo :: fn(
+        inout self,
+        nextTarget: f32x4,
+        spec: Animation,
+        velocity: f32x4 = f32x4.zero(),
+        reduceMotion: bool = false,
+    ) {
+        if reduceMotion || spec is .snap {
+            self.snapTo(nextTarget)
+            return
+        }
+        self.start = self.value
+        self.target = nextTarget
+        self.velocity = velocity
+        self.spec = spec
+        self.elapsed = 0.0
+        self.active = true
+    }
+
+    /// Advances the track by [`dt`] seconds. Returns `true` if the track is still animating.
+    step :: fn(inout self, dt: f32) -> bool {
+        if !self.active {
+            return false
+        }
+        match self.spec {
+            .snap => {
+                self.snapTo(self.target)
+                return false
+            },
+            .spring(sp) => {
+                next := sp.step4(self.value, self.velocity, self.target, dt)
+                self.value = next.0
+                self.velocity = next.1
+                posErr := maxAbs4(self.target - self.value)
+                velErr := maxAbs4(self.velocity)
+                if posErr <= self.epsilon && velErr <= self.epsilon * 10.0 {
+                    self.snapTo(self.target)
+                    return false
+                }
+                return true
+            },
+            .tween(duration, easing) => {
+                if duration <= 0.0001 {
+                    self.snapTo(self.target)
+                    return false
+                }
+                self.elapsed += dt
+                t := (self.elapsed / duration).clamp(0.0, 1.0)
+                e := easing.sample(t)
+                self.value = self.start + (self.target - self.start) * f32x4.splat(e)
+                if t >= 1.0 {
+                    self.snapTo(self.target)
+                    return false
+                }
+                return true
+            },
+        }
+    }
+}
+
+// MARK: CSS-Style View Transition Snapshot
+
+/// Previous-frame geometry snapshot recorded for any widget tagged with `Style.transitionId`.
+TransitionSnapshot :: struct {
+    /// Laid-out bounds from the previous frame.
+    rect: Rect,
+    /// Resolved corner radius from the previous frame.
+    radius: CornerRadius,
+    /// Frame counter when this `transitionId` was last seen.
+    seenFrame: u64 = 0u64,
+}
+
+// MARK: Tests
+
+#[test]
+`analytical spring converges, preserves velocity on mid-flight retarget, and settles` :: fn() {
+    track := AnimTrack.new(f32.toAnimVec(0.0), f32.animEpsilon())
+    track.retarget(f32.toAnimVec(1.0), Animation.spatialFast())
+    assert(track.active)
+
+    // Step 10 frames at 60Hz (~166ms) — should be in motion with positive velocity.
+    for _ in 0usize..10usize {
+        _ = track.step(1.0 / 60.0)
+    }
+    midVal := f32.fromAnimVec(track.value)
+    assert(midVal > 0.3 && midVal < 1.2)
+    assert(track.velocity.x > 0.0)
+
+    // Interrupt mid-flight back to 0.0 — velocity should remain continuous (not snap).
+    velBefore := track.velocity.x
+    track.retarget(f32.toAnimVec(0.0), Animation.spatialFast())
+    assert(track.velocity.x == velBefore)
+    assert(track.active)
+
+    // Step until settled (< 2 seconds at 60Hz).
+    for _ in 0usize..120usize {
+        if !track.step(1.0 / 60.0) { break }
+    }
+    assert(!track.active)
+    assert((f32.fromAnimVec(track.value) - 0.0).abs() < 0.001)
+}
+
+#[test]
+`color animates cleanly in OKLab and reduceMotion snaps immediately` :: fn() {
+    c0 := Color.hex(0xEF4444u32)
+    c1 := Color.hex(0x3B82F6u32)
+    track := AnimTrack.new(c0.toAnimVec(), Color.animEpsilon())
+    track.retarget(c1.toAnimVec(), Animation.easeOut(0.2))
+    _ = track.step(0.1)
+    mid := Color.fromAnimVec(track.value)
+    // Perceptual OKLab midpoint stays bright and saturated.
+    assert(mid.toOklab().l() > 0.5)
+
+    // reduceMotion snaps immediately.
+    track.retarget(c0.toAnimVec(), Animation.spatialDefault(), reduceMotion = true)
+    assert(!track.active)
+    assert((track.value.x - c0.toAnimVec().x).abs() < 0.001)
+}

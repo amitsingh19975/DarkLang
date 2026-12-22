@@ -4,31 +4,221 @@
 //! while giving every declarative widget direct access to the active [`Theme`], focus/hover/scroll
 //! state, dirty tracking, and accessibility announcements.
 
-use std.allocator.{ Align, TempRegion, dropDefaultTempAllocator }
+use std.allocator.{ Align, Allocator, TempRegion, dropDefaultTempAllocator }
 use std.any.{ AnyView }
 use std.collections.dict.{ Dict }
 use std.collections.vec.{ Vec }
 use std.context.{ context }
 use std.core.assert.{ assert }
+use std.core.atomic.{ Atomic, Ordering }
 use std.core.base
-use std.core.geom.{ Insets }
+use std.core.dyn.{ Dyn }
+use std.core.geom.{ Insets, Rect }
 use std.core.geom.vec
-use std.core.mem.{ alignOf, sizeOf }
+use std.core.marker.{ Move, Send, Sync }
+use std.core.mem.{ alignOf, forget, sizeOf }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
+use std.core.slice.{ Slice }
 use std.core.str.{ str }
 use std.core.test.{ test }
+use std.gfx.color.{ CornerRadius }
+use std.sync.arc.{ Arc }
+use std.sync.mpsc.{ MpscQueue }
 use std.ui.a11y.{ A11yLive, A11yTree, UiId }
+use std.ui.anim.{ AnimTrack, Animatable, Animation, TransitionSnapshot }
 use std.ui.theme.{ Theme }
 use.syntax std.core.syntax
+
+// MARK: App & OS Lifecycle Types
+
+/// Current high-level OS lifecycle phase of the application.
+AppPhase :: enum {
+    /// App is foregrounded and focused.
+    active,
+    /// App is visible on screen but not focused (e.g. desktop unfocused window, iOS Control Center).
+    inactive,
+    /// App is backgrounded / suspended (animations pause automatically to save battery).
+    background,
+}
+
+/// One-shot OS / application lifecycle event delivered to `onAppLifecycle` hooks.
+AppLifecycleEvent :: enum {
+    /// App returned to the foreground from background.
+    foreground,
+    /// App entered the background / suspended state.
+    background,
+    /// Window gained OS input focus.
+    focusGained,
+    /// Window lost OS input focus.
+    focusLost,
+    /// OS signaled low memory (evict optional image/glyph caches).
+    lowMemory,
+    /// Window / application is closing.
+    closing,
+}
+
+// MARK: Type-Erased Callback & Cross-Thread UiDispatcher
+
+@private(file)
+invokeCallbackRaw :: fn($F: type, raw: Ptr(u8)) {
+    f := unsafe { raw.cast(F).read() }
+    f()
+}
+
+@private(file)
+dropCallbackRaw :: fn($F: type, raw: Ptr(u8)) {
+    _ = unsafe { raw.cast(F).read() }
+}
+
+/// Owned heap-allocated one-shot closure used by [`UiDispatcher`] and view `onUnmount` cleanups.
+UiCallback :: struct {
+    @private(file)
+    ptr: Ptr(u8),
+    @private(file)
+    size: usize,
+    @private(file)
+    align: Align,
+    @private(file)
+    alloc: Dyn(Allocator),
+    @private(file)
+    invokeFn: fn.thin(Ptr(u8)),
+    @private(file)
+    dropFn: fn.thin(Ptr(u8)),
+    @private(file)
+    consumed: bool = false,
+}
+
+extend UiCallback: Send {}
+
+extend UiCallback {
+    /// Boxes any one-shot closure [`f`] into an owned [`UiCallback`].
+    from :: fn(f: move some fn()) -> Self {
+        F :: f.Type
+        alloc := context.allocator
+        sz := sizeOf(F).max(1usize)
+        al := Align.of(F)
+        buf := match alloc.alloc(sz, al, #loc) {
+            .some(b) => b,
+            .none => panic("out of memory allocating UiCallback"),
+        }
+        raw := buf.asPtr()
+        unsafe { raw.cast(F).write(move f) }
+        return .{
+            ptr = raw,
+            size = sz,
+            align = al,
+            alloc = alloc,
+            invokeFn = { [] |p: Ptr(u8)| invokeCallbackRaw(F, p) },
+            dropFn = { [] |p: Ptr(u8)| dropCallbackRaw(F, p) },
+        }
+    }
+
+    /// Invokes the stored closure once and frees its heap storage (subsequent calls or drops are no-ops).
+    run :: fn(inout self) {
+        if self.consumed { return }
+        self.consumed = true
+        self.invokeFn(self.ptr)
+        alloc := self.alloc
+        unsafe {
+            buf := Slice(u8).fromRaw(self.ptr, self.size)
+            alloc.free(buf, self.align)
+        }
+    }
+
+    @drop
+    drop :: fn(move self) {
+        if self.consumed { return }
+        self.dropFn(self.ptr)
+        alloc := self.alloc
+        unsafe {
+            buf := Slice(u8).fromRaw(self.ptr, self.size)
+            alloc.free(buf, self.align)
+        }
+    }
+}
+
+/// Thread-safe, wait-free handle for posting work or wakeups from any background thread back to
+/// the UI thread (`Send + Sync + Clone`).
+UiDispatcher :: struct {
+    @private(file)
+    queue: Arc(MpscQueue(UiCallback)),
+    @private(file)
+    completedJobs: Arc(MpscQueue(u64)),
+    @private(file)
+    alive: Arc(Atomic(bool)),
+    @private(file)
+    dirtyFlag: Arc(Atomic(bool)),
+}
+
+extend UiDispatcher: Send {}
+extend UiDispatcher: Sync {}
+
+extend UiDispatcher {
+    /// Creates a new [`UiDispatcher`] pair owned by a [`UiSession`].
+    new :: fn() -> Self = .{
+        queue = Arc(MpscQueue(UiCallback)).new(MpscQueue(UiCallback).new()),
+        completedJobs = Arc(MpscQueue(u64)).new(MpscQueue(u64).new()),
+        alive = Arc(Atomic(bool)).new(Atomic(bool).new(true)),
+        dirtyFlag = Arc(Atomic(bool)).new(Atomic(bool).new(false)),
+    }
+
+    /// Clones this [`UiDispatcher`] handle for transfer into another background thread.
+    @inline clone :: fn(in self) -> Self = .{
+        queue = self.queue.clone(),
+        completedJobs = self.completedJobs.clone(),
+        alive = self.alive.clone(),
+        dirtyFlag = self.dirtyFlag.clone(),
+    }
+
+    /// Signals that background job [`jobId`] finished so the UI thread runs its `onDone` callback.
+    @inline completeJob :: fn(in self, jobId: u64) {
+        if self.alive.*.load(.acquire) {
+            self.completedJobs.*.push(jobId)
+            self.dirtyFlag.*.store(true, .release)
+        }
+    }
+
+    /// Returns `true` while the owning [`UiSession`] is still alive.
+    @inline isAlive :: fn(in self) -> bool = self.alive.*.load(.acquire)
+
+    /// Marks the UI session dirty from any background thread without allocating a callback.
+    @inline wake :: fn(in self) {
+        if self.alive.*.load(.acquire) {
+            self.dirtyFlag.*.store(true, .release)
+        }
+    }
+
+    /// Posts a `Send` callback [`f`] to execute on the UI thread on the next tick.
+    ///
+    /// Returns `false` if the owning [`UiSession`] has already been dropped.
+    post :: fn(in self, f: move some fn()) -> bool
+    where Send(f.Type) {
+        if !self.alive.*.load(.acquire) {
+            return false
+        }
+        self.queue.*.push(UiCallback.from(move f))
+        self.dirtyFlag.*.store(true, .release)
+        return true
+    }
+}
+
+/// Per-view lifecycle entry tracked by [`UiSession`] for automatic `onUnmount` cleanup and
+/// background task cancellation when a view leaves the tree.
+MountEntry :: struct {
+    id: UiId,
+    lastSeenFrame: u64 = 0u64,
+    depHash: u64 = 0u64,
+    hasDep: bool = false,
+    alive: bool = true,
+}
 
 // MARK: Reactive Signal(T)
 
 /// Reactive state cell bound to the active [`UiSession`] via `context.user`.
 ///
-/// Calling [`Signal.set`] updates the stored value and bumps `UiSession.version` so the UI
-/// recomposes on the next frame.
-Signal :: struct($T: type) {
+/// Explicitly `: ~Send, ~Sync` so the compiler prevents accidental cross-thread UI mutation.
+Signal :: struct($T: type): ~Send, ~Sync {
     /// Monotonic slot identifier assigned by [`UiSession`].
     slot: usize,
     /// Current stored value.
@@ -68,7 +258,10 @@ extend Signal($T) {
 }
 
 /// Lightweight handle to view-local state persisted in [`UiSession`] across frames (created via `useState`).
-State :: struct($T: type) {
+///
+/// Explicitly `: ~Send, ~Sync` — background threads cannot capture `State(T)` and must communicate
+/// via [`UiDispatcher`], `UiSender`, `useTask`, or `spawnBg`.
+State :: struct($T: type): ~Send, ~Sync {
     /// Pointer to the session-owned [`Signal`] backing this state cell.
     ptr: Ptr(Signal(T)),
 }
@@ -116,9 +309,8 @@ dropSignalRaw :: fn($T: type, raw: Ptr(u8)) {
 
 /// Long-lived UI session stored in `context.user` (`Ptr(UiSession)`).
 ///
-/// Holds interaction state (`hoveredId`, `activeId`, `focusedId`), persistent scroll offsets,
-/// text-field caret positions, active [`Theme`], and the latest laid-out [`A11yTree`].
-UiSession :: struct {
+/// Explicitly `: ~Send, ~Sync` to enforce UI-thread affinity at compile time.
+UiSession :: struct: ~Send, ~Sync {
     /// Incremented whenever any [`Signal`] or interaction state changes.
     version: u64 = 1u64,
     /// Last version rendered to a surface.
@@ -161,6 +353,42 @@ UiSession :: struct {
 
     /// Latest accessibility tree snapshot built during layout.
     a11yTree: A11yTree = .new(),
+
+    /// When `true`, all springs/tweens snap immediately (accessibility reduce-motion preference).
+    reduceMotion: bool = false,
+    /// `true` while the app is backgrounded/suspended (pauses animation ticking to save battery).
+    suspended: bool = false,
+    /// Flat cache-friendly pool of active and settled 4-lane SIMD [`AnimTrack`]s.
+    animTracks: Vec(AnimTrack) = .new(),
+    /// Lookup from declarative [`UiId`] to index in `animTracks`.
+    animIndex: Dict(UiId, usize) = .new(),
+    /// Number of tracks currently in motion (`0` = idle, 0% animation CPU).
+    activeAnimCount: usize = 0usize,
+    /// Previous-frame geometry snapshots for CSS-style `Style.transitionId` view transitions.
+    transitionSnapshots: Dict(u64, TransitionSnapshot) = .new(),
+    /// Active FLIP rect track index keyed by `hash(transitionId)`.
+    transitionRectTracks: Dict(u64, usize) = .new(),
+    /// Active FLIP corner-radius track index keyed by `hash(transitionId)`.
+    transitionRadiusTracks: Dict(u64, usize) = .new(),
+
+    /// Current OS / app lifecycle phase (`.active`, `.inactive`, `.background`).
+    appPhase: AppPhase = .active,
+    /// App lifecycle events queued since the last composition pass (drained by `onAppLifecycle`).
+    pendingAppEvents: Vec(AppLifecycleEvent) = .new(),
+    /// Thread-safe cross-thread dispatcher owning the wait-free UI callback queue.
+    dispatcherHandle: UiDispatcher,
+    /// Mounted view lifecycle hooks (`onMount`, `onUnmount`, `useTask`, `useChannel`).
+    mounts: Vec(MountEntry) = .new(),
+    /// Lookup from hook [`UiId`] to index in `mounts`.
+    mountIndex: Dict(UiId, usize) = .new(),
+    /// Per-mount `onUnmount` cleanup callbacks keyed by [`UiId`].
+    mountCleanups: Dict(UiId, UiCallback) = .new(),
+    /// Per-mount cooperative cancellation flags keyed by [`UiId`].
+    mountCancels: Dict(UiId, Arc(Atomic(bool))) = .new(),
+    /// Next unique job id for `spawnBg` UI-thread completion callbacks.
+    nextBgJobId: u64 = 1u64,
+    /// UI-thread completion callbacks for in-flight `spawnBg` jobs (never leave the UI thread!).
+    bgCallbacks: Dict(u64, UiCallback) = .new(),
 }
 
 extend UiSession {
@@ -172,6 +400,7 @@ extend UiSession {
     /// Fresh [`UiSession`].
     -> Self = .{
         theme = theme,
+        dispatcherHandle = UiDispatcher.new(),
     }
 
     /// Returns `true` when state or interaction has changed since the last rendered frame.
@@ -221,6 +450,289 @@ extend UiSession {
     announce :: fn(inout self, live: A11yLive, message: str) {
         self.a11yTree.announce(live, message)
         self.markDirty()
+    }
+
+    // MARK: Cross-Thread Dispatcher & View/App Lifecycle
+
+    /// Returns a cloneable, `Send + Sync` [`UiDispatcher`] for posting updates from background threads.
+    @inline dispatcher :: fn(in self) -> UiDispatcher = self.dispatcherHandle.clone()
+
+    /// Registers a UI-thread completion callback for a `spawnBg` job and returns its unique `jobId`.
+    registerBgCallback :: fn(inout self, cb: move UiCallback) -> u64 {
+        id := self.nextBgJobId
+        self.nextBgJobId += 1u64
+        _ = self.bgCallbacks.insert(id, move cb)
+        return id
+    }
+
+    /// Drains all background callbacks, completed `spawnBg` jobs, and wakeups on the UI thread.
+    ///
+    /// Returns `true` if any background work woke the UI or ran a callback.
+    drainDispatcher :: fn(inout self) -> bool {
+        woke := self.dispatcherHandle.dirtyFlag.*.swap(false, .acqRel)
+        ranAny := false
+        while self.dispatcherHandle.queue.*.tryPop() is .some(inout cb) {
+            cb.run()
+            ranAny = true
+        }
+        while self.dispatcherHandle.completedJobs.*.tryPop() is .some(jobId) {
+            if self.bgCallbacks.remove(jobId) is .some(inout cb) {
+                cb.run()
+                ranAny = true
+            }
+        }
+        if woke || ranAny {
+            self.markDirty()
+            return true
+        }
+        return false
+    }
+
+    /// Records an OS / app lifecycle event and updates `self.appPhase`.
+    emitAppLifecycle :: fn(inout self, ev: AppLifecycleEvent) {
+        match ev {
+            .foreground => {
+                self.appPhase = .active
+                self.suspended = false
+            },
+            .background => {
+                self.appPhase = .background
+                self.suspended = true
+            },
+            .focusGained => {
+                if self.appPhase != .background {
+                    self.appPhase = .active
+                }
+            },
+            .focusLost => {
+                if self.appPhase == .active {
+                    self.appPhase = .inactive
+                }
+            },
+            .lowMemory | .closing => {},
+        }
+        self.pendingAppEvents.push(ev)
+        self.markDirty()
+    }
+
+    /// Touches (or mounts) a lifecycle hook [`id`] for the current frame.
+    /// Returns `(mountIndex, isNewlyMounted)`.
+    touchMount :: fn(inout self, id: UiId) -> (usize, bool) {
+        curFrame := self.frameCount
+        if self.mountIndex.get(id) is .some(idx) {
+            if self.mounts[idx].alive {
+                self.mounts[idx].lastSeenFrame = curFrame
+                return (idx, false)
+            }
+            // Re-mounting a previously unmounted slot
+            self.mounts[idx] = .{
+                id = id,
+                lastSeenFrame = curFrame,
+                alive = true,
+            }
+            return (idx, true)
+        }
+        idx := self.mounts.len()
+        self.mounts.push(.{
+            id = id,
+            lastSeenFrame = curFrame,
+            alive = true,
+        })
+        _ = self.mountIndex.insert(id, idx)
+        return (idx, true)
+    }
+
+    /// Attaches a cancellation flag (`CancelToken`) to mount slot [`idx`] so unmounting auto-cancels it.
+    setMountCancel :: fn(inout self, idx: usize, flag: move Arc(Atomic(bool))) {
+        id := self.mounts[idx].id
+        _ = self.mountCancels.insert(id, move flag)
+    }
+
+    /// Attaches a one-shot cleanup callback to mount slot [`idx`] so unmounting runs it on the UI thread.
+    setMountCleanup :: fn(inout self, idx: usize, cleanup: move UiCallback) {
+        id := self.mounts[idx].id
+        _ = self.mountCleanups.insert(id, move cleanup)
+    }
+
+    /// Sweeps all mounted hooks not seen during the frame that just finished, cancelling their
+    /// background tasks and running their `onUnmount` cleanup callbacks on the UI thread.
+    sweepUnmounted :: fn(inout self) {
+        curFrame := self.frameCount
+        for i in 0usize..self.mounts.len() {
+            if self.mounts[i].alive && self.mounts[i].lastSeenFrame != curFrame {
+                id := self.mounts[i].id
+                self.mounts[i].alive = false
+                if self.mountCancels.remove(id) is .some(flag) {
+                    flag.*.store(true, .release)
+                }
+                if self.mountCleanups.remove(id) is .some(inout cb) {
+                    cb.run()
+                }
+            }
+        }
+        self.pendingAppEvents.clear()
+    }
+
+    // MARK: Animation & View Transition Engine
+
+    /// Returns `true` while at least one animation track is in motion (and the app is not suspended).
+    @inline hasActiveAnimations :: fn(in self) -> bool = self.activeAnimCount > 0usize && !self.suspended
+
+    /// Advances all active SIMD [`AnimTrack`]s by [`dt`] seconds (clamped to `<= 0.05s`).
+    ///
+    /// Marks the session dirty whenever any track moves and returns `true` if animations remain active.
+    stepAnimations :: fn(inout self, dt: f32) -> bool {
+        if self.suspended || self.activeAnimCount == 0usize {
+            return false
+        }
+        clampedDt := dt.clamp(0.0, 0.05)
+        if clampedDt <= 0.0 {
+            return self.activeAnimCount > 0usize
+        }
+        stillActive := 0usize
+        moved := false
+        for i in 0usize..self.animTracks.len() {
+            if self.animTracks[i].active {
+                moved = true
+                tr := self.animTracks[i]
+                if tr.step(clampedDt) {
+                    stillActive += 1usize
+                }
+                self.animTracks[i] = tr
+            }
+        }
+        self.activeAnimCount = stillActive
+        if moved {
+            self.markDirty()
+        }
+        return stillActive > 0usize
+    }
+
+    /// Returns or creates the [`AnimTrack`] index for [`id`] initialized to [`initial`].
+    getOrCreateAnimTrack :: fn(inout self, id: UiId, initial: f32x4, epsilon: f32) -> usize {
+        if self.animIndex.get(id) is .some(idx) {
+            return idx
+        }
+        idx := self.animTracks.len()
+        self.animTracks.push(AnimTrack.new(initial, epsilon))
+        _ = self.animIndex.insert(id, idx)
+        return idx
+    }
+
+    /// Animates [`target`] for declarative hook [`id`] using [`spec`] and returns the current value.
+    animateValue :: fn(
+        inout self,
+        id: UiId,
+        target: $T,
+        spec: Animation,
+    ) -> T where Animatable(T) {
+        targetVec := target.toAnimVec()
+        idx := self.getOrCreateAnimTrack(id, targetVec, T.animEpsilon())
+        tr := self.animTracks[idx]
+        wasActive := tr.active
+        tr.retarget(targetVec, spec, self.reduceMotion)
+        nowActive := tr.active
+        self.animTracks[idx] = tr
+        if !wasActive && nowActive {
+            self.activeAnimCount += 1usize
+        } else if wasActive && !nowActive && self.activeAnimCount > 0usize {
+            self.activeAnimCount -= 1usize
+        }
+        return T.fromAnimVec(tr.value)
+    }
+
+    /// Updates CSS-style `transitionId` FLIP state after layout, starting or retargeting springs
+    /// whenever an element with [`tidHash`] moves or changes corner radius across frames/pages.
+    updateViewTransition :: fn(
+        inout self,
+        tidHash: u64,
+        targetRect: Rect,
+        targetRadius: CornerRadius,
+        spec: Animation,
+    ) {
+        if self.transitionSnapshots.get(tidHash) is .some(prev) {
+            rectChanged := (prev.rect.x - targetRect.x).abs() > 0.5
+                || (prev.rect.y - targetRect.y).abs() > 0.5
+                || (prev.rect.w - targetRect.w).abs() > 0.5
+                || (prev.rect.h - targetRect.h).abs() > 0.5
+            radChanged := (prev.radius.tl - targetRadius.tl).abs() > 0.5
+                || (prev.radius.tr - targetRadius.tr).abs() > 0.5
+                || (prev.radius.br - targetRadius.br).abs() > 0.5
+                || (prev.radius.bl - targetRadius.bl).abs() > 0.5
+
+            if rectChanged && !self.reduceMotion {
+                rIdx := match self.transitionRectTracks.get(tidHash) {
+                    .some(i) => i,
+                    .none => {
+                        i := self.animTracks.len()
+                        self.animTracks.push(AnimTrack.new(prev.rect.toAnimVec(), Rect.animEpsilon()))
+                        _ = self.transitionRectTracks.insert(tidHash, i)
+                        i
+                    },
+                }
+                tr := self.animTracks[rIdx]
+                wasActive := tr.active
+                if !wasActive {
+                    tr.snapTo(prev.rect.toAnimVec())
+                }
+                tr.retarget(targetRect.toAnimVec(), spec, self.reduceMotion)
+                self.animTracks[rIdx] = tr
+                if !wasActive && tr.active {
+                    self.activeAnimCount += 1usize
+                }
+            }
+
+            if radChanged && !self.reduceMotion {
+                cIdx := match self.transitionRadiusTracks.get(tidHash) {
+                    .some(i) => i,
+                    .none => {
+                        i := self.animTracks.len()
+                        self.animTracks.push(AnimTrack.new(prev.radius.toAnimVec(), CornerRadius.animEpsilon()))
+                        _ = self.transitionRadiusTracks.insert(tidHash, i)
+                        i
+                    },
+                }
+                tr := self.animTracks[cIdx]
+                wasActive := tr.active
+                if !wasActive {
+                    tr.snapTo(prev.radius.toAnimVec())
+                }
+                tr.retarget(targetRadius.toAnimVec(), spec, self.reduceMotion)
+                self.animTracks[cIdx] = tr
+                if !wasActive && tr.active {
+                    self.activeAnimCount += 1usize
+                }
+            }
+        }
+        _ = self.transitionSnapshots.insert(tidHash, .{
+            rect = targetRect,
+            radius = targetRadius,
+            seenFrame = self.frameCount,
+        })
+    }
+
+    /// Returns the live interpolated [`TransitionSnapshot`] for [`tidHash`] while a view transition is in flight.
+    activeTransitionOverride :: fn(in self, tidHash: u64, fallbackRect: Rect, fallbackRad: CornerRadius) -> Option(TransitionSnapshot) {
+        hasRect := false
+        curRect := fallbackRect
+        if self.transitionRectTracks.get(tidHash) is .some(rIdx) {
+            if self.animTracks[rIdx].active {
+                hasRect = true
+                curRect = Rect.fromAnimVec(self.animTracks[rIdx].value)
+            }
+        }
+        hasRad := false
+        curRad := fallbackRad
+        if self.transitionRadiusTracks.get(tidHash) is .some(cIdx) {
+            if self.animTracks[cIdx].active {
+                hasRad = true
+                curRad = CornerRadius.fromAnimVec(self.animTracks[cIdx].value)
+            }
+        }
+        if hasRect || hasRad {
+            return .some(TransitionSnapshot.{ rect = curRect, radius = curRad, seenFrame = self.frameCount })
+        }
+        return .none
     }
 
     /// Returns the persisted view-local [`State`] cell for [`id`], storing [`initial`] on first access.
@@ -297,7 +809,27 @@ extend UiSession {
 
     @drop
     drop :: fn(move self) {
-        // Run destructors for all view-local `State(T)` cells in LIFO order (e.g. `String`, `Vec`),
+        // 1. Disarm cross-thread dispatcher so late background completions are safely ignored.
+        self.dispatcherHandle.alive.*.store(false, .release)
+
+        // 2. Cancel all mounted background tasks and run remaining `onUnmount` cleanups in LIFO order.
+        cancelsPtr := Ptr.of(self.mountCancels)
+        cleanupsPtr := Ptr.of(self.mountCleanups)
+        m := self.mounts.len()
+        while m > 0usize {
+            m -= 1usize
+            if self.mounts[m].alive {
+                id := self.mounts[m].id
+                if unsafe { cancelsPtr.*.remove(id) } is .some(flag) {
+                    flag.*.store(true, .release)
+                }
+                if unsafe { cleanupsPtr.*.remove(id) } is .some(inout cb) {
+                    cb.run()
+                }
+            }
+        }
+
+        // 3. Run destructors for all view-local `State(T)` cells in LIFO order (e.g. `String`, `Vec`),
         // then release the session's virtual-memory `TempRegion` in O(1).
         i := self.stateSlots.len()
         while i > 0usize {
@@ -391,4 +923,25 @@ withTheme :: fn(theme: Theme, body: inout fn()) {
     }
     assert(count.get() == 11i64)
     assert(session.isDirty())
+}
+
+#[test]
+`UiDispatcher posts and drains cross-thread callbacks safely` :: fn() {
+    session := UiSession.new(Theme.dark())
+    flag := Arc(Atomic(bool)).new(Atomic(bool).new(false))
+    disp := session.dispatcher()
+    f2 := flag.clone()
+    assert(disp.post(move { f2.*.store(true, .release) }))
+    assert(session.drainDispatcher())
+    assert(flag.*.load(.acquire))
+
+    // Test mount + unmount cleanup directly
+    uFlag := Arc(Atomic(bool)).new(Atomic(bool).new(false))
+    u2 := uFlag.clone()
+    res := session.touchMount(UiId.{ raw = 77u64 })
+    assert(res.1)
+    session.setMountCleanup(res.0, UiCallback.from(move { u2.*.store(true, .release) }))
+    session.markRendered()
+    session.sweepUnmounted()
+    assert(uFlag.*.load(.acquire))
 }

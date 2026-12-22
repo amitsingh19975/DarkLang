@@ -9,6 +9,7 @@ use std.core.assert.{ assert }
 use std.core.base
 use std.core.geom.{ Affine2, Insets, Rect, Size }
 use std.core.geom.vec
+use std.core.marker.{ Send, Sync }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
 use std.core.str.{ str }
@@ -23,6 +24,7 @@ use std.string.{ String }
 use std.thread.{ sleep }
 use std.time.{ Duration, Instant }
 use std.ui.a11y.{ A11yAction, A11yBackend, A11yNode, A11yProps, A11yRole, A11yState, A11yTree, NoopA11yBackend, UiId }
+use std.ui.anim.{ AnimTrack, Animatable, Animation }
 use std.ui.state.{ Signal, State, UiSession, activeSession, activeTheme, withSession }
 use std.ui.style.{ Style }
 use std.ui.theme.{ Theme }
@@ -219,7 +221,9 @@ extend FrameMeasurer($TB): Measurer {
 // MARK: Per-Frame UiFrame Builder & Layout/Paint/HitTest Engine
 
 /// Flat per-frame UI tree, Flexbox layout solver, hit-tester, a11y tree builder, and painter.
-UiFrame :: struct {
+///
+/// Explicitly `: ~Send, ~Sync` — owned exclusively by the UI thread.
+UiFrame :: struct: ~Send, ~Sync {
     nodes: Vec(UiNode) = .new(),
     root: Option(usize) = .none,
     parentStack: Vec(usize) = .new(),
@@ -367,6 +371,23 @@ extend UiFrame {
                 tbPtr = Ptr.of(textBackend),
             }
             self.layoutTree.compute(NodeId.{ raw = r.to(u32) }, viewport, &measurer)
+        }
+
+        // Update CSS-style `transitionId` FLIP snapshots & active rect/radius springs.
+        for i in 0usize..self.nodes.len() {
+            tid := self.nodes[i].style.transitionId
+            if tid.len() > 0usize {
+                bounds := self.layoutTree.rectOf(NodeId.{ raw = i.to(u32) })
+                st := self.nodes[i].style
+                th := self.nodes[i].theme
+                effRad := if st.radius.isZero() && self.nodes[i].kind == .card {
+                    th.cardRadius
+                } else {
+                    st.radius
+                }
+                spec := st.transitionAnim ?? Animation.spatialDefault()
+                session.updateViewTransition(hashTransitionId(tid), bounds, effRad, spec)
+            }
         }
 
         // Rebuild flat `A11yTree` with exact laid-out `Rect` bounds.
@@ -531,6 +552,25 @@ extend UiFrame {
         hasOpacity := st.opacity < 1.0
         if hasOpacity {
             canvas.pushOpacity(st.opacity)
+        }
+
+        hasTransitionXform := false
+        if st.transitionId.len() > 0usize {
+            effRad := if st.radius.isZero() && self.nodes[idx].kind == .card {
+                th.cardRadius
+            } else {
+                st.radius
+            }
+            if session.activeTransitionOverride(hashTransitionId(st.transitionId), r, effRad) is .some(ov) {
+                animRect := ov.rect
+                st.radius = ov.radius
+                sx := if r.w > 0.5 { animRect.w / r.w } else { 1.0 }
+                sy := if r.h > 0.5 { animRect.h / r.h } else { 1.0 }
+                tx := animRect.x - r.x * sx
+                ty := animRect.y - r.y * sy
+                canvas.pushTransform(Affine2.{ a = sx, b = 0.0, c = 0.0, d = sy, tx = tx, ty = ty })
+                hasTransitionXform = true
+            }
         }
 
         // Generic style background / shadow / border for containers.
@@ -767,6 +807,9 @@ extend UiFrame {
             canvas.popClip()
         }
 
+        if hasTransitionXform {
+            canvas.popTransform()
+        }
         if hasOpacity {
             canvas.popOpacity()
         }
@@ -948,8 +991,20 @@ extend UiFrame {
                     session.markDirty()
                 }
             },
+            .suspended => {
+                session.emitAppLifecycle(.background)
+            },
             .resumed => {
-                session.markDirty()
+                session.emitAppLifecycle(.foreground)
+            },
+            .focusChanged(gained) => {
+                session.emitAppLifecycle(if gained { .focusGained } else { .focusLost })
+            },
+            .lowMemory => {
+                session.emitAppLifecycle(.lowMemory)
+            },
+            .closeRequested => {
+                session.emitAppLifecycle(.closing)
             },
             _ => {},
         }
@@ -1022,6 +1077,167 @@ useStateWith :: fn(
     return unsafe { s.*.getOrInitState(id, &init) }
 }
 
+/// Deterministic 64-bit hash for CSS-style `Style.transitionId` strings.
+@private(file)
+hashTransitionId :: fn(name: str) -> u64 {
+    h := DefaultHasher.new()
+    h.write(0x5452414E53494431u64)
+    h.write(name.asBytes())
+    raw := h.finish()
+    return if raw == 0u64 { 1u64 } else { raw }
+}
+
+// MARK: Declarative Animation & View Transition Hooks
+
+/// Smoothly animates any [`Animatable`] [`target`] value (`f32`, `f32x2`, [`Color`] in OKLab,
+/// [`Rect`], [`CornerRadius`], [`Insets`]) using [`anim`] (defaults to `Animation.spatialDefault()`).
+///
+/// Automatically keyed by deterministic call-site identity (just like `useState`) and retargets
+/// seamlessly mid-flight while preserving spring velocity.
+useAnimate :: fn(
+    /// Target value to animate toward.
+    target: $T,
+    /// Spring, timed tween, or `.snap` curve.
+    anim: Animation = Animation.spatialDefault(),
+    /// Optional stable key for dynamic siblings.
+    key: str = "",
+)
+/// Current interpolated value for this frame.
+-> T where Animatable(T) {
+    f := activeFrame()
+    s := activeSession()
+    id := unsafe { f.*.nextId(key) }
+    return unsafe { s.*.animateValue(id, target, anim) }
+}
+
+/// Imperative controller handle returned by [`useAnimatable`] for gesture-driven motion
+/// (e.g. direct drag tracking followed by velocity hand-off into a spring).
+AnimController :: struct($T: type where Animatable) {
+    sessionPtr: Ptr(UiSession),
+    trackIndex: usize,
+}
+
+extend AnimController($T) {
+    /// Reads the current animated value.
+    @inline get :: fn(in self) -> T = T.fromAnimVec(unsafe { self.sessionPtr.*.animTracks[self.trackIndex].value })
+
+    /// Immediately jumps to [`val`] and stops motion (ideal during active pointer/touch drags).
+    snapTo :: fn(in self, val: T) {
+        unsafe {
+            tr := self.sessionPtr.*.animTracks[self.trackIndex]
+            wasActive := tr.active
+            tr.snapTo(val.toAnimVec())
+            self.sessionPtr.*.animTracks[self.trackIndex] = tr
+            if wasActive && self.sessionPtr.*.activeAnimCount > 0usize {
+                self.sessionPtr.*.activeAnimCount -= 1usize
+            }
+            self.sessionPtr.*.markDirty()
+        }
+    }
+
+    /// Animates smoothly toward [`target`] using [`anim`], optionally preserving or injecting [`velocity`].
+    animateTo :: fn(
+        in self,
+        target: T,
+        anim: Animation = Animation.spatialDefault(),
+        velocity: f32x4 = f32x4.zero(),
+    ) {
+        unsafe {
+            tr := self.sessionPtr.*.animTracks[self.trackIndex]
+            wasActive := tr.active
+            tr.animateTo(
+                target.toAnimVec(),
+                anim,
+                velocity,
+                self.sessionPtr.*.reduceMotion,
+            )
+            nowActive := tr.active
+            self.sessionPtr.*.animTracks[self.trackIndex] = tr
+            if !wasActive && nowActive {
+                self.sessionPtr.*.activeAnimCount += 1usize
+            } else if wasActive && !nowActive && self.sessionPtr.*.activeAnimCount > 0usize {
+                self.sessionPtr.*.activeAnimCount -= 1usize
+            }
+            self.sessionPtr.*.markDirty()
+        }
+    }
+}
+
+/// Creates a persisted imperative [`AnimController`] for gesture-driven animations.
+useAnimatable :: fn(
+    /// Initial value on the first frame.
+    initial: $T,
+    /// Optional stable key for dynamic siblings.
+    key: str = "",
+)
+/// Imperative [`AnimController`] handle.
+-> AnimController(T) where Animatable(T) {
+    f := activeFrame()
+    s := activeSession()
+    id := unsafe { f.*.nextId(key) }
+    idx := unsafe { s.*.getOrCreateAnimTrack(id, initial.toAnimVec(), T.animEpsilon()) }
+    return .{ sessionPtr = s, trackIndex = idx }
+}
+
+/// Composes [`body`] with an animated visibility progress (`0.0..=1.0`) and keeps it mounted
+/// during exit transitions until settled near `0.0`.
+animatedVisibility :: fn(
+    /// Desired visibility state.
+    visible: bool,
+    /// Enter/exit animation curve.
+    anim: Animation = Animation.spatialDefault(),
+    /// Optional stable key.
+    key: str = "",
+    /// View body receiving the current progress (`0.0` hidden .. `1.0` visible).
+    body: inout fn(f32),
+) {
+    progress := useAnimate(if visible { 1.0f32 } else { 0.0f32 }, anim, key)
+    if visible || progress > 0.005 {
+        body(progress.clamp(0.0, 1.0))
+    }
+}
+
+/// CSS-style page/route transition container: whenever [`routeKey`] changes, smoothly fades the
+/// new route in while any matching `Style.transitionId` widgets inside automatically morph across routes.
+viewTransition :: fn(
+    /// Current route or page identifier (e.g. `"gallery"`, `"detail"`).
+    routeKey: str,
+    /// Crossfade curve applied when [`routeKey`] changes.
+    anim: Animation = Animation.effectsDefault(),
+    /// Optional stable key for sibling `viewTransition` containers.
+    key: str = "",
+    /// Page body for the active route.
+    body: inout fn(),
+) {
+    f := activeFrame()
+    s := activeSession()
+    lastRoute := useState(String.from(routeKey), key = key)
+    opacityCtrl := useAnimatable(1.0f32, key = key)
+    if lastRoute.get().view() != routeKey {
+        lastRoute.set(String.from(routeKey))
+        opacityCtrl.snapTo(0.0f32)
+        opacityCtrl.animateTo(1.0f32, anim)
+    }
+    op := opacityCtrl.get().clamp(0.0, 1.0)
+    id := unsafe { f.*.nextId(key) }
+    st := Style.{ flexGrow = 1.0, opacity = op }
+    idx := unsafe {
+        f.*.pushNode(UiNode.{
+            id = id,
+            kind = .vstack,
+            style = st,
+            theme = activeTheme(),
+            label = String.new(),
+            secondary = String.new(),
+            a11y = .{},
+        })
+    }
+    unsafe { f.*.pushParent(idx) }
+    body()
+    unsafe { f.*.popParent() }
+    _ = s
+}
+
 // MARK: Headless Test Harness & Native Window App Runner
 
 /// Headless UI driver for deterministic testing of layout, events, rendering, and accessibility.
@@ -1055,6 +1271,7 @@ extend UiHarness {
         vp := self.viewport
 
         unsafe {
+            _ = sessionPtr.*.drainDispatcher()
             frameMark := context.temp.regionStart()
             framePtr.*.clear()
             prev := context.user
@@ -1062,6 +1279,7 @@ extend UiHarness {
             context.user = withSess.with(AnyView.of(framePtr))
             view()
             context.user = prev
+            sessionPtr.*.sweepUnmounted()
 
             framePtr.*.pending.clear()
             framePtr.*.computeLayoutAndA11yWith(vp, &sessionPtr.*, &tbPtr.*)
@@ -1092,5 +1310,23 @@ extend UiHarness {
         framePtr := Ptr.of(self.frame)
         unsafe { framePtr.*.dispatchA11yAction(target, action, &sessionPtr.*) }
         self.step(&view)
+    }
+
+    /// Deterministically advances all active animations by [`dt`] seconds and recomposes if dirty.
+    advanceAnimations :: fn(inout self, dt: f32, view: inout fn()) -> bool {
+        stillActive := self.session.stepAnimations(dt)
+        if self.session.isDirty() {
+            self.step(&view)
+        }
+        return stillActive
+    }
+
+    /// Drains any background completions/wakeups posted to [`UiDispatcher`] and recomposes if dirty.
+    drainBackground :: fn(inout self, view: inout fn()) -> bool {
+        hadWork := self.session.drainDispatcher()
+        if hadWork || self.session.isDirty() {
+            self.step(&view)
+        }
+        return hadWork
     }
 }

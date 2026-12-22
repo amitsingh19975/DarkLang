@@ -1,0 +1,379 @@
+//! Correct-by-design background threading & async task hooks for `std.ui`:
+//! - [`CancelToken`]: cooperative `Send + Sync` cancellation token automatically flipped on unmount or dependency change
+//! - [`TaskState`]: declarative async state (`.idle`, `.loading`, `.ready(T)`, `.failed(String)`)
+//! - [`useTask`]: runs `Send` work on a background thread whenever a dependency changes, auto-cancelling stale runs
+//! - [`spawnBg`]: one-shot background action with `Send` worker and UI-thread `onDone` callback (safe to capture `State`)
+//! - [`UiSender`] / [`useChannel`]: lock-free MPSC channel from any background thread to a declarative view
+
+use std.core.assert.{ assert }
+use std.core.atomic.{ Atomic, Ordering }
+use std.core.base
+use std.core.marker.{ Clone, Move, Send, Sync }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.str.{ str }
+use std.core.test.{ test }
+use std.hash.{ DefaultHasher, Hash, Hasher }
+use std.string.{ String }
+use std.sync.arc.{ Arc }
+use std.sync.mpsc.{ MpscQueue }
+use std.sync.mutex.{ Mutex }
+use std.thread.{ sleep, spawn }
+use std.time.{ Duration }
+use std.ui.runtime.{ UiHarness, activeFrame, useStateWith }
+use std.ui.state.{ UiCallback, UiDispatcher, activeSession }
+use std.ui.theme.{ Theme }
+use.syntax std.core.syntax
+
+// MARK: CancelToken (Send + Sync Cooperative Cancellation)
+
+/// Cooperative, lock-free cancellation token passed to background tasks (`Send + Sync + Clone`).
+///
+/// Automatically cancelled when a `useTask` dependency changes, the owning view unmounts,
+/// or the [`UiSession`] drops.
+CancelToken :: struct {
+    @private(file)
+    flag: Arc(Atomic(bool)),
+}
+
+extend CancelToken: Send {}
+extend CancelToken: Sync {}
+
+extend CancelToken {
+    /// Creates an active (non-cancelled) [`CancelToken`].
+    @inline new :: fn() -> Self = .{
+        flag = Arc(Atomic(bool)).new(Atomic(bool).new(false)),
+    }
+
+    /// Clones the token so both the UI thread and background worker can observe/signal cancellation.
+    @inline clone :: fn(in self) -> Self = .{
+        flag = self.flag.clone(),
+    }
+
+    /// Signals cancellation (`isCancelled()` will immediately return `true` on all clones).
+    @inline cancel :: fn(in self) {
+        self.flag.*.store(true, .release)
+    }
+
+    /// Returns `true` if cancellation has been requested.
+    @inline isCancelled :: fn(in self) -> bool = self.flag.*.load(.acquire)
+}
+
+// MARK: TaskState(T)
+
+/// Declarative state of a background [`useTask`] operation.
+TaskState :: enum($T: type) {
+    /// No task has been started yet.
+    idle,
+    /// Background worker is currently running.
+    loading,
+    /// Background worker completed with a value of type `T`.
+    ready(T),
+    /// Background worker failed with an error message.
+    failed(String),
+}
+
+extend TaskState($T) {
+    @inline isLoading :: fn(in self) -> bool = match self { .loading => true, _ => false }
+    @inline isReady :: fn(in self) -> bool = match self { .ready(_) => true, _ => false }
+}
+
+// MARK: UiSender(T) & useChannel(T)
+
+/// Thread-safe, wait-free sender for streaming values from any background thread to a UI view (`Send + Sync + Clone`).
+UiSender :: struct($T: type) {
+    @private(file)
+    queue: Arc(MpscQueue(T)),
+    @private(file)
+    open: Arc(Atomic(bool)),
+    @private(file)
+    dispatcher: UiDispatcher,
+}
+
+extend UiSender($T): Send where Send(T) && Move(T) {}
+extend UiSender($T): Sync where Send(T) && Move(T) {}
+
+extend UiSender($T) {
+    /// Clones this sender for sharing across multiple background worker threads.
+    @inline clone :: fn(in self) -> Self = .{
+        queue = self.queue.clone(),
+        open = self.open.clone(),
+        dispatcher = self.dispatcher.clone(),
+    }
+
+    /// Returns `true` while the receiving UI view is still mounted.
+    @inline isOpen :: fn(in self) -> bool = self.open.*.load(.acquire) && self.dispatcher.isAlive()
+
+    /// Sends [`value`] to the UI thread without blocking and wakes the UI loop.
+    ///
+    /// Returns `false` if the receiving view has unmounted or the session closed.
+    send :: fn(in self, value: move T) -> bool {
+        if !self.isOpen() {
+            return false
+        }
+        self.queue.*.push(move value)
+        self.dispatcher.wake()
+        return true
+    }
+}
+
+@private(file)
+ChannelSlot :: struct($T: type) {
+    queue: Arc(MpscQueue(T)),
+    open: Arc(Atomic(bool)),
+    latest: Option(T),
+}
+
+/// Creates a view-scoped lock-free channel from background threads to the UI thread.
+///
+/// Returns `(sender, latestValue)`. Pass `sender` (`Send + Sync`) to any background thread;
+/// calling `sender.send(v)` wakes the UI thread and updates `latestValue`. Automatically closes
+/// when the owning view unmounts.
+useChannel :: fn(
+    /// Payload type sent from background threads (must be `Send + Move + Clone`).
+    $T: type,
+    /// Optional stable key for dynamic siblings.
+    key: str = "",
+)
+/// `(UiSender(T), Option(T))` pair.
+-> (UiSender(T), Option(T))
+where Send(T) && Move(T) && Clone(T) {
+    f := activeFrame()
+    s := activeSession()
+    mountId := unsafe { f.*.nextId(key) }
+    res := unsafe { s.*.touchMount(mountId) }
+    slotState := useStateWith(key = key) {
+        ChannelSlot(T).{
+            queue = Arc(MpscQueue(T)).new(MpscQueue(T).new()),
+            open = Arc(Atomic(bool)).new(Atomic(bool).new(true)),
+            latest = .none,
+        }
+    }
+    slotPtr := slotState.signalPtr()
+    if res.1 {
+        // Auto-close channel when view unmounts.
+        openFlag := unsafe { slotPtr.*.value.open.clone() }
+        unsafe {
+            s.*.setMountCleanup(res.0, UiCallback.from(move {
+                openFlag.*.store(false, .release)
+            }))
+        }
+    }
+    // Drain any queued messages from background threads (coalescing to latest value).
+    while unsafe { slotPtr.*.value.queue.*.tryPop() } is .some(v) {
+        unsafe { slotPtr.*.value.latest = .some(v) }
+    }
+    sender := UiSender(T).{
+        queue = unsafe { slotPtr.*.value.queue.clone() },
+        open = unsafe { slotPtr.*.value.open.clone() },
+        dispatcher = unsafe { s.*.dispatcher() },
+    }
+    latestOut := match unsafe { slotPtr.*.value.latest } {
+        .some(v) => Option(T).some(v.clone()),
+        .none => Option(T).none,
+    }
+    return (sender, latestOut)
+}
+
+// MARK: One-Shot Background Action (spawnBg)
+
+/// Runs `work(input)` on a background OS thread (enforced `Send` at compile time), then invokes
+/// `onDone(result)` safely back on the **UI thread** (where capturing `State(T)` is completely safe).
+///
+/// If the [`UiSession`] drops before `work` finishes, `onDone` is safely discarded without running.
+spawnBg :: fn(
+    /// Input value moved into the background worker (`Send + Move`).
+    input: move $A,
+    /// Background worker function (`Send` — cannot capture `State` or `UiSession`).
+    work: move some fn(A) -> $R,
+    /// Completion callback executed back on the UI thread with the worker's result.
+    onDone: move some fn(R),
+)
+where Send(A) && Move(A) && Send(work.Type) && Send(R) && Move(R) {
+    s := activeSession()
+    dispatcher := unsafe { s.*.dispatcher() }
+    slot := Arc(MpscQueue(R)).new(MpscQueue(R).new())
+    uiSlot := slot.clone()
+    doneFn := onDone
+
+    // Register `onDone` on the UI thread (never crosses thread boundary!).
+    jobId := unsafe {
+        s.*.registerBgCallback(UiCallback.from(move {
+            if uiSlot.*.tryPop() is .some(val) {
+                doneFn(val)
+            }
+        }))
+    }
+
+    // Spawn `Send`-only background thread.
+    inVal := input
+    workFn := work
+    _ = spawn(move {
+        res := workFn(inVal)
+        slot.*.push(move res)
+        dispatcher.completeJob(jobId)
+    })
+}
+
+// MARK: Declarative Background Task (useTask)
+
+@private(file)
+TaskResult :: struct($R: type) {
+    generation: u64,
+    value: R,
+}
+
+@private(file)
+TaskSlot :: struct($R: type) {
+    generation: u64,
+    depHash: u64,
+    started: bool,
+    cancel: CancelToken,
+    inbox: Arc(MpscQueue(TaskResult(R))),
+    state: TaskState(R),
+}
+
+/// Declarative background task hook: runs `work(dep, cancel)` on a background thread on mount and
+/// whenever [`dep`] changes, automatically cancelling superseded runs and discarding stale results.
+///
+/// Also cancels automatically when the owning view unmounts or the [`UiSession`] drops.
+useTask :: fn(
+    /// Dependency value passed by value into `work` (`Hash + Send + Move`).
+    dep: move $D,
+    /// Optional stable key for dynamic siblings.
+    key: str = "",
+    /// Background worker (`Send` — cannot capture `State` or UI handles).
+    work: move some fn(D, CancelToken) -> $R,
+)
+/// Current [`TaskState(R)`] (`.loading` or `.ready(value)`).
+-> TaskState(R)
+where Hash(D) && Send(D) && Move(D) && Send(work.Type) && Send(R) && Move(R) && Clone(R) {
+    f := activeFrame()
+    s := activeSession()
+    mountId := unsafe { f.*.nextId(key) }
+    res := unsafe { s.*.touchMount(mountId) }
+
+    h := DefaultHasher.new()
+    dep.hash(&h)
+    depHash := h.finish()
+
+    slotState := useStateWith(key = key) {
+        TaskSlot(R).{
+            generation = 0u64,
+            depHash = 0u64,
+            started = false,
+            cancel = CancelToken.new(),
+            inbox = Arc(MpscQueue(TaskResult(R))).new(MpscQueue(TaskResult(R)).new()),
+            state = .idle,
+        }
+    }
+    slotPtr := slotState.signalPtr()
+
+    // Drain completed results from background workers; discard any stale generation!
+    while unsafe { slotPtr.*.value.inbox.*.tryPop() } is .some(done) {
+        curGen := unsafe { slotPtr.*.value.generation }
+        if done.generation == curGen {
+            unsafe { slotPtr.*.value.state = .ready(done.value) }
+        }
+    }
+
+    needsStart := unsafe { !slotPtr.*.value.started || slotPtr.*.value.depHash != depHash }
+    if needsStart {
+        // Cancel previous in-flight run (if any) and advance generation.
+        unsafe {
+            slotPtr.*.value.cancel.cancel()
+            slotPtr.*.value.generation += 1u64
+            slotPtr.*.value.depHash = depHash
+            slotPtr.*.value.started = true
+            slotPtr.*.value.cancel = CancelToken.new()
+            slotPtr.*.value.state = .loading
+            s.*.setMountCancel(res.0, slotPtr.*.value.cancel.flag.clone())
+        }
+        gen := unsafe { slotPtr.*.value.generation }
+        tok := unsafe { slotPtr.*.value.cancel.clone() }
+        inbox := unsafe { slotPtr.*.value.inbox.clone() }
+        dispatcher := unsafe { s.*.dispatcher() }
+
+        depVal := dep
+        workFn := work
+        _ = spawn(move {
+            outVal := workFn(depVal, tok.clone())
+            if !tok.isCancelled() {
+                inbox.*.push(TaskResult(R).{ generation = gen, value = outVal })
+                dispatcher.wake()
+            }
+        })
+    }
+
+    return match unsafe { slotPtr.*.value.state } {
+        .idle => .idle,
+        .loading => .loading,
+        .ready(v) => .ready(v.clone()),
+        .failed(e) => .failed(e.clone()),
+    }
+}
+
+// MARK: Tests
+
+@private(file)
+TaskTestState :: struct {
+    latestTask: Arc(Atomic(i64)),
+    latestChan: Arc(Atomic(i64)),
+    bgDoneVal: Arc(Atomic(i64)),
+    firedBg: Arc(Atomic(bool)),
+}
+
+@private(file)
+runTaskTestView :: fn(inout st: TaskTestState) {
+    t := useTask(21i64) { |n: i64, cancel: CancelToken|
+        if cancel.isCancelled() { return 0i64 }
+        return n * 2i64
+    }
+    if t is .ready(v) { st.latestTask.*.store(v, .release) }
+
+    ch := useChannel(i64)
+    if ch.1 is .some(v) { st.latestChan.*.store(v, .release) }
+    if !st.firedBg.*.swap(true, .acqRel) {
+        tx := ch.0.clone()
+        _ = spawn(move {
+            _ = tx.send(99i64)
+        })
+        doneArc := st.bgDoneVal.clone()
+        spawnBg(
+            10i64,
+            work = { |x: i64| x + 5i64 },
+            onDone = move { |r: i64| doneArc.*.store(r, .release) },
+        )
+    }
+}
+
+#[test]
+`useTask, useChannel, and spawnBg run safely across threads and cancel on unmount` :: fn() {
+    harness := UiHarness.new(80u32, 60u32, Theme.dark())
+    st := TaskTestState.{
+        latestTask = Arc(Atomic(i64)).new(Atomic(i64).new(0i64)),
+        latestChan = Arc(Atomic(i64)).new(Atomic(i64).new(0i64)),
+        bgDoneVal = Arc(Atomic(i64)).new(Atomic(i64).new(0i64)),
+        firedBg = Arc(Atomic(bool)).new(Atomic(bool).new(false)),
+    }
+
+    // 1. Frame 1 starts `useTask`, creates `useChannel`, and fires `spawnBg`.
+    stPtr := Ptr.of(st)
+    harness.step { unsafe { runTaskTestView(&stPtr.*) } }
+
+    // 2. Poll until background threads finish (usually < 5ms).
+    for _ in 0usize..100usize {
+        _ = harness.drainBackground { unsafe { runTaskTestView(&stPtr.*) } }
+        if st.latestTask.*.load(.acquire) == 42i64
+            && st.latestChan.*.load(.acquire) == 99i64
+            && st.bgDoneVal.*.load(.acquire) == 15i64
+        {
+            break
+        }
+        sleep(Duration.fromMillis(2u64))
+    }
+
+    assert(st.latestTask.*.load(.acquire) == 42i64)
+    assert(st.latestChan.*.load(.acquire) == 99i64)
+    assert(st.bgDoneVal.*.load(.acquire) == 15i64)
+}

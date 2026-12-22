@@ -1,0 +1,177 @@
+//! View and OS/application lifecycle hooks for `std.ui`:
+//! - [`onMount`]: runs once when a view first enters the tree
+//! - [`onUnmount`]: runs automatically on the UI thread when a view leaves the tree (or session drops)
+//! - [`onChange`]: runs whenever a reactive dependency value changes
+//! - [`useAppLifecycle`] / [`onAppLifecycle`]: reactive OS foreground/background/focus/low-memory hooks
+
+use std.core.assert.{ assert }
+use std.core.atomic.{ Atomic, Ordering }
+use std.core.base
+use std.core.str.{ str }
+use std.core.test.{ test }
+use std.hash.{ DefaultHasher, Hash, Hasher }
+use std.sync.arc.{ Arc }
+use std.ui.runtime.{ UiHarness, activeFrame }
+use std.ui.state.{ AppLifecycleEvent, AppPhase, UiCallback, activeSession }
+use std.ui.theme.{ Theme }
+use.syntax std.core.syntax
+
+/// Runs [`body`] once on the UI thread when this view first mounts into the UI tree.
+///
+/// If the view is later unmounted and re-mounted, [`body`] runs again on re-mount.
+onMount :: fn(
+    /// Optional stable key for dynamic siblings.
+    key: str = "",
+    /// Setup closure executed once on mount.
+    body: inout fn(),
+) {
+    f := activeFrame()
+    s := activeSession()
+    id := unsafe { f.*.nextId(key) }
+    res := unsafe { s.*.touchMount(id) }
+    if res.1 {
+        body()
+    }
+}
+
+/// Registers [`cleanup`] to run automatically on the UI thread when this view is unmounted
+/// (no longer composed on a frame) or when the [`UiSession`] drops.
+onUnmount :: fn(
+    /// Optional stable key for dynamic siblings.
+    key: str = "",
+    /// Owned cleanup closure executed on unmount.
+    cleanup: move some fn(),
+) {
+    f := activeFrame()
+    s := activeSession()
+    id := unsafe { f.*.nextId(key) }
+    res := unsafe { s.*.touchMount(id) }
+    if res.1 {
+        unsafe { s.*.setMountCleanup(res.0, UiCallback.from(move cleanup)) }
+    }
+}
+
+/// Runs [`body`] whenever [`dep`] changes compared to the previous frame (and optionally on mount
+/// when `fireOnMount = true`).
+onChange :: fn(
+    /// Dependency value hashed each frame to detect changes.
+    dep: $D,
+    /// Optional stable key for dynamic siblings.
+    key: str = "",
+    /// When `true`, also invokes [`body`] on the initial mount frame.
+    fireOnMount: bool = false,
+    /// Callback receiving the new value of [`dep`].
+    body: inout fn(D),
+) where Hash(D) {
+    f := activeFrame()
+    s := activeSession()
+    id := unsafe { f.*.nextId(key) }
+    res := unsafe { s.*.touchMount(id) }
+    idx := res.0
+    isNew := res.1
+
+    h := DefaultHasher.new()
+    dep.hash(&h)
+    depHash := h.finish()
+
+    if isNew {
+        unsafe {
+            s.*.mounts[idx].depHash = depHash
+            s.*.mounts[idx].hasDep = true
+        }
+        if fireOnMount {
+            body(dep)
+        }
+    } else {
+        prevHash := unsafe { s.*.mounts[idx].depHash }
+        if prevHash != depHash {
+            unsafe { s.*.mounts[idx].depHash = depHash }
+            body(dep)
+        }
+    }
+}
+
+/// Returns the current OS / application lifecycle phase (`.active`, `.inactive`, `.background`).
+@inline
+useAppLifecycle :: fn() -> AppPhase {
+    s := activeSession()
+    return unsafe { s.*.appPhase }
+}
+
+/// Invokes [`handler`] for every OS / application [`AppLifecycleEvent`] delivered since the previous frame.
+onAppLifecycle :: fn(
+    /// Handler invoked on the UI thread for each lifecycle event (`.foreground`, `.background`, `.lowMemory`, ...).
+    handler: inout fn(AppLifecycleEvent),
+) {
+    s := activeSession()
+    n := unsafe { s.*.pendingAppEvents.len() }
+    for i in 0usize..n {
+        ev := unsafe { s.*.pendingAppEvents[i] }
+        handler(ev)
+    }
+}
+
+// MARK: Tests
+
+#[test]
+`onMount, onUnmount, onChange, and app lifecycle hooks` :: fn() {
+    harness := UiHarness.new(80u32, 60u32, Theme.dark())
+    mounted := Arc(Atomic(i64)).new(Atomic(i64).new(0i64))
+    unmountedFlag := Arc(Atomic(bool)).new(Atomic(bool).new(false))
+    changedVal := Arc(Atomic(i64)).new(Atomic(i64).new(0i64))
+    sawBackground := Arc(Atomic(bool)).new(Atomic(bool).new(false))
+
+    showChild := true
+    depVal := 1i64
+
+    // Frame 1: child mounts.
+    harness.step {
+        if showChild {
+            onMount { _ = mounted.*.fetchAdd(1i64, .acqRel) }
+            flag := unmountedFlag.clone()
+            onUnmount(cleanup = move { flag.*.store(true, .release) })
+            onChange(depVal) { |v| changedVal.*.store(v, .release) }
+        }
+        onAppLifecycle { |ev|
+            if ev is .background { sawBackground.*.store(true, .release) }
+        }
+    }
+    assert(mounted.*.load(.acquire) == 1i64)
+    assert(!unmountedFlag.*.load(.acquire))
+    assert(changedVal.*.load(.acquire) == 0i64)
+    assert(harness.session.appPhase == .active)
+
+    // Frame 2: child stays mounted, dep changes -> onMount does NOT re-run, onChange runs!
+    depVal = 42i64
+    harness.step {
+        if showChild {
+            onMount { _ = mounted.*.fetchAdd(1i64, .acqRel) }
+            flag := unmountedFlag.clone()
+            onUnmount(cleanup = move { flag.*.store(true, .release) })
+            onChange(depVal) { |v| changedVal.*.store(v, .release) }
+        }
+        onAppLifecycle { |ev|
+            if ev is .background { sawBackground.*.store(true, .release) }
+        }
+    }
+    assert(mounted.*.load(.acquire) == 1i64)
+    assert(changedVal.*.load(.acquire) == 42i64)
+    assert(!unmountedFlag.*.load(.acquire))
+
+    // Frame 3: child unmounts & app suspends -> cleanup runs automatically, appPhase == .background!
+    showChild = false
+    harness.sendEvent(.suspended) {
+        if showChild {
+            onMount { _ = mounted.*.fetchAdd(1i64, .acqRel) }
+            flag := unmountedFlag.clone()
+            onUnmount(cleanup = move { flag.*.store(true, .release) })
+            onChange(depVal) { |v| changedVal.*.store(v, .release) }
+        }
+        onAppLifecycle { |ev|
+            if ev is .background { sawBackground.*.store(true, .release) }
+        }
+    }
+    assert(unmountedFlag.*.load(.acquire))
+    assert(sawBackground.*.load(.acquire))
+    assert(harness.session.appPhase == .background)
+}
