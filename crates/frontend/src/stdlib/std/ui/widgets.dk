@@ -601,6 +601,8 @@ sheet :: fn(
     body: inout fn(),
 ) {
     animatedVisibility(open.get(), anim = Animation.spatialDefault(), key = key) { |prog|
+        scrimAlpha := (0.50 * prog).clamp(0.0, 0.50)
+        cardOpacity := (prog * 1.8).clamp(0.0, 1.0)
         vstack(
             align = .center,
             justify = .center,
@@ -608,8 +610,7 @@ sheet :: fn(
             style = .{
                 width = .percent(1.0),
                 height = .percent(1.0),
-                opacity = prog,
-                bg = .some(Paint.color(Color.black().withAlpha(0.50 * prog))),
+                bg = .some(Paint.color(Color.black().withAlpha(scrimAlpha))),
             },
         ) {
             card(
@@ -619,6 +620,7 @@ sheet :: fn(
                 style = .{
                     width = .px(width),
                     radius = .all(18.0),
+                    opacity = cardOpacity,
                     scale = 0.92 + 0.08 * prog,
                     offset = f32x2.new(0.0, 24.0 * (1.0 - prog)),
                 },

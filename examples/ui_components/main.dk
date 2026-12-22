@@ -53,6 +53,7 @@ use std.ui.{
     toast,
     toggle,
     toolbar,
+    useAnimate,
     useState,
     useStateWith,
     viewTransition,
@@ -191,7 +192,7 @@ controlsAndCanvasPage :: fn() {
                 if button("95%", variant = .tonal, size = .sm, key = "jmp-95") { level.set(0.95f32) }
             }
 
-            curLevel := level.get()
+            curLevel := useAnimate(level.get(), Animation.spatialDefault(), key = "c-eq-lvl")
             th := activeTheme()
             customCanvas(
                 width = 380.0,

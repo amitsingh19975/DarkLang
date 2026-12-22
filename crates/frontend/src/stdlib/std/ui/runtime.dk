@@ -1600,7 +1600,8 @@ viewTransition :: fn(
     opacityCtrl := useAnimatable(1.0f32, key = key)
     if lastRoute.get().view() != routeKey {
         lastRoute.set(String.from(routeKey))
-        opacityCtrl.snapTo(0.0f32)
+        // Start from 0.35 instead of 0.0 so route switches never flash a blank empty frame.
+        opacityCtrl.snapTo(0.35f32)
         opacityCtrl.animateTo(1.0f32, anim)
     }
     op := opacityCtrl.get().clamp(0.0, 1.0)
