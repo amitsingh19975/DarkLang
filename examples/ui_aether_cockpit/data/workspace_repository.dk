@@ -1,0 +1,577 @@
+//! Data Layer — Real OS, Git, Filesystem, Clipboard, and Background Agent Process Repository.
+//!
+//! Built directly on `std.process.Command`, `std.fs`, `std.path.Path`, `str.trim/lines/split`,
+//! and `std.ui.task.spawnBg` so every action in Aether Cockpit operates on the real local repo.
+
+use std.collections.vec.{ Vec }
+use std.db.{ Database, Prefs, all, deleteById, insert, migrate }
+fs :: use std.fs
+use std.path.{ Path }
+use std.process.{ Command }
+use std.string.{ String }
+use std.ui.{ State, Tone, spawnBg }
+use std.uuid.{ Uuid }
+
+use .domain_models.{
+    AgentTask,
+    CockpitState,
+    ContextModuleMeta,
+    DiffCheck,
+    DiffState,
+    LogEntry,
+    PlanStep,
+    RejectedEntry,
+    SemanticDiff,
+    StepStatus,
+    TaskStatus,
+    fmtTokensK,
+    makeDefaultCanvasNodes,
+    pushTaskLog,
+    pushTaskStep,
+    triggerToast,
+    updateLastStep,
+}
+
+// MARK: Shell, Clipboard & Text Helpers (Built on stdlib)
+
+collectLines :: fn(text: str, maxLines: usize = 400usize) -> Vec(String) {
+    out := Vec(String).new()
+    for line in text.lines() {
+        if out.len() >= maxLines {
+            break
+        }
+        out.push(String.from(line))
+    }
+    return out
+}
+
+runShellSync :: fn(dir: str, cmdStr: str) -> (bool, String, String) {
+    cmd := Command.new("/bin/sh")
+    cmd.arg("-c")
+    cmd.arg(cmdStr)
+    if dir.len() > 0usize {
+        cmd.currentDir(dir)
+    }
+    return match cmd.output() {
+        .ok(out) => {
+            ok := out.status.success()
+            so := match out.stdoutString() { .ok(s) => s, .err(_) => String.from("") }
+            se := match out.stderrString() { .ok(s) => s, .err(_) => String.from("") }
+            (ok, so, se)
+        },
+        .err(_) => (false, String.from(""), String.from("Failed to spawn /bin/sh")),
+    }
+}
+
+copyToClipboard :: fn(value: str) -> bool {
+    escaped := f"printf '%s' '{value}' | pbcopy"
+    res := runShellSync("", escaped.view())
+    return res.0
+}
+
+// MARK: Real Workspace Detection & File Reading
+
+detectWorkspaceRoot :: fn() -> String {
+    cwd := match fs.currentDir() {
+        .ok(p) => p,
+        .err(_) => String.from("."),
+    }
+    res := runShellSync(cwd.view(), "git rev-parse --show-toplevel 2>/dev/null")
+    if res.0 {
+        trimmed := res.1.view().trim()
+        if trimmed.len() > 0usize {
+            return String.from(trimmed)
+        }
+    }
+    return cwd
+}
+
+detectGitBranch :: fn(root: str) -> String {
+    res := runShellSync(root, "git rev-parse --abbrev-ref HEAD 2>/dev/null")
+    if res.0 {
+        b := res.1.view().trim()
+        if b.len() > 0usize {
+            return String.from(b)
+        }
+    }
+    return String.from("detached")
+}
+
+readCodeFileLines :: fn(root: str, relPath: str) -> Vec(String) {
+    fullPath := if relPath.startsWith("/") {
+        String.from(relPath)
+    } else {
+        f"{root}/{relPath}"
+    }
+    return match fs.readToString(fullPath.view()) {
+        .ok(content) => collectLines(content.view(), maxLines = 160usize),
+        .err(_) => {
+            v := Vec(String).new()
+            v.push(f"// Unable to read file: {fullPath.view()}")
+            v
+        },
+    }
+}
+
+// MARK: Real Git Diff Scanner -> Semantic Diff Cards
+
+scanGitDiffs :: fn(root: str) -> Vec(SemanticDiff) {
+    diffs := Vec(SemanticDiff).new()
+    stRes := runShellSync(root, "git status --porcelain 2>/dev/null")
+    if !stRes.0 {
+        return diffs
+    }
+    count := 0usize
+    for raw in stRes.1.view().lines() {
+        if count >= 40usize {
+            break
+        }
+        if raw.len() < 4usize {
+            continue
+        }
+        bytes := raw.asBytes()
+        xy0 := bytes[0]
+        xy1 := bytes[1]
+        tail := if String.fromUtf8(bytes.slice(3usize, bytes.len())) is .ok(decoded) {
+            decoded
+        } else {
+            String.from("")
+        }
+        filePath := String.from(tail.view().trim())
+        if filePath.view().len() == 0usize {
+            continue
+        }
+        count += 1usize
+
+        diffCmd := f"git diff -- \"{filePath.view()}\" 2>/dev/null"
+        dRes := runShellSync(root, diffCmd.view())
+        diffLines := collectLines(dRes.1.view(), maxLines = 120usize)
+        if diffLines.len() == 0usize {
+            stagedCmd := f"git diff --cached -- \"{filePath.view()}\" 2>/dev/null"
+            sRes := runShellSync(root, stagedCmd.view())
+            diffLines = collectLines(sRes.1.view(), maxLines = 120usize)
+        }
+
+        added := 0i64
+        removed := 0i64
+        for li in 0usize..diffLines.len() {
+            lv := diffLines[li].view()
+            if lv.startsWith("+") && !lv.startsWith("+++") {
+                added += 1i64
+            } else if lv.startsWith("-") && !lv.startsWith("---") {
+                removed += 1i64
+            }
+        }
+        if diffLines.len() == 0usize {
+            diffLines.push(f"+++ b/{filePath.view()} (new / untracked file)")
+        }
+
+        impact := if xy0 == 63u8 {
+            String.from("New File")
+        } else if xy0 != 32u8 && xy1 == 32u8 {
+            String.from("Staged")
+        } else {
+            String.from("Working Tree")
+        }
+        risk := if added + removed > 120i64 {
+            String.from("Medium Risk")
+        } else {
+            String.from("Low Risk")
+        }
+        checks := Vec(DiffCheck).new()
+        checks.push(DiffCheck.{ label = String.from("Delta"), value = f"+{added} / -{removed} lines", ok = true })
+        checks.push(DiffCheck.{ label = String.from("Status"), value = String.from(impact.view()), ok = true })
+
+        diffs.push(SemanticDiff.{
+            filePath = String.from(filePath.view()),
+            title = f"Changes in {filePath.view()}",
+            impact = impact,
+            risk = risk,
+            summary = f"Real git diff for {filePath.view()} (+{added} insertions, -{removed} deletions). Click Raw Diff to inspect exact hunks or Accept to stage with git add.",
+            checks = checks,
+            rawLines = diffLines,
+            state = if xy0 != 32u8 && xy0 != 63u8 && xy1 == 32u8 { DiffState.accepted } else { DiffState.pending },
+            showRaw = false,
+        })
+    }
+    return diffs
+}
+
+// MARK: Real Context Hygiene Scanner (Disk Byte/Token Measurement)
+
+estimateFileTokens :: fn(path: str) -> i64 {
+    return match fs.readToString(path) {
+        .ok(s) => ((s.view().len().to(i64) + 3i64) / 4i64).max(1i64),
+        .err(_) => 0i64,
+    }
+}
+
+scanContextModules :: fn(root: str) -> Vec(ContextModuleMeta) {
+    mods := Vec(ContextModuleMeta).new()
+
+    agentsPath := f"{root}/AGENTS.md"
+    claudePath := f"{root}/CLAUDE.md"
+    rulesPath := if fs.exists(agentsPath.view()) { agentsPath } else { claudePath }
+    rulesTok := estimateFileTokens(rulesPath.view())
+    mods.push(ContextModuleMeta.{
+        name = String.from("Repo Rules (AGENTS.md / CLAUDE.md)"),
+        path = rulesPath,
+        desc = String.from("Project instructions and coding conventions loaded from disk."),
+        tokens = if rulesTok > 0i64 { rulesTok } else { 120i64 },
+        tone = .accent,
+    })
+
+    cargoPath := f"{root}/Cargo.toml"
+    pkgPath := f"{root}/package.json"
+    manifestPath := if fs.exists(cargoPath.view()) {
+        cargoPath
+    } else if fs.exists(pkgPath.view()) {
+        pkgPath
+    } else {
+        f"{root}/build.dk"
+    }
+    manTok := estimateFileTokens(manifestPath.view())
+    mods.push(ContextModuleMeta.{
+        name = String.from("Workspace Manifest"),
+        path = manifestPath,
+        desc = String.from("Dependencies, workspace crates, and build targets."),
+        tokens = if manTok > 0i64 { manTok } else { 180i64 },
+        tone = .success,
+    })
+
+    diffRes := runShellSync(root, "git diff 2>/dev/null")
+    diffTok := ((diffRes.1.view().len().to(i64) + 3i64) / 4i64).max(80i64)
+    mods.push(ContextModuleMeta.{
+        name = String.from("Active Git Diff"),
+        path = String.from("git diff"),
+        desc = String.from("Live uncommitted hunks across modified files in this repo."),
+        tokens = diffTok,
+        tone = .warning,
+    })
+
+    memPath := f"{root}/.aether/cockpit.db"
+    memTok := estimateFileTokens(memPath.view())
+    mods.push(ContextModuleMeta.{
+        name = String.from("Rejected-Approach Memory"),
+        path = memPath,
+        desc = String.from("SQLite ORM table `rejected_memory` in .aether/cockpit.db."),
+        tokens = if memTok > 0i64 { (memTok / 8i64).max(64i64) } else { 64i64 },
+        tone = .danger,
+    })
+
+    readmePath := f"{root}/README.md"
+    readmeTok := estimateFileTokens(readmePath.view())
+    mods.push(ContextModuleMeta.{
+        name = String.from("README & Docs"),
+        path = readmePath,
+        desc = String.from("Top-level documentation (pruned by default to save context)."),
+        tokens = if readmeTok > 0i64 { readmeTok } else { 420i64 },
+        tone = .neutral,
+    })
+
+    return mods
+}
+
+// MARK: SQLite ORM (`std.db`) & Shared Preferences (`std.db.Prefs`)
+
+openCockpitDb :: fn(root: str) -> Database {
+    dirPath := f"{root}/.aether"
+    _ = fs.createDirAll(dirPath.view())
+    dbPath := f"{root}/.aether/cockpit.db"
+    db := match Database.open(dbPath.view()) {
+        .ok(d) => d,
+        .err(_) => match Database.openInMemory() {
+            .ok(m) => m,
+            .err(_) => panic("failed to open sqlite db"),
+        },
+    }
+    _ = migrate(&db, RejectedEntry)
+    return db
+}
+
+openCockpitPrefs :: fn(root: str) -> Prefs {
+    dirPath := f"{root}/.aether"
+    _ = fs.createDirAll(dirPath.view())
+    prefsPath := f"{root}/.aether/prefs.db"
+    return match Prefs.open(prefsPath.view()) {
+        .ok(p) => p,
+        .err(_) => match Prefs.openInMemory() {
+            .ok(m) => m,
+            .err(_) => panic("failed to open sqlite prefs"),
+        },
+    }
+}
+
+loadRejectedMemory :: fn(root: str) -> Vec(RejectedEntry) {
+    db := openCockpitDb(root)
+    defer db.close()
+    return match all(db, RejectedEntry) {
+        .ok(rows) => rows,
+        .err(_) => Vec(RejectedEntry).new(),
+    }
+}
+
+insertRejectedMemory :: fn(root: str, title: str, reason: str, author: str, createdAt: str) -> Uuid {
+    db := openCockpitDb(root)
+    defer db.close()
+    id := Uuid.v7()
+    entry := RejectedEntry.{
+        id = id,
+        title = String.from(title),
+        reason = String.from(reason),
+        author = String.from(author),
+        createdAt = String.from(createdAt),
+    }
+    _ = insert(&db, entry)
+    return id
+}
+
+removeRejectedMemory :: fn(app: State(CockpitState), showToast: State(bool), id: Uuid) {
+    app.mutate { |inout s|
+        db := openCockpitDb(s.workspaceRoot.view())
+        _ = deleteById(&db, RejectedEntry, id)
+        db.close()
+        s.rejectedMemory = loadRejectedMemory(s.workspaceRoot.view())
+    }
+    triggerToast(app, showToast, "Removed guardrail from SQLite memory", tone = .neutral)
+}
+
+// MARK: Bootstrap Real Cockpit State from Local Repo
+
+makeInitialCockpitState :: fn() -> CockpitState {
+    root := detectWorkspaceRoot()
+    repo := match Path.new(root.view()).fileName() {
+        .some(name) => String.from(name),
+        .none => String.from("workspace"),
+    }
+    branch := detectGitBranch(root.view())
+    diffs := scanGitDiffs(root.view())
+    dirtyCount := diffs.len()
+    mods := scanContextModules(root.view())
+    rejected := loadRejectedMemory(root.view())
+
+    cargoCheck := f"{root.view()}/Cargo.toml"
+    readmeCheck := f"{root.view()}/README.md"
+    firstFile := if diffs.len() > 0usize {
+        String.from(diffs[0].filePath.view())
+    } else if fs.exists(cargoCheck.view()) {
+        String.from("Cargo.toml")
+    } else if fs.exists(readmeCheck.view()) {
+        String.from("README.md")
+    } else {
+        String.from("examples/ui_aether_cockpit/main.dk")
+    }
+    codeLines := readCodeFileLines(root.view(), firstFile.view())
+
+    tasks := Vec(AgentTask).new()
+    steps := Vec(PlanStep).new()
+    steps.push(PlanStep.{
+        title = f"Attached to local git repo: {repo.view()}",
+        detail = f"Branch `{branch.view()}` · root `{root.view()}`",
+        status = .done,
+        time = String.from("ready"),
+    })
+    steps.push(PlanStep.{
+        title = f"Scanned working tree ({dirtyCount} modified file(s))",
+        detail = String.from("Use Semantic Diff to inspect real hunks, stage with git add, or reject to .aether/cockpit.db (SQLite)."),
+        status = if dirtyCount > 0usize { StepStatus.review } else { StepStatus.done },
+        time = String.from("live"),
+    })
+
+    logs := Vec(LogEntry).new()
+    logs.push(LogEntry.{ time = String.from("boot"), level = String.from("INFO"), msg = f"Workspace root: {root.view()}" })
+    logs.push(LogEntry.{ time = String.from("boot"), level = String.from("GIT"), msg = f"Branch: {branch.view()} · {dirtyCount} dirty file(s)" })
+    logs.push(LogEntry.{ time = String.from("boot"), level = String.from("ACP"), msg = String.from("Ready — spawn claude / codex / gemini / shell tasks or steer below.") })
+
+    tasks.push(AgentTask.{
+        id = 1i64,
+        title = f"Workspace · {repo.view()}",
+        model = String.from("Local Git + Shell"),
+        command = String.from("git status -s"),
+        status = if dirtyCount > 0usize { TaskStatus.needsReview } else { TaskStatus.verified },
+        port = 5174i64,
+        branch = String.from(branch.view()),
+        tokens = fmtTokensK(mods[0].tokens + mods[2].tokens),
+        cost = 0.00,
+        budgetCap = 2.00,
+        workDir = String.from(root.view()),
+        file = String.from(firstFile.view()),
+        invariant = String.from("Keep all builds & tests green before staging. Log rejected approaches to .aether/cockpit.db (SQLite)."),
+        specNote = f"Real repository control plane for {root.view()}",
+        steps = steps,
+        diffs = diffs,
+        logs = logs,
+    })
+
+    nodes := makeDefaultCanvasNodes(repo.view(), branch.view(), tasks[0].title.view(), dirtyCount)
+
+    return CockpitState.{
+        workspaceRoot = root,
+        repoName = repo,
+        gitBranch = branch,
+        dirtyFileCount = dirtyCount,
+        tasks = tasks,
+        activeTaskIdx = 0usize,
+        contextModules = mods,
+        rejectedMemory = rejected,
+        canvasNodes = nodes,
+        canvasZoom = 1.0,
+        codeLensFile = firstFile,
+        codeLensLines = codeLines,
+        nextPort = 5175i64,
+        nextTaskId = 2i64,
+        pendingRejectTaskIdx = 0usize,
+        pendingRejectDiffIdx = 0usize,
+        toastMsg = String.from("Aether Cockpit connected to local repository"),
+        toastTone = .success,
+    }
+}
+
+// MARK: Real Background Execution (`spawnBg` -> OS Process -> UI State)
+
+BgRunInput :: struct {
+    workDir: String,
+    shellCmd: String,
+    taskIdx: usize,
+}
+
+BgRunOutput :: struct {
+    taskIdx: usize,
+    ok: bool,
+    stdout: String,
+    stderr: String,
+}
+
+buildAgentShellCommand :: fn(model: str, prompt: str) -> String {
+    if model == "Claude Code" {
+        return f"claude -p \"{prompt}\""
+    }
+    if model == "Codex" {
+        return f"codex exec \"{prompt}\""
+    }
+    if model == "Gemini CLI" {
+        return f"gemini -p \"{prompt}\""
+    }
+    return String.from(prompt)
+}
+
+dispatchBackgroundCommand :: fn(
+    app: State(CockpitState),
+    showToast: State(bool),
+    taskIdx: usize,
+    stepTitle: str,
+    shellCmd: str,
+) {
+    workDir := app.withRef { |s| String.from(s.workspaceRoot.view()) }
+
+    app.mutate { |inout s|
+        if taskIdx < s.tasks.len() {
+            s.tasks[taskIdx].status = .running
+            det := f"Running `{shellCmd}`..."
+            cmdLog := f"$ {shellCmd}"
+            pushTaskStep(&s.tasks[taskIdx], stepTitle, det.view(), .running, "live")
+            pushTaskLog(&s.tasks[taskIdx], "exec", "CMD", cmdLog.view())
+        }
+    }
+
+    input := BgRunInput.{
+        workDir = workDir,
+        shellCmd = String.from(shellCmd),
+        taskIdx = taskIdx,
+    }
+
+    spawnBg(
+        move input,
+        move fn(inp: BgRunInput) -> BgRunOutput {
+            res := runShellSync(inp.workDir.view(), inp.shellCmd.view())
+            return BgRunOutput.{
+                taskIdx = inp.taskIdx,
+                ok = res.0,
+                stdout = res.1,
+                stderr = res.2,
+            }
+        },
+        move fn(out: BgRunOutput) {
+            app.mutate { |inout s|
+                if out.taskIdx < s.tasks.len() {
+                    ti := out.taskIdx
+                    updateLastStep(&s.tasks[ti], out.ok)
+
+                    soLines := collectLines(out.stdout.view(), maxLines = 40usize)
+                    for li in 0usize..soLines.len() {
+                        if soLines[li].view().len() > 0usize {
+                            pushTaskLog(&s.tasks[ti], "out", "OUT", soLines[li].view())
+                        }
+                    }
+                    seLines := collectLines(out.stderr.view(), maxLines = 20usize)
+                    for li in 0usize..seLines.len() {
+                        if seLines[li].view().len() > 0usize {
+                            pushTaskLog(&s.tasks[ti], "err", "STDERR", seLines[li].view())
+                        }
+                    }
+
+                    newDiffs := scanGitDiffs(s.workspaceRoot.view())
+                    s.dirtyFileCount = newDiffs.len()
+                    s.tasks[ti].diffs = newDiffs
+                    s.tasks[ti].status = if !out.ok {
+                        TaskStatus.pausedByBudget
+                    } else if s.dirtyFileCount > 0usize {
+                        TaskStatus.needsReview
+                    } else {
+                        TaskStatus.verified
+                    }
+                    s.tasks[ti].cost += 0.03
+                    s.contextModules = scanContextModules(s.workspaceRoot.view())
+                }
+            }
+            if out.ok {
+                triggerToast(app, showToast, "Command completed · diffs refreshed", tone = .success)
+            } else {
+                triggerToast(app, showToast, "Command failed · see Sandbox Logs", tone = .danger)
+            }
+        },
+    )
+}
+
+refreshWorkspaceNow :: fn(app: State(CockpitState), showToast: State(bool)) {
+    app.mutate { |inout s|
+        s.gitBranch = detectGitBranch(s.workspaceRoot.view())
+        diffs := scanGitDiffs(s.workspaceRoot.view())
+        s.dirtyFileCount = diffs.len()
+        s.contextModules = scanContextModules(s.workspaceRoot.view())
+        s.rejectedMemory = loadRejectedMemory(s.workspaceRoot.view())
+        if s.activeTaskIdx < s.tasks.len() {
+            s.tasks[s.activeTaskIdx].diffs = diffs
+            s.tasks[s.activeTaskIdx].branch = String.from(s.gitBranch.view())
+            syncMsg := f"Synced git status ({s.dirtyFileCount} modified file(s) on {s.gitBranch.view()})"
+            pushTaskLog(&s.tasks[s.activeTaskIdx], "sync", "GIT", syncMsg.view())
+        }
+    }
+    triggerToast(app, showToast, "Synced git status & context modules", tone = .success)
+}
+
+stageFileInGit :: fn(app: State(CockpitState), showToast: State(bool), taskIdx: usize, diffIdx: usize) {
+    root := app.withRef { |s| String.from(s.workspaceRoot.view()) }
+    filePath := app.withRef { |s| String.from(s.tasks[taskIdx].diffs[diffIdx].filePath.view()) }
+    cmd := f"git add -- \"{filePath.view()}\""
+    res := runShellSync(root.view(), cmd.view())
+    if res.0 {
+        app.mutate { |inout s|
+            s.tasks[taskIdx].diffs[diffIdx].state = .accepted
+            stMsg := f"Staged {filePath.view()} (git add)"
+            pushTaskLog(&s.tasks[taskIdx], "git", "GIT", stMsg.view())
+        }
+        msg := f"Staged {filePath.view()} via git add"
+        triggerToast(app, showToast, msg.view(), tone = .success)
+    } else {
+        triggerToast(app, showToast, "git add failed — check file status", tone = .danger)
+    }
+}
+
+openFileInCodeLens :: fn(app: State(CockpitState), showCodeLens: State(bool), relPath: str) {
+    app.mutate { |inout s|
+        s.codeLensFile = String.from(relPath)
+        s.codeLensLines = readCodeFileLines(s.workspaceRoot.view(), relPath)
+    }
+    showCodeLens.set(true)
+}

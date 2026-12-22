@@ -1,0 +1,225 @@
+//! View 3 — Context Hygiene (Real Disk Token Measurement, Native Toggles, Persisted Rejected Memory).
+
+use std.core.geom.{ Insets, Rect }
+use std.gfx.color.{ CornerRadius, Paint }
+use std.gfx.text.{ FontWeight }
+use std.string.{ String }
+use std.ui.{
+    Align,
+    ControlSize,
+    Elevation,
+    FontRole,
+    State,
+    Tone,
+    Variant,
+    activeTheme,
+    badge,
+    box,
+    button,
+    card,
+    customCanvas,
+    divider,
+    heading,
+    hstack,
+    scrollView,
+    spacer,
+    text,
+    toggle,
+    vstack,
+}
+
+use .domain_models.{ CockpitState, fmtTokensK }
+use .data_workspace.{ removeRejectedMemory }
+
+contextHygieneView :: fn(
+    app: State(CockpitState),
+    mod0: State(bool),
+    mod1: State(bool),
+    mod2: State(bool),
+    mod3: State(bool),
+    mod4: State(bool),
+    showToast: State(bool),
+) {
+    th := activeTheme()
+    rejCount := app.withRef { |s| s.rejectedMemory.len() }
+
+    t0 := app.withRef { |s| s.contextModules[0].tokens }
+    t1 := app.withRef { |s| s.contextModules[1].tokens }
+    t2 := app.withRef { |s| s.contextModules[2].tokens }
+    t3 := app.withRef { |s| s.contextModules[3].tokens }
+    t4 := app.withRef { |s| s.contextModules[4].tokens }
+
+    loadedTok := (if mod0.get() { t0 } else { 0i64 })
+        + (if mod1.get() { t1 } else { 0i64 })
+        + (if mod2.get() { t2 } else { 0i64 })
+        + (if mod3.get() { t3 } else { 0i64 })
+        + (if mod4.get() { t4 } else { 0i64 })
+    totalTok := (t0 + t1 + t2 + t3 + t4).max(1000i64)
+    maxBudget := totalTok.max(32000i64)
+    pct := ((loadedTok * 100i64) / maxBudget).clamp(0i64, 100i64)
+    tokReadout := f"{fmtTokensK(loadedTok).view()} / {fmtTokensK(maxBudget).view()} tok ({pct}%)"
+
+    e0 := mod0.get()
+    e1 := mod1.get()
+    e2 := mod2.get()
+    e3 := mod3.get()
+    e4 := mod4.get()
+
+    scrollView(gap = 12.0, flex = 1.0, key = "hygiene-scroll") {
+        card(gap = 10.0, padding = Insets.all(14.0), elevation = .flat) {
+            hstack(align = .center) {
+                heading("Context Window Hygiene (Measured from Disk)", role = .headline)
+                spacer()
+                badge(tokReadout.view(), tone = if pct > 75i64 { .warning } else { .accent })
+            }
+            text("Token estimates are measured live from local repo files & active git diff. Toggle modules to control prompt budget.", role = .caption, muted = true)
+
+            // Stacked Horizontal Token-Usage Bar
+            bgBar := th.surfaceInset
+            c0 := th.accent
+            c1 := th.success
+            c2 := th.warning
+            c3 := th.danger
+            c4 := th.textMuted
+            barW := 716.0f32
+            customCanvas(
+                width = barW,
+                height = 18.0,
+                style = .{
+                    bg = .some(Paint.color(bgBar)),
+                    radius = CornerRadius.all(9.0),
+                },
+            ) { |canvas|
+                canvas.fillRoundedRect(Rect.new(0.0, 0.0, barW, 18.0), CornerRadius.all(9.0), Paint.color(bgBar))
+                curX := 0.0f32
+                if e0 {
+                    w := ((t0.to(f32) / maxBudget.to(f32)) * barW).max(6.0)
+                    canvas.fillRoundedRect(Rect.new(curX + 1.0, 2.0, (w - 2.0).max(2.0), 14.0), CornerRadius.all(5.0), Paint.color(c0))
+                    curX += w
+                }
+                if e1 {
+                    w := ((t1.to(f32) / maxBudget.to(f32)) * barW).max(6.0)
+                    canvas.fillRoundedRect(Rect.new(curX + 1.0, 2.0, (w - 2.0).max(2.0), 14.0), CornerRadius.all(5.0), Paint.color(c1))
+                    curX += w
+                }
+                if e2 {
+                    w := ((t2.to(f32) / maxBudget.to(f32)) * barW).max(6.0)
+                    canvas.fillRoundedRect(Rect.new(curX + 1.0, 2.0, (w - 2.0).max(2.0), 14.0), CornerRadius.all(5.0), Paint.color(c2))
+                    curX += w
+                }
+                if e3 {
+                    w := ((t3.to(f32) / maxBudget.to(f32)) * barW).max(6.0)
+                    canvas.fillRoundedRect(Rect.new(curX + 1.0, 2.0, (w - 2.0).max(2.0), 14.0), CornerRadius.all(5.0), Paint.color(c3))
+                    curX += w
+                }
+                if e4 {
+                    w := ((t4.to(f32) / maxBudget.to(f32)) * barW).min((barW - curX).max(0.0))
+                    if w > 2.0 {
+                        canvas.fillRoundedRect(Rect.new(curX + 1.0, 2.0, (w - 2.0).max(2.0), 14.0), CornerRadius.all(5.0), Paint.color(c4))
+                    }
+                }
+            }
+
+            divider()
+
+            vstack(gap = 8.0) {
+                for i in 0usize..5usize {
+                    mName := app.withRef { |s| String.from(s.contextModules[i].name.view()) }
+                    mDesc := app.withRef { |s| String.from(s.contextModules[i].desc.view()) }
+                    mTok := app.withRef { |s| s.contextModules[i].tokens }
+                    mTone := app.withRef { |s| s.contextModules[i].tone }
+                    mTokStr := f"{fmtTokensK(mTok).view()} tok"
+                    togState := match i {
+                        0usize => mod0,
+                        1usize => mod1,
+                        2usize => mod2,
+                        3usize => mod3,
+                        _ => mod4,
+                    }
+                    togKey := f"ctx-tog-{i}"
+
+                    box(
+                        padding = Insets.symmetric(12.0, 8.0),
+                        style = .{
+                            bg = .some(Paint.color(th.surfaceInset)),
+                            borderColor = .some(th.border),
+                            borderWidth = 1.0,
+                            radius = th.controlRadius,
+                        },
+                    ) {
+                        hstack(gap = 10.0, align = .center) {
+                            box(
+                                style = .{
+                                    width = .px(10.0),
+                                    height = .px(10.0),
+                                    bg = .some(Paint.color(th.toneColor(mTone))),
+                                    radius = CornerRadius.all(999.0),
+                                },
+                            ) {}
+                            vstack(gap = 2.0, flex = 1.0) {
+                                text(mName.view(), role = .subheadline, weight = .some(FontWeight.SEMIBOLD))
+                                text(mDesc.view(), role = .caption2, muted = true)
+                            }
+                            badge(mTokStr.view(), tone = mTone)
+                            toggle("", togState, key = togKey.view())
+                        }
+                    }
+                }
+            }
+        }
+
+        // Persisted SQLite Team Rejected-Approach Memory
+        card(gap = 10.0, padding = Insets.all(14.0), elevation = .flat) {
+            hstack(align = .center) {
+                heading("Team Rejected-Approach Memory (SQLite · std.db)", role = .headline)
+                spacer()
+                rBadge := f"{rejCount} guardrails"
+                badge(rBadge.view(), tone = .warning)
+            }
+            text("Persisted in `.aether/cockpit.db` via `std.db` ORM — survives restarts and prevents repeated agent mistakes.", role = .caption, muted = true)
+            divider()
+
+            if rejCount == 0usize {
+                text("No guardrails logged yet. Reject a diff in Semantic Diff to record a persistent rule.", role = .caption, muted = true)
+            } else {
+                vstack(gap = 8.0) {
+                    for ri in 0usize..rejCount {
+                        inBounds := app.withRef { |s| ri < s.rejectedMemory.len() }
+                        if !inBounds {
+                            break
+                        }
+                        rId := app.withRef { |s| s.rejectedMemory[ri].id }
+                        rTitle := app.withRef { |s| String.from(s.rejectedMemory[ri].title.view()) }
+                        rReason := app.withRef { |s| String.from(s.rejectedMemory[ri].reason.view()) }
+                        rAuthor := app.withRef { |s| String.from(s.rejectedMemory[ri].author.view()) }
+                        rTime := app.withRef { |s| String.from(s.rejectedMemory[ri].createdAt.view()) }
+                        meta := f"{rAuthor.view()} · {rTime.view()}"
+                        delKey := f"del-mem-{ri}"
+
+                        box(
+                            padding = Insets.all(11.0),
+                            style = .{
+                                bg = .some(Paint.color(th.dangerSubtle)),
+                                borderColor = .some(th.danger.withAlpha(0.45)),
+                                borderWidth = 1.0,
+                                radius = th.controlRadius,
+                            },
+                        ) {
+                            vstack(gap = 4.0) {
+                                hstack(gap = 8.0, align = .center) {
+                                    text(rTitle.view(), role = .subheadline, weight = .some(FontWeight.SEMIBOLD))
+                                    spacer()
+                                    text(meta.view(), role = .caption2, muted = true)
+                                    if button("Delete", variant = .ghost, tone = .danger, size = .sm, key = delKey.view()) {
+                                        removeRejectedMemory(app, showToast, rId)
+                                    }
+                                }
+                                text(rReason.view(), role = .caption, muted = true)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,186 @@
+//! Aether Cockpit — Real Local AI Coding Agent Control Plane (`std.ui`).
+//!
+//! Run with:
+//!   dark run ./examples/ui_aether_cockpit
+//!
+//! Connects directly to your local git repository and OS:
+//! - Spawns real background CLI agents (`claude -p`, `codex exec`, `gemini -p`) or shell commands (`sh -c`) via `std.ui.task.spawnBg`
+//! - Parses live `git status` / `git diff` into Semantic Diff cards with `git add` staging
+//! - Persists Team Rejected-Approach Memory to `.aether/rejected_memory.tsv`
+//! - Measures real disk file sizes & token budgets in Context Hygiene
+//! - Opens real repository files on disk in Code Lens
+//! - Copies workspace paths via `pbcopy` and hosts the Sandbox Inspector in a dockable/detachable OS `panel`
+
+use std.core.geom.{ Insets, Rect }
+use std.gfx.color.{ Color, Paint }
+use std.gfx.layout.{ Align, Justify }
+use std.string.{ String }
+use std.ui.{
+    Animation,
+    Density,
+    Theme,
+    ThemeMode,
+    activeTheme,
+    dockSpace,
+    hstack,
+    panel,
+    runApp,
+    toast,
+    usePanel,
+    usePrefsValue,
+    useState,
+    useStateWith,
+    viewTransition,
+    vstack,
+    withTheme,
+    workspace,
+    zstack,
+}
+
+use .ui_canvas.{ infiniteCanvasView }
+use .ui_cockpit.{ activeTaskHeader, cockpitView }
+use .ui_diff.{ semanticDiffView }
+use .ui_hygiene.{ contextHygieneView }
+use .ui_inspector.{ sandboxInspectorBody }
+use .ui_modals.{ codeLensOverlay, cockpitCommandPalette, rejectReasonModal, spawnAgentModal }
+use .ui_task_rail.{ taskBoardRail }
+use .ui_top_bar.{ topCommandBar }
+use .data_workspace.{ makeInitialCockpitState, openCockpitPrefs }
+
+main :: fn() {
+    runApp(
+        title = "Aether Cockpit — AI Coding Agent Control Plane",
+        width = 1380u32,
+        height = 860u32,
+    ) {
+        app := useStateWith(key = "aether-state") { makeInitialCockpitState() }
+        prefsState := useStateWith(key = "aether-prefs") {
+            root := app.withRef { |s| String.from(s.workspaceRoot.view()) }
+            openCockpitPrefs(root.view())
+        }
+        viewIdx := useState(0usize, key = "view-idx")
+        filterIdx := useState(0usize, key = "flt-idx")
+
+        // Persisted Preferences via `std.db.Prefs` + `usePrefsValue` (auto-saved to .aether/prefs.db!)
+        budgetCapCents := prefsState.withMut { |inout p| usePrefsValue(&p, "budget_cap_cents", 300i64, key = "pref-cap-cents") }
+        budgetCap := useState(budgetCapCents.get().to(f32) * 0.01, key = "budget-cap")
+        curCents := (budgetCap.get() * 100.0 + 0.5).to(i64)
+        if curCents != budgetCapCents.get() {
+            budgetCapCents.set(curCents)
+        }
+        ctxMod0 := prefsState.withMut { |inout p| usePrefsValue(&p, "ctx_rules", true, key = "cm-0") }
+        ctxMod1 := prefsState.withMut { |inout p| usePrefsValue(&p, "ctx_manifest", true, key = "cm-1") }
+        ctxMod2 := prefsState.withMut { |inout p| usePrefsValue(&p, "ctx_diff", true, key = "cm-2") }
+        ctxMod3 := prefsState.withMut { |inout p| usePrefsValue(&p, "ctx_memory", true, key = "cm-3") }
+        ctxMod4 := prefsState.withMut { |inout p| usePrefsValue(&p, "ctx_readme", false, key = "cm-4") }
+
+        // Dockable, floatable & OS-window-detachable Sandbox Inspector
+        inspectorPanel := usePanel(
+            title = "Sandbox Inspector",
+            initial = .docked(.right),
+            dockSize = 310.0,
+            floatRect = Rect.new(980.0, 90.0, 340.0, 560.0),
+            detachable = true,
+            key = "panel-sandbox-inspector",
+        )
+
+        // Interactive Input & Modal States
+        steerInput := useStateWith(key = "steer-str") { String.from("") }
+        showSpawn := useState(false, key = "show-spawn")
+        spawnTitle := useStateWith(key = "spawn-title") { String.from("") }
+        spawnModelIdx := useState(0usize, key = "spawn-model")
+        spawnBudgetIdx := useState(1usize, key = "spawn-budget")
+        spawnInvariant := useStateWith(key = "spawn-inv") { String.from("") }
+
+        showReject := useState(false, key = "show-reject")
+        rejectReason := useStateWith(key = "reject-reason") { String.from("") }
+
+        showCodeLens := useState(false, key = "show-codelens")
+        codeLensPathInput := useStateWith(key = "cl-path-str") { String.from("") }
+
+        showCmd := useState(false, key = "show-cmd")
+        cmdQuery := useStateWith(key = "cmd-query") { String.from("") }
+        showToast := useState(false, key = "show-toast")
+
+        curTheme := Theme.fromSeed(Color.hex(0x6366F1u32), ThemeMode.dark, Density.compact)
+
+        withTheme(curTheme) {
+            th := activeTheme()
+            zstack(flex = 1.0, style = .{ bg = .some(Paint.color(th.bg)) }) {
+                vstack(gap = 10.0, padding = Insets.all(10.0), flex = 1.0) {
+                    topCommandBar(
+                        app,
+                        viewIdx,
+                        budgetCap,
+                        inspectorPanel,
+                        showCmd,
+                        showToast,
+                    )
+
+                    dockSpace(flex = 1.0, key = "aether-dock") {
+                        workspace(gap = 10.0, flex = 1.0) {
+                            hstack(gap = 10.0, flex = 1.0, align = .stretch) {
+                                taskBoardRail(app, filterIdx, showSpawn)
+
+                                vstack(gap = 10.0, flex = 1.0) {
+                                    activeTaskHeader(app, showCodeLens)
+
+                                    routeKey := match viewIdx.get() {
+                                        1usize => "diff",
+                                        2usize => "hygiene",
+                                        3usize => "canvas",
+                                        _ => "cockpit",
+                                    }
+                                    viewTransition(routeKey, anim = Animation.effectsFast(), key = "aether-route") {
+                                        match viewIdx.get() {
+                                            1usize => semanticDiffView(app, showReject, rejectReason, showCodeLens, showToast),
+                                            2usize => contextHygieneView(app, ctxMod0, ctxMod1, ctxMod2, ctxMod3, ctxMod4, showToast),
+                                            3usize => infiniteCanvasView(app, showToast),
+                                            _ => cockpitView(app, viewIdx, steerInput, showCodeLens, showToast),
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        panel(inspectorPanel) {
+                            sandboxInspectorBody(app, showCodeLens, showToast)
+                        }
+                    }
+                }
+
+                // Floating Liquid Glass Toast
+                tMsg := app.withRef { |s| String.from(s.toastMsg.view()) }
+                tTone := app.withRef { |s| s.toastTone }
+                vstack(justify = .end, align = .end, style = .{ width = .percent(1.0), height = .percent(1.0), padding = Insets.all(18.0) }) {
+                    toast(showToast, tMsg.view(), tone = tTone, key = "aether-toast")
+                }
+
+                // Interactive Modals & Overlays
+                spawnAgentModal(
+                    app,
+                    showSpawn,
+                    spawnTitle,
+                    spawnModelIdx,
+                    spawnBudgetIdx,
+                    spawnInvariant,
+                    filterIdx,
+                    showToast,
+                )
+                rejectReasonModal(app, showReject, rejectReason, showToast)
+                codeLensOverlay(app, showCodeLens, codeLensPathInput)
+                cockpitCommandPalette(
+                    app,
+                    showCmd,
+                    cmdQuery,
+                    viewIdx,
+                    showSpawn,
+                    showCodeLens,
+                    inspectorPanel,
+                    budgetCap,
+                    showToast,
+                )
+            }
+        }
+    }
+}

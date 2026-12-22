@@ -1,0 +1,175 @@
+//! Left Rail — Parallel Agent Task Board (ACP-decoupled).
+
+use std.core.geom.{ Insets }
+use std.gfx.color.{ Paint }
+use std.gfx.layout.{ Align, Overflow }
+use std.gfx.text.{ FontWeight }
+use std.string.{ String }
+use std.ui.{
+    ControlSize,
+    Elevation,
+    FontRole,
+    Gesture,
+    State,
+    Tone,
+    Variant,
+    activeTheme,
+    badge,
+    box,
+    button,
+    card,
+    chip,
+    divider,
+    gestureArea,
+    hstack,
+    progressBar,
+    scrollView,
+    spacer,
+    text,
+    vstack,
+}
+
+use .domain_models.{ CockpitState, TaskStatus, fmtDollars, totalSessionSpend }
+
+matchesFilter :: fn(status: TaskStatus, filterIdx: usize) -> bool = match filterIdx {
+    1usize => status == .needsReview,
+    2usize => status == .running,
+    3usize => status == .verified,
+    _ => true,
+}
+
+taskBoardRail :: fn(
+    app: State(CockpitState),
+    filterIdx: State(usize),
+    showSpawn: State(bool),
+) {
+    th := activeTheme()
+    spend := app.withRef { |s| totalSessionSpend(s) }
+    taskCount := app.withRef { |s| s.tasks.len() }
+    activeIdx := app.withRef { |s| s.activeTaskIdx }
+    curFilter := filterIdx.get()
+
+    card(
+        gap = 0.0,
+        padding = Insets.zero(),
+        elevation = .flat,
+        style = .{
+            width = .px(276.0),
+            flexShrink = 0.0,
+            overflow = .clip,
+        },
+    ) {
+        // Header
+        box(padding = Insets.all(12.0)) {
+            hstack(align = .center, gap = 8.0) {
+                vstack(gap = 1.0) {
+                    text("PARALLEL AGENT RUNS", role = .caption2, weight = .some(FontWeight.SEMIBOLD), muted = true)
+                    text("Local CLI · Shell · ACP Bus", role = .caption2, muted = true)
+                }
+                spacer()
+                if button("+ Spawn", variant = .solid, tone = .accent, size = .sm, key = "rail-spawn-btn") {
+                    showSpawn.set(true)
+                }
+            }
+        }
+        divider()
+
+        // Status Filter Chips
+        box(padding = Insets.symmetric(10.0, 8.0)) {
+            hstack(gap = 4.0, align = .center) {
+                if chip("All", selected = curFilter == 0usize, tone = .accent, key = "flt-all") {
+                    filterIdx.set(0usize)
+                }
+                if chip("Review", selected = curFilter == 1usize, tone = .warning, key = "flt-rev") {
+                    filterIdx.set(1usize)
+                }
+                if chip("Running", selected = curFilter == 2usize, tone = .accent, key = "flt-run") {
+                    filterIdx.set(2usize)
+                }
+                if chip("Done", selected = curFilter == 3usize, tone = .success, key = "flt-done") {
+                    filterIdx.set(3usize)
+                }
+            }
+        }
+
+        // Scrollable Task Cards
+        scrollView(gap = 8.0, padding = Insets.symmetric(10.0, 4.0), flex = 1.0, key = "task-list-scroll") {
+            shown := 0usize
+            for i in 0usize..taskCount {
+                status := app.withRef { |s| s.tasks[i].status }
+                if matchesFilter(status, curFilter) {
+                    shown += 1usize
+                    isSel := i == activeIdx
+                    railCol := th.toneColor(status.tone())
+                    titleStr := app.withRef { |s| String.from(s.tasks[i].title.view()) }
+                    modelStr := app.withRef { |s| String.from(s.tasks[i].model.view()) }
+                    port := app.withRef { |s| s.tasks[i].port }
+                    branchStr := app.withRef { |s| String.from(s.tasks[i].branch.view()) }
+                    cost := app.withRef { |s| s.tasks[i].cost }
+                    cap := app.withRef { |s| s.tasks[i].budgetCap }
+                    costStr := fmtDollars(cost)
+                    envStr := f":{port} · {branchStr.view()}"
+                    ratio := if cap > 0.0 { (cost / cap).clamp(0.0, 1.0) } else { 0.0 }
+                    cardKey := f"task-card-{i}"
+
+                    g := gestureArea(key = cardKey.view()) {
+                        box(
+                            style = .{
+                                bg = .some(Paint.color(if isSel { th.surfaceHover } else { th.surfaceInset })),
+                                borderColor = .some(if isSel { th.accent } else { th.border }),
+                                borderWidth = 1.0,
+                                radius = th.controlRadius,
+                                overflow = .clip,
+                            },
+                        ) {
+                            hstack(gap = 0.0, align = .stretch) {
+                                // 3px Color-Coded Left Status Rail
+                                box(style = .{ width = .px(3.0), bg = .some(Paint.color(railCol)) }) {}
+                                vstack(gap = 5.0, padding = Insets.all(10.0), flex = 1.0) {
+                                    text(
+                                        titleStr.view(),
+                                        role = .subheadline,
+                                        weight = .some(FontWeight.SEMIBOLD),
+                                        singleLine = true,
+                                    )
+                                    hstack(gap = 6.0, align = .center) {
+                                        badge(status.label(), tone = status.tone())
+                                        spacer()
+                                        text(modelStr.view(), role = .caption2, muted = true)
+                                    }
+                                    hstack(gap = 6.0, align = .center) {
+                                        text(envStr.view(), role = .caption2, muted = true, singleLine = true)
+                                        spacer()
+                                        text(costStr.view(), role = .caption2, weight = .some(FontWeight.SEMIBOLD))
+                                    }
+                                    progressBar(ratio, label = "Task Budget", color = .some(railCol))
+                                }
+                            }
+                        }
+                    }
+                    if g.gesture == .tap {
+                        app.mutate { |inout s| s.activeTaskIdx = i }
+                    }
+                }
+            }
+            if shown == 0usize {
+                box(padding = Insets.all(16.0)) {
+                    text("No tasks match this filter.", role = .caption, muted = true)
+                }
+            }
+        }
+
+        divider()
+
+        // Footer
+        spendStr := fmtDollars(spend)
+        sessStr := f"Session: {spendStr.view()}"
+        box(padding = Insets.symmetric(12.0, 9.0)) {
+            hstack(align = .center) {
+                text(sessStr.view(), role = .caption2, weight = .some(FontWeight.SEMIBOLD), muted = true)
+                spacer()
+                text("Local OS · 100% live", role = .caption2, color = .some(th.success))
+            }
+        }
+    }
+}

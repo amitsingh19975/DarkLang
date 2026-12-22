@@ -1,0 +1,169 @@
+//! Top Command & Telemetry Bar + Conditional Circuit Breaker Alert Banner.
+
+use std.core.geom.{ Insets }
+use std.gfx.color.{ CornerRadius, Paint }
+use std.gfx.text.{ FontWeight }
+use std.string.{ String }
+use std.ui.{
+    Align,
+    ControlSize,
+    Elevation,
+    FontRole,
+    Icons,
+    PanelHandle,
+    State,
+    Tone,
+    Variant,
+    activeTheme,
+    badge,
+    box,
+    button,
+    heading,
+    hstack,
+    iconPath,
+    progressBar,
+    segmentedControl,
+    slider,
+    spacer,
+    text,
+    toolbar,
+    vstack,
+}
+
+use .domain_models.{ CockpitState, fmtDollars, totalSessionSpend, triggerToast }
+use .data_workspace.{ refreshWorkspaceNow }
+
+topCommandBar :: fn(
+    app: State(CockpitState),
+    viewIdx: State(usize),
+    budgetCap: State(f32),
+    inspector: PanelHandle,
+    showCmd: State(bool),
+    showToast: State(bool),
+) {
+    th := activeTheme()
+    repo := app.withRef { |s| String.from(s.repoName.view()) }
+    branch := app.withRef { |s| String.from(s.gitBranch.view()) }
+    dirtyCount := app.withRef { |s| s.dirtyFileCount }
+    vmCount := app.withRef { |s| s.tasks.len() }
+    spend := app.withRef { |s| totalSessionSpend(s) }
+    cap := budgetCap.get()
+    overCap := spend > cap
+
+    toolbar(
+        gap = 10.0,
+        elevation = .glass,
+        style = .{ flexShrink = 0.0 },
+        key = "top-cmd-bar",
+    ) {
+        // Brand Logo (`Icons.sparkles`) + ACP Pill
+        hstack(gap = 7.0, align = .center) {
+            box(
+                padding = Insets.all(4.0),
+                style = .{
+                    bg = .some(Paint.color(th.accent)),
+                    radius = CornerRadius.all(6.0),
+                },
+            ) {
+                iconPath(Icons.sparkles(), size = 14.0, color = .some(th.accentText), key = "brand-icon")
+            }
+            heading("Aether", role = .headline)
+            badge("ACP", tone = .neutral)
+        }
+
+        // Real Repo · Branch Pill + Live Sync Button
+        repoLabel := f"{repo.view()} · {branch.view()}"
+        badge(repoLabel.view(), tone = .accent)
+        if button("Sync Git", variant = .outline, tone = .neutral, size = .sm, key = "sync-git-btn") {
+            refreshWorkspaceNow(app, showToast)
+        }
+
+        // Live Task / Dirty Status Pill
+        statusPill := f"● {vmCount} run(s) · {dirtyCount} modified"
+        badge(statusPill.view(), tone = if dirtyCount > 0usize { .warning } else { .success })
+
+        spacer()
+
+        // Center Segmented View Switcher
+        views := ["Cockpit", "Semantic Diff", "Context Hygiene", "Infinite Canvas"]
+        segmentedControl(viewIdx, views.asSlice(), variant = .solid, key = "view-seg")
+
+        spacer()
+
+        // Global Token / Cost Circuit Breaker
+        spendStr := fmtDollars(spend)
+        capStr := fmtDollars(cap)
+        readout := f"{spendStr.view()} / {capStr.view()}"
+        cbRatio := if cap > 0.0 { (spend / cap).clamp(0.0, 1.0) } else { 1.0 }
+        cbCol := if overCap { th.warning } else { th.accent }
+
+        box(
+            padding = Insets.symmetric(8.0, 4.0),
+            style = .{
+                bg = .some(Paint.color(th.surfaceInset)),
+                borderColor = .some(if overCap { th.warning } else { th.border }),
+                borderWidth = 1.0,
+                radius = th.controlRadius,
+            },
+        ) {
+            hstack(gap = 8.0, align = .center) {
+                vstack(gap = 2.0, style = .{ width = .px(108.0) }) {
+                    hstack(align = .center) {
+                        text("CB", role = .caption2, muted = true)
+                        spacer()
+                        text(readout.view(), role = .caption2, weight = .some(FontWeight.SEMIBOLD), color = .some(cbCol))
+                    }
+                    progressBar(cbRatio, label = "Circuit Breaker", color = .some(cbCol))
+                }
+                box(style = .{ width = .px(72.0) }) {
+                    slider("", budgetCap, min = 1.0, max = 6.0, step = 0.25, key = "cb-slider")
+                }
+            }
+        }
+
+        // Command Palette + Docked/Detachable Inspector Toggle
+        if button("⌘K", variant = .outline, tone = .neutral, size = .sm, key = "open-cmd") {
+            showCmd.set(true)
+        }
+        if button(
+            if inspector.isVisible() { "Inspector ●" } else { "Inspector" },
+            variant = if inspector.isVisible() { .tonal } else { .outline },
+            tone = if inspector.isVisible() { .accent } else { .neutral },
+            size = .sm,
+            key = "toggle-insp",
+        ) {
+            if inspector.isVisible() { inspector.hide() } else { inspector.show() }
+        }
+    }
+
+    // Conditional Circuit Breaker Alert Banner
+    if overCap {
+        box(
+            padding = Insets.symmetric(14.0, 7.0),
+            style = .{
+                flexShrink = 0.0,
+                bg = .some(Paint.color(th.warningSubtle)),
+                borderColor = .some(th.warning),
+                borderWidth = 1.0,
+                radius = th.controlRadius,
+            },
+        ) {
+            hstack(gap = 10.0, align = .center) {
+                badge("CIRCUIT BREAKER", tone = .warning)
+                text(
+                    "Total session spend exceeds configured cap. Running agents automatically throttled.",
+                    role = .caption,
+                    color = .some(th.warning),
+                )
+                spacer()
+                if button("Raise Cap +$2.00", variant = .tonal, tone = .warning, size = .sm, key = "raise-cap-btn") {
+                    nextCap := (budgetCap.get() + 2.0).min(6.0)
+                    budgetCap.set(nextCap)
+                    nc := fmtDollars(nextCap)
+                    msg := f"Circuit breaker cap raised to {nc.view()}"
+                    triggerToast(app, showToast, msg.view(), tone = .success)
+                }
+            }
+        }
+    }
+}

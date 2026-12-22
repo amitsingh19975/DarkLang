@@ -1,0 +1,250 @@
+//! View 1 — Orchestration Cockpit (Pinned Invariants, Live Architectural Plan, Real Steering Bar).
+
+use std.core.geom.{ Insets }
+use std.gfx.color.{ CornerRadius, Paint }
+use std.gfx.layout.{ Align, Overflow }
+use std.gfx.text.{ FontWeight }
+use std.string.{ String }
+use std.ui.{
+    ControlSize,
+    Elevation,
+    FontRole,
+    Icons,
+    State,
+    Tone,
+    Variant,
+    activeTheme,
+    badge,
+    box,
+    button,
+    card,
+    divider,
+    heading,
+    hstack,
+    iconPath,
+    scrollView,
+    spacer,
+    text,
+    textField,
+    vstack,
+}
+
+use .domain_models.{ CockpitState, StepStatus, fmtDollars }
+use .data_workspace.{ buildAgentShellCommand, dispatchBackgroundCommand, openFileInCodeLens }
+
+activeTaskHeader :: fn(app: State(CockpitState), showCodeLens: State(bool)) {
+    th := activeTheme()
+    idx := app.withRef { |s| s.activeTaskIdx }
+    status := app.withRef { |s| s.tasks[idx].status }
+    title := app.withRef { |s| String.from(s.tasks[idx].title.view()) }
+    model := app.withRef { |s| String.from(s.tasks[idx].model.view()) }
+    port := app.withRef { |s| s.tasks[idx].port }
+    branch := app.withRef { |s| String.from(s.tasks[idx].branch.view()) }
+    tok := app.withRef { |s| String.from(s.tasks[idx].tokens.view()) }
+    cost := app.withRef { |s| s.tasks[idx].cost }
+    targetFile := app.withRef { |s| String.from(s.tasks[idx].file.view()) }
+    costStr := fmtDollars(cost)
+    envStr := f":{port} · {branch.view()}"
+    tokStr := f"{tok.view()} tok · {costStr.view()}"
+
+    card(
+        gap = 0.0,
+        padding = Insets.symmetric(14.0, 9.0),
+        elevation = .flat,
+        style = .{ flexShrink = 0.0 },
+    ) {
+        hstack(gap = 10.0, align = .center) {
+            badge(status.label(), tone = status.tone())
+            heading(title.view(), role = .headline)
+            badge(model.view(), tone = .neutral)
+            spacer()
+            box(
+                padding = Insets.symmetric(8.0, 3.0),
+                style = .{
+                    bg = .some(Paint.color(th.surfaceInset)),
+                    borderColor = .some(th.border),
+                    borderWidth = 1.0,
+                    radius = CornerRadius.all(6.0),
+                },
+            ) {
+                text(envStr.view(), role = .caption2)
+            }
+            text(tokStr.view(), role = .caption, muted = true)
+            if button("Code Lens", variant = .outline, tone = .neutral, size = .sm, key = "hdr-codelens") {
+                openFileInCodeLens(app, showCodeLens, targetFile.view())
+            }
+        }
+    }
+}
+
+cockpitView :: fn(
+    app: State(CockpitState),
+    viewIdx: State(usize),
+    steerInput: State(String),
+    showCodeLens: State(bool),
+    showToast: State(bool),
+) {
+    th := activeTheme()
+    idx := app.withRef { |s| s.activeTaskIdx }
+    invariant := app.withRef { |s| String.from(s.tasks[idx].invariant.view()) }
+    specNote := app.withRef { |s| String.from(s.tasks[idx].specNote.view()) }
+    model := app.withRef { |s| String.from(s.tasks[idx].model.view()) }
+    targetFile := app.withRef { |s| String.from(s.tasks[idx].file.view()) }
+    stepCount := app.withRef { |s| s.tasks[idx].steps.len() }
+    diffCount := app.withRef { |s| s.tasks[idx].diffs.len() }
+
+    vstack(gap = 10.0, flex = 1.0) {
+        scrollView(gap = 12.0, flex = 1.0, key = "cockpit-scroll") {
+            // Pinned Invariants & Spec Card
+            box(
+                style = .{
+                    bg = .some(Paint.color(th.accentSubtle)),
+                    borderColor = .some(th.accent),
+                    borderWidth = 1.0,
+                    radius = th.cardRadius,
+                    overflow = .clip,
+                },
+            ) {
+                hstack(gap = 0.0, align = .stretch) {
+                    box(style = .{ width = .px(4.0), bg = .some(Paint.color(th.accent)) }) {}
+                    vstack(gap = 5.0, padding = Insets.all(13.0), flex = 1.0) {
+                        hstack(align = .center, gap = 8.0) {
+                            badge("PINNED INVARIANTS & SPEC", tone = .accent)
+                            spacer()
+                            text("Locked · Never buried in chat", role = .caption2, color = .some(th.accent))
+                        }
+                        text(invariant.view(), role = .body, weight = .some(FontWeight.MEDIUM))
+                        text(specNote.view(), role = .caption, muted = true)
+                    }
+                }
+            }
+
+            // Live Architectural Plan Vertical Timeline
+            card(gap = 10.0, padding = Insets.all(14.0), elevation = .flat) {
+                hstack(align = .center) {
+                    heading("Live Execution & Plan Timeline", role = .headline)
+                    spacer()
+                    stepBadge := f"{stepCount} steps"
+                    badge(stepBadge.view(), tone = .neutral)
+                }
+                divider()
+
+                vstack(gap = 8.0) {
+                    for si in 0usize..stepCount {
+                        st := app.withRef { |s| s.tasks[idx].steps[si].status }
+                        sTitle := app.withRef { |s| String.from(s.tasks[idx].steps[si].title.view()) }
+                        sDetail := app.withRef { |s| String.from(s.tasks[idx].steps[si].detail.view()) }
+                        sTime := app.withRef { |s| String.from(s.tasks[idx].steps[si].time.view()) }
+                        dotCol := th.toneColor(st.tone())
+
+                        hstack(gap = 12.0, align = .start) {
+                            vstack(
+                                gap = 0.0,
+                                align = .center,
+                                style = .{
+                                    width = .px(18.0),
+                                    padding = Insets.{ top = 4.0, right = 0.0, bottom = 0.0, left = 0.0 },
+                                },
+                            ) {
+                                box(
+                                    style = .{
+                                        width = .px(10.0),
+                                        height = .px(10.0),
+                                        bg = .some(Paint.color(dotCol)),
+                                        radius = CornerRadius.all(999.0),
+                                    },
+                                ) {}
+                                if si + 1usize < stepCount {
+                                    box(
+                                        style = .{
+                                            width = .px(2.0),
+                                            height = .px(30.0),
+                                            bg = .some(Paint.color(th.border)),
+                                            margin = Insets.{ top = 4.0, right = 0.0, bottom = 0.0, left = 0.0 },
+                                        },
+                                    ) {}
+                                }
+                            }
+
+                            box(
+                                padding = Insets.all(10.0),
+                                style = .{
+                                    flexGrow = 1.0,
+                                    bg = .some(Paint.color(th.surfaceInset)),
+                                    borderColor = .some(if st == .running || st == .review { dotCol } else { th.border }),
+                                    borderWidth = 1.0,
+                                    radius = th.controlRadius,
+                                },
+                            ) {
+                                vstack(gap = 3.0) {
+                                    hstack(gap = 8.0, align = .center) {
+                                        text(sTitle.view(), role = .subheadline, weight = .some(FontWeight.SEMIBOLD))
+                                        spacer()
+                                        badge(st.label(), tone = st.tone())
+                                        text(sTime.view(), role = .caption2, muted = true)
+                                    }
+                                    text(sDetail.view(), role = .caption, muted = true)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Quick Actions Row
+            hstack(gap = 8.0, align = .center) {
+                diffBtnLabel := f"Inspect Semantic Diff ({diffCount})"
+                if button(diffBtnLabel.view(), variant = .solid, tone = .accent, size = .sm, key = "qa-diff") {
+                    viewIdx.set(1usize)
+                }
+                if button("Context Hygiene", variant = .tonal, tone = .accent, size = .sm, key = "qa-hyg") {
+                    viewIdx.set(2usize)
+                }
+                if button("Infinite Canvas", variant = .outline, tone = .neutral, size = .sm, key = "qa-canv") {
+                    viewIdx.set(3usize)
+                }
+                if button("Run git status", variant = .outline, tone = .neutral, size = .sm, key = "qa-git") {
+                    dispatchBackgroundCommand(app, showToast, idx, "Verify working tree", "git status -s && git diff --stat")
+                }
+                spacer()
+                if button("Code Lens", variant = .ghost, tone = .neutral, size = .sm, key = "qa-lens") {
+                    openFileInCodeLens(app, showCodeLens, targetFile.view())
+                }
+            }
+        }
+
+        // Bottom Real Steering / Command Prompt Bar
+        card(
+            gap = 0.0,
+            padding = Insets.symmetric(12.0, 8.0),
+            elevation = .raised,
+            style = .{ flexShrink = 0.0 },
+        ) {
+            hstack(gap = 8.0, align = .center) {
+                iconPath(Icons.chevronRight(), size = 16.0, tone = .accent, key = "steer-icon")
+                textField(
+                    steerInput,
+                    placeholder = "Run shell cmd (e.g. git log -n 5, cargo check) or steer active agent...",
+                    style = .{ flexGrow = 1.0 },
+                    key = "steer-input",
+                )
+                badge("⌘K", tone = .neutral)
+                if button("Run", variant = .solid, tone = .accent, size = .sm, key = "steer-send") {
+                    raw := steerInput.withRef { |s| String.from(s.view()) }
+                    if raw.view().len() > 0usize {
+                        cmdStr := if raw.view() == "/verify" {
+                            String.from("git status -s && git diff --stat")
+                        } else if model.view() == "Local Git + Shell" || model.view() == "Shell Command" {
+                            String.from(raw.view())
+                        } else {
+                            buildAgentShellCommand(model.view(), raw.view())
+                        }
+                        stepLbl := f"Exec: {raw.view()}"
+                        dispatchBackgroundCommand(app, showToast, idx, stepLbl.view(), cmdStr.view())
+                        steerInput.set(String.from(""))
+                    }
+                }
+            }
+        }
+    }
+}

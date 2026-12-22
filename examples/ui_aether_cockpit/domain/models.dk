@@ -1,0 +1,320 @@
+//! Domain models, state structures, and formatting utilities for Aether Cockpit.
+
+use std.collections.vec.{ Vec }
+use std.db.{ col, table }
+use std.string.{ String }
+use std.ui.{ State, Tone }
+use std.uuid.{ Uuid }
+
+// MARK: Formatting Helpers
+
+fmtDollars :: fn(amount: f32) -> String {
+    cents := (amount * 100.0 + 0.5).to(i64)
+    dollars := cents / 100i64
+    rem := cents % 100i64
+    return if rem < 10i64 {
+        f"${dollars}.0{rem}"
+    } else {
+        f"${dollars}.{rem}"
+    }
+}
+
+fmtTokensK :: fn(tokens: i64) -> String {
+    tenths := (tokens + 50i64) / 100i64
+    whole := tenths / 10i64
+    frac := tenths % 10i64
+    return f"{whole}.{frac}k"
+}
+
+// MARK: Enums
+
+TaskStatus :: enum {
+    needsReview,
+    running,
+    verified,
+    pausedByBudget,
+}
+
+extend TaskStatus {
+    label :: fn(self) -> str = match self {
+        .needsReview => "Needs Review",
+        .running => "Running",
+        .verified => "Verified",
+        .pausedByBudget => "Paused by Budget",
+    }
+
+    tone :: fn(self) -> Tone = match self {
+        .needsReview => .warning,
+        .running => .accent,
+        .verified => .success,
+        .pausedByBudget => .danger,
+    }
+}
+
+StepStatus :: enum {
+    done,
+    running,
+    review,
+    paused,
+    pending,
+}
+
+extend StepStatus {
+    label :: fn(self) -> str = match self {
+        .done => "DONE",
+        .running => "RUNNING",
+        .review => "REVIEW",
+        .paused => "PAUSED",
+        .pending => "QUEUED",
+    }
+
+    tone :: fn(self) -> Tone = match self {
+        .done => .success,
+        .running => .accent,
+        .review => .warning,
+        .paused => .danger,
+        .pending => .neutral,
+    }
+}
+
+DiffState :: enum {
+    pending,
+    accepted,
+    rejected,
+}
+
+// MARK: Core Records
+
+PlanStep :: struct {
+    title: String,
+    detail: String,
+    status: StepStatus,
+    time: String,
+}
+
+DiffCheck :: struct {
+    label: String,
+    value: String,
+    ok: bool,
+}
+
+SemanticDiff :: struct {
+    filePath: String,
+    title: String,
+    impact: String,
+    risk: String,
+    summary: String,
+    checks: Vec(DiffCheck),
+    rawLines: Vec(String),
+    state: DiffState,
+    showRaw: bool,
+}
+
+LogEntry :: struct {
+    time: String,
+    level: String,
+    msg: String,
+}
+
+AgentTask :: struct {
+    id: i64,
+    title: String,
+    model: String,
+    command: String,
+    status: TaskStatus,
+    port: i64,
+    branch: String,
+    tokens: String,
+    cost: f32,
+    budgetCap: f32,
+    workDir: String,
+    file: String,
+    invariant: String,
+    specNote: String,
+    steps: Vec(PlanStep),
+    diffs: Vec(SemanticDiff),
+    logs: Vec(LogEntry),
+}
+
+ContextModuleMeta :: struct {
+    name: String,
+    path: String,
+    desc: String,
+    tokens: i64,
+    tone: Tone,
+}
+
+#[table(name = "rejected_memory")]
+RejectedEntry :: struct {
+    #[col(pk = true)]
+    id: Uuid,
+    #[col(index = true)]
+    title: String,
+    reason: String,
+    author: String,
+    createdAt: String,
+}
+
+CockpitPrefs :: struct {
+    budgetCap: f32 = 3.00,
+    ctxRules: bool = true,
+    ctxManifest: bool = true,
+    ctxDiff: bool = true,
+    ctxMemory: bool = true,
+    ctxReadme: bool = false,
+}
+
+CanvasNode :: struct {
+    kind: String,
+    title: String,
+    subtitle: String,
+    detail: String,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    tone: Tone,
+}
+
+CockpitState :: struct {
+    workspaceRoot: String,
+    repoName: String,
+    gitBranch: String,
+    dirtyFileCount: usize,
+    tasks: Vec(AgentTask),
+    activeTaskIdx: usize,
+    contextModules: Vec(ContextModuleMeta),
+    rejectedMemory: Vec(RejectedEntry),
+    canvasNodes: Vec(CanvasNode),
+    canvasZoom: f32,
+    codeLensFile: String,
+    codeLensLines: Vec(String),
+    nextPort: i64,
+    nextTaskId: i64,
+    pendingRejectTaskIdx: usize,
+    pendingRejectDiffIdx: usize,
+    toastMsg: String,
+    toastTone: Tone,
+}
+
+// MARK: Shared State Utilities
+
+makeDefaultCanvasNodes :: fn(
+    repoName: str,
+    branch: str,
+    activeTask: str,
+    dirtyCount: usize,
+) -> Vec(CanvasNode) {
+    nodes := Vec(CanvasNode).new()
+    nodes.push(CanvasNode.{
+        kind = String.from("INVARIANT"),
+        title = String.from("Pinned Spec & Invariants"),
+        subtitle = f"{repoName} · {branch}",
+        detail = String.from("Constraints stay locked at the top of every agent run."),
+        x = 28.0,
+        y = 26.0,
+        w = 248.0,
+        h = 122.0,
+        tone = .accent,
+    })
+    nodes.push(CanvasNode.{
+        kind = String.from("WORKSPACE"),
+        title = String.from("Git Working Tree"),
+        subtitle = f"{dirtyCount} modified file(s)",
+        detail = String.from("Live diff & AST context synced from local repository."),
+        x = 336.0,
+        y = 22.0,
+        w = 256.0,
+        h = 122.0,
+        tone = .neutral,
+    })
+    nodes.push(CanvasNode.{
+        kind = String.from("AGENT RUN"),
+        title = String.from(activeTask),
+        subtitle = String.from("Background OS Process · ACP"),
+        detail = String.from("Streams live stdout/stderr directly into Sandbox Inspector."),
+        x = 104.0,
+        y = 212.0,
+        w = 266.0,
+        h = 122.0,
+        tone = .warning,
+    })
+    nodes.push(CanvasNode.{
+        kind = String.from("RUNTIME"),
+        title = String.from("Verification & Diff Gate"),
+        subtitle = String.from("Semantic Diff · SQLite Memory"),
+        detail = String.from("Accept stages via git add; Reject logs to .aether/cockpit.db."),
+        x = 426.0,
+        y = 206.0,
+        w = 260.0,
+        h = 122.0,
+        tone = .success,
+    })
+    return nodes
+}
+
+pushTaskLog :: fn(inout task: AgentTask, time: str, level: str, msg: str) {
+    task.logs.push(LogEntry.{
+        time = String.from(time),
+        level = String.from(level),
+        msg = String.from(msg),
+    })
+}
+
+clearTaskLogs :: fn(inout task: AgentTask) {
+    task.logs.clear()
+}
+
+pushTaskStep :: fn(inout task: AgentTask, title: str, detail: str, status: StepStatus, time: str) {
+    task.steps.push(PlanStep.{
+        title = String.from(title),
+        detail = String.from(detail),
+        status = status,
+        time = String.from(time),
+    })
+}
+
+updateLastStep :: fn(inout task: AgentTask, ok: bool) {
+    if task.steps.len() > 0usize {
+        last := task.steps.len() - 1usize
+        task.steps[last].status = if ok { StepStatus.done } else { StepStatus.paused }
+        task.steps[last].time = if ok { String.from("ok") } else { String.from("err") }
+        task.steps[last].detail = if ok {
+            String.from("Completed with exit code 0.")
+        } else {
+            String.from("Exited with non-zero status — check Sandbox Logs.")
+        }
+    }
+}
+
+totalSessionSpend :: fn(in st: CockpitState) -> f32 {
+    sum := 0.0f32
+    for i in 0usize..st.tasks.len() {
+        sum += st.tasks[i].cost
+    }
+    return sum
+}
+
+triggerToast :: fn(app: State(CockpitState), showToast: State(bool), msg: str, tone: Tone = .accent) {
+    app.mutate { |inout s|
+        s.toastMsg = String.from(msg)
+        s.toastTone = tone
+    }
+    showToast.set(true)
+}
+
+logLevelTone :: fn(level: str) -> Tone {
+    if level == "DONE" || level == "OK" || level == "GIT" {
+        return .success
+    }
+    if level == "HOLD" || level == "WARN" {
+        return .warning
+    }
+    if level == "GUARD" || level == "ERR" || level == "STDERR" {
+        return .danger
+    }
+    if level == "ACP" || level == "STEER" || level == "CMD" || level == "OUT" {
+        return .accent
+    }
+    return .neutral
+}

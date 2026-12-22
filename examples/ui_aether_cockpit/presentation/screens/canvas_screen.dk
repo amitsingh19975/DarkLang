@@ -1,0 +1,230 @@
+//! View 4 — Infinite Canvas (Dot-Grid Spatial Workspace with Draggable Cards & Live Bezier Arrows).
+
+use std.core.geom.{ Insets, Rect }
+use std.core.geom.vec
+use std.gfx.color.{ Color, CornerRadius, Paint, Stroke }
+use std.gfx.display_list.{ Canvas }
+use std.gfx.layout.{ Align, Overflow, PositionMode }
+use std.gfx.path.{ Path }
+use std.gfx.text.{ FontWeight }
+use std.string.{ String }
+use std.ui.{
+    ControlSize,
+    Elevation,
+    FontRole,
+    Gesture,
+    State,
+    Tone,
+    Variant,
+    activeTheme,
+    badge,
+    box,
+    button,
+    card,
+    customCanvas,
+    gestureArea,
+    hstack,
+    spacer,
+    text,
+    toolbar,
+    useState,
+    vstack,
+    zstack,
+}
+
+use .domain_models.{ CockpitState, makeDefaultCanvasNodes, triggerToast }
+
+drawArrow :: fn(inout canvas: Canvas, from: f32x2, to: f32x2, vertical: bool, col: Color) {
+    c1 := if vertical {
+        f32x2.new(from.x, from.y + (to.y - from.y) * 0.5)
+    } else {
+        f32x2.new(from.x + (to.x - from.x) * 0.5, from.y)
+    }
+    c2 := if vertical {
+        f32x2.new(to.x, to.y - (to.y - from.y) * 0.5)
+    } else {
+        f32x2.new(to.x - (to.x - from.x) * 0.5, to.y)
+    }
+    p := Path.new()
+    p.moveTo(from)
+    p.cubicTo(c1, c2, to)
+    canvas.strokePath(move p, Stroke.new(1.8), Paint.color(col))
+
+    // Oriented arrowhead aligned with arrival tangent (to - c2)
+    tx := to.x - c2.x
+    ty := to.y - c2.y
+    len := (tx * tx + ty * ty).sqrt().max(0.001)
+    ux := tx / len
+    uy := ty / len
+    px := -uy
+    py := ux
+
+    head := Path.new()
+    head.moveTo(to)
+    head.lineTo(f32x2.new(to.x - ux * 8.5 + px * 4.5, to.y - uy * 8.5 + py * 4.5))
+    head.lineTo(f32x2.new(to.x - ux * 8.5 - px * 4.5, to.y - uy * 8.5 - py * 4.5))
+    head.close()
+    canvas.fillPath(move head, Paint.color(col))
+}
+
+infiniteCanvasView :: fn(app: State(CockpitState), showToast: State(bool)) {
+    th := activeTheme()
+    zoom := app.withRef { |s| s.canvasZoom }
+    zoomPct := (zoom * 100.0 + 0.5).to(i64)
+    zoomStr := f"{zoomPct}%"
+    nodeCount := app.withRef { |s| s.canvasNodes.len() }
+
+    dragOriginX := useState(0.0f32, key = "cv-dox")
+    dragOriginY := useState(0.0f32, key = "cv-doy")
+    dragActive := useState(-1i64, key = "cv-dact")
+
+    vstack(gap = 10.0, flex = 1.0) {
+        toolbar(gap = 8.0, elevation = .flat, style = .{ flexShrink = 0.0 }, key = "canvas-tb") {
+            badge("SPATIAL CANVAS", tone = .accent)
+            text("Drag any node card to rearrange the live execution topology.", role = .caption, muted = true)
+            spacer()
+            if button("−", variant = .outline, tone = .neutral, size = .sm, key = "cv-zout") {
+                app.mutate { |inout s| s.canvasZoom = (s.canvasZoom - 0.1).max(0.6) }
+            }
+            badge(zoomStr.view(), tone = .neutral)
+            if button("+", variant = .outline, tone = .neutral, size = .sm, key = "cv-zin") {
+                app.mutate { |inout s| s.canvasZoom = (s.canvasZoom + 0.1).min(1.4) }
+            }
+            if button("Reset", variant = .tonal, tone = .neutral, size = .sm, key = "cv-zrst") {
+                app.mutate { |inout s|
+                    s.canvasZoom = 1.0
+                    tTitle := if s.activeTaskIdx < s.tasks.len() {
+                        s.tasks[s.activeTaskIdx].title.view()
+                    } else {
+                        "Active Agent"
+                    }
+                    s.canvasNodes = makeDefaultCanvasNodes(
+                        s.repoName.view(),
+                        s.gitBranch.view(),
+                        tTitle,
+                        s.dirtyFileCount,
+                    )
+                }
+                triggerToast(app, showToast, "Canvas layout reset", tone = .neutral)
+            }
+        }
+
+        box(
+            style = .{
+                flexGrow = 1.0,
+                bg = .some(Paint.color(th.surfaceInset)),
+                borderColor = .some(th.border),
+                borderWidth = 1.0,
+                radius = th.cardRadius,
+                overflow = .clip,
+            },
+        ) {
+            zstack(flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0) }) {
+                n0x := app.withRef { |s| s.canvasNodes[0].x * zoom }
+                n0y := app.withRef { |s| s.canvasNodes[0].y * zoom }
+                n0w := app.withRef { |s| s.canvasNodes[0].w * zoom }
+                n0h := app.withRef { |s| s.canvasNodes[0].h * zoom }
+
+                n1x := app.withRef { |s| s.canvasNodes[1].x * zoom }
+                n1y := app.withRef { |s| s.canvasNodes[1].y * zoom }
+                n1w := app.withRef { |s| s.canvasNodes[1].w * zoom }
+                n1h := app.withRef { |s| s.canvasNodes[1].h * zoom }
+
+                n2x := app.withRef { |s| s.canvasNodes[2].x * zoom }
+                n2y := app.withRef { |s| s.canvasNodes[2].y * zoom }
+                n2w := app.withRef { |s| s.canvasNodes[2].w * zoom }
+                n2h := app.withRef { |s| s.canvasNodes[2].h * zoom }
+
+                n3x := app.withRef { |s| s.canvasNodes[3].x * zoom }
+                n3y := app.withRef { |s| s.canvasNodes[3].y * zoom }
+                n3h := app.withRef { |s| s.canvasNodes[3].h * zoom }
+
+                dotCol := th.border.withAlpha(0.75)
+                colA := th.accent.withAlpha(0.8)
+                colW := th.warning.withAlpha(0.75)
+                colS := th.success.withAlpha(0.85)
+                colM := th.textMuted.withAlpha(0.7)
+
+                customCanvas(
+                    width = 900.0,
+                    height = 540.0,
+                    style = .{ width = .percent(1.0), height = .percent(1.0) },
+                ) { |inout canvas|
+                    step := (24.0 * zoom).max(14.0)
+                    for gx in 0usize..38usize {
+                        for gy in 0usize..24usize {
+                            px := 16.0 + gx.to(f32) * step
+                            py := 16.0 + gy.to(f32) * step
+                            canvas.fillRoundedRect(Rect.new(px, py, 2.0, 2.0), CornerRadius.all(1.0), Paint.color(dotCol))
+                        }
+                    }
+
+                    drawArrow(&canvas, f32x2.new(n0x + n0w, n0y + n0h * 0.5), f32x2.new(n1x, n1y + n1h * 0.5), false, colA)
+                    drawArrow(&canvas, f32x2.new(n0x + n0w * 0.5, n0y + n0h), f32x2.new(n2x + n2w * 0.35, n2y), true, colW)
+                    drawArrow(&canvas, f32x2.new(n1x + n1w * 0.35, n1y + n1h), f32x2.new(n2x + n2w * 0.75, n2y), true, colM)
+                    drawArrow(&canvas, f32x2.new(n2x + n2w, n2y + n2h * 0.5), f32x2.new(n3x, n3y + n3h * 0.5), false, colS)
+                }
+
+                // Four Draggable Floating Cards
+                for ni in 0usize..nodeCount {
+                    nx := app.withRef { |s| s.canvasNodes[ni].x * zoom }
+                    ny := app.withRef { |s| s.canvasNodes[ni].y * zoom }
+                    nw := app.withRef { |s| s.canvasNodes[ni].w * zoom }
+                    nh := app.withRef { |s| s.canvasNodes[ni].h * zoom }
+                    nKind := app.withRef { |s| String.from(s.canvasNodes[ni].kind.view()) }
+                    nTitle := app.withRef { |s| String.from(s.canvasNodes[ni].title.view()) }
+                    nSub := app.withRef { |s| String.from(s.canvasNodes[ni].subtitle.view()) }
+                    nDet := app.withRef { |s| String.from(s.canvasNodes[ni].detail.view()) }
+                    nTone := app.withRef { |s| s.canvasNodes[ni].tone }
+                    acc := th.toneColor(nTone)
+                    nKey := f"cv-node-{ni}"
+
+                    box(
+                        style = .{
+                            position = .absolute,
+                            inset = Insets.{ top = ny, right = 0.0, bottom = 0.0, left = nx },
+                            width = .px(nw),
+                            height = .px(nh),
+                        },
+                    ) {
+                        g := gestureArea(key = nKey.view()) {
+                            card(
+                                gap = 5.0,
+                                padding = Insets.all(11.0),
+                                elevation = .raised,
+                                style = .{
+                                    height = .px(nh),
+                                    borderColor = .some(acc),
+                                    borderWidth = 1.0,
+                                },
+                            ) {
+                                hstack(align = .center, style = .{ width = .percent(1.0) }) {
+                                    badge(nKind.view(), tone = nTone)
+                                    spacer()
+                                    text("⋮⋮", role = .caption2, muted = true)
+                                }
+                                text(nTitle.view(), role = .subheadline, weight = .some(FontWeight.SEMIBOLD))
+                                text(nSub.view(), role = .caption2, color = .some(acc))
+                                text(nDet.view(), role = .caption2, muted = true)
+                            }
+                        }
+                        if g.gesture == .press {
+                            dragActive.set(ni.to(i64))
+                            dragOriginX.set(app.withRef { |s| s.canvasNodes[ni].x })
+                            dragOriginY.set(app.withRef { |s| s.canvasNodes[ni].y })
+                        } else if g.gesture == .drag && dragActive.get() == ni.to(i64) {
+                            nextX := (dragOriginX.get() + g.delta.x / zoom).clamp(8.0, 620.0)
+                            nextY := (dragOriginY.get() + g.delta.y / zoom).clamp(8.0, 380.0)
+                            app.mutate { |inout s|
+                                s.canvasNodes[ni].x = nextX
+                                s.canvasNodes[ni].y = nextY
+                            }
+                        } else if g.isReleased() && dragActive.get() == ni.to(i64) {
+                            dragActive.set(-1i64)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

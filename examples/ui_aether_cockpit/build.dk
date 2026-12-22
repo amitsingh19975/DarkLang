@@ -1,0 +1,20 @@
+//! Build file for Aether Cockpit — Clean Architecture (`domain/`, `data/`, `presentation/`).
+
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    b.default(&w)
+    // Domain layer
+    w.addFile("domain/models.dk", module = "domain_models")
+    // Data layer (Git, FS, Process, Clipboard, Persistence)
+    w.addFile("data/workspace_repository.dk", module = "data_workspace")
+    // Presentation layer — Components, Screens, Overlays
+    w.addFile("presentation/components/top_bar.dk", module = "ui_top_bar")
+    w.addFile("presentation/components/task_rail.dk", module = "ui_task_rail")
+    w.addFile("presentation/components/inspector_panel.dk", module = "ui_inspector")
+    w.addFile("presentation/screens/cockpit_screen.dk", module = "ui_cockpit")
+    w.addFile("presentation/screens/diff_screen.dk", module = "ui_diff")
+    w.addFile("presentation/screens/hygiene_screen.dk", module = "ui_hygiene")
+    w.addFile("presentation/screens/canvas_screen.dk", module = "ui_canvas")
+    w.addFile("presentation/overlays/modals.dk", module = "ui_modals")
+}

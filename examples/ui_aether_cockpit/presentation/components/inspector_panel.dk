@@ -1,0 +1,157 @@
+//! Right Dockable / Detachable Sandbox Inspector Panel.
+//!
+//! Displays live workspace telemetry, real clipboard copy (`pbcopy`), Code Lens launcher,
+//! and `buildAnnotatedString` color-coded live process logs.
+
+use std.core.geom.{ Insets }
+use std.gfx.color.{ CornerRadius, Paint }
+use std.gfx.text.{ FontWeight }
+use std.string.{ String }
+use std.ui.{
+    Align,
+    AnnotatedStringBuilder,
+    ControlSize,
+    FontRole,
+    State,
+    Tone,
+    Variant,
+    activeTheme,
+    badge,
+    box,
+    buildAnnotatedString,
+    button,
+    grid,
+    hstack,
+    scrollView,
+    spacer,
+    text,
+    vstack,
+}
+
+use .domain_models.{ CockpitState, clearTaskLogs, logLevelTone, triggerToast }
+use .data_workspace.{ copyToClipboard, openFileInCodeLens }
+
+sandboxInspectorBody :: fn(
+    app: State(CockpitState),
+    showCodeLens: State(bool),
+    showToast: State(bool),
+) {
+    th := activeTheme()
+    idx := app.withRef { |s| s.activeTaskIdx }
+    root := app.withRef { |s| String.from(s.workspaceRoot.view()) }
+    branch := app.withRef { |s| String.from(s.tasks[idx].branch.view()) }
+    dirty := app.withRef { |s| s.dirtyFileCount }
+    targetFile := app.withRef { |s| String.from(s.tasks[idx].file.view()) }
+    dirtyStr := f"{dirty} modified"
+
+    scrollView(gap = 12.0, flex = 1.0, key = "insp-scroll") {
+        // Workspace & Runtime Telemetry Card
+        box(
+            padding = Insets.all(10.0),
+            style = .{
+                bg = .some(Paint.color(th.surfaceInset)),
+                borderColor = .some(th.border),
+                borderWidth = 1.0,
+                radius = th.controlRadius,
+            },
+        ) {
+            vstack(gap = 8.0) {
+                hstack(align = .center) {
+                    text("Active Workspace", role = .caption, weight = .some(FontWeight.SEMIBOLD), muted = true)
+                    spacer()
+                    badge("LIVE", tone = .success)
+                }
+                hstack(gap = 6.0, align = .center) {
+                    text(root.view(), role = .caption2, color = .some(th.accent), singleLine = true)
+                    spacer()
+                    if button("Copy", variant = .ghost, tone = .neutral, size = .sm, key = "copy-path-btn") {
+                        ok := copyToClipboard(root.view())
+                        if ok {
+                            triggerToast(app, showToast, "Copied workspace path to clipboard", tone = .accent)
+                        } else {
+                            triggerToast(app, showToast, "Clipboard copy unavailable", tone = .warning)
+                        }
+                    }
+                }
+                grid(columns = 2u32, gap = 6.0) {
+                    box(
+                        padding = Insets.all(7.0),
+                        style = .{
+                            bg = .some(Paint.color(th.bg)),
+                            borderColor = .some(th.border),
+                            borderWidth = 1.0,
+                            radius = CornerRadius.all(6.0),
+                        },
+                    ) {
+                        vstack(gap = 2.0) {
+                            text("Git Branch", role = .caption2, muted = true)
+                            text(branch.view(), role = .caption, weight = .some(FontWeight.SEMIBOLD), singleLine = true)
+                        }
+                    }
+                    box(
+                        padding = Insets.all(7.0),
+                        style = .{
+                            bg = .some(Paint.color(th.bg)),
+                            borderColor = .some(th.border),
+                            borderWidth = 1.0,
+                            radius = CornerRadius.all(6.0),
+                        },
+                    ) {
+                        vstack(gap = 2.0) {
+                            text("Working Tree", role = .caption2, muted = true)
+                            text(dirtyStr.view(), role = .caption, weight = .some(FontWeight.SEMIBOLD), singleLine = true)
+                        }
+                    }
+                }
+            }
+        }
+
+        // On-Demand Code Lens Launcher (reads real file from disk!)
+        if button("</>  Open Code Lens   ⌥E", variant = .tonal, tone = .accent, size = .md, style = .{ width = .percent(1.0) }, key = "insp-codelens") {
+            openFileInCodeLens(app, showCodeLens, targetFile.view())
+        }
+
+        // Color-Coded Live Process & Sandbox Logs
+        vstack(gap = 6.0) {
+            hstack(align = .center) {
+                text("LIVE SANDBOX LOGS", role = .caption2, weight = .some(FontWeight.SEMIBOLD), muted = true)
+                spacer()
+                if button("Clear", variant = .ghost, tone = .neutral, size = .sm, key = "clear-logs-btn") {
+                    app.mutate { |inout s| clearTaskLogs(&s.tasks[idx]) }
+                    triggerToast(app, showToast, "Sandbox logs cleared", tone = .neutral)
+                }
+            }
+            box(
+                padding = Insets.all(10.0),
+                style = .{
+                    bg = .some(Paint.color(th.surfaceInset)),
+                    borderColor = .some(th.border),
+                    borderWidth = 1.0,
+                    radius = th.controlRadius,
+                },
+            ) {
+                logCount := app.withRef { |s| s.tasks[idx].logs.len() }
+                if logCount == 0usize {
+                    text("No log entries yet.", role = .caption2, muted = true)
+                } else {
+                    vstack(gap = 6.0) {
+                        for li in 0usize..logCount {
+                            lt := app.withRef { |s| if li < s.tasks[idx].logs.len() { String.from(s.tasks[idx].logs[li].time.view()) } else { String.from("") } }
+                            ll := app.withRef { |s| if li < s.tasks[idx].logs.len() { String.from(s.tasks[idx].logs[li].level.view()) } else { String.from("") } }
+                            lm := app.withRef { |s| if li < s.tasks[idx].logs.len() { String.from(s.tasks[idx].logs[li].msg.view()) } else { String.from("") } }
+                            lCol := th.toneColor(logLevelTone(ll.view()))
+                            rich := buildAnnotatedString(fn(inout b: AnnotatedStringBuilder) {
+                                b.appendColor(lt.view(), th.textMuted)
+                                b.append(" ")
+                                b.appendBold(ll.view())
+                                b.append("  ")
+                                b.appendColor(lm.view(), lCol)
+                            })
+                            text(rich, role = .caption2)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
