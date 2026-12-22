@@ -149,6 +149,8 @@ UiNode :: struct {
 
     /// Accessibility overrides.
     a11y: A11yProps = .{},
+    /// Owned copy of `a11y.label` captured during `pushNode` so temporary `f"..."` strings never dangle.
+    a11yLabel: String = String.new(),
 }
 
 // MARK: Pending Frame Input Events
@@ -450,6 +452,10 @@ extend UiFrame {
         parent := self.currentParent()
         n := node
         n.parent = parent
+        if n.a11y.label.len() > 0usize {
+            n.a11yLabel = String.from(n.a11y.label)
+            n.a11y.label = ""
+        }
         self.nodes.push(move n)
         match parent {
             .some(p) => {
@@ -626,7 +632,9 @@ extend UiFrame {
 
             id := self.nodes[i].id
             bounds := self.layoutTree.rectOf(NodeId.{ raw = i.to(u32) })
-            label := if self.nodes[i].a11y.label.len() > 0usize {
+            label := if self.nodes[i].a11yLabel.len() > 0usize {
+                String.from(self.nodes[i].a11yLabel.view())
+            } else if self.nodes[i].a11y.label.len() > 0usize {
                 String.from(self.nodes[i].a11y.label)
             } else {
                 String.from(self.nodes[i].label.view())

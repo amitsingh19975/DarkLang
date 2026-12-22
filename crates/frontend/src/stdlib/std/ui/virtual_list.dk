@@ -584,6 +584,9 @@ virtualList :: fn(
     st.gap = 0.0
     if st.padding == Insets.zero() { st.padding = padding }
     if st.flexGrow == 0.0 { st.flexGrow = flex }
+    if st.height is .auto && st.flexGrow > 0.0 {
+        st.height = Length.px(0.0)
+    }
     st.overflow = .scroll
     inset := contentBottomInset()
     st.padding.bottom += inset
@@ -884,6 +887,9 @@ virtualListFor :: fn(
     st.gap = 0.0
     if st.padding == Insets.zero() { st.padding = padding }
     if st.flexGrow == 0.0 { st.flexGrow = flex }
+    if st.height is .auto && st.flexGrow > 0.0 {
+        st.height = Length.px(0.0)
+    }
     st.overflow = .scroll
     inset := contentBottomInset()
     st.padding.bottom += inset

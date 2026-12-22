@@ -132,16 +132,16 @@ virtualListPage :: fn(lastAction: State(String)) {
 
     grid(columns = 2u32, gap = 14.0, flex = 1.0) {
         // Left: Infinite Auto-Measured Virtual List (no itemHeight required!)
-        card(gap = 10.0, elevation = .raised, style = .{ height = Length.px(520.0) }) {
-            hstack(gap = 8.0, align = .center) {
+        card(gap = 10.0, elevation = .raised, style = .{ height = Length.px(445.0) }) {
+            hstack(gap = 8.0, align = .center, style = .{ flexShrink = 0.0 }) {
                 heading("Infinite Virtual List", role = .headline)
                 spacer()
                 cntLabel := f"{infCount.get()} rows"
                 badge(cntLabel.view(), tone = .accent)
             }
-            text("Auto-measured via LazyFenwick (no itemHeight). Scroll to bottom to auto-load +100 rows.", role = .caption, muted = true)
+            text("Auto-measured via LazyFenwick (no itemHeight). Scroll to bottom to auto-load +100 rows.", role = .caption, muted = true, style = .{ flexShrink = 0.0 })
 
-            hstack(gap = 8.0, align = .center) {
+            hstack(gap = 8.0, align = .center, style = .{ flexShrink = 0.0 }) {
                 if button("Top", variant = .tonal, size = .sm, key = "vl-top") {
                     infScroll.scrollToTop(animated = true)
                 }
@@ -155,7 +155,7 @@ virtualListPage :: fn(lastAction: State(String)) {
 
             range := infScroll.visibleRange()
             meta := f"First visible: #{infScroll.firstVisibleItemIndex()} · Mounted: {range.0}..{range.1}"
-            text(meta.view(), role = .caption2, muted = true)
+            text(meta.view(), role = .caption2, muted = true, style = .{ flexShrink = 0.0 })
 
             nearEnd := virtualList(
                 itemCount = infCount.get(),
@@ -180,15 +180,15 @@ virtualListPage :: fn(lastAction: State(String)) {
         }
 
         // Right: KeyPath-Identified `virtualListFor` (`id = \Self.id`) + `animateScrollToId`
-        card(gap = 10.0, elevation = .raised, style = .{ height = Length.px(520.0) }) {
-            hstack(gap = 8.0, align = .center) {
+        card(gap = 10.0, elevation = .raised, style = .{ height = Length.px(445.0) }) {
+            hstack(gap = 8.0, align = .center, style = .{ flexShrink = 0.0 }) {
                 heading("KeyPath virtualListFor", role = .headline)
                 spacer()
                 badge("id = \\Self.id", tone = .success)
             }
-            text("Stable UiId & cached heights by item ID across prepends, plus SwiftUI-style scrollToId.", role = .caption, muted = true)
+            text("Stable UiId & cached heights by item ID across prepends, plus SwiftUI-style scrollToId.", role = .caption, muted = true, style = .{ flexShrink = 0.0 })
 
-            hstack(gap = 8.0, align = .center) {
+            hstack(gap = 8.0, align = .center, style = .{ flexShrink = 0.0 }) {
                 if button("Prepend Item", variant = .tonal, tone = .success, size = .sm, key = "vl-prep") {
                     nid := nextPrependId.get()
                     nextPrependId.set(if nid > 1u64 { nid - 1u64 } else { 1u64 })
