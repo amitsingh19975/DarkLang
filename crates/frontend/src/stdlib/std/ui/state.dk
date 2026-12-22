@@ -305,6 +305,36 @@ extend State($T) {
         unsafe { self.ptr.*.set(f(cur)) }
     }
 
+    /// Mutates the stored value in place via [`f`] and marks the active [`UiSession`] dirty
+    /// (zero moves/drops — safe for non-`Copy` structs containing `String` or `Vec`).
+    mutate :: fn(
+        in self,
+        /// In-place mutation closure receiving `inout T`.
+        f: inout fn(inout T),
+    ) {
+        unsafe { f(&self.ptr.*.value) }
+        markDirty()
+    }
+
+    /// Borrows the stored value read-only via [`f`] without copying or exposing raw pointers.
+    withRef :: fn(
+        in self,
+        /// Closure receiving `in T` and returning `R`.
+        f: inout fn(in T) -> $R,
+    ) -> R {
+        return unsafe { f(self.ptr.*.value) }
+    }
+
+    /// Mutates the stored value in place via [`f`] without marking the session dirty
+    /// (for internal per-frame registries or already-dirty drag updates).
+    withMut :: fn(
+        in self,
+        /// Closure receiving `inout T` and returning `R`.
+        f: inout fn(inout T) -> $R,
+    ) -> R {
+        return unsafe { f(&self.ptr.*.value) }
+    }
+
     /// Returns the raw [`Ptr`] to the underlying [`Signal`].
     @inline signalPtr :: fn(in self) -> Ptr(Signal(T)) = self.ptr
 }

@@ -26,6 +26,17 @@ cocoa :: use @objc(
 #include <stdlib.h>
 
 typedef struct {
+    int32_t kind;
+    uint32_t a;
+    uint32_t b;
+    float x;
+    float y;
+    uint32_t mods;
+} DarkMacEvent;
+
+#define DARK_MAC_Q_CAP 64
+
+typedef struct {
     void *nsWindow;
     void *nsView;
     void *layer;
@@ -36,16 +47,41 @@ typedef struct {
     uint32_t pendingTextChar;
     uint8_t open;
     uint8_t closeNotified;
+    DarkMacEvent q[DARK_MAC_Q_CAP];
+    int32_t qHead;
+    int32_t qTail;
 } DarkMacWin;
 
-typedef struct {
-    int32_t kind;
-    uint32_t a;
-    uint32_t b;
-    float x;
-    float y;
-    uint32_t mods;
-} DarkMacEvent;
+static DarkMacWin *g_dark_mac_wins[32];
+static int32_t g_dark_mac_win_count = 0;
+
+static inline void dark_mac_q_push(DarkMacWin *w, DarkMacEvent ev) {
+    if (!w || !w->open) return;
+    int32_t next = (w->qTail + 1) % DARK_MAC_Q_CAP;
+    if (next == w->qHead) {
+        w->qHead = (w->qHead + 1) % DARK_MAC_Q_CAP;
+    }
+    w->q[w->qTail] = ev;
+    w->qTail = next;
+}
+
+static inline int32_t dark_mac_q_pop(DarkMacWin *w, DarkMacEvent *out) {
+    if (!w || w->qHead == w->qTail) return 0;
+    *out = w->q[w->qHead];
+    w->qHead = (w->qHead + 1) % DARK_MAC_Q_CAP;
+    return 1;
+}
+
+static inline DarkMacWin * _Nullable dark_mac_find_win(NSWindow * _Nullable nsw) {
+    if (!nsw) return NULL;
+    void *raw = (__bridge void *)nsw;
+    for (int32_t i = 0; i < g_dark_mac_win_count; i++) {
+        if (g_dark_mac_wins[i] && g_dark_mac_wins[i]->nsWindow == raw) {
+            return g_dark_mac_wins[i];
+        }
+    }
+    return NULL;
+}
 
 static inline DarkMacWin * _Nullable dark_mac_win_open(
     const uint8_t *titleBytes,
@@ -93,10 +129,18 @@ static inline DarkMacWin * _Nullable dark_mac_win_open(
         CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
         if (!cs) return NULL;
 
-        [win center];
+        if (g_dark_mac_win_count == 0) {
+            [win center];
+        } else {
+            NSPoint m = [NSEvent mouseLocation];
+            NSPoint origin = NSMakePoint(m.x - (CGFloat)width * 0.5, m.y - (CGFloat)height + 24.0);
+            [win setFrameOrigin:origin];
+        }
         [win makeKeyAndOrderFront:nil];
         [app activateIgnoringOtherApps:YES];
-        [app finishLaunching];
+        if (g_dark_mac_win_count == 0) {
+            [app finishLaunching];
+        }
 
         DarkMacWin *w = (DarkMacWin *)calloc(1, sizeof(DarkMacWin));
         if (!w) {
@@ -113,6 +157,9 @@ static inline DarkMacWin * _Nullable dark_mac_win_open(
         w->scaleFactor = (scale > 1.0) ? (float)scale : 1.0f;
         w->open = 1;
         w->closeNotified = 0;
+        if (g_dark_mac_win_count < 32) {
+            g_dark_mac_wins[g_dark_mac_win_count++] = w;
+        }
         return w;
     }
 }
@@ -207,78 +254,96 @@ static inline int32_t dark_mac_win_poll_event(DarkMacWin *w, DarkMacEvent *out) 
         }
 
         NSApplication *app = [NSApplication sharedApplication];
+        // Drain OS events and route each event to its exact target `DarkMacWin` (multi-window safe!).
         for (;;) {
             NSEvent *ev = [app nextEventMatchingMask:NSEventMaskAny
                                            untilDate:nil
                                               inMode:NSDefaultRunLoopMode
                                              dequeue:YES];
-            if (!ev) return 0;
+            if (!ev) break;
+
+            DarkMacWin *dst = dark_mac_find_win([ev window]);
+            if (!dst) dst = dark_mac_find_win([app keyWindow]);
+            if (!dst) dst = w;
 
             NSEventType t = [ev type];
             NSPoint pt = [ev locationInWindow];
-            out->x = (float)pt.x;
-            out->y = (float)w->height - (float)pt.y;
-            out->mods = dark_mac_mods([ev modifierFlags]);
+            DarkMacEvent de;
+            de.kind = 0;
+            de.a = 0;
+            de.b = 0;
+            de.x = (float)pt.x;
+            de.y = (float)dst->height - (float)pt.y;
+            de.mods = dark_mac_mods([ev modifierFlags]);
 
             switch (t) {
                 case NSEventTypeLeftMouseDown:
                     [app sendEvent:ev];
-                    out->kind = 5; out->a = 0; return 1;
+                    de.kind = 5; de.a = 0; dark_mac_q_push(dst, de); break;
                 case NSEventTypeLeftMouseUp:
                     [app sendEvent:ev];
-                    out->kind = 6; out->a = 0; return 1;
+                    de.kind = 6; de.a = 0; dark_mac_q_push(dst, de); break;
                 case NSEventTypeRightMouseDown:
                     [app sendEvent:ev];
-                    out->kind = 5; out->a = 1; return 1;
+                    de.kind = 5; de.a = 1; dark_mac_q_push(dst, de); break;
                 case NSEventTypeRightMouseUp:
                     [app sendEvent:ev];
-                    out->kind = 6; out->a = 1; return 1;
+                    de.kind = 6; de.a = 1; dark_mac_q_push(dst, de); break;
                 case NSEventTypeOtherMouseDown:
                     [app sendEvent:ev];
-                    out->kind = 5; out->a = 2; return 1;
+                    de.kind = 5; de.a = 2; dark_mac_q_push(dst, de); break;
                 case NSEventTypeOtherMouseUp:
                     [app sendEvent:ev];
-                    out->kind = 6; out->a = 2; return 1;
+                    de.kind = 6; de.a = 2; dark_mac_q_push(dst, de); break;
                 case NSEventTypeMouseMoved:
                 case NSEventTypeLeftMouseDragged:
                 case NSEventTypeRightMouseDragged:
                 case NSEventTypeOtherMouseDragged:
                     [app sendEvent:ev];
-                    out->kind = 4; return 1;
+                    de.kind = 4; dark_mac_q_push(dst, de); break;
                 case NSEventTypeScrollWheel:
                     [app sendEvent:ev];
-                    out->kind = 7;
-                    out->x = (float)[ev scrollingDeltaX];
-                    out->y = (float)[ev scrollingDeltaY];
-                    return 1;
+                    de.kind = 7;
+                    de.x = (float)[ev scrollingDeltaX];
+                    de.y = (float)[ev scrollingDeltaY];
+                    dark_mac_q_push(dst, de); break;
                 case NSEventTypeKeyDown:
-                    out->kind = 8;
-                    out->a = (uint32_t)[ev keyCode];
-                    if ((out->mods & (2u | 8u)) == 0) {
+                    de.kind = 8;
+                    de.a = (uint32_t)[ev keyCode];
+                    dark_mac_q_push(dst, de);
+                    if ((de.mods & (2u | 8u)) == 0) {
                         NSString *chars = [ev characters];
                         if (chars != nil && [chars length] > 0) {
                             uint32_t cp = (uint32_t)[chars characterAtIndex:0];
-                            // Printable BMP characters, excluding DEL (127) and macOS PUA function/arrow keys.
                             if (cp >= 32u && cp != 127u && (cp < 0xF700u || cp > 0xF8FFu)) {
-                                w->pendingTextChar = cp;
+                                DarkMacEvent te = { 10, cp, 0, 0.0f, 0.0f, 0 };
+                                dark_mac_q_push(dst, te);
                             }
                         }
                     }
-                    return 1;
+                    break;
                 case NSEventTypeKeyUp:
-                    out->kind = 9;
-                    out->a = (uint32_t)[ev keyCode];
-                    return 1;
+                    de.kind = 9;
+                    de.a = (uint32_t)[ev keyCode];
+                    dark_mac_q_push(dst, de); break;
                 default:
                     [app sendEvent:ev];
                     break;
             }
         }
+        return dark_mac_q_pop(w, out);
     }
 }
 
 static inline void dark_mac_win_close(DarkMacWin *w) {
     if (!w) return;
+    for (int32_t i = 0; i < g_dark_mac_win_count; i++) {
+        if (g_dark_mac_wins[i] == w) {
+            g_dark_mac_wins[i] = g_dark_mac_wins[g_dark_mac_win_count - 1];
+            g_dark_mac_win_count--;
+            break;
+        }
+    }
     if (w->open) {
         w->open = 0;
         @autoreleasepool {

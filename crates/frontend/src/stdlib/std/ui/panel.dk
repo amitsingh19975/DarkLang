@@ -22,7 +22,7 @@ use std.gfx.text.{ FontWeight }
 use std.string.{ String }
 use std.ui.a11y.{ UiId }
 use std.ui.runtime.{ UiFrame, UiHarness, UiNode, UiNodeKind, activeFrame, useState, useStateWith }
-use std.ui.state.{ DetachedPanelSpec, RenderTarget, State, activeSession, activeTheme }
+use std.ui.state.{ DetachedPanelSpec, RenderTarget, State, activeSession, activeTheme, markDirty }
 use std.ui.style.{ Style }
 use std.ui.theme.{ ControlSize, Elevation, Theme, Tone, Variant }
 use std.ui.widgets.{ box, button, card, divider, hstack, spacer, text, vstack, zstack }
@@ -90,67 +90,53 @@ PanelHandle :: struct {
 
 extend PanelHandle {
     /// Returns the panel's current [`PanelMode`].
-    @inline mode :: fn(in self) -> PanelMode = unsafe { self.state.signalPtr().*.value.mode }
+    @inline mode :: fn(in self) -> PanelMode = self.state.withRef { |c| c.mode }
 
     /// Returns `true` when the panel is visible.
-    @inline isVisible :: fn(in self) -> bool = unsafe { self.state.signalPtr().*.value.visible }
+    @inline isVisible :: fn(in self) -> bool = self.state.withRef { |c| c.visible }
 
     /// Docks the panel into [`slot`] and makes it visible.
     dock :: fn(in self, slot: DockSlot) {
-        p := self.state.signalPtr()
-        unsafe {
-            p.*.value.mode = .docked(slot)
-            p.*.value.lastDockSlot = slot
-            p.*.value.visible = true
-            p.*.set(move p.*.value)
+        self.state.mutate { |inout c|
+            c.mode = .docked(slot)
+            c.lastDockSlot = slot
+            c.visible = true
         }
     }
 
     /// Undocks the panel into a floating window-within-a-window at [`rect`].
     floatAt :: fn(in self, rect: Rect) {
-        p := self.state.signalPtr()
-        unsafe {
-            p.*.value.floatRect = rect
-            p.*.value.mode = .floating(rect)
-            p.*.value.visible = true
-            p.*.set(move p.*.value)
+        self.state.mutate { |inout c|
+            c.floatRect = rect
+            c.mode = .floating(rect)
+            c.visible = true
         }
     }
 
     /// Detaches the panel into a native OS window (desktop) or floating window (mobile/web).
     detach :: fn(in self) {
-        p := self.state.signalPtr()
-        if unsafe { !p.*.value.detachable } { return }
-        r := unsafe { p.*.value.floatRect }
-        unsafe {
-            p.*.value.mode = .detached(r)
-            p.*.value.visible = true
-            p.*.set(move p.*.value)
+        canDetach := self.state.withRef { |c| c.detachable }
+        if !canDetach { return }
+        self.state.mutate { |inout c|
+            c.mode = .detached(c.floatRect)
+            c.visible = true
         }
     }
 
     /// Re-attaches the panel back into its last [`DockSlot`].
     attach :: fn(in self) {
-        slot := unsafe { self.state.signalPtr().*.value.lastDockSlot }
+        slot := self.state.withRef { |c| c.lastDockSlot }
         self.dock(slot)
     }
 
     /// Shows the panel.
     show :: fn(in self) {
-        p := self.state.signalPtr()
-        unsafe {
-            p.*.value.visible = true
-            p.*.set(move p.*.value)
-        }
+        self.state.mutate { |inout c| c.visible = true }
     }
 
     /// Hides the panel.
     hide :: fn(in self) {
-        p := self.state.signalPtr()
-        unsafe {
-            p.*.value.visible = false
-            p.*.set(move p.*.value)
-        }
+        self.state.mutate { |inout c| c.visible = false }
     }
 }
 
@@ -240,7 +226,12 @@ supportsOsMultiWindow :: fn() -> bool =
 
 @private(file)
 detectDropSlot :: fn(pos: f32x2, vp: f32x2) -> Option(DockSlot) {
-    edge := 56.0f32
+    // Only snap-dock when cursor is inside the window near an inner edge;
+    // dragging outside the window border detaches into a native OS window instead!
+    if pos.x < 0.0 || pos.x > vp.x || pos.y < 0.0 || pos.y > vp.y {
+        return .none
+    }
+    edge := 34.0f32
     if pos.x <= edge { return .some(.left) }
     if pos.x >= (vp.x - edge).max(edge) { return .some(.right) }
     if pos.y <= edge { return .some(.top) }
@@ -422,7 +413,6 @@ panel :: fn(
     body: inout fn(),
 ) {
     s := activeSession()
-    cfgPtr := handle.state.signalPtr()
 
     // Check if the user closed this panel's detached OS window -> re-attach cleanly!
     for i in 0usize..unsafe { s.*.closedDetachedPanels.len() } {
@@ -431,11 +421,11 @@ panel :: fn(
         }
     }
 
-    if unsafe { !cfgPtr.*.value.visible } {
+    if !handle.isVisible() {
         return
     }
 
-    mode := unsafe { cfgPtr.*.value.mode }
+    mode := handle.mode()
     effMode := match mode {
         .detached(r) => if supportsOsMultiWindow() { PanelMode.detached(r) } else { PanelMode.floating(r) },
         _ => mode,
@@ -446,16 +436,16 @@ panel :: fn(
         if targetId != handle.id {
             return
         }
-        title := unsafe { cfgPtr.*.value.title.view() }
-        dockable := unsafe { cfgPtr.*.value.dockable }
-        floatable := unsafe { cfgPtr.*.value.floatable }
+        title := handle.state.withRef { |c| String.from(c.title.view()) }
+        dockable := handle.state.withRef { |c| c.dockable }
+        floatable := handle.state.withRef { |c| c.floatable }
         vstack(gap = 10.0, padding = .all(14.0), flex = 1.0, style = .{ bg = .some(Paint.color(activeTheme().bg)) }) {
             hstack(gap = 6.0, align = .center) {
-                text(title, size = 14.0, weight = FontWeight.SEMIBOLD)
+                text(title.view(), size = 14.0, weight = FontWeight.SEMIBOLD)
                 spacer()
                 if floatable {
                     if button("Float In-App", variant = .tonal, tone = .neutral, size = .sm, key = "det-float") {
-                        r := unsafe { cfgPtr.*.value.floatRect }
+                        r := handle.state.withRef { |c| c.floatRect }
                         handle.floatAt(r)
                     }
                 }
@@ -477,10 +467,11 @@ panel :: fn(
     match effMode {
         .detached(r) => {
             // Register detached OS window request with `NativeShell` and skip drawing in main window.
+            title := handle.state.withRef { |c| String.from(c.title.view()) }
             unsafe {
                 s.*.detachedPanels.push(DetachedPanelSpec.{
                     id = handle.id,
-                    title = String.from(cfgPtr.*.value.title.view()),
+                    title = title,
                     rect = r,
                 })
             }
@@ -490,12 +481,13 @@ panel :: fn(
             regOpt := context.user.find(Ptr(std.ui.state.Signal(DockRegistry)))
             isActiveTab := true
             si := slotIndex(slot)
+            title := handle.state.withRef { |c| String.from(c.title.view()) }
 
             if regOpt is .some(regPtr) {
                 unsafe {
                     regPtr.*.value.curTabs.push(.{
                         id = handle.id,
-                        title = String.from(cfgPtr.*.value.title.view()),
+                        title = String.from(title.view()),
                         slot = slot,
                     })
                     if regPtr.*.value.activeTab[si] is .none {
@@ -525,15 +517,14 @@ panel :: fn(
                 return
             }
 
-            dockSz := unsafe { cfgPtr.*.value.dockSize }
+            dockSz := handle.state.withRef { |c| c.dockSize }
             st := match slot {
                 .left | .right => Style.{ width = .px(dockSz), flexShrink = 0.0 },
                 .top | .bottom => Style.{ height = .px(dockSz), flexShrink = 0.0 },
             }
-            title := unsafe { cfgPtr.*.value.title.view() }
-            floatable := unsafe { cfgPtr.*.value.floatable }
-            detachable := unsafe { cfgPtr.*.value.detachable }
-            closable := unsafe { cfgPtr.*.value.closable }
+            floatable := handle.state.withRef { |c| c.floatable }
+            detachable := handle.state.withRef { |c| c.detachable }
+            closable := handle.state.withRef { |c| c.closable }
 
             card(gap = 10.0, padding = .all(12.0), elevation = .raised, style = st) {
                 // Automatic tab bar when 2+ panels share this `DockSlot`!
@@ -571,13 +562,16 @@ panel :: fn(
                     }
                 }
 
-                // Header bar with Float / Pop Out / Close controls
-                hstack(gap = 4.0, align = .center) {
-                    text(title, size = 13.5, weight = FontWeight.SEMIBOLD)
+                // Header bar: draggable to undock directly into floating, plus Float / Pop Out / Close controls
+                dockDrag := dragBar(
+                    key = "p-dock-drag",
+                    style = Style.{ gap = 4.0, alignItems = .center, padding = .symmetric(2.0, 2.0) },
+                ) {
+                    text(title.view(), size = 13.5, weight = FontWeight.SEMIBOLD)
                     spacer()
                     if floatable {
                         if button("Float", variant = .ghost, tone = .neutral, size = .sm, key = "p-float") {
-                            r := unsafe { cfgPtr.*.value.floatRect }
+                            r := handle.state.withRef { |c| c.floatRect }
                             handle.floatAt(r)
                         }
                     }
@@ -592,6 +586,15 @@ panel :: fn(
                         }
                     }
                 }
+                if dockDrag.0 && floatable {
+                    d := dockDrag.1
+                    if d.x.abs() > 6.0 || d.y.abs() > 6.0 {
+                        curPos := unsafe { s.*.pointerPos }
+                        oldR := handle.state.withRef { |c| c.floatRect }
+                        newR := Rect.new((curPos.x - oldR.w * 0.5).max(0.0), (curPos.y - 16.0).max(0.0), oldR.w, oldR.h)
+                        handle.floatAt(newR)
+                    }
+                }
                 divider()
                 vstack(gap = 10.0, flex = 1.0) {
                     body()
@@ -599,11 +602,11 @@ panel :: fn(
             }
         },
         .floating(rect) => {
-            title := unsafe { cfgPtr.*.value.title.view() }
-            dockable := unsafe { cfgPtr.*.value.dockable }
-            detachable := unsafe { cfgPtr.*.value.detachable }
-            closable := unsafe { cfgPtr.*.value.closable }
-            resizable := unsafe { cfgPtr.*.value.resizable }
+            title := handle.state.withRef { |c| String.from(c.title.view()) }
+            dockable := handle.state.withRef { |c| c.dockable }
+            detachable := handle.state.withRef { |c| c.detachable }
+            closable := handle.state.withRef { |c| c.closable }
+            resizable := handle.state.withRef { |c| c.resizable }
             regOpt := context.user.find(Ptr(std.ui.state.Signal(DockRegistry)))
             pendingDrop := useState(Option(DockSlot).none, key = "p-drop")
 
@@ -621,7 +624,7 @@ panel :: fn(
                     key = "p-title-drag",
                     style = Style.{ gap = 6.0, alignItems = .center, padding = .symmetric(4.0, 2.0) },
                 ) {
-                    text(title, size = 13.5, weight = FontWeight.SEMIBOLD)
+                    text(title.view(), size = 13.5, weight = FontWeight.SEMIBOLD)
                     spacer()
                     if dockable {
                         if button("Dock", variant = .tonal, tone = .neutral, size = .sm, key = "pf-dock") {
@@ -643,20 +646,32 @@ panel :: fn(
                 if dragRes.0 {
                     delta := dragRes.1
                     vp := unsafe { s.*.viewportSize }
-                    if delta.x.abs() > 0.01 || delta.y.abs() > 0.01 {
-                        nx := (rect.x + delta.x).clamp(0.0, (vp.x - 80.0).max(0.0))
-                        ny := (rect.y + delta.y).clamp(0.0, (vp.y - 40.0).max(0.0))
-                        nextR := Rect.new(nx, ny, rect.w, rect.h)
-                        unsafe {
-                            cfgPtr.*.value.floatRect = nextR
-                            cfgPtr.*.value.mode = .floating(nextR)
-                        }
-                    }
-                    if dockable {
-                        slotOpt := detectDropSlot(unsafe { s.*.pointerPos }, vp)
-                        pendingDrop.set(slotOpt)
+                    curPos := unsafe { s.*.pointerPos }
+                    outsideWin := curPos.x < -12.0 || curPos.x > vp.x + 12.0 || curPos.y < -12.0 || curPos.y > vp.y + 12.0
+                    if outsideWin && detachable && supportsOsMultiWindow() {
+                        // Dragged past the parent window edge -> tear straight out into a native OS window!
+                        pendingDrop.set(.none)
                         if regOpt is .some(regPtr) {
-                            unsafe { regPtr.*.value.hoverDropSlot = slotOpt }
+                            unsafe { regPtr.*.value.hoverDropSlot = .none }
+                        }
+                        unsafe { s.*.activeId = .none }
+                        handle.detach()
+                    } else {
+                        if delta.x.abs() > 0.01 || delta.y.abs() > 0.01 {
+                            nx := (rect.x + delta.x).clamp(-rect.w * 0.5, (vp.x - 40.0).max(0.0))
+                            ny := (rect.y + delta.y).clamp(0.0, (vp.y - 32.0).max(0.0))
+                            nextR := Rect.new(nx, ny, rect.w, rect.h)
+                            handle.state.withMut { |inout c|
+                                c.floatRect = nextR
+                                c.mode = .floating(nextR)
+                            }
+                        }
+                        if dockable {
+                            slotOpt := detectDropSlot(curPos, vp)
+                            pendingDrop.set(slotOpt)
+                            if regOpt is .some(regPtr) {
+                                unsafe { regPtr.*.value.hoverDropSlot = slotOpt }
+                            }
                         }
                     }
                 } else if pendingDrop.get() is .some(dropSlot) {
@@ -688,9 +703,9 @@ panel :: fn(
                                 nw := (rect.w + d.x).max(220.0)
                                 nh := (rect.h + d.y).max(150.0)
                                 nextR := Rect.new(rect.x, rect.y, nw, nh)
-                                unsafe {
-                                    cfgPtr.*.value.floatRect = nextR
-                                    cfgPtr.*.value.mode = .floating(nextR)
+                                handle.state.withMut { |inout c|
+                                    c.floatRect = nextR
+                                    c.mode = .floating(nextR)
                                 }
                             }
                         }
