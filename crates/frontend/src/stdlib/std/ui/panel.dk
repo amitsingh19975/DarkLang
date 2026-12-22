@@ -436,6 +436,8 @@ panel :: fn(
         if targetId != handle.id {
             return
         }
+        f := activeFrame()
+        panelRootIdx := unsafe { f.*.nodes.len() }
         title := handle.state.withRef { |c| String.from(c.title.view()) }
         dockable := handle.state.withRef { |c| c.dockable }
         floatable := handle.state.withRef { |c| c.floatable }
@@ -458,6 +460,14 @@ panel :: fn(
             divider()
             vstack(gap = 10.0, flex = 1.0) {
                 body()
+            }
+        }
+        // Promote this panel's root vstack to be the sole root of the detached OS window's `UiFrame`,
+        // so outer main-window chrome (toolbars, headers, sidebars) never renders inside the detached window.
+        unsafe {
+            if panelRootIdx < f.*.nodes.len() {
+                f.*.nodes[panelRootIdx].parent = .none
+                f.*.root = .some(panelRootIdx)
             }
         }
         return

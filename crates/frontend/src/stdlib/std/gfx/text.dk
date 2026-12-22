@@ -231,6 +231,10 @@ TextStyle :: struct {
     lineHeight: f32 = 1.35, // multiplier (e.g. 1.35); <= 0 uses font default
     letterSpacing: f32 = 0,
     color: Color = .white(),
+    /// When `true`, scales `size` down proportionally (clamped to `minFontSize`) to fit inside `maxWidth`.
+    shrinkToFit: bool = false,
+    /// Minimum font size in logical pixels when `shrinkToFit` is enabled.
+    minFontSize: f32 = 8.0,
 }
 
 extend TextStyle {
@@ -537,6 +541,53 @@ extend TextLayout {
         }
         return out
     }
+}
+
+/// Lays out [`text`] using [`backend`], automatically shrinking `style.size` down to
+/// `style.minFontSize` when `style.shrinkToFit` is `true` and `opts.maxWidth` is exceeded.
+layoutTextFitting :: fn(
+    /// Text backend used to shape the text.
+    backend: inout some TextBackend,
+    /// UTF-8 text to lay out.
+    text: str,
+    /// Typographic style (respects `shrinkToFit` and `minFontSize`).
+    in style: TextStyle,
+    /// Layout constraints (`maxWidth`, `wrap`, `align`).
+    opts: TextLayoutOptions,
+)
+/// Fitted [`TextLayout`].
+-> TextLayout {
+    if !style.shrinkToFit {
+        return backend.layoutText(text, style, opts)
+    }
+    maxW := match opts.maxWidth {
+        .some(w) if w > 0.0 => w,
+        _ => return backend.layoutText(text, style, opts),
+    }
+    single := backend.layoutText(text, style, TextLayoutOptions.singleLine())
+    if single.bounds.w <= maxW || single.bounds.w <= 0.001 {
+        return single
+    }
+    minSz := style.minFontSize.max(4.0).min(style.size)
+    fittedSz := (style.size * (maxW / single.bounds.w)).clamp(minSz, style.size)
+    fittedStyle := TextStyle.{
+        font = style.font,
+        size = fittedSz,
+        weight = style.weight,
+        stretch = style.stretch,
+        slant = style.slant,
+        opticalSize = style.opticalSize,
+        lineHeight = style.lineHeight,
+        letterSpacing = style.letterSpacing,
+        color = style.color,
+        shrinkToFit = false,
+        minFontSize = minSz,
+    }
+    fitted := backend.layoutText(text, fittedStyle, TextLayoutOptions.singleLine())
+    if fitted.bounds.w <= maxW + 0.5 || opts.wrap == .none {
+        return fitted
+    }
+    return backend.layoutText(text, fittedStyle, opts)
 }
 
 /// Lays out a sequence of rich [`TextSpan`]s sequentially on a single baseline flow using [`backend`].

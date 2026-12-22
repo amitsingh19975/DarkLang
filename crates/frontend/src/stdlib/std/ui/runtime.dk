@@ -17,7 +17,7 @@ use std.gfx.color.{ Color, CornerRadius, LinearGradient, Paint, Shadow, Stroke }
 use std.gfx.display_list.{ Canvas, DisplayList, DrawCmd, ImageId }
 use std.gfx.layout.{ Align, DisplayMode, FlexDirection, LayoutStyle, LayoutTree, Measurer, NodeId, Overflow }
 use std.gfx.software.{ SoftwareRenderer }
-use std.gfx.text.{ BitmapTextBackend, FontWeight, GlyphAtlas, TextBackend, TextLayoutOptions, TextStyle }
+use std.gfx.text.{ BitmapTextBackend, FontWeight, GlyphAtlas, TextBackend, TextLayoutOptions, TextStyle, layoutTextFitting }
 use std.hash.{ DefaultHasher, Hasher }
 use std.io.{ println }
 use std.string.{ String }
@@ -83,6 +83,10 @@ UiNode :: struct {
     fontWeight: FontWeight = FontWeight.REGULAR,
     /// Explicit text color override.
     textColor: Option(Color) = .none,
+    /// When `true`, scales font size down to `minFontSize` to fit inside available width.
+    shrinkToFit: bool = false,
+    /// Minimum font size in logical pixels when `shrinkToFit` is enabled.
+    minFontSize: f32 = 8.0,
     /// Visual treatment variant (`solid`, `tonal`, `outline`, `ghost`, `glass`).
     variant: Variant = .solid,
     /// Semantic color intent (`accent`, `neutral`, `success`, `warning`, `danger`).
@@ -174,14 +178,16 @@ extend FrameMeasurer($TB): Measurer {
                     size = effSz,
                     weight = unsafe { self.nodesPtr.*[idx].fontWeight },
                     color = th.text,
+                    shrinkToFit = unsafe { self.nodesPtr.*[idx].shrinkToFit },
+                    minFontSize = unsafe { self.nodesPtr.*[idx].minFontSize },
                 }
                 opts := if available.w > 0.0 {
                     TextLayoutOptions.wrapped(available.w)
                 } else {
                     TextLayoutOptions.singleLine()
                 }
-                layout := unsafe { self.tbPtr.*.layoutText(self.nodesPtr.*[idx].label.view(), st, opts) }
-                Size.new(layout.bounds.w.ceil(), layout.bounds.h.ceil().max(effSz * 1.3))
+                layout := unsafe { layoutTextFitting(&self.tbPtr.*, self.nodesPtr.*[idx].label.view(), st, opts) }
+                Size.new(layout.bounds.w.ceil(), layout.bounds.h.ceil().max(effSz * 1.15))
             },
             .button => {
                 csz := unsafe { self.nodesPtr.*[idx].controlSize }
@@ -692,13 +698,25 @@ extend UiFrame {
             .text => {
                 sz := if self.nodes[idx].fontSize > 0.0 { self.nodes[idx].fontSize } else { th.fontSizeMd }
                 col := self.nodes[idx].textColor ?? th.text
-                ts := TextStyle.{ size = sz, weight = self.nodes[idx].fontWeight, color = col }
-                layout := textBackend.layoutText(
+                ts := TextStyle.{
+                    size = sz,
+                    weight = self.nodes[idx].fontWeight,
+                    color = col,
+                    shrinkToFit = self.nodes[idx].shrinkToFit,
+                    minFontSize = self.nodes[idx].minFontSize,
+                }
+                layout := layoutTextFitting(
+                    &textBackend,
                     self.nodes[idx].label.view(),
                     ts,
                     TextLayoutOptions.wrapped(r.w.max(1.0)),
                 )
-                canvas.drawText(layout, f32x2.new(r.x, r.y))
+                ty := if ts.shrinkToFit {
+                    r.y + (r.h - layout.bounds.h).max(0.0) * 0.5
+                } else {
+                    r.y
+                }
+                canvas.drawText(layout, f32x2.new(r.x, ty))
             },
             .badge => {
                 col := self.nodes[idx].textColor ?? th.toneColor(self.nodes[idx].tone)

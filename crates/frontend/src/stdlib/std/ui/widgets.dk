@@ -285,13 +285,15 @@ divider :: fn(style: Style = .{}) {
 
 // MARK: Display Widgets
 
-/// Static text label.
+/// Static text label (set `shrinkToFit = true` to auto-scale font size down to `minFontSize` to fit width).
 text :: fn(
     content: str,
     size: f32 = 0.0,
     weight: FontWeight = FontWeight.REGULAR,
     color: Option(Color) = .none,
     muted: bool = false,
+    shrinkToFit: bool = false,
+    minFontSize: f32 = 8.0,
     style: Style = .{},
     a11y: A11yProps = .{},
 ) {
@@ -301,6 +303,8 @@ text :: fn(
     node.label = String.from(content)
     node.fontSize = size
     node.fontWeight = weight
+    node.shrinkToFit = shrinkToFit
+    node.minFontSize = minFontSize
     node.textColor = match color {
         .some(c) => .some(c),
         .none => if muted { .some(activeTheme().textMuted) } else { .none },
@@ -313,9 +317,20 @@ heading :: fn(
     content: str,
     size: f32 = 20.0,
     color: Option(Color) = .none,
+    shrinkToFit: bool = false,
+    minFontSize: f32 = 10.0,
     style: Style = .{},
 ) {
-    text(content, size = size, weight = FontWeight.BOLD, color = color, style = style, a11y = .{ role = .heading })
+    text(
+        content,
+        size = size,
+        weight = FontWeight.BOLD,
+        color = color,
+        shrinkToFit = shrinkToFit,
+        minFontSize = minFontSize,
+        style = style,
+        a11y = .{ role = .heading },
+    )
 }
 
 /// Compact semantic pill badge.
