@@ -1,0 +1,588 @@
+//! RFC 9562 Universally Unique Identifiers (`std.uuid`).
+//!
+//! Provides compact 16-byte stack-allocated [`Uuid`] values with:
+//! - **UUIDv4** ([`Uuid.v4`]): cryptographically random IDs backed by [`std.rand.fillOsRandom`].
+//! - **UUIDv7** ([`Uuid.v7`]): Unix-millisecond time-ordered IDs ideal for SQLite / B-tree primary
+//!   keys (lexicographical byte order matches chronological creation order).
+//! - **UUIDv5** ([`Uuid.v5`]): deterministic SHA-1 name-based IDs with RFC 9562 namespaces
+//!   ([`NAMESPACE_DNS`], [`NAMESPACE_URL`], [`NAMESPACE_OID`], [`NAMESPACE_X500`]).
+//! - **Parsing & Formatting**: hyphenated (`36` chars), simple (`32` chars), braced (`{...}`),
+//!   URN (`urn:uuid:...`), uppercase, and `Display` (`f"{id}"`).
+
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.cmp.{ Eq, Ordering, PartialEq, PartialOrd }
+use std.core.dyn.{ Dyn }
+use std.core.fmt.{ Display, Format, Writer }
+use std.core.mem.{ zeroed }
+use std.core.option.{ Option }
+use std.core.result.{ Result }
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
+use std.core.test.{ test }
+use std.crypto.{ Sha1, randomBytes }
+use std.hash.{ DefaultHasher, Hash, Hasher }
+use std.rand.{ OsRng, Rng }
+use std.string.{ String }
+use std.time.{ SystemTime }
+use.syntax std.core.syntax
+
+// MARK: Errors & Variant Enum
+
+/// Error returned when parsing a [`Uuid`] from text or bytes fails.
+UuidError :: enum: u8 {
+    /// Input length did not match 16 bytes or a valid UUID string format.
+    invalidLength,
+    /// Encountered a non-hexadecimal character.
+    invalidHex,
+    /// Missing or misplaced `-` hyphen separator.
+    invalidHyphen,
+    /// Invalid `{...}` braces or `urn:uuid:` prefix.
+    invalidFormat,
+}
+
+extend UuidError: PartialEq, Eq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = match self {
+        .invalidLength => other is .invalidLength,
+        .invalidHex => other is .invalidHex,
+        .invalidHyphen => other is .invalidHyphen,
+        .invalidFormat => other is .invalidFormat,
+    }
+}
+
+/// RFC 9562 UUID variant field (encoded in the top bits of byte 8).
+UuidVariant :: enum: u8 {
+    /// Reserved for NCS backward compatibility (`0xxx`).
+    ncs,
+    /// Standard RFC 4122 / RFC 9562 variant (`10xx`).
+    rfc9562,
+    /// Reserved for Microsoft COM backward compatibility (`110x`).
+    microsoft,
+    /// Reserved for future definition (`111x`).
+    future,
+}
+
+extend UuidVariant: PartialEq, Eq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = match self {
+        .ncs => other is .ncs,
+        .rfc9562 => other is .rfc9562,
+        .microsoft => other is .microsoft,
+        .future => other is .future,
+    }
+}
+
+// MARK: Uuid Struct & Standard Constants
+
+/// 128-bit RFC 9562 Universally Unique Identifier stored in big-endian byte order.
+Uuid :: struct {
+    /// Raw 16 bytes in big-endian (network) order.
+    bytes: [16]u8,
+}
+
+/// Nil UUID (`00000000-0000-0000-0000-000000000000`).
+NIL :: Uuid.{
+    bytes = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+}
+
+/// Max UUID (`ffffffff-ffff-ffff-ffff-ffffffffffff`).
+MAX :: Uuid.{
+    bytes = [
+        0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8,
+        0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8,
+    ],
+}
+
+/// RFC 9562 DNS namespace (`6ba7b810-9dad-11d1-80b4-00c04fd430c8`).
+NAMESPACE_DNS :: Uuid.{
+    bytes = [
+        0x6Bu8, 0xA7u8, 0xB8u8, 0x10u8, 0x9Du8, 0xADu8, 0x11u8, 0xD1u8,
+        0x80u8, 0xB4u8, 0x00u8, 0xC0u8, 0x4Fu8, 0xD4u8, 0x30u8, 0xC8u8,
+    ],
+}
+
+/// RFC 9562 URL namespace (`6ba7b811-9dad-11d1-80b4-00c04fd430c8`).
+NAMESPACE_URL :: Uuid.{
+    bytes = [
+        0x6Bu8, 0xA7u8, 0xB8u8, 0x11u8, 0x9Du8, 0xADu8, 0x11u8, 0xD1u8,
+        0x80u8, 0xB4u8, 0x00u8, 0xC0u8, 0x4Fu8, 0xD4u8, 0x30u8, 0xC8u8,
+    ],
+}
+
+/// RFC 9562 ISO OID namespace (`6ba7b812-9dad-11d1-80b4-00c04fd430c8`).
+NAMESPACE_OID :: Uuid.{
+    bytes = [
+        0x6Bu8, 0xA7u8, 0xB8u8, 0x12u8, 0x9Du8, 0xADu8, 0x11u8, 0xD1u8,
+        0x80u8, 0xB4u8, 0x00u8, 0xC0u8, 0x4Fu8, 0xD4u8, 0x30u8, 0xC8u8,
+    ],
+}
+
+/// RFC 9562 X.500 DN namespace (`6ba7b814-9dad-11d1-80b4-00c04fd430c8`).
+NAMESPACE_X500 :: Uuid.{
+    bytes = [
+        0x6Bu8, 0xA7u8, 0xB8u8, 0x14u8, 0x9Du8, 0xADu8, 0x11u8, 0xD1u8,
+        0x80u8, 0xB4u8, 0x00u8, 0xC0u8, 0x4Fu8, 0xD4u8, 0x30u8, 0xC8u8,
+    ],
+}
+
+// MARK: Hex & SHA-1 Helpers
+
+@private(file)
+HEX_LOWER :: [
+    b'0', b'1', b'2', b'3', b'4', b'5', b'6', b'7',
+    b'8', b'9', b'a', b'b', b'c', b'd', b'e', b'f',
+]
+
+@private(file)
+HEX_LOWER_CHARS :: [
+    '0', '1', '2', '3', '4', '5', '6', '7',
+    '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
+]
+
+@private(file)
+HEX_UPPER_CHARS :: [
+    '0', '1', '2', '3', '4', '5', '6', '7',
+    '8', '9', 'A', 'B', 'C', 'D', 'E', 'F',
+]
+
+@private(file)
+@inline
+hexNibble :: fn(c: u8) -> Option(u8) {
+    if c >= b'0' && c <= b'9' {
+        return .some(c - b'0')
+    }
+    if c >= b'a' && c <= b'f' {
+        return .some(c - b'a' + 10u8)
+    }
+    if c >= b'A' && c <= b'F' {
+        return .some(c - b'A' + 10u8)
+    }
+    return .none
+}
+
+// MARK: Uuid Methods
+
+extend Uuid {
+    /// Returns the nil UUID (`00000000-0000-0000-0000-000000000000`).
+    @inline nil :: fn() -> Self = NIL
+
+    /// Returns the max UUID (`ffffffff-ffff-ffff-ffff-ffffffffffff`).
+    @inline max :: fn() -> Self = MAX
+
+    /// Creates a [`Uuid`] from a 16-byte big-endian array.
+    @inline fromBytes :: fn(bytes: [16]u8) -> Self = .{ bytes = bytes }
+
+    /// Creates a [`Uuid`] from a 16-byte slice.
+    fromSlice :: fn(slice: []u8) -> Result(Self, UuidError) {
+        if slice.len() != 16usize {
+            return .err(.invalidLength)
+        }
+        b := unsafe { zeroed([16]u8) }
+        for i in 0usize..16usize {
+            b[i] = slice[i]
+        }
+        return .ok(.{ bytes = b })
+    }
+
+    /// Creates a [`Uuid`] from a big-endian `u128`.
+    fromU128 :: fn(v: u128) -> Self {
+        b := unsafe { zeroed([16]u8) }
+        for i in 0usize..16usize {
+            shift := ((15usize - i) * 8usize).to(u128)
+            b[i] = ((v >> shift) & 0xFFu128).to(u8)
+        }
+        return .{ bytes = b }
+    }
+
+    /// Converts this [`Uuid`] to a big-endian `u128`.
+    toU128 :: fn(in self) -> u128 {
+        acc := 0u128
+        for i in 0usize..16usize {
+            acc = (acc << 8u128) | self.bytes[i].to(u128)
+        }
+        return acc
+    }
+
+    /// Returns a copy of the raw 16 big-endian bytes.
+    @inline asBytes :: fn(in self) -> [16]u8 = self.bytes
+
+    /// Generates a cryptographically random RFC 9562 **UUIDv4** using OS entropy (`OsRng`).
+    v4 :: fn() -> Self {
+        b := unsafe { zeroed([16]u8) }
+        s := b.asSlice()
+        _ = randomBytes(out s)
+        b[6] = (b[6] & 0x0Fu8) | 0x40u8 // version 4
+        b[8] = (b[8] & 0x3Fu8) | 0x80u8 // RFC 9562 variant (10xx)
+        return .{ bytes = b }
+    }
+
+    /// Generates a deterministic **UUIDv4** from any caller-supplied [`Rng`].
+    v4FromRng :: fn(rng: inout some Rng) -> Self {
+        hi := rng.nextU64()
+        lo := rng.nextU64()
+        b := unsafe { zeroed([16]u8) }
+        for i in 0usize..8usize {
+            shift := ((7usize - i) * 8usize).to(u64)
+            b[i] = ((hi >> shift) & 0xFFu64).to(u8)
+            b[8usize + i] = ((lo >> shift) & 0xFFu64).to(u8)
+        }
+        b[6] = (b[6] & 0x0Fu8) | 0x40u8
+        b[8] = (b[8] & 0x3Fu8) | 0x80u8
+        return .{ bytes = b }
+    }
+
+    /// Generates a time-ordered RFC 9562 **UUIDv7** using the current Unix millisecond timestamp
+    /// and 74 bits of OS cryptographic randomness.
+    ///
+    /// Lexicographical sorting of UUIDv7 bytes or strings matches chronological creation order,
+    /// making it ideal for SQLite / B-tree primary keys.
+    v7 :: fn() -> Self {
+        unixMs := (SystemTime.now().unixNanos / 1_000_000u128).to(u64)
+        return Self.v7FromTimestamp(unixMs)
+    }
+
+    /// Generates an RFC 9562 **UUIDv7** with an explicit 48-bit Unix millisecond timestamp
+    /// and 74 bits of OS cryptographic randomness.
+    v7FromTimestamp :: fn(unixMs: u64) -> Self {
+        b := unsafe { zeroed([16]u8) }
+        s := b.asSlice()
+        _ = randomBytes(out s)
+        // 48-bit big-endian Unix timestamp in milliseconds (bytes 0..6)
+        b[0] = ((unixMs >> 40u64) & 0xFFu64).to(u8)
+        b[1] = ((unixMs >> 32u64) & 0xFFu64).to(u8)
+        b[2] = ((unixMs >> 24u64) & 0xFFu64).to(u8)
+        b[3] = ((unixMs >> 16u64) & 0xFFu64).to(u8)
+        b[4] = ((unixMs >> 8u64) & 0xFFu64).to(u8)
+        b[5] = (unixMs & 0xFFu64).to(u8)
+        b[6] = (b[6] & 0x0Fu8) | 0x70u8 // version 7
+        b[8] = (b[8] & 0x3Fu8) | 0x80u8 // RFC 9562 variant (10xx)
+        return .{ bytes = b }
+    }
+
+    /// Generates a deterministic RFC 9562 **UUIDv5** (SHA-1) from a namespace UUID and raw name bytes.
+    v5 :: fn(namespace: Self, name: []u8) -> Self {
+        h := Sha1.new()
+        h.update(namespace.bytes.asSlice())
+        h.update(name)
+        digest := h.finish()
+        b := unsafe { zeroed([16]u8) }
+        for i in 0usize..16usize {
+            b[i] = digest[i]
+        }
+        b[6] = (b[6] & 0x0Fu8) | 0x50u8 // version 5
+        b[8] = (b[8] & 0x3Fu8) | 0x80u8 // RFC 9562 variant (10xx)
+        return .{ bytes = b }
+    }
+
+    /// Generates a deterministic RFC 9562 **UUIDv5** (SHA-1) from a namespace UUID and string name.
+    @inline
+    v5Str :: fn(namespace: Self, name: str) -> Self = Self.v5(namespace, name.asBytes())
+
+    /// Parses a [`Uuid`] from canonical hyphenated (`36`), simple (`32`), braced (`{...}`),
+    /// or URN (`urn:uuid:...`) hexadecimal text (case-insensitive).
+    parse :: fn(s: str) -> Result(Self, UuidError) {
+        raw := s.asBytes()
+        start := 0usize
+        end := raw.len()
+
+        // Optional `urn:uuid:` prefix (9 bytes)
+        if end == 45usize {
+            if (raw[0] == b'u' || raw[0] == b'U')
+                && (raw[1] == b'r' || raw[1] == b'R')
+                && (raw[2] == b'n' || raw[2] == b'N')
+                && raw[3] == b':'
+                && (raw[4] == b'u' || raw[4] == b'U')
+                && (raw[5] == b'u' || raw[5] == b'U')
+                && (raw[6] == b'i' || raw[6] == b'I')
+                && (raw[7] == b'd' || raw[7] == b'D')
+                && raw[8] == b':'
+            {
+                start = 9usize
+            } else {
+                return .err(.invalidFormat)
+            }
+        } else if end == 38usize {
+            if raw[0] == b'{' && raw[37] == b'}' {
+                start = 1usize
+                end = 37usize
+            } else {
+                return .err(.invalidFormat)
+            }
+        }
+
+        len := end - start
+        b := unsafe { zeroed([16]u8) }
+        if len == 32usize {
+            for i in 0usize..16usize {
+                hi := match hexNibble(raw[start + i * 2usize]) {
+                    .some(v) => v,
+                    .none => return .err(.invalidHex),
+                }
+                lo := match hexNibble(raw[start + i * 2usize + 1usize]) {
+                    .some(v) => v,
+                    .none => return .err(.invalidHex),
+                }
+                b[i] = (hi << 4u8) | lo
+            }
+            return .ok(.{ bytes = b })
+        }
+
+        if len != 36usize {
+            return .err(.invalidLength)
+        }
+
+        if raw[start + 8usize] != b'-'
+            || raw[start + 13usize] != b'-'
+            || raw[start + 18usize] != b'-'
+            || raw[start + 23usize] != b'-'
+        {
+            return .err(.invalidHyphen)
+        }
+
+        pos := start
+        for i in 0usize..16usize {
+            if i == 4usize || i == 6usize || i == 8usize || i == 10usize {
+                pos += 1usize
+            }
+            hi := match hexNibble(raw[pos]) {
+                .some(v) => v,
+                .none => return .err(.invalidHex),
+            }
+            lo := match hexNibble(raw[pos + 1usize]) {
+                .some(v) => v,
+                .none => return .err(.invalidHex),
+            }
+            b[i] = (hi << 4u8) | lo
+            pos += 2usize
+        }
+        return .ok(.{ bytes = b })
+    }
+
+    /// Returns the 4-bit version number (e.g. `4`, `5`, `7`).
+    @inline version :: fn(in self) -> u8 = (self.bytes[6] >> 4u8) & 0x0Fu8
+
+    /// Returns the [`UuidVariant`] encoded in byte 8.
+    variant :: fn(in self) -> UuidVariant {
+        v := self.bytes[8]
+        if (v & 0x80u8) == 0u8 {
+            return .ncs
+        }
+        if (v & 0xC0u8) == 0x80u8 {
+            return .rfc9562
+        }
+        if (v & 0xE0u8) == 0xC0u8 {
+            return .microsoft
+        }
+        return .future
+    }
+
+    /// Returns `true` if all 16 bytes are zero ([`NIL`]).
+    isNil :: fn(in self) -> bool {
+        for i in 0usize..16usize {
+            if self.bytes[i] != 0u8 { return false }
+        }
+        return true
+    }
+
+    /// Returns `true` if all 16 bytes are `0xFF` ([`MAX`]).
+    isMax :: fn(in self) -> bool {
+        for i in 0usize..16usize {
+            if self.bytes[i] != 0xFFu8 { return false }
+        }
+        return true
+    }
+
+    /// Extracts the 48-bit Unix millisecond timestamp if this is a **UUIDv7**, or `.none` otherwise.
+    timestampMs :: fn(in self) -> Option(u64) {
+        if self.version() != 7u8 || self.variant() != .rfc9562 {
+            return .none
+        }
+        ts := (self.bytes[0].to(u64) << 40u64)
+            | (self.bytes[1].to(u64) << 32u64)
+            | (self.bytes[2].to(u64) << 24u64)
+            | (self.bytes[3].to(u64) << 16u64)
+            | (self.bytes[4].to(u64) << 8u64)
+            | self.bytes[5].to(u64)
+        return .some(ts)
+    }
+
+    /// Formats into a stack-allocated 36-byte canonical hyphenated buffer (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`).
+    formatHyphenated :: fn(in self, upper: bool = false) -> [36]u8 {
+        out := unsafe { zeroed([36]u8) }
+        pos := 0usize
+        for i in 0usize..16usize {
+            if i == 4usize || i == 6usize || i == 8usize || i == 10usize {
+                out[pos] = b'-'
+                pos += 1usize
+            }
+            byte := self.bytes[i]
+            hi := ((byte >> 4u8) & 0x0Fu8).to(usize)
+            lo := (byte & 0x0Fu8).to(usize)
+            hCh := if upper { HEX_UPPER_CHARS[hi] } else { HEX_LOWER_CHARS[hi] }
+            lCh := if upper { HEX_UPPER_CHARS[lo] } else { HEX_LOWER_CHARS[lo] }
+            out[pos] = hCh.to(u32).to(u8)
+            out[pos + 1usize] = lCh.to(u32).to(u8)
+            pos += 2usize
+        }
+        return out
+    }
+
+    @private(file)
+    appendHyphenated :: fn(in self, dst: inout String, upper: bool) {
+        for i in 0usize..16usize {
+            if i == 4usize || i == 6usize || i == 8usize || i == 10usize {
+                dst.pushChar('-')
+            }
+            byte := self.bytes[i]
+            hi := ((byte >> 4u8) & 0x0Fu8).to(usize)
+            lo := (byte & 0x0Fu8).to(usize)
+            dst.pushChar(if upper { HEX_UPPER_CHARS[hi] } else { HEX_LOWER_CHARS[hi] })
+            dst.pushChar(if upper { HEX_UPPER_CHARS[lo] } else { HEX_LOWER_CHARS[lo] })
+        }
+    }
+
+    /// Formats as a canonical lowercase hyphenated [`String`] (`36` chars).
+    toString :: fn(in self) -> String {
+        s := String.withCapacity(36usize)
+        self.appendHyphenated(&s, upper = false)
+        return s
+    }
+
+    /// Formats as an uppercase hyphenated [`String`] (`36` chars).
+    toUpperString :: fn(in self) -> String {
+        s := String.withCapacity(36usize)
+        self.appendHyphenated(&s, upper = true)
+        return s
+    }
+
+    /// Formats as a 32-character lowercase hex [`String`] with no hyphens.
+    toSimpleString :: fn(in self) -> String {
+        s := String.withCapacity(32usize)
+        for i in 0usize..16usize {
+            byte := self.bytes[i]
+            s.pushChar(HEX_LOWER_CHARS[((byte >> 4u8) & 0x0Fu8).to(usize)])
+            s.pushChar(HEX_LOWER_CHARS[(byte & 0x0Fu8).to(usize)])
+        }
+        return s
+    }
+
+    /// Formats as an RFC 9562 URN (`urn:uuid:xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`).
+    toUrnString :: fn(in self) -> String {
+        s := String.withCapacity(45usize)
+        s.pushStr("urn:uuid:")
+        self.appendHyphenated(&s, upper = false)
+        return s
+    }
+}
+
+// MARK: Standard Trait Implementations
+
+extend Uuid: PartialEq, Eq {
+    eq :: fn(in self, other: in Self) -> bool {
+        for i in 0usize..16usize {
+            if self.bytes[i] != other.bytes[i] { return false }
+        }
+        return true
+    }
+}
+
+extend Uuid: Hash {
+    hash :: fn(in self, state: inout some Hasher) {
+        state.write(self.bytes.asSlice())
+    }
+}
+
+extend Uuid: PartialOrd {
+    partialCmp :: fn(in self, other: in Self) -> Option(Ordering) = .some(self.cmp(other))
+}
+
+extend Uuid {
+    /// Total lexicographical comparison in big-endian byte order (chronological for UUIDv7).
+    cmp :: fn(in self, other: in Self) -> Ordering {
+        for i in 0usize..16usize {
+            if self.bytes[i] < other.bytes[i] { return .less }
+            if self.bytes[i] > other.bytes[i] { return .greater }
+        }
+        return .equal
+    }
+}
+
+extend Uuid: Display {
+    show :: fn(in self, w: inout Dyn(Writer), _f: Format) {
+        s := self.toString()
+        w.writeStr(s.view())
+    }
+}
+
+// MARK: Unit Tests
+
+#[test]
+testUuidV4 :: fn() {
+    a := Uuid.v4()
+    b := Uuid.v4()
+    assert(a.version() == 4u8)
+    assert(a.variant() == .rfc9562)
+    assert(b.version() == 4u8)
+    assert(b.variant() == .rfc9562)
+    assert(a != b)
+    assert(!a.isNil())
+    assert(a.timestampMs() is .none)
+}
+
+#[test]
+testUuidV7 :: fn() {
+    u1 := Uuid.v7FromTimestamp(1700000000000u64)
+    u2 := Uuid.v7FromTimestamp(1700000000500u64)
+    assert(u1.version() == 7u8)
+    assert(u1.variant() == .rfc9562)
+    assert(u1.timestampMs() == .some(1700000000000u64))
+    assert(u2.timestampMs() == .some(1700000000500u64))
+    assert(u1 < u2)
+
+    live := Uuid.v7()
+    assert(live.version() == 7u8)
+    assert(live.variant() == .rfc9562)
+    assert(live.timestampMs() is .some(_))
+}
+
+#[test]
+testUuidV5 :: fn() {
+    // RFC 9562 / RFC 4122 canonical test vector: NAMESPACE_DNS + "www.example.com"
+    u := Uuid.v5Str(NAMESPACE_DNS, "www.example.com")
+    assert(u.version() == 5u8)
+    assert(u.variant() == .rfc9562)
+    assert(u.toString().view() == "2ed6657d-e927-568b-95e1-2665a8aea6a2")
+}
+
+#[test]
+testUuidParseAndFormat :: fn() {
+    canonical := "550e8400-e29b-41d4-a716-446655440000"
+    u1 := match Uuid.parse(canonical) { .ok(v) => v, .err(_) => { assert(false); return } }
+    u2 := match Uuid.parse("550E8400E29B41D4A716446655440000") { .ok(v) => v, .err(_) => { assert(false); return } }
+    u3 := match Uuid.parse("{550e8400-e29b-41d4-a716-446655440000}") { .ok(v) => v, .err(_) => { assert(false); return } }
+    u4 := match Uuid.parse("urn:uuid:550e8400-e29b-41d4-a716-446655440000") { .ok(v) => v, .err(_) => { assert(false); return } }
+
+    assert(u1 == u2)
+    assert(u1 == u3)
+    assert(u1 == u4)
+    assert(u1.toString().view() == canonical)
+    assert(u1.toSimpleString().view() == "550e8400e29b41d4a716446655440000")
+    assert(u1.toUpperString().view() == "550E8400-E29B-41D4-A716-446655440000")
+    assert(u1.toUrnString().view() == "urn:uuid:550e8400-e29b-41d4-a716-446655440000")
+    assert(Uuid.fromU128(u1.toU128()) == u1)
+
+    // Display formatting (`f"{u1}"`) and hashing
+    formatted := f"{u1}"
+    assert(formatted.view() == canonical)
+    h1 := DefaultHasher.new()
+    u1.hash(&h1)
+    h2 := DefaultHasher.new()
+    u2.hash(&h2)
+    assert(h1.finish() == h2.finish())
+
+    // Invalid inputs
+    assert(Uuid.parse("too-short") == .err(.invalidLength))
+    assert(Uuid.parse("550e8400xe29b-41d4-a716-446655440000") == .err(.invalidHyphen))
+    assert(Uuid.parse("550e8400-e29b-41d4-a716-44665544000g") == .err(.invalidHex))
+}

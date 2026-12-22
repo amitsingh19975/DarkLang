@@ -1,0 +1,664 @@
+//! OS-backed cryptographic digests, HMAC, PBKDF2, HKDF, and BLAKE2b (`std.crypto.digest`).
+//!
+//! - **macOS / iOS**: Apple `CommonCrypto` (`CC_SHA1/256/384/512`, `CCHmac`, `CCKeyDerivationPBKDF`)
+//! - **Windows**: Windows CNG (`bcrypt.dll`)
+//! - **Linux / Android / BSD**: OpenSSL / BoringSSL (`libcrypto`)
+//! - **WASM / WASI / Freestanding**: pure-Dark FIPS 180-4 / RFC 2104 / RFC 2898 fallback
+//! - **BLAKE2b** (RFC 7693) & **HKDF-SHA256** (RFC 5869): cross-platform on all targets.
+
+use std.collections.vec.{ Vec }
+use std.core.base
+use std.core.compiler.{ info, target }
+use std.core.mem.{ zeroed }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
+use std.crypto.encoding.{ CryptoError }
+use.syntax std.core.syntax
+
+// MARK: Platform OS Digest / HMAC / PBKDF2 Bridges
+
+using #if target().isApple() {
+    os_dig :: use @c(
+        "<CommonCrypto/CommonCryptor.h>",
+        "<CommonCrypto/CommonDigest.h>",
+        "<CommonCrypto/CommonHMAC.h>",
+        "<CommonCrypto/CommonKeyDerivation.h>",
+        code = "
+#include <stdint.h>
+#include <stdlib.h>
+
+static inline void dark_dig_sha1(const uint8_t *d, size_t n, uint8_t *o) { CC_SHA1(d, (CC_LONG)n, o); }
+static inline void dark_dig_sha256(const uint8_t *d, size_t n, uint8_t *o) { CC_SHA256(d, (CC_LONG)n, o); }
+static inline void dark_dig_sha384(const uint8_t *d, size_t n, uint8_t *o) { CC_SHA384(d, (CC_LONG)n, o); }
+static inline void dark_dig_sha512(const uint8_t *d, size_t n, uint8_t *o) { CC_SHA512(d, (CC_LONG)n, o); }
+
+static inline void *dark_dig_sha1_new(void) { CC_SHA1_CTX *c = (CC_SHA1_CTX *)malloc(sizeof(CC_SHA1_CTX)); if (c) CC_SHA1_Init(c); return c; }
+static inline void dark_dig_sha1_upd(void *c, const uint8_t *d, size_t n) { if (c && n) CC_SHA1_Update((CC_SHA1_CTX *)c, d, (CC_LONG)n); }
+static inline void dark_dig_sha1_fin(void *c, uint8_t *o) { if (!c) return; CC_SHA1_Final(o, (CC_SHA1_CTX *)c); free(c); }
+
+static inline void *dark_dig_sha256_new(void) { CC_SHA256_CTX *c = (CC_SHA256_CTX *)malloc(sizeof(CC_SHA256_CTX)); if (c) CC_SHA256_Init(c); return c; }
+static inline void dark_dig_sha256_upd(void *c, const uint8_t *d, size_t n) { if (c && n) CC_SHA256_Update((CC_SHA256_CTX *)c, d, (CC_LONG)n); }
+static inline void dark_dig_sha256_fin(void *c, uint8_t *o) { if (!c) return; CC_SHA256_Final(o, (CC_SHA256_CTX *)c); free(c); }
+
+static inline void *dark_dig_sha384_new(void) { CC_SHA512_CTX *c = (CC_SHA512_CTX *)malloc(sizeof(CC_SHA512_CTX)); if (c) CC_SHA384_Init(c); return c; }
+static inline void dark_dig_sha384_upd(void *c, const uint8_t *d, size_t n) { if (c && n) CC_SHA384_Update((CC_SHA512_CTX *)c, d, (CC_LONG)n); }
+static inline void dark_dig_sha384_fin(void *c, uint8_t *o) { if (!c) return; CC_SHA384_Final(o, (CC_SHA512_CTX *)c); free(c); }
+
+static inline void *dark_dig_sha512_new(void) { CC_SHA512_CTX *c = (CC_SHA512_CTX *)malloc(sizeof(CC_SHA512_CTX)); if (c) CC_SHA512_Init(c); return c; }
+static inline void dark_dig_sha512_upd(void *c, const uint8_t *d, size_t n) { if (c && n) CC_SHA512_Update((CC_SHA512_CTX *)c, d, (CC_LONG)n); }
+static inline void dark_dig_sha512_fin(void *c, uint8_t *o) { if (!c) return; CC_SHA512_Final(o, (CC_SHA512_CTX *)c); free(c); }
+
+static inline void dark_dig_hmac_sha1(const uint8_t *k, size_t kl, const uint8_t *d, size_t dl, uint8_t *o) { CCHmac(kCCHmacAlgSHA1, k, kl, d, dl, o); }
+static inline void dark_dig_hmac_sha256(const uint8_t *k, size_t kl, const uint8_t *d, size_t dl, uint8_t *o) { CCHmac(kCCHmacAlgSHA256, k, kl, d, dl, o); }
+static inline void dark_dig_hmac_sha384(const uint8_t *k, size_t kl, const uint8_t *d, size_t dl, uint8_t *o) { CCHmac(kCCHmacAlgSHA384, k, kl, d, dl, o); }
+static inline void dark_dig_hmac_sha512(const uint8_t *k, size_t kl, const uint8_t *d, size_t dl, uint8_t *o) { CCHmac(kCCHmacAlgSHA512, k, kl, d, dl, o); }
+
+static inline int32_t dark_dig_pbkdf2_sha256(const uint8_t *p, size_t pl, const uint8_t *s, size_t sl, uint32_t it, uint8_t *o, size_t ol) {
+    return CCKeyDerivationPBKDF(kCCPBKDF2, (const char *)p, pl, s, sl, kCCPRFHmacAlgSHA256, it, o, ol) == kCCSuccess ? 0 : -1;
+}
+static inline int32_t dark_dig_pbkdf2_sha512(const uint8_t *p, size_t pl, const uint8_t *s, size_t sl, uint32_t it, uint8_t *o, size_t ol) {
+    return CCKeyDerivationPBKDF(kCCPBKDF2, (const char *)p, pl, s, sl, kCCPRFHmacAlgSHA512, it, o, ol) == kCCSuccess ? 0 : -1;
+}
+",
+    )
+} else #if target().isWindows() {
+    os_dig :: use @c(
+        "<windows.h>",
+        "<bcrypt.h>",
+        lib = "bcrypt",
+        code = "
+#include <stdint.h>
+#include <stdlib.h>
+
+typedef struct { BCRYPT_ALG_HANDLE alg; BCRYPT_HASH_HANDLE hash; uint32_t len; } DarkWinHash;
+static inline void *dark_wh_new(LPCWSTR id, uint32_t len) {
+    DarkWinHash *c = (DarkWinHash *)calloc(1, sizeof(DarkWinHash)); if (!c) return NULL;
+    c->len = len;
+    if (BCryptOpenAlgorithmProvider(&c->alg, id, NULL, 0) != 0) { free(c); return NULL; }
+    if (BCryptCreateHash(c->alg, &c->hash, NULL, 0, NULL, 0, 0) != 0) { BCryptCloseAlgorithmProvider(c->alg, 0); free(c); return NULL; }
+    return c;
+}
+static inline void dark_wh_upd(void *p, const uint8_t *d, size_t n) { DarkWinHash *c = (DarkWinHash *)p; if (c && n) BCryptHashData(c->hash, (PUCHAR)d, (ULONG)n, 0); }
+static inline void dark_wh_fin(void *p, uint8_t *o) { DarkWinHash *c = (DarkWinHash *)p; if (!c) return; BCryptFinishHash(c->hash, o, c->len, 0); BCryptDestroyHash(c->hash); BCryptCloseAlgorithmProvider(c->alg, 0); free(c); }
+
+static inline void *dark_dig_sha1_new(void) { return dark_wh_new(BCRYPT_SHA1_ALGORITHM, 20); }
+static inline void dark_dig_sha1_upd(void *c, const uint8_t *d, size_t n) { dark_wh_upd(c, d, n); }
+static inline void dark_dig_sha1_fin(void *c, uint8_t *o) { dark_wh_fin(c, o); }
+static inline void *dark_dig_sha256_new(void) { return dark_wh_new(BCRYPT_SHA256_ALGORITHM, 32); }
+static inline void dark_dig_sha256_upd(void *c, const uint8_t *d, size_t n) { dark_wh_upd(c, d, n); }
+static inline void dark_dig_sha256_fin(void *c, uint8_t *o) { dark_wh_fin(c, o); }
+static inline void *dark_dig_sha384_new(void) { return dark_wh_new(BCRYPT_SHA384_ALGORITHM, 48); }
+static inline void dark_dig_sha384_upd(void *c, const uint8_t *d, size_t n) { dark_wh_upd(c, d, n); }
+static inline void dark_dig_sha384_fin(void *c, uint8_t *o) { dark_wh_fin(c, o); }
+static inline void *dark_dig_sha512_new(void) { return dark_wh_new(BCRYPT_SHA512_ALGORITHM, 64); }
+static inline void dark_dig_sha512_upd(void *c, const uint8_t *d, size_t n) { dark_wh_upd(c, d, n); }
+static inline void dark_dig_sha512_fin(void *c, uint8_t *o) { dark_wh_fin(c, o); }
+
+static inline void dark_dig_sha1(const uint8_t *d, size_t n, uint8_t *o) { void *c = dark_dig_sha1_new(); dark_dig_sha1_upd(c, d, n); dark_dig_sha1_fin(c, o); }
+static inline void dark_dig_sha256(const uint8_t *d, size_t n, uint8_t *o) { void *c = dark_dig_sha256_new(); dark_dig_sha256_upd(c, d, n); dark_dig_sha256_fin(c, o); }
+static inline void dark_dig_sha384(const uint8_t *d, size_t n, uint8_t *o) { void *c = dark_dig_sha384_new(); dark_dig_sha384_upd(c, d, n); dark_dig_sha384_fin(c, o); }
+static inline void dark_dig_sha512(const uint8_t *d, size_t n, uint8_t *o) { void *c = dark_dig_sha512_new(); dark_dig_sha512_upd(c, d, n); dark_dig_sha512_fin(c, o); }
+
+static inline void dark_wh_hmac(LPCWSTR id, const uint8_t *k, size_t kl, const uint8_t *d, size_t dl, uint8_t *o, uint32_t ol) {
+    BCRYPT_ALG_HANDLE a = NULL; BCRYPT_HASH_HANDLE h = NULL;
+    if (BCryptOpenAlgorithmProvider(&a, id, NULL, BCRYPT_ALG_HANDLE_HMAC_FLAG) != 0) return;
+    if (BCryptCreateHash(a, &h, NULL, 0, (PUCHAR)k, (ULONG)kl, 0) == 0) {
+        if (dl) BCryptHashData(h, (PUCHAR)d, (ULONG)dl, 0);
+        BCryptFinishHash(h, o, ol, 0); BCryptDestroyHash(h);
+    }
+    BCryptCloseAlgorithmProvider(a, 0);
+}
+static inline void dark_dig_hmac_sha1(const uint8_t *k, size_t kl, const uint8_t *d, size_t dl, uint8_t *o) { dark_wh_hmac(BCRYPT_SHA1_ALGORITHM, k, kl, d, dl, o, 20); }
+static inline void dark_dig_hmac_sha256(const uint8_t *k, size_t kl, const uint8_t *d, size_t dl, uint8_t *o) { dark_wh_hmac(BCRYPT_SHA256_ALGORITHM, k, kl, d, dl, o, 32); }
+static inline void dark_dig_hmac_sha384(const uint8_t *k, size_t kl, const uint8_t *d, size_t dl, uint8_t *o) { dark_wh_hmac(BCRYPT_SHA384_ALGORITHM, k, kl, d, dl, o, 48); }
+static inline void dark_dig_hmac_sha512(const uint8_t *k, size_t kl, const uint8_t *d, size_t dl, uint8_t *o) { dark_wh_hmac(BCRYPT_SHA512_ALGORITHM, k, kl, d, dl, o, 64); }
+
+static inline int32_t dark_wh_pbkdf2(LPCWSTR id, const uint8_t *p, size_t pl, const uint8_t *s, size_t sl, uint32_t it, uint8_t *o, size_t ol) {
+    BCRYPT_ALG_HANDLE a = NULL;
+    if (BCryptOpenAlgorithmProvider(&a, id, NULL, BCRYPT_ALG_HANDLE_HMAC_FLAG) != 0) return -1;
+    NTSTATUS st = BCryptDeriveKeyPBKDF2(a, (PUCHAR)p, (ULONG)pl, (PUCHAR)s, (ULONG)sl, (ULONGLONG)it, o, (ULONG)ol, 0);
+    BCryptCloseAlgorithmProvider(a, 0);
+    return st == 0 ? 0 : -1;
+}
+static inline int32_t dark_dig_pbkdf2_sha256(const uint8_t *p, size_t pl, const uint8_t *s, size_t sl, uint32_t it, uint8_t *o, size_t ol) { return dark_wh_pbkdf2(BCRYPT_SHA256_ALGORITHM, p, pl, s, sl, it, o, ol); }
+static inline int32_t dark_dig_pbkdf2_sha512(const uint8_t *p, size_t pl, const uint8_t *s, size_t sl, uint32_t it, uint8_t *o, size_t ol) { return dark_wh_pbkdf2(BCRYPT_SHA512_ALGORITHM, p, pl, s, sl, it, o, ol); }
+",
+    )
+} else #if (target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc {
+    os_dig :: use @c(
+        "<openssl/evp.h>",
+        "<openssl/hmac.h>",
+        lib = "crypto",
+        code = "
+#include <stdint.h>
+#include <stdlib.h>
+
+static inline void dark_dig_sha1(const uint8_t *d, size_t n, uint8_t *o) { unsigned int l = 20; EVP_Digest(d, n, o, &l, EVP_sha1(), NULL); }
+static inline void dark_dig_sha256(const uint8_t *d, size_t n, uint8_t *o) { unsigned int l = 32; EVP_Digest(d, n, o, &l, EVP_sha256(), NULL); }
+static inline void dark_dig_sha384(const uint8_t *d, size_t n, uint8_t *o) { unsigned int l = 48; EVP_Digest(d, n, o, &l, EVP_sha384(), NULL); }
+static inline void dark_dig_sha512(const uint8_t *d, size_t n, uint8_t *o) { unsigned int l = 64; EVP_Digest(d, n, o, &l, EVP_sha512(), NULL); }
+
+static inline void *dark_evp_new(const EVP_MD *md) { EVP_MD_CTX *c = EVP_MD_CTX_new(); if (c) EVP_DigestInit_ex(c, md, NULL); return c; }
+static inline void dark_evp_upd(void *c, const uint8_t *d, size_t n) { if (c && n) EVP_DigestUpdate((EVP_MD_CTX *)c, d, n); }
+static inline void dark_evp_fin(void *c, uint8_t *o, unsigned int l) { if (!c) return; EVP_DigestFinal_ex((EVP_MD_CTX *)c, o, &l); EVP_MD_CTX_free((EVP_MD_CTX *)c); }
+
+static inline void *dark_dig_sha1_new(void) { return dark_evp_new(EVP_sha1()); }
+static inline void dark_dig_sha1_upd(void *c, const uint8_t *d, size_t n) { dark_evp_upd(c, d, n); }
+static inline void dark_dig_sha1_fin(void *c, uint8_t *o) { dark_evp_fin(c, o, 20); }
+static inline void *dark_dig_sha256_new(void) { return dark_evp_new(EVP_sha256()); }
+static inline void dark_dig_sha256_upd(void *c, const uint8_t *d, size_t n) { dark_evp_upd(c, d, n); }
+static inline void dark_dig_sha256_fin(void *c, uint8_t *o) { dark_evp_fin(c, o, 32); }
+static inline void *dark_dig_sha384_new(void) { return dark_evp_new(EVP_sha384()); }
+static inline void dark_dig_sha384_upd(void *c, const uint8_t *d, size_t n) { dark_evp_upd(c, d, n); }
+static inline void dark_dig_sha384_fin(void *c, uint8_t *o) { dark_evp_fin(c, o, 48); }
+static inline void *dark_dig_sha512_new(void) { return dark_evp_new(EVP_sha512()); }
+static inline void dark_dig_sha512_upd(void *c, const uint8_t *d, size_t n) { dark_evp_upd(c, d, n); }
+static inline void dark_dig_sha512_fin(void *c, uint8_t *o) { dark_evp_fin(c, o, 64); }
+
+static inline void dark_dig_hmac_sha1(const uint8_t *k, size_t kl, const uint8_t *d, size_t dl, uint8_t *o) { unsigned int l = 20; HMAC(EVP_sha1(), k, (int)kl, d, dl, o, &l); }
+static inline void dark_dig_hmac_sha256(const uint8_t *k, size_t kl, const uint8_t *d, size_t dl, uint8_t *o) { unsigned int l = 32; HMAC(EVP_sha256(), k, (int)kl, d, dl, o, &l); }
+static inline void dark_dig_hmac_sha384(const uint8_t *k, size_t kl, const uint8_t *d, size_t dl, uint8_t *o) { unsigned int l = 48; HMAC(EVP_sha384(), k, (int)kl, d, dl, o, &l); }
+static inline void dark_dig_hmac_sha512(const uint8_t *k, size_t kl, const uint8_t *d, size_t dl, uint8_t *o) { unsigned int l = 64; HMAC(EVP_sha512(), k, (int)kl, d, dl, o, &l); }
+
+static inline int32_t dark_dig_pbkdf2_sha256(const uint8_t *p, size_t pl, const uint8_t *s, size_t sl, uint32_t it, uint8_t *o, size_t ol) {
+    return PKCS5_PBKDF2_HMAC((const char *)p, (int)pl, s, (int)sl, (int)it, EVP_sha256(), (int)ol, o) == 1 ? 0 : -1;
+}
+static inline int32_t dark_dig_pbkdf2_sha512(const uint8_t *p, size_t pl, const uint8_t *s, size_t sl, uint32_t it, uint8_t *o, size_t ol) {
+    return PKCS5_PBKDF2_HMAC((const char *)p, (int)pl, s, (int)sl, (int)it, EVP_sha512(), (int)ol, o) == 1 ? 0 : -1;
+}
+",
+    )
+} else {
+    // Pure-Dark WASM / WASI / Freestanding fallback
+    @private(file) @inline rotl32 :: fn(x: u32, n: u32) -> u32 = (x << n) | (x >> (32u32 - n))
+    @private(file) @inline rotr32 :: fn(x: u32, n: u32) -> u32 = (x >> n) | (x << (32u32 - n))
+
+    @private(file)
+    SHA256_K :: [
+        0x428a2f98u32, 0x71374491u32, 0xb5c0fbcfu32, 0xe9b5dba5u32, 0x3956c25bu32, 0x59f111f1u32, 0x923f82a4u32, 0xab1c5ed5u32,
+        0xd807aa98u32, 0x12835b01u32, 0x243185beu32, 0x550c7dc3u32, 0x72be5d74u32, 0x80deb1feu32, 0x9bdc06a7u32, 0xc19bf174u32,
+        0xe49b69c1u32, 0xefbe4786u32, 0x0fc19dc6u32, 0x240ca1ccu32, 0x2de92c6fu32, 0x4a7484aau32, 0x5cb0a9dcu32, 0x76f988dau32,
+        0x983e5152u32, 0xa831c66du32, 0xb00327c8u32, 0xbf597fc7u32, 0xc6e00bf3u32, 0xd5a79147u32, 0x06ca6351u32, 0x14292967u32,
+        0x27b70a85u32, 0x2e1b2138u32, 0x4d2c6dfcu32, 0x53380d13u32, 0x650a7354u32, 0x766a0abbu32, 0x81c2c92eu32, 0x92722c85u32,
+        0xa2bfe8a1u32, 0xa81a664bu32, 0xc24b8b70u32, 0xc76c51a3u32, 0xd192e819u32, 0xd6990624u32, 0xf40e3585u32, 0x106aa070u32,
+        0x19a4c116u32, 0x1e376c08u32, 0x2748774cu32, 0x34b0bcb5u32, 0x391c0cb3u32, 0x4ed8aa4au32, 0x5b9cca4fu32, 0x682e6ff3u32,
+        0x748f82eeu32, 0x78a5636fu32, 0x84c87814u32, 0x8cc70208u32, 0x90befffau32, 0xa4506cebu32, 0xbef9a3f7u32, 0xc67178f2u32,
+    ]
+
+    @private(file)
+    softSha1 :: fn(data: []u8) -> [20]u8 {
+        st := [0x67452301u32, 0xEFCDAB89u32, 0x98BADCFEu32, 0x10325476u32, 0xC3D2E1F0u32]
+        buf := Vec(u8).withCapacity(data.len() + 72usize)
+        for i in 0usize..data.len() { buf.push(data[i]) }
+        bitLen := data.len().to(u64) * 8u64
+        buf.push(0x80u8)
+        while (buf.len() % 64usize) != 56usize { buf.push(0u8) }
+        for i in 0usize..8usize { buf.push(((bitLen >> ((7usize - i) * 8usize).to(u64)) & 0xFFu64).to(u8)) }
+        blk := 0usize
+        w := unsafe { zeroed([80]u32) }
+        while blk < buf.len() {
+            for i in 0usize..16usize {
+                o := blk + i * 4usize
+                w[i] = (buf[o].to(u32) << 24u32) | (buf[o + 1usize].to(u32) << 16u32) | (buf[o + 2usize].to(u32) << 8u32) | buf[o + 3usize].to(u32)
+            }
+            for i in 16usize..80usize { w[i] = rotl32(w[i - 3usize] ^ w[i - 8usize] ^ w[i - 14usize] ^ w[i - 16usize], 1u32) }
+            a := st[0]; b := st[1]; c := st[2]; d := st[3]; e := st[4]
+            for i in 0usize..80usize {
+                f := if i < 20usize { (b & c) | ((~b) & d) } else if i < 40usize { b ^ c ^ d } else if i < 60usize { (b & c) | (b & d) | (c & d) } else { b ^ c ^ d }
+                k := if i < 20usize { 0x5A827999u32 } else if i < 40usize { 0x6ED9EBA1u32 } else if i < 60usize { 0x8F1BBCDCu32 } else { 0xCA62C1D6u32 }
+                t := rotl32(a, 5u32) +% f +% e +% k +% w[i]
+                e = d; d = c; c = rotl32(b, 30u32); b = a; a = t
+            }
+            st[0] = st[0] +% a; st[1] = st[1] +% b; st[2] = st[2] +% c; st[3] = st[3] +% d; st[4] = st[4] +% e
+            blk += 64usize
+        }
+        out := unsafe { zeroed([20]u8) }
+        for i in 0usize..5usize {
+            s := st[i]
+            out[i * 4usize] = ((s >> 24u32) & 0xFFu32).to(u8)
+            out[i * 4usize + 1usize] = ((s >> 16u32) & 0xFFu32).to(u8)
+            out[i * 4usize + 2usize] = ((s >> 8u32) & 0xFFu32).to(u8)
+            out[i * 4usize + 3usize] = (s & 0xFFu32).to(u8)
+        }
+        return out
+    }
+
+    @private(file)
+    softSha256 :: fn(data: []u8) -> [32]u8 {
+        st := [0x6a09e667u32, 0xbb67ae85u32, 0x3c6ef372u32, 0xa54ff53au32, 0x510e527fu32, 0x9b05688cu32, 0x1f83d9abu32, 0x5be0cd19u32]
+        buf := Vec(u8).withCapacity(data.len() + 72usize)
+        for i in 0usize..data.len() { buf.push(data[i]) }
+        bitLen := data.len().to(u64) * 8u64
+        buf.push(0x80u8)
+        while (buf.len() % 64usize) != 56usize { buf.push(0u8) }
+        for i in 0usize..8usize { buf.push(((bitLen >> ((7usize - i) * 8usize).to(u64)) & 0xFFu64).to(u8)) }
+        blk := 0usize
+        w := unsafe { zeroed([64]u32) }
+        while blk < buf.len() {
+            for i in 0usize..16usize {
+                o := blk + i * 4usize
+                w[i] = (buf[o].to(u32) << 24u32) | (buf[o + 1usize].to(u32) << 16u32) | (buf[o + 2usize].to(u32) << 8u32) | buf[o + 3usize].to(u32)
+            }
+            for i in 16usize..64usize {
+                s0 := rotr32(w[i - 15usize], 7u32) ^ rotr32(w[i - 15usize], 18u32) ^ (w[i - 15usize] >> 3u32)
+                s1 := rotr32(w[i - 2usize], 17u32) ^ rotr32(w[i - 2usize], 19u32) ^ (w[i - 2usize] >> 10u32)
+                w[i] = w[i - 16usize] +% s0 +% w[i - 7usize] +% s1
+            }
+            a := st[0]; b := st[1]; c := st[2]; d := st[3]; e := st[4]; f := st[5]; g := st[6]; h := st[7]
+            for i in 0usize..64usize {
+                s1 := rotr32(e, 6u32) ^ rotr32(e, 11u32) ^ rotr32(e, 25u32)
+                ch := (e & f) ^ ((~e) & g)
+                t1 := h +% s1 +% ch +% SHA256_K[i] +% w[i]
+                s0 := rotr32(a, 2u32) ^ rotr32(a, 13u32) ^ rotr32(a, 22u32)
+                maj := (a & b) ^ (a & c) ^ (b & c)
+                t2 := s0 +% maj
+                h = g; g = f; f = e; e = d +% t1; d = c; c = b; b = a; a = t1 +% t2
+            }
+            st[0] = st[0] +% a; st[1] = st[1] +% b; st[2] = st[2] +% c; st[3] = st[3] +% d
+            st[4] = st[4] +% e; st[5] = st[5] +% f; st[6] = st[6] +% g; st[7] = st[7] +% h
+            blk += 64usize
+        }
+        out := unsafe { zeroed([32]u8) }
+        for i in 0usize..8usize {
+            s := st[i]
+            out[i * 4usize] = ((s >> 24u32) & 0xFFu32).to(u8)
+            out[i * 4usize + 1usize] = ((s >> 16u32) & 0xFFu32).to(u8)
+            out[i * 4usize + 2usize] = ((s >> 8u32) & 0xFFu32).to(u8)
+            out[i * 4usize + 3usize] = (s & 0xFFu32).to(u8)
+        }
+        return out
+    }
+
+    @private(file)
+    softHmacSha256 :: fn(key: []u8, data: []u8) -> [32]u8 {
+        k := unsafe { zeroed([64]u8) }
+        if key.len() > 64usize { kh := softSha256(key); for i in 0usize..32usize { k[i] = kh[i] } }
+        else { for i in 0usize..key.len() { k[i] = key[i] } }
+        inner := Vec(u8).withCapacity(64usize + data.len())
+        for i in 0usize..64usize { inner.push(k[i] ^ 0x36u8) }
+        for i in 0usize..data.len() { inner.push(data[i]) }
+        ih := softSha256(inner.asSlice())
+        outer := Vec(u8).withCapacity(96usize)
+        for i in 0usize..64usize { outer.push(k[i] ^ 0x5Cu8) }
+        for i in 0usize..32usize { outer.push(ih[i]) }
+        return softSha256(outer.asSlice())
+    }
+}
+
+// MARK: One-Shot Digests
+
+sha1 :: fn(data: []u8) -> [20]u8 {
+    #if target().isApple() || target().isWindows() || ((target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc) {
+        out := unsafe { zeroed([20]u8) }
+        unsafe { os_dig.dark_dig_sha1(data.asPtr(), data.len().to(u64), out.asPtr()) }
+        return out
+    } else { return softSha1(data) }
+}
+@inline sha1Str :: fn(s: str) -> [20]u8 = sha1(s.asBytes())
+
+sha256 :: fn(data: []u8) -> [32]u8 {
+    #if target().isApple() || target().isWindows() || ((target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc) {
+        out := unsafe { zeroed([32]u8) }
+        unsafe { os_dig.dark_dig_sha256(data.asPtr(), data.len().to(u64), out.asPtr()) }
+        return out
+    } else { return softSha256(data) }
+}
+@inline sha256Str :: fn(s: str) -> [32]u8 = sha256(s.asBytes())
+
+sha384 :: fn(data: []u8) -> [48]u8 {
+    out := unsafe { zeroed([48]u8) }
+    #if target().isApple() || target().isWindows() || ((target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc) {
+        unsafe { os_dig.dark_dig_sha384(data.asPtr(), data.len().to(u64), out.asPtr()) }
+    }
+    return out
+}
+@inline sha384Str :: fn(s: str) -> [48]u8 = sha384(s.asBytes())
+
+sha512 :: fn(data: []u8) -> [64]u8 {
+    out := unsafe { zeroed([64]u8) }
+    #if target().isApple() || target().isWindows() || ((target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc) {
+        unsafe { os_dig.dark_dig_sha512(data.asPtr(), data.len().to(u64), out.asPtr()) }
+    }
+    return out
+}
+@inline sha512Str :: fn(s: str) -> [64]u8 = sha512(s.asBytes())
+
+// MARK: Streaming Hashers
+
+Sha1 :: struct { @private(file) ctx: Option(Ptr(u8)) = .none, @private(file) softBuf: Vec(u8) = .new() }
+extend Sha1 {
+    new :: fn() -> Self {
+        #if target().isApple() || target().isWindows() || ((target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc) {
+            return .{ ctx = .some(unsafe { os_dig.dark_dig_sha1_new() }) }
+        } else { return .{ ctx = .none, softBuf = Vec(u8).new() } }
+    }
+    update :: fn(inout self, data: []u8) {
+        #if target().isApple() || target().isWindows() || ((target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc) {
+            if self.ctx is .some(p) && data.len() > 0usize { unsafe { os_dig.dark_dig_sha1_upd(p, data.asPtr(), data.len().to(u64)) } }
+        } else { for i in 0usize..data.len() { self.softBuf.push(data[i]) } }
+    }
+    finish :: fn(inout self) -> [20]u8 {
+        #if target().isApple() || target().isWindows() || ((target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc) {
+            out := unsafe { zeroed([20]u8) }
+            if self.ctx is .some(p) { unsafe { os_dig.dark_dig_sha1_fin(p, out.asPtr()) }; self.ctx = .none }
+            return out
+        } else { out := softSha1(self.softBuf.asSlice()); self.softBuf.clear(); return out }
+    }
+}
+
+Sha256 :: struct { @private(file) ctx: Option(Ptr(u8)) = .none, @private(file) softBuf: Vec(u8) = .new() }
+extend Sha256 {
+    new :: fn() -> Self {
+        #if target().isApple() || target().isWindows() || ((target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc) {
+            return .{ ctx = .some(unsafe { os_dig.dark_dig_sha256_new() }) }
+        } else { return .{ ctx = .none, softBuf = Vec(u8).new() } }
+    }
+    update :: fn(inout self, data: []u8) {
+        #if target().isApple() || target().isWindows() || ((target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc) {
+            if self.ctx is .some(p) && data.len() > 0usize { unsafe { os_dig.dark_dig_sha256_upd(p, data.asPtr(), data.len().to(u64)) } }
+        } else { for i in 0usize..data.len() { self.softBuf.push(data[i]) } }
+    }
+    finish :: fn(inout self) -> [32]u8 {
+        #if target().isApple() || target().isWindows() || ((target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc) {
+            out := unsafe { zeroed([32]u8) }
+            if self.ctx is .some(p) { unsafe { os_dig.dark_dig_sha256_fin(p, out.asPtr()) }; self.ctx = .none }
+            return out
+        } else { out := softSha256(self.softBuf.asSlice()); self.softBuf.clear(); return out }
+    }
+}
+
+Sha384 :: struct { @private(file) ctx: Option(Ptr(u8)) = .none }
+extend Sha384 {
+    new :: fn() -> Self {
+        #if target().isApple() || target().isWindows() || ((target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc) {
+            return .{ ctx = .some(unsafe { os_dig.dark_dig_sha384_new() }) }
+        } else { return .{ ctx = .none } }
+    }
+    update :: fn(inout self, data: []u8) {
+        #if target().isApple() || target().isWindows() || ((target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc) {
+            if self.ctx is .some(p) && data.len() > 0usize { unsafe { os_dig.dark_dig_sha384_upd(p, data.asPtr(), data.len().to(u64)) } }
+        }
+    }
+    finish :: fn(inout self) -> [48]u8 {
+        out := unsafe { zeroed([48]u8) }
+        #if target().isApple() || target().isWindows() || ((target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc) {
+            if self.ctx is .some(p) { unsafe { os_dig.dark_dig_sha384_fin(p, out.asPtr()) }; self.ctx = .none }
+        }
+        return out
+    }
+}
+
+Sha512 :: struct { @private(file) ctx: Option(Ptr(u8)) = .none }
+extend Sha512 {
+    new :: fn() -> Self {
+        #if target().isApple() || target().isWindows() || ((target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc) {
+            return .{ ctx = .some(unsafe { os_dig.dark_dig_sha512_new() }) }
+        } else { return .{ ctx = .none } }
+    }
+    update :: fn(inout self, data: []u8) {
+        #if target().isApple() || target().isWindows() || ((target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc) {
+            if self.ctx is .some(p) && data.len() > 0usize { unsafe { os_dig.dark_dig_sha512_upd(p, data.asPtr(), data.len().to(u64)) } }
+        }
+    }
+    finish :: fn(inout self) -> [64]u8 {
+        out := unsafe { zeroed([64]u8) }
+        #if target().isApple() || target().isWindows() || ((target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc) {
+            if self.ctx is .some(p) { unsafe { os_dig.dark_dig_sha512_fin(p, out.asPtr()) }; self.ctx = .none }
+        }
+        return out
+    }
+}
+
+// MARK: HMAC (SHA-1, SHA-256, SHA-384, SHA-512)
+
+hmacSha1 :: fn(key: []u8, data: []u8) -> [20]u8 {
+    out := unsafe { zeroed([20]u8) }
+    #if target().isApple() || target().isWindows() || ((target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc) {
+        unsafe { os_dig.dark_dig_hmac_sha1(key.asPtr(), key.len().to(u64), data.asPtr(), data.len().to(u64), out.asPtr()) }
+    }
+    return out
+}
+
+hmacSha256 :: fn(key: []u8, data: []u8) -> [32]u8 {
+    #if target().isApple() || target().isWindows() || ((target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc) {
+        out := unsafe { zeroed([32]u8) }
+        unsafe { os_dig.dark_dig_hmac_sha256(key.asPtr(), key.len().to(u64), data.asPtr(), data.len().to(u64), out.asPtr()) }
+        return out
+    } else { return softHmacSha256(key, data) }
+}
+
+hmacSha384 :: fn(key: []u8, data: []u8) -> [48]u8 {
+    out := unsafe { zeroed([48]u8) }
+    #if target().isApple() || target().isWindows() || ((target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc) {
+        unsafe { os_dig.dark_dig_hmac_sha384(key.asPtr(), key.len().to(u64), data.asPtr(), data.len().to(u64), out.asPtr()) }
+    }
+    return out
+}
+
+hmacSha512 :: fn(key: []u8, data: []u8) -> [64]u8 {
+    out := unsafe { zeroed([64]u8) }
+    #if target().isApple() || target().isWindows() || ((target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc) {
+        unsafe { os_dig.dark_dig_hmac_sha512(key.asPtr(), key.len().to(u64), data.asPtr(), data.len().to(u64), out.asPtr()) }
+    }
+    return out
+}
+
+// MARK: PBKDF2 & HKDF (RFC 2898 & RFC 5869)
+
+pbkdf2Sha256 :: fn(password: []u8, salt: []u8, iterations: u32, outKey: inout Slice(u8)) -> Result((), CryptoError) {
+    if iterations == 0u32 || outKey.len() == 0usize { return .err(.invalidInput) }
+    #if target().isApple() || target().isWindows() || ((target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc) {
+        rc := unsafe { os_dig.dark_dig_pbkdf2_sha256(password.asPtr(), password.len().to(u64), salt.asPtr(), salt.len().to(u64), iterations, outKey.asPtr(), outKey.len().to(u64)) }
+        return if rc == 0i32 { .ok(()) } else { .err(.osFailed) }
+    } else {
+        blkIdx := 1u32
+        written := 0usize
+        while written < outKey.len() {
+            sb := Vec(u8).withCapacity(salt.len() + 4usize)
+            for i in 0usize..salt.len() { sb.push(salt[i]) }
+            sb.push(((blkIdx >> 24u32) & 0xFFu32).to(u8))
+            sb.push(((blkIdx >> 16u32) & 0xFFu32).to(u8))
+            sb.push(((blkIdx >> 8u32) & 0xFFu32).to(u8))
+            sb.push((blkIdx & 0xFFu32).to(u8))
+            u := softHmacSha256(password, sb.asSlice())
+            t := u
+            for _ in 1u32..iterations { u = softHmacSha256(password, u.asSlice()); for j in 0usize..32usize { t[j] ^= u[j] } }
+            for j in 0usize..32usize { if written < outKey.len() { outKey[written] = t[j]; written += 1usize } }
+            blkIdx += 1u32
+        }
+        return .ok(())
+    }
+}
+
+pbkdf2Sha512 :: fn(password: []u8, salt: []u8, iterations: u32, outKey: inout Slice(u8)) -> Result((), CryptoError) {
+    if iterations == 0u32 || outKey.len() == 0usize { return .err(.invalidInput) }
+    #if target().isApple() || target().isWindows() || ((target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc) {
+        rc := unsafe { os_dig.dark_dig_pbkdf2_sha512(password.asPtr(), password.len().to(u64), salt.asPtr(), salt.len().to(u64), iterations, outKey.asPtr(), outKey.len().to(u64)) }
+        return if rc == 0i32 { .ok(()) } else { .err(.osFailed) }
+    } else {
+        return .err(.unsupported)
+    }
+}
+
+/// RFC 5869 HKDF-Extract using HMAC-SHA256.
+hkdfExtractSha256 :: fn(salt: []u8, ikm: []u8) -> [32]u8 {
+    if salt.len() == 0usize {
+        zeros := unsafe { zeroed([32]u8) }
+        return hmacSha256(zeros.asSlice(), ikm)
+    }
+    return hmacSha256(salt, ikm)
+}
+
+/// RFC 5869 HKDF-Expand using HMAC-SHA256.
+hkdfExpandSha256 :: fn(prk: []u8, infoBytes: []u8, outKey: inout Slice(u8)) -> Result((), CryptoError) {
+    if outKey.len() == 0usize || outKey.len() > (255usize * 32usize) {
+        return .err(.invalidInput)
+    }
+    prev := unsafe { zeroed([32]u8) }
+    hasPrev := false
+    written := 0usize
+    counter := 1u8
+    while written < outKey.len() {
+        msg := Vec(u8).withCapacity((if hasPrev { 32usize } else { 0usize }) + infoBytes.len() + 1usize)
+        if hasPrev { for i in 0usize..32usize { msg.push(prev[i]) } }
+        for i in 0usize..infoBytes.len() { msg.push(infoBytes[i]) }
+        msg.push(counter)
+        prev = hmacSha256(prk, msg.asSlice())
+        hasPrev = true
+        for i in 0usize..32usize {
+            if written < outKey.len() {
+                outKey[written] = prev[i]
+                written += 1usize
+            }
+        }
+        counter += 1u8
+    }
+    return .ok(())
+}
+
+/// RFC 5869 one-shot HKDF-SHA256 (Extract + Expand).
+hkdfSha256 :: fn(salt: []u8, ikm: []u8, infoBytes: []u8, outKey: inout Slice(u8)) -> Result((), CryptoError) {
+    prk := hkdfExtractSha256(salt, ikm)
+    return hkdfExpandSha256(prk.asSlice(), infoBytes, &outKey)
+}
+
+// MARK: RFC 7693 BLAKE2b (Cross-Platform Pure Dark, 64-bit Optimized)
+
+@private(file)
+@inline b2Rotr64 :: fn(x: u64, n: u64) -> u64 = (x >> n) | (x << (64u64 - n))
+
+@private(file)
+B2_IV :: [
+    0x6a09e667f3bcc908u64, 0xbb67ae8584caa73bu64, 0x3c6ef372fe94f82bu64, 0xa54ff53a5f1d36f1u64,
+    0x510e527fade682d1u64, 0x9b05688c2b3e6c1fu64, 0x1f83d9abfb41bd6bu64, 0x5be0cd19137e2179u64,
+]
+
+@private(file)
+B2_SIGMA :: [
+    0usize, 1usize, 2usize, 3usize, 4usize, 5usize, 6usize, 7usize, 8usize, 9usize, 10usize, 11usize, 12usize, 13usize, 14usize, 15usize,
+    14usize, 10usize, 4usize, 8usize, 9usize, 15usize, 13usize, 6usize, 1usize, 12usize, 0usize, 2usize, 11usize, 7usize, 5usize, 3usize,
+    11usize, 8usize, 12usize, 0usize, 5usize, 2usize, 15usize, 13usize, 10usize, 14usize, 3usize, 6usize, 7usize, 1usize, 9usize, 4usize,
+    7usize, 9usize, 3usize, 1usize, 13usize, 12usize, 11usize, 14usize, 2usize, 6usize, 5usize, 10usize, 4usize, 0usize, 15usize, 8usize,
+    9usize, 0usize, 5usize, 7usize, 2usize, 4usize, 10usize, 15usize, 14usize, 1usize, 11usize, 12usize, 6usize, 8usize, 3usize, 13usize,
+    2usize, 12usize, 6usize, 10usize, 0usize, 11usize, 8usize, 3usize, 4usize, 13usize, 7usize, 5usize, 15usize, 14usize, 1usize, 9usize,
+    12usize, 5usize, 1usize, 15usize, 14usize, 13usize, 4usize, 10usize, 0usize, 7usize, 6usize, 3usize, 9usize, 2usize, 8usize, 11usize,
+    13usize, 11usize, 7usize, 14usize, 12usize, 1usize, 3usize, 9usize, 5usize, 0usize, 15usize, 4usize, 8usize, 6usize, 2usize, 10usize,
+    6usize, 15usize, 14usize, 9usize, 11usize, 3usize, 0usize, 8usize, 12usize, 2usize, 13usize, 7usize, 1usize, 4usize, 10usize, 5usize,
+    10usize, 2usize, 8usize, 4usize, 7usize, 6usize, 1usize, 5usize, 15usize, 11usize, 9usize, 14usize, 3usize, 12usize, 13usize, 0usize,
+    0usize, 1usize, 2usize, 3usize, 4usize, 5usize, 6usize, 7usize, 8usize, 9usize, 10usize, 11usize, 12usize, 13usize, 14usize, 15usize,
+    14usize, 10usize, 4usize, 8usize, 9usize, 15usize, 13usize, 6usize, 1usize, 12usize, 0usize, 2usize, 11usize, 7usize, 5usize, 3usize,
+]
+
+@private(file)
+b2G :: fn(v: inout [16]u64, a: usize, b: usize, c: usize, d: usize, x: u64, y: u64) {
+    v[a] = v[a] +% v[b] +% x
+    v[d] = b2Rotr64(v[d] ^ v[a], 32u64)
+    v[c] = v[c] +% v[d]
+    v[b] = b2Rotr64(v[b] ^ v[c], 24u64)
+    v[a] = v[a] +% v[b] +% y
+    v[d] = b2Rotr64(v[d] ^ v[a], 16u64)
+    v[c] = v[c] +% v[d]
+    v[b] = b2Rotr64(v[b] ^ v[c], 63u64)
+}
+
+@private(file)
+b2Compress :: fn(h: inout [8]u64, block: in [128]u8, t0: u64, t1: u64, last: bool) {
+    m := unsafe { zeroed([16]u64) }
+    for i in 0usize..16usize {
+        o := i * 8usize
+        m[i] = block[o].to(u64)
+            | (block[o + 1usize].to(u64) << 8u64)
+            | (block[o + 2usize].to(u64) << 16u64)
+            | (block[o + 3usize].to(u64) << 24u64)
+            | (block[o + 4usize].to(u64) << 32u64)
+            | (block[o + 5usize].to(u64) << 40u64)
+            | (block[o + 6usize].to(u64) << 48u64)
+            | (block[o + 7usize].to(u64) << 56u64)
+    }
+    v := unsafe { zeroed([16]u64) }
+    for i in 0usize..8usize {
+        v[i] = h[i]
+        v[i + 8usize] = B2_IV[i]
+    }
+    v[12] ^= t0
+    v[13] ^= t1
+    if last { v[14] = ~v[14] }
+
+    for r in 0usize..12usize {
+        s := r * 16usize
+        b2G(&v, 0usize, 4usize, 8usize, 12usize, m[B2_SIGMA[s]], m[B2_SIGMA[s + 1usize]])
+        b2G(&v, 1usize, 5usize, 9usize, 13usize, m[B2_SIGMA[s + 2usize]], m[B2_SIGMA[s + 3usize]])
+        b2G(&v, 2usize, 6usize, 10usize, 14usize, m[B2_SIGMA[s + 4usize]], m[B2_SIGMA[s + 5usize]])
+        b2G(&v, 3usize, 7usize, 11usize, 15usize, m[B2_SIGMA[s + 6usize]], m[B2_SIGMA[s + 7usize]])
+        b2G(&v, 0usize, 5usize, 10usize, 15usize, m[B2_SIGMA[s + 8usize]], m[B2_SIGMA[s + 9usize]])
+        b2G(&v, 1usize, 6usize, 11usize, 12usize, m[B2_SIGMA[s + 10usize]], m[B2_SIGMA[s + 11usize]])
+        b2G(&v, 2usize, 7usize, 8usize, 13usize, m[B2_SIGMA[s + 12usize]], m[B2_SIGMA[s + 13usize]])
+        b2G(&v, 3usize, 4usize, 9usize, 14usize, m[B2_SIGMA[s + 14usize]], m[B2_SIGMA[s + 15usize]])
+    }
+    for i in 0usize..8usize { h[i] ^= v[i] ^ v[i + 8usize] }
+}
+
+/// Computes RFC 7693 BLAKE2b with configurable digest length (`1..=64` bytes) and optional key.
+blake2b :: fn(data: []u8, key: []u8, outLen: usize) -> Vec(u8) {
+    dl := outLen.clamp(1usize, 64usize)
+    kl := key.len().min(64usize)
+    h := B2_IV
+    h[0] ^= 0x01010000u64 ^ (kl.to(u64) << 8u64) ^ dl.to(u64)
+
+    buf := unsafe { zeroed([128]u8) }
+    bufLen := 0usize
+    t0 := 0u64
+    t1 := 0u64
+
+    if kl > 0usize {
+        for i in 0usize..kl { buf[i] = key[i] }
+        bufLen = 128usize
+    }
+
+    for i in 0usize..data.len() {
+        if bufLen == 128usize {
+            t0 = t0 +% 128u64
+            if t0 < 128u64 { t1 = t1 +% 1u64 }
+            b2Compress(&h, buf, t0, t1, false)
+            bufLen = 0usize
+        }
+        buf[bufLen] = data[i]
+        bufLen += 1usize
+    }
+
+    t0 = t0 +% bufLen.to(u64)
+    if t0 < bufLen.to(u64) { t1 = t1 +% 1u64 }
+    while bufLen < 128usize {
+        buf[bufLen] = 0u8
+        bufLen += 1usize
+    }
+    b2Compress(&h, buf, t0, t1, true)
+
+    out := Vec(u8).withCapacity(dl)
+    for i in 0usize..dl {
+        word := h[i / 8usize]
+        out.push(((word >> ((i % 8usize) * 8usize).to(u64)) & 0xFFu64).to(u8))
+    }
+    return out
+}
+
+/// Computes a 32-byte BLAKE2b-256 digest.
+blake2b256 :: fn(data: []u8) -> [32]u8 {
+    emptyKey := "".asBytes()
+    v := blake2b(data, emptyKey, 32usize)
+    out := unsafe { zeroed([32]u8) }
+    for i in 0usize..32usize { out[i] = v[i] }
+    return out
+}
+
+/// Computes a 64-byte BLAKE2b-512 digest.
+blake2b512 :: fn(data: []u8) -> [64]u8 {
+    emptyKey := "".asBytes()
+    v := blake2b(data, emptyKey, 64usize)
+    out := unsafe { zeroed([64]u8) }
+    for i in 0usize..64usize { out[i] = v[i] }
+    return out
+}

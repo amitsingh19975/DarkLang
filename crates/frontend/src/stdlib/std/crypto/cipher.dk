@@ -1,0 +1,531 @@
+//! Symmetric & Authenticated Encryption (`std.crypto.cipher`):
+//! - **AES-256-GCM** (NIST SP 800-38D AEAD): OS hardware AES (`CommonCrypto` on macOS/iOS,
+//!   Windows CNG `bcrypt`, OpenSSL/BoringSSL `EVP_aes_256_gcm()` on Linux/Android/BSD).
+//! - **AES-256-CBC** (PKCS#7 padding): OS hardware AES (`CCCrypt` / CNG / OpenSSL).
+//! - **ChaCha20-Poly1305** (RFC 8439 AEAD): cross-platform constant-time implementation working
+//!   identically on macOS, iOS, Android, Windows, Linux, and WASM.
+
+use std.collections.vec.{ Vec }
+use std.core.base
+use std.core.compiler.{ info, target }
+use std.core.mem.{ zeroed }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+use std.crypto.encoding.{ CryptoError, constantTimeEq }
+use.syntax std.core.syntax
+
+/// Ciphertext paired with a 16-byte AEAD authentication tag.
+AeadSealed :: struct {
+    ciphertext: Vec(u8),
+    tag: [16]u8,
+}
+
+// MARK: Platform OS AES Bridges
+
+using #if target().isApple() {
+    os_aes :: use @c(
+        "<CommonCrypto/CommonCryptor.h>",
+        code = "
+#include <stdint.h>
+#include <stddef.h>
+
+static inline int32_t dark_aes256_ecb_block(const uint8_t *key, const uint8_t *in16, uint8_t *out16) {
+    size_t moved = 0;
+    CCCryptorStatus st = CCCrypt(
+        kCCEncrypt, kCCAlgorithmAES, kCCOptionECBMode,
+        key, kCCKeySizeAES256, NULL,
+        in16, 16, out16, 16, &moved
+    );
+    return (st == kCCSuccess && moved == 16) ? 0 : -1;
+}
+
+static inline int32_t dark_aes256_cbc_crypt(
+    int32_t encrypt,
+    const uint8_t *key,
+    const uint8_t *iv,
+    const uint8_t *inBuf, size_t inLen,
+    uint8_t *outBuf, size_t outCap,
+    size_t *outLen
+) {
+    size_t moved = 0;
+    CCCryptorStatus st = CCCrypt(
+        encrypt ? kCCEncrypt : kCCDecrypt,
+        kCCAlgorithmAES,
+        kCCOptionPKCS7Padding,
+        key, kCCKeySizeAES256, iv,
+        inBuf, inLen, outBuf, outCap, &moved
+    );
+    *outLen = moved;
+    return (st == kCCSuccess) ? 0 : -1;
+}
+",
+    )
+} else #if target().isWindows() {
+    os_aes :: use @c(
+        "<windows.h>",
+        "<bcrypt.h>",
+        lib = "bcrypt",
+        code = "
+#include <stdint.h>
+#include <stddef.h>
+
+static inline int32_t dark_aes256_ecb_block(const uint8_t *key, const uint8_t *in16, uint8_t *out16) {
+    BCRYPT_ALG_HANDLE alg = NULL; BCRYPT_KEY_HANDLE k = NULL;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_AES_ALGORITHM, NULL, 0) != 0) return -1;
+    BCryptSetProperty(alg, BCRYPT_CHAINING_MODE, (PUCHAR)BCRYPT_CHAIN_MODE_ECB, sizeof(BCRYPT_CHAIN_MODE_ECB), 0);
+    if (BCryptGenerateSymmetricKey(alg, &k, NULL, 0, (PUCHAR)key, 32, 0) != 0) { BCryptCloseAlgorithmProvider(alg, 0); return -1; }
+    ULONG outN = 0;
+    NTSTATUS st = BCryptEncrypt(k, (PUCHAR)in16, 16, NULL, NULL, 0, out16, 16, &outN, 0);
+    BCryptDestroyKey(k); BCryptCloseAlgorithmProvider(alg, 0);
+    return (st == 0 && outN == 16) ? 0 : -1;
+}
+
+static inline int32_t dark_aes256_cbc_crypt(
+    int32_t encrypt, const uint8_t *key, const uint8_t *iv,
+    const uint8_t *inBuf, size_t inLen, uint8_t *outBuf, size_t outCap, size_t *outLen
+) {
+    BCRYPT_ALG_HANDLE alg = NULL; BCRYPT_KEY_HANDLE k = NULL;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_AES_ALGORITHM, NULL, 0) != 0) return -1;
+    BCryptSetProperty(alg, BCRYPT_CHAINING_MODE, (PUCHAR)BCRYPT_CHAIN_MODE_CBC, sizeof(BCRYPT_CHAIN_MODE_CBC), 0);
+    if (BCryptGenerateSymmetricKey(alg, &k, NULL, 0, (PUCHAR)key, 32, 0) != 0) { BCryptCloseAlgorithmProvider(alg, 0); return -1; }
+    uint8_t ivCopy[16]; for (int i = 0; i < 16; i++) ivCopy[i] = iv[i];
+    ULONG outN = 0;
+    NTSTATUS st = encrypt
+        ? BCryptEncrypt(k, (PUCHAR)inBuf, (ULONG)inLen, NULL, ivCopy, 16, outBuf, (ULONG)outCap, &outN, BCRYPT_BLOCK_PADDING)
+        : BCryptDecrypt(k, (PUCHAR)inBuf, (ULONG)inLen, NULL, ivCopy, 16, outBuf, (ULONG)outCap, &outN, BCRYPT_BLOCK_PADDING);
+    *outLen = (size_t)outN;
+    BCryptDestroyKey(k); BCryptCloseAlgorithmProvider(alg, 0);
+    return (st == 0) ? 0 : -1;
+}
+",
+    )
+} else #if (target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc {
+    os_aes :: use @c(
+        "<openssl/evp.h>",
+        lib = "crypto",
+        code = "
+#include <stdint.h>
+#include <stddef.h>
+
+static inline int32_t dark_aes256_ecb_block(const uint8_t *key, const uint8_t *in16, uint8_t *out16) {
+    EVP_CIPHER_CTX *c = EVP_CIPHER_CTX_new(); if (!c) return -1;
+    int l1 = 0, l2 = 0;
+    int ok = EVP_EncryptInit_ex(c, EVP_aes_256_ecb(), NULL, key, NULL) == 1
+          && EVP_CIPHER_CTX_set_padding(c, 0) == 1
+          && EVP_EncryptUpdate(c, out16, &l1, in16, 16) == 1
+          && EVP_EncryptFinal_ex(c, out16 + l1, &l2) == 1;
+    EVP_CIPHER_CTX_free(c);
+    return (ok && (l1 + l2) == 16) ? 0 : -1;
+}
+
+static inline int32_t dark_aes256_cbc_crypt(
+    int32_t encrypt, const uint8_t *key, const uint8_t *iv,
+    const uint8_t *inBuf, size_t inLen, uint8_t *outBuf, size_t outCap, size_t *outLen
+) {
+    (void)outCap;
+    EVP_CIPHER_CTX *c = EVP_CIPHER_CTX_new(); if (!c) return -1;
+    int l1 = 0, l2 = 0;
+    int ok = (encrypt ? EVP_EncryptInit_ex(c, EVP_aes_256_cbc(), NULL, key, iv) : EVP_DecryptInit_ex(c, EVP_aes_256_cbc(), NULL, key, iv)) == 1
+          && (encrypt ? EVP_EncryptUpdate(c, outBuf, &l1, inBuf, (int)inLen) : EVP_DecryptUpdate(c, outBuf, &l1, inBuf, (int)inLen)) == 1
+          && (encrypt ? EVP_EncryptFinal_ex(c, outBuf + l1, &l2) : EVP_DecryptFinal_ex(c, outBuf + l1, &l2)) == 1;
+    EVP_CIPHER_CTX_free(c);
+    *outLen = (size_t)(l1 + l2);
+    return ok ? 0 : -1;
+}
+",
+    )
+}
+
+// MARK: AES-256-CBC (PKCS#7 Padding, OS Hardware Accelerated)
+
+/// Encrypts `plaintext` with AES-256-CBC (PKCS#7 padding) using a 32-byte key and 16-byte IV.
+aes256CbcEncrypt :: fn(key: [32]u8, iv: [16]u8, plaintext: []u8) -> Result(Vec(u8), CryptoError) {
+    #if target().isApple() || target().isWindows() || ((target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc) {
+        cap := plaintext.len() + 16usize
+        out := Vec(u8).withCapacity(cap)
+        for _ in 0usize..cap { out.push(0u8) }
+        outLen := 0u64
+        rc := unsafe {
+            os_aes.dark_aes256_cbc_crypt(
+                1i32,
+                key.asPtr(),
+                iv.asPtr(),
+                plaintext.asPtr(),
+                plaintext.len().to(u64),
+                out.asSlice().asPtr(),
+                cap.to(u64),
+                Ptr.of(outLen),
+            )
+        }
+        if rc != 0i32 { return .err(.osFailed) }
+        trimmed := Vec(u8).withCapacity(outLen.to(usize))
+        for i in 0usize..outLen.to(usize) { trimmed.push(out[i]) }
+        return .ok(trimmed)
+    } else {
+        return .err(.unsupported)
+    }
+}
+
+/// Decrypts AES-256-CBC ciphertext (PKCS#7 padding) using a 32-byte key and 16-byte IV.
+aes256CbcDecrypt :: fn(key: [32]u8, iv: [16]u8, ciphertext: []u8) -> Result(Vec(u8), CryptoError) {
+    if ciphertext.len() == 0usize || (ciphertext.len() % 16usize) != 0usize {
+        return .err(.invalidInput)
+    }
+    #if target().isApple() || target().isWindows() || ((target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc) {
+        cap := ciphertext.len() + 16usize
+        out := Vec(u8).withCapacity(cap)
+        for _ in 0usize..cap { out.push(0u8) }
+        outLen := 0u64
+        rc := unsafe {
+            os_aes.dark_aes256_cbc_crypt(
+                0i32,
+                key.asPtr(),
+                iv.asPtr(),
+                ciphertext.asPtr(),
+                ciphertext.len().to(u64),
+                out.asSlice().asPtr(),
+                cap.to(u64),
+                Ptr.of(outLen),
+            )
+        }
+        if rc != 0i32 { return .err(.authFailed) }
+        trimmed := Vec(u8).withCapacity(outLen.to(usize))
+        for i in 0usize..outLen.to(usize) { trimmed.push(out[i]) }
+        return .ok(trimmed)
+    } else {
+        return .err(.unsupported)
+    }
+}
+
+// MARK: AES-256-GCM (NIST SP 800-38D AEAD, OS Hardware AES Block + GHASH)
+
+@private(file)
+gf128Mul :: fn(x: [16]u8, y: [16]u8) -> [16]u8 {
+    z := unsafe { zeroed([16]u8) }
+    v := y
+    for i in 0usize..16usize {
+        xb := x[i]
+        for bit in 0u8..8u8 {
+            if ((xb >> (7u8 - bit)) & 1u8) != 0u8 {
+                for j in 0usize..16usize { z[j] ^= v[j] }
+            }
+            lsb := v[15] & 1u8
+            j := 15usize
+            while j > 0usize {
+                v[j] = (v[j] >> 1u8) | ((v[j - 1usize] & 1u8) << 7u8)
+                j -= 1usize
+            }
+            v[0] = v[0] >> 1u8
+            if lsb != 0u8 {
+                v[0] ^= 0xE1u8
+            }
+        }
+    }
+    return z
+}
+
+@private(file)
+ghashUpdate :: fn(h: [16]u8, acc: inout [16]u8, data: []u8) {
+    i := 0usize
+    while i < data.len() {
+        blk := unsafe { zeroed([16]u8) }
+        rem := (data.len() - i).min(16usize)
+        for j in 0usize..rem { blk[j] = data[i + j] }
+        for j in 0usize..16usize { acc[j] ^= blk[j] }
+        acc = gf128Mul(acc, h)
+        i += 16usize
+    }
+}
+
+@private(file)
+gcmInc32 :: fn(ctr: inout [16]u8) {
+    v := (ctr[12].to(u32) << 24u32)
+        | (ctr[13].to(u32) << 16u32)
+        | (ctr[14].to(u32) << 8u32)
+        | ctr[15].to(u32)
+    v = v +% 1u32
+    ctr[12] = ((v >> 24u32) & 0xFFu32).to(u8)
+    ctr[13] = ((v >> 16u32) & 0xFFu32).to(u8)
+    ctr[14] = ((v >> 8u32) & 0xFFu32).to(u8)
+    ctr[15] = (v & 0xFFu32).to(u8)
+}
+
+@private(file)
+aesBlock :: fn(key: [32]u8, inBlk: [16]u8) -> Result([16]u8, CryptoError) {
+    #if target().isApple() || target().isWindows() || ((target().os == .linux || target().os == .android || target().isBsd()) && info().linkLibc) {
+        out := unsafe { zeroed([16]u8) }
+        rc := unsafe { os_aes.dark_aes256_ecb_block(key.asPtr(), inBlk.asPtr(), out.asPtr()) }
+        return if rc == 0i32 { .ok(out) } else { .err(.osFailed) }
+    } else {
+        return .err(.unsupported)
+    }
+}
+
+@private(file)
+gcmTag :: fn(h: [16]u8, j0Enc: [16]u8, aad: []u8, ct: []u8) -> [16]u8 {
+    acc := unsafe { zeroed([16]u8) }
+    ghashUpdate(h, &acc, aad)
+    ghashUpdate(h, &acc, ct)
+    lenBlk := unsafe { zeroed([16]u8) }
+    aadBits := aad.len().to(u64) * 8u64
+    ctBits := ct.len().to(u64) * 8u64
+    for i in 0usize..8usize {
+        sh := ((7usize - i) * 8usize).to(u64)
+        lenBlk[i] = ((aadBits >> sh) & 0xFFu64).to(u8)
+        lenBlk[8usize + i] = ((ctBits >> sh) & 0xFFu64).to(u8)
+    }
+    for j in 0usize..16usize { acc[j] ^= lenBlk[j] }
+    acc = gf128Mul(acc, h)
+    for j in 0usize..16usize { acc[j] ^= j0Enc[j] }
+    return acc
+}
+
+/// Encrypts `plaintext` with **AES-256-GCM** (32-byte key, 12-byte nonce, associated data `aad`).
+aes256GcmEncrypt :: fn(key: [32]u8, nonce: [12]u8, aad: []u8, plaintext: []u8) -> Result(AeadSealed, CryptoError) {
+    zeros := unsafe { zeroed([16]u8) }
+    h := aesBlock(key, zeros)?
+
+    j0 := unsafe { zeroed([16]u8) }
+    for i in 0usize..12usize { j0[i] = nonce[i] }
+    j0[15] = 1u8
+    j0Enc := aesBlock(key, j0)?
+
+    ctr := j0
+    ct := Vec(u8).withCapacity(plaintext.len())
+    i := 0usize
+    while i < plaintext.len() {
+        gcmInc32(&ctr)
+        ks := aesBlock(key, ctr)?
+        rem := (plaintext.len() - i).min(16usize)
+        for j in 0usize..rem {
+            ct.push(plaintext[i + j] ^ ks[j])
+        }
+        i += 16usize
+    }
+
+    tag := gcmTag(h, j0Enc, aad, ct.asSlice())
+    return .ok(.{ ciphertext = ct, tag = tag })
+}
+
+/// Decrypts & authenticates **AES-256-GCM** ciphertext; returns `.err(.authFailed)` if tampered.
+aes256GcmDecrypt :: fn(key: [32]u8, nonce: [12]u8, aad: []u8, ciphertext: []u8, tag: [16]u8) -> Result(Vec(u8), CryptoError) {
+    zeros := unsafe { zeroed([16]u8) }
+    h := aesBlock(key, zeros)?
+
+    j0 := unsafe { zeroed([16]u8) }
+    for i in 0usize..12usize { j0[i] = nonce[i] }
+    j0[15] = 1u8
+    j0Enc := aesBlock(key, j0)?
+
+    expected := gcmTag(h, j0Enc, aad, ciphertext)
+    if !constantTimeEq(expected.asSlice(), tag.asSlice()) {
+        return .err(.authFailed)
+    }
+
+    ctr := j0
+    pt := Vec(u8).withCapacity(ciphertext.len())
+    i := 0usize
+    while i < ciphertext.len() {
+        gcmInc32(&ctr)
+        ks := aesBlock(key, ctr)?
+        rem := (ciphertext.len() - i).min(16usize)
+        for j in 0usize..rem {
+            pt.push(ciphertext[i + j] ^ ks[j])
+        }
+        i += 16usize
+    }
+    return .ok(pt)
+}
+
+// MARK: RFC 8439 ChaCha20-Poly1305 (Cross-Platform Constant-Time AEAD — Works on ALL Targets incl. WASM)
+
+@private(file) @inline ccRotl32 :: fn(x: u32, n: u32) -> u32 = (x << n) | (x >> (32u32 - n))
+
+@private(file)
+@inline loadLe32 :: fn(b: []u8, o: usize) -> u32 =
+    b[o].to(u32) | (b[o + 1usize].to(u32) << 8u32) | (b[o + 2usize].to(u32) << 16u32) | (b[o + 3usize].to(u32) << 24u32)
+
+@private(file)
+ccQr :: fn(s: inout [16]u32, a: usize, b: usize, c: usize, d: usize) {
+    s[a] = s[a] +% s[b]; s[d] = ccRotl32(s[d] ^ s[a], 16u32)
+    s[c] = s[c] +% s[d]; s[b] = ccRotl32(s[b] ^ s[c], 12u32)
+    s[a] = s[a] +% s[b]; s[d] = ccRotl32(s[d] ^ s[a], 8u32)
+    s[c] = s[c] +% s[d]; s[b] = ccRotl32(s[b] ^ s[c], 7u32)
+}
+
+@private(file)
+chacha20Block :: fn(key: [32]u8, counter: u32, nonce: [12]u8) -> [64]u8 {
+    init := [
+        0x61707865u32, 0x3320646eu32, 0x79622d32u32, 0x6b206574u32,
+        loadLe32(key.asSlice(), 0usize), loadLe32(key.asSlice(), 4usize),
+        loadLe32(key.asSlice(), 8usize), loadLe32(key.asSlice(), 12usize),
+        loadLe32(key.asSlice(), 16usize), loadLe32(key.asSlice(), 20usize),
+        loadLe32(key.asSlice(), 24usize), loadLe32(key.asSlice(), 28usize),
+        counter,
+        loadLe32(nonce.asSlice(), 0usize), loadLe32(nonce.asSlice(), 4usize), loadLe32(nonce.asSlice(), 8usize),
+    ]
+    w := init
+    for _ in 0usize..10usize {
+        ccQr(&w, 0usize, 4usize, 8usize, 12usize)
+        ccQr(&w, 1usize, 5usize, 9usize, 13usize)
+        ccQr(&w, 2usize, 6usize, 10usize, 14usize)
+        ccQr(&w, 3usize, 7usize, 11usize, 15usize)
+        ccQr(&w, 0usize, 5usize, 10usize, 15usize)
+        ccQr(&w, 1usize, 6usize, 11usize, 12usize)
+        ccQr(&w, 2usize, 7usize, 8usize, 13usize)
+        ccQr(&w, 3usize, 4usize, 9usize, 14usize)
+    }
+    out := unsafe { zeroed([64]u8) }
+    for i in 0usize..16usize {
+        v := w[i] +% init[i]
+        o := i * 4usize
+        out[o] = (v & 0xFFu32).to(u8)
+        out[o + 1usize] = ((v >> 8u32) & 0xFFu32).to(u8)
+        out[o + 2usize] = ((v >> 16u32) & 0xFFu32).to(u8)
+        out[o + 3usize] = ((v >> 24u32) & 0xFFu32).to(u8)
+    }
+    return out
+}
+
+@private(file)
+chacha20Xor :: fn(key: [32]u8, counter: u32, nonce: [12]u8, data: []u8) -> Vec(u8) {
+    out := Vec(u8).withCapacity(data.len())
+    ctr := counter
+    i := 0usize
+    while i < data.len() {
+        blk := chacha20Block(key, ctr, nonce)
+        rem := (data.len() - i).min(64usize)
+        for j in 0usize..rem { out.push(data[i + j] ^ blk[j]) }
+        ctr = ctr +% 1u32
+        i += 64usize
+    }
+    return out
+}
+
+/// RFC 8439 Poly1305 one-time authenticator (130-bit arithmetic in 5×26-bit limbs).
+@private(file)
+poly1305Mac :: fn(otk: [32]u8, msg: []u8) -> [16]u8 {
+    t0 := loadLe32(otk.asSlice(), 0usize)
+    t1 := loadLe32(otk.asSlice(), 4usize)
+    t2 := loadLe32(otk.asSlice(), 8usize)
+    t3 := loadLe32(otk.asSlice(), 12usize)
+    r0 := (t0 & 0x03FFFFFFu32).to(u64)
+    r1 := (((t0 >> 26u32) | (t1 << 6u32)) & 0x03FFFF03u32).to(u64)
+    r2 := (((t1 >> 20u32) | (t2 << 12u32)) & 0x03FFC0FFu32).to(u64)
+    r3 := (((t2 >> 14u32) | (t3 << 18u32)) & 0x03F03FFFu32).to(u64)
+    r4 := ((t3 >> 8u32) & 0x000FFFFFu32).to(u64)
+
+    s1 := r1 * 5u64; s2 := r2 * 5u64; s3 := r3 * 5u64; s4 := r4 * 5u64
+    h0 := 0u64; h1 := 0u64; h2 := 0u64; h3 := 0u64; h4 := 0u64
+
+    i := 0usize
+    while i < msg.len() {
+        blk := unsafe { zeroed([17]u8) }
+        rem := (msg.len() - i).min(16usize)
+        for j in 0usize..rem { blk[j] = msg[i + j] }
+        blk[rem] = 1u8
+        b0 := loadLe32(blk.asSlice(), 0usize).to(u64)
+        b1 := loadLe32(blk.asSlice(), 4usize).to(u64)
+        b2 := loadLe32(blk.asSlice(), 8usize).to(u64)
+        b3 := loadLe32(blk.asSlice(), 12usize).to(u64)
+        hib := blk[16].to(u64)
+
+        h0 += b0 & 0x3FFFFFFu64
+        h1 += ((b0 >> 26u64) | (b1 << 6u64)) & 0x3FFFFFFu64
+        h2 += ((b1 >> 20u64) | (b2 << 12u64)) & 0x3FFFFFFu64
+        h3 += ((b2 >> 14u64) | (b3 << 18u64)) & 0x3FFFFFFu64
+        h4 += (b3 >> 8u64) | (hib << 24u64)
+
+        d0 := h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1
+        d1 := h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2
+        d2 := h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3
+        d3 := h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4
+        d4 := h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0
+
+        c := d0 >> 26u64; h0 = d0 & 0x3FFFFFFu64; d1 += c
+        c = d1 >> 26u64; h1 = d1 & 0x3FFFFFFu64; d2 += c
+        c = d2 >> 26u64; h2 = d2 & 0x3FFFFFFu64; d3 += c
+        c = d3 >> 26u64; h3 = d3 & 0x3FFFFFFu64; d4 += c
+        c = d4 >> 26u64; h4 = d4 & 0x3FFFFFFu64; h0 += c * 5u64
+        c = h0 >> 26u64; h0 = h0 & 0x3FFFFFFu64; h1 += c
+
+        i += 16usize
+    }
+
+    c := h1 >> 26u64; h1 &= 0x3FFFFFFu64; h2 += c
+    c = h2 >> 26u64; h2 &= 0x3FFFFFFu64; h3 += c
+    c = h3 >> 26u64; h3 &= 0x3FFFFFFu64; h4 += c
+    c = h4 >> 26u64; h4 &= 0x3FFFFFFu64; h0 += c * 5u64
+    c = h0 >> 26u64; h0 &= 0x3FFFFFFu64; h1 += c
+
+    g0 := h0 + 5u64; c = g0 >> 26u64; g0 &= 0x3FFFFFFu64
+    g1 := h1 + c; c = g1 >> 26u64; g1 &= 0x3FFFFFFu64
+    g2 := h2 + c; c = g2 >> 26u64; g2 &= 0x3FFFFFFu64
+    g3 := h3 + c; c = g3 >> 26u64; g3 &= 0x3FFFFFFu64
+    g4 := h4 + c -% (1u64 << 26u64)
+
+    mask := (g4 >> 63u64) -% 1u64
+    g0 &= mask; g1 &= mask; g2 &= mask; g3 &= mask; g4 &= mask
+    nmask := ~mask
+    h0 = (h0 & nmask) | g0
+    h1 = (h1 & nmask) | g1
+    h2 = (h2 & nmask) | g2
+    h3 = (h3 & nmask) | g3
+    h4 = (h4 & nmask) | g4
+
+    f0 := ((h0 | (h1 << 26u64)) & 0xFFFFFFFFu64) + loadLe32(otk.asSlice(), 16usize).to(u64)
+    f1 := (((h1 >> 6u64) | (h2 << 20u64)) & 0xFFFFFFFFu64) + loadLe32(otk.asSlice(), 20usize).to(u64) + (f0 >> 32u64)
+    f2 := (((h2 >> 12u64) | (h3 << 14u64)) & 0xFFFFFFFFu64) + loadLe32(otk.asSlice(), 24usize).to(u64) + (f1 >> 32u64)
+    f3 := (((h3 >> 18u64) | (h4 << 8u64)) & 0xFFFFFFFFu64) + loadLe32(otk.asSlice(), 28usize).to(u64) + (f2 >> 32u64)
+
+    tag := unsafe { zeroed([16]u8) }
+    words := [f0.to(u32, .wrap), f1.to(u32, .wrap), f2.to(u32, .wrap), f3.to(u32, .wrap)]
+    for wi in 0usize..4usize {
+        v := words[wi]
+        tag[wi * 4usize] = (v & 0xFFu32).to(u8)
+        tag[wi * 4usize + 1usize] = ((v >> 8u32) & 0xFFu32).to(u8)
+        tag[wi * 4usize + 2usize] = ((v >> 16u32) & 0xFFu32).to(u8)
+        tag[wi * 4usize + 3usize] = ((v >> 24u32) & 0xFFu32).to(u8)
+    }
+    return tag
+}
+
+@private(file)
+chachaPolyMacData :: fn(aad: []u8, ct: []u8) -> Vec(u8) {
+    aadPad := (16usize - (aad.len() % 16usize)) % 16usize
+    ctPad := (16usize - (ct.len() % 16usize)) % 16usize
+    buf := Vec(u8).withCapacity(aad.len() + aadPad + ct.len() + ctPad + 16usize)
+    for i in 0usize..aad.len() { buf.push(aad[i]) }
+    for _ in 0usize..aadPad { buf.push(0u8) }
+    for i in 0usize..ct.len() { buf.push(ct[i]) }
+    for _ in 0usize..ctPad { buf.push(0u8) }
+    al := aad.len().to(u64)
+    cl := ct.len().to(u64)
+    for i in 0usize..8usize { buf.push(((al >> (i * 8usize).to(u64)) & 0xFFu64).to(u8)) }
+    for i in 0usize..8usize { buf.push(((cl >> (i * 8usize).to(u64)) & 0xFFu64).to(u8)) }
+    return buf
+}
+
+/// Encrypts `plaintext` with **ChaCha20-Poly1305** (RFC 8439 AEAD, works on all platforms incl. WASM).
+chacha20Poly1305Encrypt :: fn(key: [32]u8, nonce: [12]u8, aad: []u8, plaintext: []u8) -> AeadSealed {
+    blk0 := chacha20Block(key, 0u32, nonce)
+    otk := unsafe { zeroed([32]u8) }
+    for i in 0usize..32usize { otk[i] = blk0[i] }
+    ct := chacha20Xor(key, 1u32, nonce, plaintext)
+    macInput := chachaPolyMacData(aad, ct.asSlice())
+    tag := poly1305Mac(otk, macInput.asSlice())
+    return .{ ciphertext = ct, tag = tag }
+}
+
+/// Decrypts & authenticates **ChaCha20-Poly1305** ciphertext; returns `.err(.authFailed)` if tampered.
+chacha20Poly1305Decrypt :: fn(key: [32]u8, nonce: [12]u8, aad: []u8, ciphertext: []u8, tag: [16]u8) -> Result(Vec(u8), CryptoError) {
+    blk0 := chacha20Block(key, 0u32, nonce)
+    otk := unsafe { zeroed([32]u8) }
+    for i in 0usize..32usize { otk[i] = blk0[i] }
+    macInput := chachaPolyMacData(aad, ciphertext)
+    expected := poly1305Mac(otk, macInput.asSlice())
+    if !constantTimeEq(expected.asSlice(), tag.asSlice()) {
+        return .err(.authFailed)
+    }
+    return .ok(chacha20Xor(key, 1u32, nonce, ciphertext))
+}

@@ -1,0 +1,208 @@
+//! Elliptic-curve Diffie-Hellman key exchange: **X25519** (RFC 7748) (`std.crypto.ec`).
+//!
+//! Pure constant-time Montgomery ladder over $GF(2^{255}-19)$ — works identically on macOS, iOS,
+//! Android, Windows, Linux, and WASM with zero external dependencies.
+
+use std.core.base
+use std.core.mem.{ zeroed }
+use std.crypto.encoding.{ randomBytes }
+use.syntax std.core.syntax
+
+/// X25519 private + public keypair (`32` bytes each).
+X25519Keypair :: struct {
+    secret: [32]u8,
+    public: [32]u8,
+}
+
+/// Standard Curve25519 basepoint (`u = 9`).
+X25519_BASEPOINT :: [
+    9u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+]
+
+// Field element in GF(2^255 - 19) using 16 signed 16-bit limbs stored in i64 (TweetNaCl representation).
+@private(file)
+Fe :: [16]i64
+
+@private(file)
+feZero :: fn() -> Fe = unsafe { zeroed([16]i64) }
+
+@private(file)
+feOne :: fn() -> Fe {
+    f := feZero()
+    f[0] = 1i64
+    return f
+}
+
+@private(file)
+feCarry :: fn(o: inout Fe) {
+    for i in 0usize..16usize {
+        o[i] += 65536i64
+        c := o[i] >> 16i64
+        nextIdx := if i < 15usize { i + 1usize } else { 0usize }
+        o[nextIdx] += (c - 1i64) * (if i == 15usize { 38i64 } else { 1i64 })
+        o[i] -= c << 16i64
+    }
+}
+
+@private(file)
+feAdd :: fn(a: Fe, b: Fe) -> Fe {
+    o := feZero()
+    for i in 0usize..16usize { o[i] = a[i] + b[i] }
+    return o
+}
+
+@private(file)
+feSub :: fn(a: Fe, b: Fe) -> Fe {
+    o := feZero()
+    for i in 0usize..16usize { o[i] = a[i] - b[i] }
+    return o
+}
+
+@private(file)
+feMul :: fn(a: Fe, b: Fe) -> Fe {
+    t := unsafe { zeroed([31]i64) }
+    for i in 0usize..16usize {
+        for j in 0usize..16usize {
+            t[i + j] += a[i] * b[j]
+        }
+    }
+    for i in 0usize..15usize {
+        hi := t[i + 16usize]
+        t[i] += 38i64 * hi
+    }
+    o := feZero()
+    for i in 0usize..16usize { o[i] = t[i] }
+    feCarry(&o)
+    feCarry(&o)
+    return o
+}
+
+@private(file)
+feSq :: fn(a: Fe) -> Fe = feMul(a, a)
+
+@private(file)
+feInv :: fn(z: Fe) -> Fe {
+    c := z
+    i := 253i32
+    while i >= 0i32 {
+        c = feSq(c)
+        if i != 2i32 && i != 4i32 {
+            c = feMul(c, z)
+        }
+        i -= 1i32
+    }
+    return c
+}
+
+@private(file)
+feCswap :: fn(p: inout Fe, q: inout Fe, b: i64) {
+    c := 0i64 - b
+    for i in 0usize..16usize {
+        t := c & (p[i] ^ q[i])
+        p[i] ^= t
+        q[i] ^= t
+    }
+}
+
+@private(file)
+feFromBytes :: fn(s: [32]u8) -> Fe {
+    o := feZero()
+    for i in 0usize..16usize {
+        o[i] = s[2usize * i].to(i64) + (s[2usize * i + 1usize].to(i64) << 8i64)
+    }
+    o[15] &= 0x7FFFi64
+    return o
+}
+
+@private(file)
+feToBytes :: fn(n: Fe) -> [32]u8 {
+    t := n
+    feCarry(&t)
+    feCarry(&t)
+    feCarry(&t)
+    m := feZero()
+    for _ in 0usize..2usize {
+        m[0] = t[0] - 0xFFEDi64
+        for i in 1usize..15usize {
+            m[i] = t[i] - 0xFFFFi64 - ((m[i - 1usize] >> 16i64) & 1i64)
+            m[i - 1usize] &= 0xFFFFi64
+        }
+        m[15] = t[15] - 0x7FFFi64 - ((m[14] >> 16i64) & 1i64)
+        b := (m[15] >> 16i64) & 1i64
+        m[14] &= 0xFFFFi64
+        feCswap(&t, &m, 1i64 - b)
+    }
+    out := unsafe { zeroed([32]u8) }
+    for i in 0usize..16usize {
+        out[2usize * i] = (t[i] & 0xFFi64).to(u8)
+        out[2usize * i + 1usize] = ((t[i] >> 8i64) & 0xFFi64).to(u8)
+    }
+    return out
+}
+
+/// Computes the RFC 7748 **X25519** scalar multiplication `scalar * uCoord`.
+x25519 :: fn(scalar: [32]u8, uCoord: [32]u8) -> [32]u8 {
+    z := scalar
+    z[0] &= 248u8
+    z[31] = (z[31] & 127u8) | 64u8
+
+    x := feFromBytes(uCoord)
+    a := feOne()
+    b := x
+    c := feZero()
+    d := feOne()
+
+    a24 := feZero()
+    a24[0] = 0xDB41i64
+    a24[1] = 1i64
+
+    i := 254i32
+    while i >= 0i32 {
+        bit := ((z[(i >> 3i32).to(usize)] >> (i & 7i32).to(u8)) & 1u8).to(i64)
+        feCswap(&a, &b, bit)
+        feCswap(&c, &d, bit)
+
+        e := feAdd(a, c)
+        a = feSub(a, c)
+        c = feAdd(b, d)
+        b = feSub(b, d)
+        d = feSq(e)
+        f := feSq(a)
+        a = feMul(c, a)
+        c = feMul(b, e)
+        e = feAdd(a, c)
+        a = feSub(a, c)
+        b = feSq(a)
+        c = feSub(d, f)
+        a = feMul(c, a24)
+        a = feAdd(a, d)
+        c = feMul(c, a)
+        a = feMul(d, f)
+        d = feMul(b, x)
+        b = feSq(e)
+
+        feCswap(&a, &b, bit)
+        feCswap(&c, &d, bit)
+        i -= 1i32
+    }
+    return feToBytes(feMul(a, feInv(c)))
+}
+
+/// Derives the 32-byte X25519 public key from a 32-byte private key.
+@inline x25519PublicKey :: fn(secret: [32]u8) -> [32]u8 = x25519(secret, X25519_BASEPOINT)
+
+extend X25519Keypair {
+    /// Generates a fresh random X25519 keypair using the OS CSPRNG.
+    generate :: fn() -> Self {
+        sk := unsafe { zeroed([32]u8) }
+        s := sk.asSlice()
+        _ = randomBytes(out s)
+        return .{ secret = sk, public = x25519PublicKey(sk) }
+    }
+
+    /// Computes the 32-byte Diffie-Hellman shared secret with a peer's public key.
+    @inline sharedSecret :: fn(in self, peerPublic: [32]u8) -> [32]u8 = x25519(self.secret, peerPublic)
+}

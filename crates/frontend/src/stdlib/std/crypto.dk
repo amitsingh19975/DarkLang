@@ -1,0 +1,181 @@
+//! Cross-platform cryptographic standard library (`std.crypto`) backed by native OS crypto
+//! libraries (Apple `CommonCrypto` on macOS/iOS, Windows CNG `bcrypt`, OpenSSL/BoringSSL
+//! `libcrypto` on Linux/Android/BSD) with pure-Dark fallbacks for WASM / WASI / freestanding.
+//!
+//! Submodules:
+//! - [`std.crypto.digest`]: SHA-1, SHA-256, SHA-384, SHA-512, BLAKE2b, HMAC-SHA1/256/384/512,
+//!   PBKDF2-SHA256/512, HKDF-SHA256.
+//! - [`std.crypto.cipher`]: AES-256-GCM (AEAD), AES-256-CBC, ChaCha20-Poly1305 (RFC 8439 AEAD).
+//! - [`std.crypto.ec`]: X25519 Elliptic-Curve Diffie-Hellman (RFC 7748).
+//! - [`std.crypto.encoding`]: CSPRNG `randomBytes`, `constantTimeEq`, Hex, Base64, Base64URL.
+
+use.export std.crypto.encoding.{
+    CryptoError,
+    base64Decode,
+    base64Encode,
+    base64UrlEncode,
+    constantTimeEq,
+    fromHex,
+    randomBytes,
+    toHex,
+}
+use.export std.crypto.digest.{
+    Sha1,
+    Sha256,
+    Sha384,
+    Sha512,
+    blake2b,
+    blake2b256,
+    blake2b512,
+    hkdfExpandSha256,
+    hkdfExtractSha256,
+    hkdfSha256,
+    hmacSha1,
+    hmacSha256,
+    hmacSha384,
+    hmacSha512,
+    pbkdf2Sha256,
+    pbkdf2Sha512,
+    sha1,
+    sha1Str,
+    sha256,
+    sha256Str,
+    sha384,
+    sha384Str,
+    sha512,
+    sha512Str,
+}
+use.export std.crypto.cipher.{
+    AeadSealed,
+    aes256CbcDecrypt,
+    aes256CbcEncrypt,
+    aes256GcmDecrypt,
+    aes256GcmEncrypt,
+    chacha20Poly1305Decrypt,
+    chacha20Poly1305Encrypt,
+}
+use.export std.crypto.ec.{
+    X25519Keypair,
+    X25519_BASEPOINT,
+    x25519,
+    x25519PublicKey,
+}
+
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.mem.{ zeroed }
+use std.core.test.{ test }
+use.syntax std.core.syntax
+
+// MARK: RFC & NIST Test Vector Suite
+
+#[test]
+testDigestsAndBlake2b :: fn() {
+    assert(toHex(sha1Str("abc").asSlice()).view() == "a9993e364706816aba3e25717850c26c9cd0d89d")
+    assert(toHex(sha256Str("abc").asSlice()).view() == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    assert(
+        toHex(sha384Str("abc").asSlice()).view()
+            == "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7",
+    )
+    assert(
+        toHex(sha512Str("abc").asSlice()).view()
+            == "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+    )
+    // RFC 7693 BLAKE2b-512("abc")
+    assert(
+        toHex(blake2b512("abc".asBytes()).asSlice()).view()
+            == "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923",
+    )
+    // Streaming Sha256 matches one-shot
+    s := Sha256.new()
+    s.update("a".asBytes())
+    s.update("bc".asBytes())
+    assert(constantTimeEq(s.finish().asSlice(), sha256Str("abc").asSlice()))
+}
+
+#[test]
+testHmacPbkdf2AndHkdf :: fn() {
+    // RFC 4231 Test Case 2
+    mac256 := hmacSha256("Jefe".asBytes(), "what do ya want for nothing?".asBytes())
+    assert(toHex(mac256.asSlice()).view() == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
+
+    // PBKDF2-HMAC-SHA256
+    dk := unsafe { zeroed([32]u8) }
+    dkSlice := dk.asSlice()
+    assert(pbkdf2Sha256("password".asBytes(), "salt".asBytes(), 1u32, &dkSlice) == .ok(()))
+    assert(toHex(dk.asSlice()).view() == "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b")
+
+    // RFC 5869 HKDF-SHA256 Test Case 1
+    ikm := match fromHex("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b") { .ok(v) => v, .err(_) => { assert(false); return } }
+    salt := match fromHex("000102030405060708090a0b0c") { .ok(v) => v, .err(_) => { assert(false); return } }
+    info := match fromHex("f0f1f2f3f4f5f6f7f8f9") { .ok(v) => v, .err(_) => { assert(false); return } }
+    okm := unsafe { zeroed([42]u8) }
+    okmSlice := okm.asSlice()
+    assert(hkdfSha256(salt.asSlice(), ikm.asSlice(), info.asSlice(), &okmSlice) == .ok(()))
+    assert(
+        toHex(okm.asSlice()).view()
+            == "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865",
+    )
+}
+
+#[test]
+testAesGcmCbcAndChaCha20Poly1305 :: fn() {
+    key := sha256Str("dark-crypto-key")
+    nonce := [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8]
+    aad := "header-v1".asBytes()
+    pt := "Hello, authenticated Dark crypto!".asBytes()
+
+    // AES-256-GCM roundtrip + tamper detection
+    sealed := match aes256GcmEncrypt(key, nonce, aad, pt) { .ok(s) => s, .err(_) => { assert(false); return } }
+    opened := match aes256GcmDecrypt(key, nonce, aad, sealed.ciphertext.asSlice(), sealed.tag) { .ok(p) => p, .err(_) => { assert(false); return } }
+    assert(constantTimeEq(opened.asSlice(), pt))
+    badTag := sealed.tag
+    badTag[0] ^= 1u8
+    assert(aes256GcmDecrypt(key, nonce, aad, sealed.ciphertext.asSlice(), badTag) is .err(.authFailed))
+
+    // AES-256-CBC roundtrip
+    iv := [0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8]
+    cbcCt := match aes256CbcEncrypt(key, iv, pt) { .ok(c) => c, .err(_) => { assert(false); return } }
+    cbcPt := match aes256CbcDecrypt(key, iv, cbcCt.asSlice()) { .ok(p) => p, .err(_) => { assert(false); return } }
+    assert(constantTimeEq(cbcPt.asSlice(), pt))
+
+    // ChaCha20-Poly1305 roundtrip + tamper detection
+    cc := chacha20Poly1305Encrypt(key, nonce, aad, pt)
+    ccPt := match chacha20Poly1305Decrypt(key, nonce, aad, cc.ciphertext.asSlice(), cc.tag) { .ok(p) => p, .err(_) => { assert(false); return } }
+    assert(constantTimeEq(ccPt.asSlice(), pt))
+    badCcTag := cc.tag
+    badCcTag[15] ^= 0x80u8
+    assert(chacha20Poly1305Decrypt(key, nonce, aad, cc.ciphertext.asSlice(), badCcTag) is .err(.authFailed))
+}
+
+#[test]
+testX25519AndBase64 :: fn() {
+    // RFC 7748 Section 6.1 X25519 Alice/Bob test vector
+    aSkV := match fromHex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a") { .ok(v) => v, .err(_) => { assert(false); return } }
+    bSkV := match fromHex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb") { .ok(v) => v, .err(_) => { assert(false); return } }
+    aSk := unsafe { zeroed([32]u8) }
+    bSk := unsafe { zeroed([32]u8) }
+    for i in 0usize..32usize { aSk[i] = aSkV[i]; bSk[i] = bSkV[i] }
+
+    aPk := x25519PublicKey(aSk)
+    bPk := x25519PublicKey(bSk)
+    assert(toHex(aPk.asSlice()).view() == "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")
+    assert(toHex(bPk.asSlice()).view() == "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f")
+
+    sA := x25519(aSk, bPk)
+    sB := x25519(bSk, aPk)
+    assert(constantTimeEq(sA.asSlice(), sB.asSlice()))
+    assert(toHex(sA.asSlice()).view() == "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742")
+
+    // Live random X25519 keypair agreement
+    kp1 := X25519Keypair.generate()
+    kp2 := X25519Keypair.generate()
+    assert(constantTimeEq(kp1.sharedSecret(kp2.public).asSlice(), kp2.sharedSecret(kp1.public).asSlice()))
+
+    // RFC 4648 Base64 & Base64URL
+    assert(base64Encode("foobar".asBytes()).view() == "Zm9vYmFy")
+    assert(base64Encode("foob".asBytes()).view() == "Zm9vYg==")
+    assert(base64UrlEncode("foob".asBytes()).view() == "Zm9vYg")
+    dec := match base64Decode("Zm9vYg==") { .ok(v) => v, .err(_) => { assert(false); return } }
+    assert(constantTimeEq(dec.asSlice(), "foob".asBytes()))
+}

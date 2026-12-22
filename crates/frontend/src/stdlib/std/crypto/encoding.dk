@@ -1,0 +1,199 @@
+//! Cryptographic encoding, CSPRNG randomness, and constant-time comparison (`std.crypto.encoding`).
+
+use std.collections.vec.{ Vec }
+use std.core.base
+use std.core.cmp.{ Eq, PartialEq }
+use std.core.option.{ Option }
+use std.core.result.{ Result }
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
+use std.rand.{ fillOsRandom }
+use std.string.{ String }
+use.syntax std.core.syntax
+
+/// Error returned by cryptographic operations.
+CryptoError :: enum: u8 {
+    /// Underlying OS cryptographic provider reported a failure.
+    osFailed,
+    /// Invalid parameter (key/nonce length, zero iterations, or bad padding).
+    invalidInput,
+    /// AEAD authentication tag or digital signature verification failed.
+    authFailed,
+    /// Invalid hexadecimal string (odd length or non-hex byte).
+    invalidHex,
+    /// Invalid Base64 / Base64URL encoding.
+    invalidBase64,
+    /// Operation is unsupported on this target.
+    unsupported,
+}
+
+extend CryptoError: PartialEq, Eq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = match self {
+        .osFailed => other is .osFailed,
+        .invalidInput => other is .invalidInput,
+        .authFailed => other is .authFailed,
+        .invalidHex => other is .invalidHex,
+        .invalidBase64 => other is .invalidBase64,
+        .unsupported => other is .unsupported,
+    }
+}
+
+/// Fills `dst` with cryptographically secure random bytes from the OS CSPRNG.
+@borrows(dst)
+randomBytes :: fn(dst: out Slice(u8)) -> Result(Slice(u8), CryptoError) {
+    return match fillOsRandom(out dst) {
+        .ok(s) => .ok(s),
+        .err(_) => .err(.osFailed),
+    }
+}
+
+/// Constant-time byte slice equality comparison (resistant to timing side channels).
+constantTimeEq :: fn(a: []u8, b: []u8) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    diff := 0u8
+    for i in 0usize..a.len() {
+        diff |= a[i] ^ b[i]
+    }
+    return diff == 0u8
+}
+
+@private(file)
+HEX_CHARS :: [
+    '0', '1', '2', '3', '4', '5', '6', '7',
+    '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
+]
+
+@private(file)
+@inline
+hexNibble :: fn(c: u8) -> Option(u8) {
+    if c >= b'0' && c <= b'9' { return .some(c - b'0') }
+    if c >= b'a' && c <= b'f' { return .some(c - b'a' + 10u8) }
+    if c >= b'A' && c <= b'F' { return .some(c - b'A' + 10u8) }
+    return .none
+}
+
+/// Encodes `bytes` as a lowercase hexadecimal [`String`].
+toHex :: fn(bytes: []u8) -> String {
+    s := String.withCapacity(bytes.len() * 2usize)
+    for i in 0usize..bytes.len() {
+        byte := bytes[i]
+        s.pushChar(HEX_CHARS[((byte >> 4u8) & 0x0Fu8).to(usize)])
+        s.pushChar(HEX_CHARS[(byte & 0x0Fu8).to(usize)])
+    }
+    return s
+}
+
+/// Decodes a hexadecimal string into raw bytes.
+fromHex :: fn(s: str) -> Result(Vec(u8), CryptoError) {
+    raw := s.asBytes()
+    if (raw.len() & 1usize) != 0usize {
+        return .err(.invalidHex)
+    }
+    out := Vec(u8).withCapacity(raw.len() / 2usize)
+    i := 0usize
+    while i < raw.len() {
+        hi := match hexNibble(raw[i]) { .some(v) => v, .none => return .err(.invalidHex) }
+        lo := match hexNibble(raw[i + 1usize]) { .some(v) => v, .none => return .err(.invalidHex) }
+        out.push((hi << 4u8) | lo)
+        i += 2usize
+    }
+    return .ok(out)
+}
+
+@private(file)
+B64_STD :: [
+    'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P',
+    'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'a', 'b', 'c', 'd', 'e', 'f',
+    'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v',
+    'w', 'x', 'y', 'z', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '+', '/',
+]
+
+@private(file)
+B64_URL :: [
+    'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P',
+    'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'a', 'b', 'c', 'd', 'e', 'f',
+    'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v',
+    'w', 'x', 'y', 'z', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '-', '_',
+]
+
+@private(file)
+base64EncodeImpl :: fn(bytes: []u8, urlSafe: bool, pad: bool) -> String {
+    out := String.withCapacity(((bytes.len() + 2usize) / 3usize) * 4usize)
+    i := 0usize
+    while i < bytes.len() {
+        b0 := bytes[i].to(u32)
+        rem := bytes.len() - i
+        b1 := if rem > 1usize { bytes[i + 1usize].to(u32) } else { 0u32 }
+        b2 := if rem > 2usize { bytes[i + 2usize].to(u32) } else { 0u32 }
+        triple := (b0 << 16u32) | (b1 << 8u32) | b2
+
+        i0 := ((triple >> 18u32) & 0x3Fu32).to(usize)
+        i1 := ((triple >> 12u32) & 0x3Fu32).to(usize)
+        i2 := ((triple >> 6u32) & 0x3Fu32).to(usize)
+        i3 := (triple & 0x3Fu32).to(usize)
+
+        out.pushChar(if urlSafe { B64_URL[i0] } else { B64_STD[i0] })
+        out.pushChar(if urlSafe { B64_URL[i1] } else { B64_STD[i1] })
+        if rem > 1usize {
+            out.pushChar(if urlSafe { B64_URL[i2] } else { B64_STD[i2] })
+        } else if pad {
+            out.pushChar('=')
+        }
+        if rem > 2usize {
+            out.pushChar(if urlSafe { B64_URL[i3] } else { B64_STD[i3] })
+        } else if pad {
+            out.pushChar('=')
+        }
+        i += 3usize
+    }
+    return out
+}
+
+@private(file)
+b64Val :: fn(c: u8) -> Option(u32) {
+    if c >= b'A' && c <= b'Z' { return .some((c - b'A').to(u32)) }
+    if c >= b'a' && c <= b'z' { return .some((c - b'a' + 26u8).to(u32)) }
+    if c >= b'0' && c <= b'9' { return .some((c - b'0' + 52u8).to(u32)) }
+    if c == b'+' || c == b'-' { return .some(62u32) }
+    if c == b'/' || c == b'_' { return .some(63u32) }
+    return .none
+}
+
+/// Encodes `bytes` as standard RFC 4648 Base64 (with `=` padding).
+@inline base64Encode :: fn(bytes: []u8) -> String = base64EncodeImpl(bytes, urlSafe = false, pad = true)
+
+/// Encodes `bytes` as URL-safe RFC 4648 Base64URL without padding (ideal for JWTs).
+@inline base64UrlEncode :: fn(bytes: []u8) -> String = base64EncodeImpl(bytes, urlSafe = true, pad = false)
+
+/// Decodes standard Base64 or URL-safe Base64URL (with or without `=` padding).
+base64Decode :: fn(s: str) -> Result(Vec(u8), CryptoError) {
+    raw := s.asBytes()
+    end := raw.len()
+    while end > 0usize && raw[end - 1usize] == b'=' {
+        end -= 1usize
+    }
+    if (end % 4usize) == 1usize {
+        return .err(.invalidBase64)
+    }
+    out := Vec(u8).withCapacity((end * 3usize) / 4usize)
+    i := 0usize
+    while i < end {
+        rem := end - i
+        v0 := match b64Val(raw[i]) { .some(v) => v, .none => return .err(.invalidBase64) }
+        v1 := match b64Val(raw[i + 1usize]) { .some(v) => v, .none => return .err(.invalidBase64) }
+        out.push((((v0 << 2u32) | (v1 >> 4u32)) & 0xFFu32).to(u8))
+        if rem > 2usize {
+            v2 := match b64Val(raw[i + 2usize]) { .some(v) => v, .none => return .err(.invalidBase64) }
+            out.push((((v1 << 4u32) | (v2 >> 2u32)) & 0xFFu32).to(u8))
+            if rem > 3usize {
+                v3 := match b64Val(raw[i + 3usize]) { .some(v) => v, .none => return .err(.invalidBase64) }
+                out.push((((v2 << 6u32) | v3) & 0xFFu32).to(u8))
+            }
+        }
+        i += 4usize
+    }
+    return .ok(out)
+}
