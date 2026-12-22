@@ -353,6 +353,43 @@ dropSignalRaw :: fn($T: type, raw: Ptr(u8)) {
 
 // MARK: UiSession (Long-Lived Interaction, Theme & A11y State)
 
+/// Phase of a [`ScrollMotion`].
+ScrollMode :: enum {
+    idle,
+    /// Easing toward a wheel / trackpad target.
+    wheel,
+    /// Finger down, not yet past the drag slop.
+    pressed,
+    /// Content follows the finger.
+    drag,
+    /// Gliding after release, or bouncing back from past an end.
+    fling,
+}
+
+/// Physics state of the scroll view currently in motion.
+ScrollMotion :: struct {
+    id: Option(UiId) = .none,
+    mode: ScrollMode = .idle,
+    maxY: f32 = 0.0,
+    target: f32 = 0.0,
+    velocity: f32 = 0.0,
+    start: f32x2 = [0.0, 0.0],
+    startOffset: f32 = 0.0,
+    lastY: f32 = 0.0,
+    lastClock: f32 = 0.0,
+}
+
+extend ScrollMotion {
+    /// `true` while frames must keep coming without further input.
+    @inline isMoving :: fn(in self) -> bool = self.mode == .wheel || self.mode == .fling
+}
+
+/// One open modal layer, and the widget that had focus when it opened: it gets focus back when the layer closes.
+ModalEntry :: struct {
+    id: UiId,
+    returnFocus: Option(UiId),
+}
+
 /// Long-lived UI session stored in `context.user` (`Ptr(UiSession)`).
 ///
 /// Explicitly `: ~Send, ~Sync` to enforce UI-thread affinity at compile time.
@@ -377,6 +414,8 @@ UiSession :: struct: ~Send, ~Sync {
     focusedId: Option(UiId) = .none,
     /// CSS `:focus-visible` flag: `true` when focus was moved via keyboard or a11y, `false` on pointer/touch.
     focusVisible: bool = false,
+    /// The modal layers shown, in the order they opened.
+    modalStack: Vec(ModalEntry) = .new(),
     /// Last known pointer position in logical window pixels.
     pointerPos: f32x2 = [0.0, 0.0],
     /// `true` while the primary mouse button or primary touch is pressed.
@@ -393,6 +432,8 @@ UiSession :: struct: ~Send, ~Sync {
     closedDetachedPanels: Vec(UiId) = .new(),
     /// Current OS safe-area insets (notch, Dynamic Island, status/home bars on iOS/Android).
     safeArea: Insets = .zero(),
+    /// Height covered by floating chrome (tab bar) at the bottom of the current subtree.
+    contentInsetBottom: f32 = 0.0,
     /// Active primary touch finger ID for single-touch-to-pointer synthesis on mobile/tablet.
     activeTouchId: Option(u64) = .none,
     /// `true` while a text input widget holds focus (mobile shells use this to show/hide the soft keyboard).
@@ -400,6 +441,16 @@ UiSession :: struct: ~Send, ~Sync {
 
     /// Persistent scroll offsets keyed by [`UiId`].
     scrollOffsets: Dict(UiId, f32x2) = .new(),
+    /// Last laid-out viewport rect for each scroll view, keyed by [`UiId`].
+    scrollViewports: Dict(UiId, Rect) = .new(),
+    /// Last laid-out height for opted-in nodes (e.g. variable-height virtual list rows).
+    measuredRowHeights: Dict(UiId, f32) = .new(),
+    /// The one scroll view currently gliding, being dragged or flung.
+    scrollMotion: ScrollMotion = .{},
+    /// Seconds of frame time seen so far, used to measure flick velocity.
+    scrollClock: f32 = 0.0,
+    /// Keep ticking until [`scrollClock`] reaches this, e.g. while a long press is timing.
+    holdUntil: f32 = 0.0,
     /// Persistent text-field caret byte offsets keyed by [`UiId`].
     caretOffsets: Dict(UiId, usize) = .new(),
     /// Persistent text-field selection anchor byte offsets keyed by [`UiId`].
@@ -485,6 +536,12 @@ extend UiSession {
         _ = self.scrollOffsets.insert(id, offset)
         self.markDirty()
     }
+
+    /// Returns the last laid-out viewport rect for scroll view [`id`].
+    scrollViewportOf :: fn(in self, id: UiId) -> Option(Rect) = self.scrollViewports.get(id)
+
+    /// Returns the last laid-out height for an opted-in measured node [`id`].
+    measuredRowHeightOf :: fn(in self, id: UiId) -> Option(f32) = self.measuredRowHeights.get(id)
 
     /// Returns the stored caret byte offset for text field [`id`].
     caretOf :: fn(in self, id: UiId, defaultPos: usize) -> usize = self.caretOffsets.get(id) ?? defaultPos
@@ -636,18 +693,32 @@ extend UiSession {
     // MARK: Animation & View Transition Engine
 
     /// Returns `true` while at least one animation track is in motion (and the app is not suspended).
-    @inline hasActiveAnimations :: fn(in self) -> bool = self.activeAnimCount > 0usize && !self.suspended
+    @inline hasActiveAnimations :: fn(in self) -> bool =
+        (self.activeAnimCount > 0usize || self.scrollMotion.isMoving() || self.scrollClock < self.holdUntil) && !self.suspended
+
+    /// Asks for frames for [`seconds`] more, for timers that have no animation to drive them.
+    requestTicks :: fn(inout self, seconds: f32) {
+        self.holdUntil = self.holdUntil.max(self.scrollClock + seconds)
+    }
 
     /// Advances all active SIMD [`AnimTrack`]s by [`dt`] seconds (clamped to `<= 0.05s`).
     ///
     /// Marks the session dirty whenever any track moves and returns `true` if animations remain active.
     stepAnimations :: fn(inout self, dt: f32) -> bool {
-        if self.suspended || self.activeAnimCount == 0usize {
+        if self.suspended {
             return false
         }
         clampedDt := dt.clamp(0.0, 0.05)
+        scrolling := self.stepScroll(clampedDt)
+        if self.scrollClock < self.holdUntil {
+            self.markDirty()
+            scrolling = true
+        }
+        if self.activeAnimCount == 0usize {
+            return scrolling
+        }
         if clampedDt <= 0.0 {
-            return self.activeAnimCount > 0usize
+            return self.activeAnimCount > 0usize || scrolling
         }
         stillActive := 0usize
         moved := false
@@ -665,7 +736,185 @@ extend UiSession {
         if moved {
             self.markDirty()
         }
-        return stillActive > 0usize
+        return stillActive > 0usize || scrolling
+    }
+
+    /// Ends the current motion, pulling an overscrolled view back inside its range.
+    @private(file)
+    settleScroll :: fn(inout self) {
+        if self.scrollMotion.id is .some(id) {
+            prev := self.scrollOffsetOf(id)
+            self.setScrollOffset(id, f32x2.new(prev.x, prev.y.clamp(0.0, self.scrollMotion.maxY)))
+        }
+        self.scrollMotion = .{}
+    }
+
+    /// Eases scroll view [`id`] by a wheel / trackpad delta of [`dy`] logical pixels.
+    scrollWheel :: fn(inout self, id: UiId, dy: f32, maxY: f32) {
+        same := self.scrollMotion.mode == .wheel && self.scrollMotion.id is .some(cur) && cur == id
+        if !same {
+            self.settleScroll()
+            self.scrollMotion = ScrollMotion.{ id = .some(id), mode = .wheel, target = self.scrollOffsetOf(id).y }
+        }
+        self.scrollMotion.maxY = maxY
+        self.scrollMotion.target = (self.scrollMotion.target - dy).clamp(0.0, maxY)
+        if self.reduceMotion {
+            prev := self.scrollOffsetOf(id)
+            self.setScrollOffset(id, f32x2.new(prev.x, self.scrollMotion.target))
+            self.scrollMotion = .{}
+        }
+        self.markDirty()
+    }
+
+    /// Smoothly eases scroll view [`id`] to absolute vertical offset [`targetY`] (snaps when `reduceMotion` is enabled).
+    scrollToAnimated :: fn(inout self, id: UiId, targetY: f32, maxY: f32) {
+        clamped := targetY.clamp(0.0, maxY)
+        prev := self.scrollOffsetOf(id)
+        if self.reduceMotion || (clamped - prev.y).abs() < 0.5 {
+            self.setScrollOffset(id, f32x2.new(prev.x, clamped))
+            if self.scrollMotion.id is .some(cur) && cur == id {
+                self.scrollMotion = .{}
+            }
+            return
+        }
+        if self.scrollMotion.id is .some(cur) && cur != id {
+            self.settleScroll()
+        }
+        self.scrollMotion = ScrollMotion.{
+            id = .some(id),
+            mode = .wheel,
+            maxY = maxY,
+            target = clamped,
+        }
+        self.markDirty()
+    }
+
+    /// Returns `true` while scroll view [`id`] has an active drag, fling, or animated scroll in flight.
+    isScrollingId :: fn(in self, id: UiId) -> bool {
+        return self.scrollMotion.isMoving() && self.scrollMotion.id is .some(cur) && cur == id
+    }
+
+    /// Records a touch on scroll view [`id`]. Returns `true` when it caught a moving list, so the
+    /// touch must not also activate the control under the finger.
+    beginScrollDrag :: fn(inout self, id: UiId, p: f32x2, maxY: f32) -> bool {
+        same := self.scrollMotion.id is .some(cur) && cur == id
+        caught := same && self.scrollMotion.mode == .fling && self.scrollMotion.velocity.abs() > 60.0
+        if !same {
+            self.settleScroll()
+        }
+        self.scrollMotion = ScrollMotion.{
+            id = .some(id),
+            mode = .pressed,
+            maxY = maxY,
+            start = p,
+            startOffset = self.scrollOffsetOf(id).y,
+            lastY = p.y,
+            lastClock = self.scrollClock,
+        }
+        return caught
+    }
+
+    /// Follows the finger. Returns `true` once the gesture has become a scroll.
+    moveScrollDrag :: fn(inout self, p: f32x2) -> bool {
+        m := self.scrollMotion
+        if m.id is .none {
+            return false
+        }
+        if m.mode == .pressed {
+            dy := (p.y - m.start.y).abs()
+            if dy <= 8.0 || dy < (p.x - m.start.x).abs() {
+                return false
+            }
+            // Restart from here so the content does not jump by the slop distance.
+            m.mode = .drag
+            m.start = p
+            m.lastY = p.y
+            m.lastClock = self.scrollClock
+        }
+        if m.mode != .drag {
+            return false
+        }
+        raw := m.startOffset - (p.y - m.start.y)
+        // Rubber band: past either end the content moves at 40% of the finger.
+        shown := if raw < 0.0 {
+            raw * 0.4
+        } else if raw > m.maxY {
+            m.maxY + (raw - m.maxY) * 0.4
+        } else {
+            raw
+        }
+        if p.y != m.lastY {
+            elapsed := (self.scrollClock - m.lastClock).max(1.0 / 120.0)
+            m.velocity = m.velocity * 0.4 + ((m.lastY - p.y) / elapsed) * 0.6
+            m.lastY = p.y
+            m.lastClock = self.scrollClock
+        }
+        self.scrollMotion = m
+        if m.id is .some(id) {
+            prev := self.scrollOffsetOf(id)
+            self.setScrollOffset(id, f32x2.new(prev.x, shown))
+        }
+        return true
+    }
+
+    /// Lifts the finger: a moving drag keeps gliding with its release velocity.
+    endScrollDrag :: fn(inout self) {
+        m := self.scrollMotion
+        if m.mode != .drag && m.mode != .pressed {
+            return
+        }
+        // A finger that rested before lifting throws nothing.
+        held := self.scrollClock - m.lastClock > 0.1
+        m.velocity = if m.mode == .drag && !held { m.velocity.clamp(-5000.0, 5000.0) } else { 0.0 }
+        m.mode = .fling
+        self.scrollMotion = m
+        if self.reduceMotion {
+            self.settleScroll()
+        }
+        self.markDirty()
+    }
+
+    /// Advances wheel easing, fling deceleration and the end bounce. Returns `true` while moving.
+    @private(file)
+    stepScroll :: fn(inout self, dt: f32) -> bool {
+        self.scrollClock += dt
+        m := self.scrollMotion
+        if !m.isMoving() || dt <= 0.0 {
+            return m.isMoving()
+        }
+        if m.id is .none {
+            return false
+        }
+        id := match m.id {
+            .some(v) => v,
+            .none => return false,
+        }
+        prev := self.scrollOffsetOf(id)
+        y := prev.y
+        done := false
+        if m.mode == .wheel {
+            y += (m.target - y) * (1.0 - (-dt / 0.05).exp())
+            if (m.target - y).abs() < 0.5 {
+                y = m.target
+                done = true
+            }
+        } else if y < 0.0 || y > m.maxY {
+            // Critically damped spring back to the nearer end.
+            bound := if y < 0.0 { 0.0f32 } else { m.maxY }
+            m.velocity += (-220.0 * (y - bound) - 30.0 * m.velocity) * dt
+            y += m.velocity * dt
+            if (y - bound).abs() < 0.5 && m.velocity.abs() < 25.0 {
+                y = bound
+                done = true
+            }
+        } else {
+            y += m.velocity * dt
+            m.velocity *= (-dt / 0.325).exp()
+            done = m.velocity.abs() < 12.0 && y >= 0.0 && y <= m.maxY
+        }
+        self.scrollMotion = if done { ScrollMotion.{} } else { m }
+        self.setScrollOffset(id, f32x2.new(prev.x, y))
+        return !done
     }
 
     /// Returns or creates the [`AnimTrack`] index for [`id`] initialized to [`initial`].
@@ -1007,6 +1256,24 @@ withViewport :: fn(size: f32x2, safeArea: Insets = Insets.zero(), body: inout fn
         s.*.viewportSize = prevSize
         s.*.safeArea = prevSafe
     }
+}
+
+/// Height of floating chrome (such as a tab bar) covering the bottom of the current subtree.
+/// Content draws behind it; `scrollView` pads its end by this much so the last row scrolls clear.
+contentBottomInset :: fn() -> f32 {
+    if context.user.find(Ptr(UiSession)) is .some(p) {
+        return unsafe { p.*.contentInsetBottom }
+    }
+    return 0.0
+}
+
+/// Sets [`contentBottomInset`] for the scoped subtree.
+withContentInset :: fn(bottom: f32, body: inout fn()) {
+    s := activeSession()
+    prev := unsafe { s.*.contentInsetBottom }
+    unsafe { s.*.contentInsetBottom = bottom }
+    body()
+    unsafe { s.*.contentInsetBottom = prev }
 }
 
 // MARK: Tests

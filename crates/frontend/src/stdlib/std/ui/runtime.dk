@@ -18,7 +18,7 @@ use std.gfx.display_list.{ Canvas, DisplayList, DrawCmd, ImageId }
 use std.gfx.layout.{ Align, DisplayMode, FlexDirection, LayoutStyle, LayoutTree, Measurer, NodeId, Overflow }
 use std.gfx.path.{ Path }
 use std.gfx.software.{ SoftwareRenderer }
-use std.gfx.text.{ BitmapTextBackend, FontWeight, GlyphAtlas, TextBackend, TextLayoutOptions, TextStyle, layoutTextFitting }
+use std.gfx.text.{ BitmapTextBackend, FontWeight, GlyphAtlas, TextBackend, TextLayout, TextLayoutOptions, TextStyle, layoutTextFitting }
 use std.hash.{ DefaultHasher, Hasher }
 use std.io.{ println }
 use std.string.{ String }
@@ -26,7 +26,7 @@ use std.thread.{ sleep }
 use std.time.{ Duration, Instant }
 use std.ui.a11y.{ A11yAction, A11yBackend, A11yNode, A11yProps, A11yRole, A11yState, A11yTree, NoopA11yBackend, UiId }
 use std.ui.anim.{ AnimTrack, Animatable, Animation }
-use std.ui.state.{ Signal, State, UiSession, activeSession, activeTheme, withSession }
+use std.ui.state.{ ModalEntry, Signal, State, UiSession, activeSession, activeTheme, withSession }
 use std.ui.style.{ Style }
 use std.ui.theme.{ ControlSize, Elevation, Theme, Tone, Variant }
 use std.window.{ Event, Key, Modifiers, MouseButton, Window, WindowConfig }
@@ -57,6 +57,15 @@ UiNodeKind :: enum {
     customCanvas,
 }
 
+/// A keyboard focus ring recorded while painting and drawn last.
+@private(file)
+FocusRing :: struct {
+    node: usize,
+    rect: Rect,
+    radius: CornerRadius,
+    color: Color,
+}
+
 /// Flat per-frame UI node stored contiguously inside [`UiFrame.nodes`].
 UiNode :: struct {
     /// Stable widget identifier for focus, hover, scroll, and a11y.
@@ -79,6 +88,10 @@ UiNode :: struct {
     /// Secondary text (e.g. badge message or textField placeholder).
     secondary: String,
     /// Font size (`<= 0` uses theme default).
+    /// Interactive, but a vertical touch drag on it still scrolls the list underneath.
+    passesScroll: bool = false,
+    /// When `true`, records this node's laid-out height into `session.measuredRowHeights`.
+    recordMeasuredHeight: bool = false,
     fontSize: f32 = 0.0,
     /// Variable OpenType font weight.
     fontWeight: FontWeight = FontWeight.REGULAR,
@@ -88,6 +101,8 @@ UiNode :: struct {
     shrinkToFit: bool = false,
     /// Minimum font size in logical pixels when `shrinkToFit` is enabled.
     minFontSize: f32 = 8.0,
+    /// When `true`, text never wraps; overflow is cut with `...`.
+    singleLine: bool = false,
     /// Visual treatment variant (`solid`, `tonal`, `outline`, `ghost`, `glass`).
     variant: Variant = .solid,
     /// Semantic color intent (`accent`, `neutral`, `success`, `warning`, `danger`).
@@ -176,6 +191,57 @@ extend PendingInput {
 
 // MARK: Real Pixel Text Measurer
 
+/// Single-line layout that shrinks to `minFontSize` and then drops trailing characters,
+/// appending `...`, until the text fits [`maxW`].
+@private(file)
+layoutTextEllipsized :: fn(
+    backend: inout some TextBackend,
+    label: str,
+    in style: TextStyle,
+    maxW: f32,
+) -> TextLayout {
+    fitted := layoutTextFitting(&backend, label, style, TextLayoutOptions.wrapped(maxW))
+    if fitted.lines.len() <= 1usize && fitted.bounds.w <= maxW + 0.5 {
+        return fitted
+    }
+    small := TextStyle.{
+        font = style.font,
+        size = if style.shrinkToFit { style.minFontSize.min(style.size) } else { style.size },
+        weight = style.weight,
+        color = style.color,
+    }
+    bytes := label.asBytes()
+    // Longest prefix (binary search, on UTF-8 boundaries) that still fits with the ellipsis.
+    lo := 0usize
+    hi := bytes.len()
+    while lo < hi {
+        mid := (lo + hi + 1usize) / 2usize
+        cand := ellipsized(bytes, mid)
+        if backend.layoutText(cand.view(), small, TextLayoutOptions.singleLine()).bounds.w <= maxW {
+            lo = mid
+        } else {
+            hi = mid - 1usize
+        }
+    }
+    cut := ellipsized(bytes, lo)
+    return backend.layoutText(cut.view(), small, TextLayoutOptions.singleLine())
+}
+
+@private(file)
+ellipsized :: fn(bytes: []u8, len: usize) -> String {
+    end := len
+    // Step back off UTF-8 continuation bytes so a character is never split.
+    while end > 0usize && end < bytes.len() && (bytes[end] & 0xC0u8) == 0x80u8 {
+        end -= 1usize
+    }
+    out := String.withCapacity(end + 3usize)
+    if end > 0usize {
+        out.pushStr(unsafe { str.fromBytesUnchecked(bytes[0usize..end]) })
+    }
+    out.pushStr("...")
+    return out
+}
+
 @private(file)
 FrameMeasurer :: struct($TB: type where TextBackend) {
     nodesPtr: Ptr(Vec(UiNode)),
@@ -198,13 +264,15 @@ extend FrameMeasurer($TB): Measurer {
                     shrinkToFit = unsafe { self.nodesPtr.*[idx].shrinkToFit },
                     minFontSize = unsafe { self.nodesPtr.*[idx].minFontSize },
                 }
-                opts := if available.w > 0.0 {
+                single := unsafe { self.nodesPtr.*[idx].singleLine }
+                opts := if available.w > 0.0 && !single {
                     TextLayoutOptions.wrapped(available.w)
                 } else {
                     TextLayoutOptions.singleLine()
                 }
                 layout := unsafe { layoutTextFitting(&self.tbPtr.*, self.nodesPtr.*[idx].label.view(), st, opts) }
-                Size.new(layout.bounds.w.ceil(), layout.bounds.h.ceil().max(effSz * 1.15))
+                w := layout.bounds.w.ceil()
+                Size.new(if single && available.w > 0.0 { w.min(available.w) } else { w }, layout.bounds.h.ceil().max(effSz * 1.15))
             },
             .button => {
                 csz := unsafe { self.nodesPtr.*[idx].controlSize }
@@ -245,7 +313,10 @@ extend FrameMeasurer($TB): Measurer {
                 }
                 isTouch := th.density == .touch
                 lead := if kind == .toggle {
-                    if isTouch { 66.0f32 } else { 54.0f32 }
+                    if unsafe { self.nodesPtr.*[idx].label.len() } == 0usize {
+                        // Bare switch (label drawn by the row): track width only.
+                        if isTouch { 54.0f32 } else { 42.0f32 }
+                    } else if isTouch { 66.0f32 } else { 54.0f32 }
                 } else {
                     if isTouch { 34.0f32 } else { 30.0f32 }
                 }
@@ -285,6 +356,8 @@ UiFrame :: struct: ~Send, ~Sync {
     layoutTree: LayoutTree = .new(),
     customLists: Vec(DisplayList) = .new(),
     pending: PendingInput,
+    /// The modal layers of the last layout, bottom to top. The last one takes the input.
+    modals: Vec(usize) = .new(),
 }
 
 extend UiFrame {
@@ -333,6 +406,42 @@ extend UiFrame {
         }
         raw := h.finish()
         return .{ raw = if raw == 0u64 { 1u64 } else { raw } }
+    }
+
+    /// Computes a deterministic [`UiId`] from `(parentId, salt)` without consuming a sibling slot
+    /// or allocating a string key. Used by virtualized lists so item identities remain stable as
+    /// the visible window shifts.
+    keyedId :: fn(in self, salt: u64) -> UiId {
+        parentRaw := match self.currentParent() {
+            .some(pi) => self.nodes[pi].id.raw,
+            .none => 0x9E3779B97F4A7C15u64,
+        }
+        h := DefaultHasher.new()
+        h.write(parentRaw)
+        h.write(0x564C4953545F4944u64)
+        h.write(salt)
+        raw := h.finish()
+        return .{ raw = if raw == 0u64 { 1u64 } else { raw } }
+    }
+
+    /// The id of the modal layer shown by [`open`]. It does not depend on where the layer sits among its siblings, and takes no sibling position,
+    /// so a layer keeps its identity (and its place in the stack) while others open around it.
+    modalId :: fn(in self, open: State(bool), key: str = "") -> UiId {
+        h := DefaultHasher.new()
+        h.write(0x4D4F44414C494431u64)
+        h.write(unsafe { open.ptr.*.slot }.to(u64))
+        h.write(key.asBytes())
+        raw := h.finish()
+        return .{ raw = if raw == 0u64 { 1u64 } else { raw } }
+    }
+
+    /// Numbers the next sibling as the first again, so containers told apart by `key` keep the
+    /// same id whichever of them comes first this frame.
+    restartSiblings :: fn(inout self) {
+        depth := self.siblingCounts.len()
+        if depth > 0usize {
+            self.siblingCounts[depth - 1usize] = 0u32
+        }
     }
 
     /// Appends [`node`] under the current parent and returns its index.
@@ -412,9 +521,10 @@ extend UiFrame {
                 .text | .button | .toggle | .checkbox | .badge | .slider | .progressBar | .textField | .divider => true,
                 _ => false,
             }
+            // A modal is out of its parent's flow: it is laid out against the window below.
             parentId := match self.nodes[i].parent {
-                .some(p) => Option(NodeId).some(NodeId.{ raw = p.to(u32) }),
-                .none => Option(NodeId).none,
+                .some(p) if !self.nodes[i].style.modal => Option(NodeId).some(NodeId.{ raw = p.to(u32) }),
+                _ => Option(NodeId).none,
             }
             _ = self.layoutTree.addNode(parentId, ls, hasMeasure = hasMeasure)
         }
@@ -425,6 +535,21 @@ extend UiFrame {
                 tbPtr = Ptr.of(textBackend),
             }
             self.layoutTree.compute(NodeId.{ raw = r.to(u32) }, viewport, &measurer)
+            for i in 0usize..self.nodes.len() {
+                if self.nodes[i].style.modal && i != r {
+                    self.layoutTree.compute(NodeId.{ raw = i.to(u32) }, viewport, &measurer)
+                }
+            }
+        }
+
+        // Record laid-out scroll viewports and opted-in measured row heights for virtual lists.
+        for i in 0usize..self.nodes.len() {
+            if self.nodes[i].kind == .scrollView {
+                _ = session.scrollViewports.insert(self.nodes[i].id, self.layoutTree.rectOf(NodeId.{ raw = i.to(u32) }))
+            }
+            if self.nodes[i].recordMeasuredHeight {
+                _ = session.measuredRowHeights.insert(self.nodes[i].id, self.layoutTree.rectOf(NodeId.{ raw = i.to(u32) }).h)
+            }
         }
 
         // Update spring-animated sliding indicators (`segmentedControl`, `tabs`).
@@ -470,11 +595,13 @@ extend UiFrame {
             }
         }
 
+        self.syncModal(&session)
+
         // Rebuild flat `A11yTree` with exact laid-out `Rect` bounds.
         session.a11yTree.clear()
         session.a11yTree.focusedId = session.focusedId
         for i in 0usize..self.nodes.len() {
-            if self.nodes[i].a11y.hidden {
+            if self.nodes[i].a11y.hidden || self.isInert(i) {
                 continue
             }
             defaultRole := match self.nodes[i].kind {
@@ -583,6 +710,89 @@ extend UiFrame {
         return best
     }
 
+    /// Whether node [`idx`] is shut off from input because it is outside the top modal layer.
+    @private(file)
+    isInert :: fn(in self, idx: usize) -> bool {
+        n := self.modals.len()
+        if n == 0usize { return false }
+        top := self.modals[n - 1usize]
+        cur: Option(usize) = .some(idx)
+        while cur is .some(ci) {
+            if ci == top { return false }
+            cur = self.nodes[ci].parent
+        }
+        return true
+    }
+
+    /// Stacks the modal layers, takes input state away from whatever the top one covers, and gives focus back as layers close.
+    @private(file)
+    syncModal :: fn(inout self, inout session: UiSession) {
+        // Layers still shown keep their order; a closed one hands its return focus on.
+        open := Vec(ModalEntry).new()
+        restore: Option(Option(UiId)) = .none
+        carried: Option(Option(UiId)) = .none
+        for k in 0usize..session.modalStack.len() {
+            entry := session.modalStack[k]
+            shown := match self.findNodeIndex(entry.id) {
+                .some(idx) => self.nodes[idx].style.modal,
+                .none => false,
+            }
+            if shown {
+                if carried is .some(focus) {
+                    entry.returnFocus = focus
+                    carried = .none
+                    restore = .none
+                }
+                open.push(entry)
+            } else {
+                if carried is .none { carried = .some(entry.returnFocus) }
+                restore = carried
+            }
+        }
+        if restore is .some(focus) { session.focusedId = focus }
+
+        for i in 0usize..self.nodes.len() {
+            if !self.nodes[i].style.modal { continue }
+            id := self.nodes[i].id
+            known := false
+            for k in 0usize..open.len() {
+                if open[k].id == id { known = true }
+            }
+            if !known {
+                open.push(ModalEntry.{ id = id, returnFocus = session.focusedId })
+            }
+        }
+        session.modalStack = open
+
+        // Stable sort by `zIndex`: among equals the later opened stays on top.
+        self.modals.clear()
+        for k in 0usize..session.modalStack.len() {
+            if self.findNodeIndex(session.modalStack[k].id) is .some(idx) {
+                self.modals.push(idx)
+                j := self.modals.len() - 1usize
+                while j > 0usize && self.nodes[self.modals[j - 1usize]].style.zIndex > self.nodes[idx].style.zIndex {
+                    self.modals[j] = self.modals[j - 1usize]
+                    self.modals[j - 1usize] = idx
+                    j -= 1usize
+                }
+            }
+        }
+        if self.modals.len() == 0usize { return }
+
+        if session.focusedId is .some(fid) {
+            if self.findNodeIndex(fid) is .some(idx) && self.isInert(idx) {
+                session.focusedId = .none
+                session.textInputActive = false
+            }
+        }
+        if session.activeId is .some(aid) {
+            if self.findNodeIndex(aid) is .some(idx) && self.isInert(idx) {
+                session.activeId = .none
+                session.endScrollDrag()
+            }
+        }
+    }
+
     /// Reverse paint-order hit-testing returning the topmost interactive node index containing [`p`].
     hitTest :: fn(in self, p: f32x2) -> Option(usize) {
         n := self.nodes.len()
@@ -598,7 +808,7 @@ extend UiFrame {
                 .button | .toggle | .checkbox | .slider | .textField | .scrollView => !self.nodes[i].disabled,
                 _ => false,
             }
-            if !interactive { continue }
+            if !interactive || self.isInert(i) { continue }
             r := self.layoutTree.rectOf(NodeId.{ raw = i.to(u32) })
             if !r.contains(p) { continue }
             z := self.effectiveZIndex(i)
@@ -627,9 +837,41 @@ extend UiFrame {
         textBackend: inout some TextBackend,
         in session: UiSession,
     ) {
+        ring: Option(FocusRing) = .none
         match self.root {
-            .some(r) => self.paintNode(r, &canvas, &textBackend, session),
+            .some(r) => self.paintNode(r, &canvas, &textBackend, session, &ring),
             .none => {},
+        }
+        for k in 0usize..self.modals.len() {
+            self.paintNode(self.modals[k], &canvas, &textBackend, session, &ring)
+        }
+        if ring is .some(focus) {
+            self.paintFocusRing(focus, &canvas)
+        }
+    }
+
+    /// Draws the keyboard focus ring after the whole tree, so that a card or sidebar holding the
+    /// control flush against its edge does not cut the ring off. Scroll views still hide the ring
+    /// of a control scrolled out of sight.
+    paintFocusRing :: fn(in self, focus: FocusRing, canvas: inout Canvas) {
+        clips := 0usize
+        cur := self.nodes[focus.node].parent
+        inner := focus.node
+        while cur is .some(c) {
+            // Nothing above a modal layer clips it.
+            if self.nodes[inner].style.modal { break }
+            inner = c
+            if self.nodes[c].kind == .scrollView {
+                bounds := self.layoutTree.rectOf(NodeId.{ raw = c.to(u32) })
+                // The ring reaches 3px past its control.
+                canvas.pushClip(bounds.grow(3.0), CornerRadius.zero())
+                clips += 1usize
+            }
+            cur = self.nodes[c].parent
+        }
+        canvas.strokeRect(focus.rect, focus.radius, Stroke.new(2.0), Paint.color(focus.color))
+        for _ in 0usize..clips {
+            canvas.popClip()
         }
     }
 
@@ -640,6 +882,7 @@ extend UiFrame {
         canvas: inout Canvas,
         textBackend: inout some TextBackend,
         in session: UiSession,
+        ring: inout Option(FocusRing),
     ) {
         r := self.layoutTree.rectOf(NodeId.{ raw = idx.to(u32) })
         th := self.nodes[idx].theme
@@ -727,7 +970,8 @@ extend UiFrame {
                         if st.bg is .none {
                             canvas.fillRoundedRect(r, rad, Paint.color(th.surface))
                         }
-                        if st.borderColor is .none {
+                        // Mobile design languages use filled cards without a rim.
+                        if st.borderColor is .none && (th.language == .desktop || th.mode == .highContrast) {
                             rimGrad := LinearGradient.new(
                                 r.origin(),
                                 f32x2.new(r.x, r.maxY()),
@@ -791,13 +1035,17 @@ extend UiFrame {
                     shrinkToFit = self.nodes[idx].shrinkToFit,
                     minFontSize = self.nodes[idx].minFontSize,
                 }
-                layout := layoutTextFitting(
-                    &textBackend,
-                    self.nodes[idx].label.view(),
-                    ts,
-                    TextLayoutOptions.wrapped(r.w.max(1.0)),
-                )
-                ty := if ts.shrinkToFit {
+                layout := if self.nodes[idx].singleLine {
+                    layoutTextEllipsized(&textBackend, self.nodes[idx].label.view(), ts, r.w.max(1.0))
+                } else {
+                    layoutTextFitting(
+                        &textBackend,
+                        self.nodes[idx].label.view(),
+                        ts,
+                        TextLayoutOptions.wrapped(r.w.max(1.0)),
+                    )
+                }
+                ty := if ts.shrinkToFit || self.nodes[idx].singleLine {
                     r.y + (r.h - layout.bounds.h).max(0.0) * 0.5
                 } else {
                     r.y
@@ -860,7 +1108,15 @@ extend UiFrame {
 
                 // M3 Expressive continuous corner-radius morph on press.
                 morph := if dis { 0.0f32 } else { pressT.clamp(0.0, 1.25) * 4.0 }
-                rad := if morph > 0.05 {
+                rad := if th.language == .mobile && !dis && pressT > 0.01 {
+                    k := pressT.clamp(0.0, 1.0)
+                    CornerRadius.{
+                        tl = baseRad.tl.min(r.h * 0.5) * (1.0 - k) + 12.0 * k,
+                        tr = baseRad.tr.min(r.h * 0.5) * (1.0 - k) + 12.0 * k,
+                        br = baseRad.br.min(r.h * 0.5) * (1.0 - k) + 12.0 * k,
+                        bl = baseRad.bl.min(r.h * 0.5) * (1.0 - k) + 12.0 * k,
+                    }
+                } else if morph > 0.05 {
                     CornerRadius.{
                         tl = (baseRad.tl + morph).min(r.h * 0.5),
                         tr = (baseRad.tr + morph).min(r.h * 0.5),
@@ -965,7 +1221,7 @@ extend UiFrame {
                     fgCol = overrideFg
                 }
                 if isFocusVisible {
-                    canvas.strokeRect(r.grow(2.0), rad, Stroke.new(2.0), Paint.color(th.borderFocus))
+                    ring = .some(FocusRing.{ node = idx, rect = r.grow(2.0), radius = rad, color = th.borderFocus })
                 }
                 csz := self.nodes[idx].controlSize
                 sz := if self.nodes[idx].fontSize > 0.0 {
@@ -996,6 +1252,37 @@ extend UiFrame {
                 pressT := self.nodes[idx].animPress.clamp(0.0, 1.2)
                 hoverT := self.nodes[idx].animHover.clamp(0.0, 1.0)
                 isTouch := th.density == .touch
+                if th.language == .mobile {
+                    // M3 switch: outlined track, small thumb that grows and gains a check when on.
+                    mTrack := Rect.new(r.x, r.y + (r.h - 32.0).max(0.0) * 0.5, 52.0, 32.0)
+                    mRad := CornerRadius.all(16.0)
+                    mFill := th.surfaceActive.toOklab().lerp(th.accent.toOklab(), tCol).toLinearSrgb()
+                    canvas.fillRoundedRect(mTrack, mRad, Paint.color(mFill))
+                    if tCol < 0.99 {
+                        canvas.strokeRect(mTrack, mRad, Stroke.new(2.0), Paint.color(th.textMuted.mulAlpha(1.0 - tCol)))
+                    }
+                    if isFocusVisible {
+                        ring = .some(FocusRing.{ node = idx, rect = mTrack.grow(2.0), radius = CornerRadius.all(18.0), color = th.borderFocus })
+                    }
+                    thumbD := 16.0 + 8.0 * tCol + 4.0 * pressT.clamp(0.0, 1.0)
+                    thumbCx := mTrack.x + 16.0 + 20.0 * tRaw.clamp(-0.06, 1.06)
+                    thumbCy := mTrack.y + 16.0
+                    thumb := Rect.new(thumbCx - thumbD * 0.5, thumbCy - thumbD * 0.5, thumbD, thumbD)
+                    thumbCol := th.textMuted.toOklab().lerp(th.accentText.toOklab(), tCol).toLinearSrgb()
+                    canvas.fillRoundedRect(thumb, CornerRadius.all(thumbD * 0.5), Paint.color(thumbCol))
+                    if tCol > 0.5 {
+                        tick := Path.new()
+                        tick.moveTo(f32x2.new(thumbCx - 5.0, thumbCy + 0.5))
+                        tick.lineTo(f32x2.new(thumbCx - 1.5, thumbCy + 4.0))
+                        tick.lineTo(f32x2.new(thumbCx + 5.0, thumbCy - 3.0))
+                        canvas.strokePath(tick, Stroke.new(2.0), Paint.color(th.accent.mulAlpha(tCol)))
+                    }
+                    if self.nodes[idx].label.len() > 0usize {
+                        mts := TextStyle.{ size = th.fontSizeMd, color = th.text }
+                        mLayout := textBackend.layoutText(self.nodes[idx].label.view(), mts, TextLayoutOptions.singleLine())
+                        canvas.drawText(mLayout, f32x2.new(mTrack.maxX() + 12.0, r.y + (r.h - mLayout.bounds.h).max(0.0) * 0.5))
+                    }
+                } else {
                 trackW := if isTouch { 54.0f32 } else { 42.0f32 }
                 trackH := if isTouch { 30.0f32 } else { 22.0f32 }
                 trackR := trackH * 0.5
@@ -1004,7 +1291,7 @@ extend UiFrame {
                 trackCol := offCol.toOklab().lerp(th.accent.toOklab(), tCol).toLinearSrgb()
                 canvas.fillRoundedRect(track, CornerRadius.all(trackR), Paint.color(trackCol))
                 if isFocusVisible {
-                    canvas.strokeRect(track.grow(2.0), CornerRadius.all(trackR + 2.0), Stroke.new(2.0), Paint.color(th.borderFocus))
+                    ring = .some(FocusRing.{ node = idx, rect = track.grow(2.0), radius = CornerRadius.all(trackR + 2.0), color = th.borderFocus })
                 }
                 // SwiftUI iOS 26 / macOS 27 capsule knob + crystal-clear refractive Liquid Glass lens while pressed.
                 knobH := trackH - 6.0
@@ -1053,6 +1340,7 @@ extend UiFrame {
                     layout := textBackend.layoutText(self.nodes[idx].label.view(), ts, TextLayoutOptions.singleLine())
                     canvas.drawText(layout, f32x2.new(track.maxX() + 10.0, r.y + (r.h - layout.bounds.h).max(0.0) * 0.5))
                 }
+                }
             },
             .checkbox => {
                 checkT := self.nodes[idx].animState
@@ -1097,7 +1385,7 @@ extend UiFrame {
                     canvas.strokePath(chk, chkStroke, Paint.color(Color.white().mulAlpha(checkColT)))
                 }
                 if isFocusVisible {
-                    canvas.strokeRect(baseBox.grow(2.0), CornerRadius.all(7.0), Stroke.new(2.0), Paint.color(th.borderFocus))
+                    ring = .some(FocusRing.{ node = idx, rect = baseBox.grow(2.0), radius = CornerRadius.all(7.0), color = th.borderFocus })
                 }
                 if self.nodes[idx].label.len() > 0usize {
                     ts := TextStyle.{ size = th.fontSizeMd, color = th.text }
@@ -1193,7 +1481,7 @@ extend UiFrame {
                     }
                 }
                 if isFocusVisible {
-                    canvas.strokeRect(thumb.grow(2.0), CornerRadius.all(thumbH * 0.5 + 2.0), Stroke.new(2.0), Paint.color(th.borderFocus))
+                    ring = .some(FocusRing.{ node = idx, rect = thumb.grow(2.0), radius = CornerRadius.all(thumbH * 0.5 + 2.0), color = th.borderFocus })
                 }
             },
             .textField => {
@@ -1204,7 +1492,7 @@ extend UiFrame {
                 if !isBorderless {
                     canvas.fillRoundedRect(r, rad, Paint.color(th.surface))
                     if focusT > 0.01 {
-                        canvas.strokeRect(r.grow(2.0), rad, Stroke.new(2.0), Paint.color(th.borderFocus.mulAlpha(0.25 * focusT)))
+                        ring = .some(FocusRing.{ node = idx, rect = r.grow(2.0), radius = rad, color = th.borderFocus.mulAlpha(0.25 * focusT) })
                     }
                     bCol := if focusT <= 0.001 && hoverT <= 0.001 {
                         th.border
@@ -1323,18 +1611,20 @@ extend UiFrame {
         hasElevated := false
         cur := self.nodes[idx].firstChild
         while cur is .some(c) {
-            if self.nodes[c].style.zIndex > 0 {
+            if self.nodes[c].style.modal {
+                // painted by `paint`, in the modal stack's order
+            } else if self.nodes[c].style.zIndex > 0 {
                 hasElevated = true
             } else {
-                self.paintNode(c, &canvas, &textBackend, session)
+                self.paintNode(c, &canvas, &textBackend, session, &ring)
             }
             cur = self.nodes[c].nextSibling
         }
         if hasElevated {
             cur2 := self.nodes[idx].firstChild
             while cur2 is .some(c) {
-                if self.nodes[c].style.zIndex > 0 {
-                    self.paintNode(c, &canvas, &textBackend, session)
+                if self.nodes[c].style.zIndex > 0 && !self.nodes[c].style.modal {
+                    self.paintNode(c, &canvas, &textBackend, session, &ring)
                 }
                 cur2 = self.nodes[c].nextSibling
             }
@@ -1365,6 +1655,31 @@ extend UiFrame {
         }
     }
 
+    /// Starts drag-to-scroll tracking for a touch on node [`idx`] inside a scroll view.
+    /// Pointer (desktop) densities scroll with the wheel only. Returns `true` when the touch
+    /// caught a moving list.
+    @private(file)
+    beginTouchScroll :: fn(in self, idx: usize, p: f32x2, inout session: UiSession) -> bool {
+        // Sliders, drag handles and text fields own their drag.
+        if (self.nodes[idx].interactive && !self.nodes[idx].passesScroll) || self.nodes[idx].kind == .slider || self.nodes[idx].kind == .textField {
+            return false
+        }
+        cur: Option(usize) = .some(idx)
+        while cur is .some(ci) {
+            if self.isInert(ci) { break }
+            if self.nodes[ci].kind == .scrollView {
+                if self.nodes[ci].theme.density != .touch {
+                    return false
+                }
+                r := self.layoutTree.rectOf(NodeId.{ raw = ci.to(u32) })
+                sc := self.layoutTree.scrollSizeOf(NodeId.{ raw = ci.to(u32) })
+                return session.beginScrollDrag(self.nodes[ci].id, p, (sc.h - r.h).max(0.0))
+            }
+            cur = self.nodes[ci].parent
+        }
+        return false
+    }
+
     /// Processes a window [`Event`] against the current laid-out frame, updating [`session`]
     /// and populating `self.pending` for widget callbacks on the next composition pass.
     dispatchWindowEvent :: fn(inout self, ev: Event, inout session: UiSession) {
@@ -1378,6 +1693,11 @@ extend UiFrame {
                 if nextHover != session.hoveredId {
                     session.hoveredId = nextHover
                     session.markDirty()
+                }
+                if session.pointerDown && session.moveScrollDrag(p) {
+                    // Scrolling took the gesture: the pressed control must not fire on release.
+                    session.activeId = .none
+                    return
                 }
                 // Live slider drag or custom interactive drag handle while primary button held.
                 if session.activeId is .some(aid) {
@@ -1411,7 +1731,10 @@ extend UiFrame {
                     .some(idx) => {
                         id := self.nodes[idx].id
                         session.activeId = .some(id)
-                        if self.nodes[idx].focusable {
+                        if self.beginTouchScroll(idx, p, &session) {
+                            // The touch stopped a gliding list; it does not press anything.
+                            session.activeId = .none
+                        } else if self.nodes[idx].focusable {
                             session.focusedId = .some(id)
                         }
                         if self.nodes[idx].kind == .slider {
@@ -1452,6 +1775,7 @@ extend UiFrame {
             .mouseUp(btn, p, _) => {
                 if btn != .left { return }
                 session.pointerDown = false
+                session.endScrollDrag()
                 if session.activeId is .some(aid) {
                     if self.hitTest(p) is .some(idx) && self.nodes[idx].id == aid {
                         kind := self.nodes[idx].kind
@@ -1469,6 +1793,7 @@ extend UiFrame {
                     // Walk up to nearest scrollView ancestor.
                     cur: Option(usize) = .some(idx)
                     while cur is .some(ci) {
+                        if self.isInert(ci) { break }
                         if self.nodes[ci].kind == .scrollView {
                             sid := self.nodes[ci].id
                             prev := session.scrollOffsetOf(sid)
@@ -1476,9 +1801,14 @@ extend UiFrame {
                             sc := self.layoutTree.scrollSizeOf(NodeId.{ raw = ci.to(u32) })
                             maxX := (sc.w - r.w).max(0.0)
                             maxY := (sc.h - r.h).max(0.0)
-                            nx := (prev.x - delta.x * 24.0).clamp(0.0, maxX)
-                            ny := (prev.y - delta.y * 24.0).clamp(0.0, maxY)
-                            session.setScrollOffset(sid, f32x2.new(nx, ny))
+                            // Deltas are logical pixels; vertical motion is eased by the session.
+                            nx := (prev.x - delta.x).clamp(0.0, maxX)
+                            if nx != prev.x {
+                                session.setScrollOffset(sid, f32x2.new(nx, prev.y))
+                            }
+                            if delta.y != 0.0 {
+                                session.scrollWheel(sid, delta.y, maxY)
+                            }
                             break
                         }
                         cur = self.nodes[ci].parent
@@ -1586,6 +1916,7 @@ extend UiFrame {
 
     /// Processes an assistive [`A11yAction`] injected by a screen reader or test harness.
     dispatchA11yAction :: fn(inout self, target: UiId, action: A11yAction, inout session: UiSession) {
+        if self.findNodeIndex(target) is .some(idx) && self.isInert(idx) { return }
         match action {
             .click => {
                 self.pending.activatedId = .some(target)

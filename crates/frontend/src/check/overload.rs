@@ -1455,6 +1455,39 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
+                    Val::KeyPath(kp_node) => {
+                        // Resolve soft root-inferred key path (`\.id`, `\Self.id`, `\Self`) once
+                        // earlier arguments have bound the root type (e.g. `virtualListFor(items, id = \.id)`).
+                        let ct_args: SmallVec<[CtValue; 4]> = (0..binders.len())
+                            .map(|i| match binders[i] {
+                                Some(t) => CtValue::Type(t),
+                                None => CtValue::Type(self.s.types.intern(Type::Param { owner: f, index: i as u16 })),
+                            })
+                            .collect();
+                        let sub_ty = self.subst(p_ty, f, &ct_args);
+                        let inferred_root = if let Some((r, _)) = self.keypath_parts(sub_ty) {
+                            Some(r)
+                        } else if let Some(r) = self.field_path_parts(sub_ty) {
+                            Some(r)
+                        } else if let Some((r, _)) = self.member_path_parts(sub_ty) {
+                            Some(r)
+                        } else if let Some((r, _)) = self.case_path_parts(sub_ty) {
+                            Some(r)
+                        } else if let Type::Fn { params, .. } = self.s.types.get(sub_ty)
+                            && params.len() == 1
+                        {
+                            Some(params[0])
+                        } else {
+                            None
+                        };
+                        if let Some(root) = inferred_root
+                            && !self.holds_param_of(root, f)
+                            && !self.is_open(root)
+                            && let Ok((kp_ty, _)) = self.resolve_keypath(kp_node, Some(root))
+                        {
+                            let _ = self.bind_structural_with_consts(p_ty, kp_ty, f, &mut binders, &mut const_binders);
+                        }
+                    }
                     Val::Variant(call) => {
                         if let Type::Nominal { entity, args: pat_args } = self.s.types.get(p_ty).clone()
                             && self.s.entities.get(entity).kind == crate::units::entity::EntityKind::Enum

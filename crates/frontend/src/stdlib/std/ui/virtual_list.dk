@@ -1,0 +1,1587 @@
+//! High-performance virtualized list and grid widgets (`std.ui.virtual_list`) for rendering
+//! arbitrarily large or infinite datasets in O(visible) nodes and memory, with automatic
+//! variable-height measurement (no `itemHeight` required!) and a SwiftUI / Jetpack Compose-style
+//! [`ScrollState`] API.
+//!
+//! - [`virtualList`]: Virtualized vertical list by index. Auto-measures variable-height rows via a
+//!   lazy Fenwick tree (O(log visited) time, O(visited) memory — handles 1,000,000+ items with no
+//!   upfront `itemHeight`). Pass `itemHeight = .some(px)` for the O(1) fixed-height fast path.
+//! - [`virtualListFor`]: SwiftUI-style `virtualListFor(items, id = \.id)` keyed by a typed
+//!   [`KeyPath`]. Keeps stable `UiId` and cached row heights across prepends, inserts, deletes,
+//!   and reorders, and supports `scroll.scrollToId(itemId)` / `scroll.animateScrollToId(itemId)`.
+//! - [`virtualGrid`] / [`virtualGridFor`]: Multi-column virtualized grids with automatic or fixed
+//!   row heights.
+//! - [`useScrollState`] / [`ScrollState`]: Programmatic `scrollToItem`, `animateScrollToItem`,
+//!   `scrollToId`, `animateScrollToId`, `scrollToOffset`, `animateScrollToOffset`, `scrollBy`,
+//!   `scrollToTop`, `scrollToBottom`, plus live inspection (`firstVisibleItemIndex`,
+//!   `firstVisibleItemScrollOffset`, `visibleRange`, `scrollOffset`, `canScrollBackward`,
+//!   `canScrollForward`, `isScrolling`, `isNearEnd`).
+
+use std.collections.dict.{ Dict }
+use std.collections.vec.{ Vec }
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.geom.{ Insets, Rect }
+use std.core.keypath.{ KeyPath }
+use std.core.option.{ Option }
+use std.core.test.{ test }
+use std.gfx.layout.{ Length, Overflow }
+use std.hash.{ Hash, hashOf }
+use std.string.{ String }
+use std.ui.a11y.{ A11yProps, UiId }
+use std.ui.runtime.{ UiFrame, UiHarness, UiNode, activeFrame, useStateWith }
+use std.ui.state.{ State, activeSession, activeTheme, contentBottomInset, withContentInset }
+use std.ui.style.{ Style }
+use std.ui.theme.{ Theme }
+use std.ui.widgets.{ box, text }
+use std.window.{ Event, Modifiers }
+use.syntax std.core.syntax
+
+// MARK: Alignment & Lazy Fenwick Tree
+
+/// Target alignment when scrolling programmatically to an item via [`ScrollState.scrollToItem`]
+/// or [`ScrollState.scrollToId`].
+ScrollAlign :: enum {
+    /// Align the item's top edge with the top of the viewport.
+    start,
+    /// Center the item vertically in the viewport.
+    center,
+    /// Align the item's bottom edge with the bottom of the viewport.
+    end,
+    /// Scroll the minimum distance needed to bring the item into view.
+    nearest,
+}
+
+/// 1-indexed Fenwick tree (Binary Indexed Tree) covering only the visited prefix `0..covered`
+/// of an arbitrarily large list (`totalCount`), with O(1) extrapolation for unvisited items
+/// beyond `covered` using a running average measured stride.
+@private(file)
+LazyFenwick :: struct {
+    /// Number of items materialized in `heights`/`tree` (`<= totalCount`).
+    covered: usize = 0usize,
+    /// Logical item count of the entire list (may be millions while `covered` stays tiny).
+    totalCount: usize = 0usize,
+    /// Stride estimate (height + gap) for unmeasured items beyond `covered`.
+    defaultStride: f32 = 56.0,
+    /// Running average of actually measured strides for smooth unmeasured estimation.
+    measuredSum: f32 = 0.0,
+    measuredCount: usize = 0usize,
+    heights: Vec(f32) = .new(),
+    tree: Vec(f32) = .new(),
+    /// Sum of `heights[0..covered]`.
+    coveredTotal: f32 = 0.0,
+}
+
+extend LazyFenwick {
+    new :: fn() -> Self = .{}
+
+    clear :: fn(inout self) {
+        self.covered = 0usize
+        self.totalCount = 0usize
+        self.measuredSum = 0.0
+        self.measuredCount = 0usize
+        self.heights.clear()
+        self.tree.clear()
+        self.coveredTotal = 0.0
+    }
+
+    @inline
+    estimatedStride :: fn(in self) -> f32 = if self.measuredCount > 0usize {
+        (self.measuredSum / self.measuredCount.to(f32)).max(1.0)
+    } else {
+        self.defaultStride.max(1.0)
+    }
+
+    /// Rebuilds the Fenwick tree in O(covered) from `self.heights`.
+    @private(file)
+    rebuild :: fn(inout self) {
+        self.tree.clear()
+        self.tree.push(0.0f32)
+        for i in 0usize..self.covered {
+            self.tree.push(self.heights[i])
+        }
+        sum := 0.0f32
+        for i in 1usize..(self.covered + 1usize) {
+            sum += self.heights[i - 1usize]
+            parent := i + (i & (0usize -% i))
+            if parent <= self.covered {
+                v := self.tree[i]
+                self.tree[parent] += v
+            }
+        }
+        self.coveredTotal = sum
+    }
+
+    /// Updates `totalCount` and default stride without eagerly allocating for unvisited items.
+    syncCount :: fn(inout self, count: usize, fallbackStride: f32) {
+        self.defaultStride = fallbackStride.max(1.0)
+        self.totalCount = count
+        if count == 0usize {
+            self.clear()
+            return
+        }
+        if count < self.covered {
+            while self.heights.len() > count {
+                _ = self.heights.pop()
+            }
+            self.covered = count
+            self.rebuild()
+        }
+    }
+
+    /// Ensures the Fenwick prefix covers at least `target` items (clamped to `totalCount`).
+    ensureCovered :: fn(inout self, target: usize) {
+        want := target.min(self.totalCount)
+        if want <= self.covered {
+            return
+        }
+        fill := self.estimatedStride()
+        oldCov := self.covered
+        for _ in oldCov..want {
+            self.heights.push(fill)
+        }
+        self.covered = want
+        if oldCov == 0usize || (want - oldCov) > oldCov / 4usize {
+            self.rebuild()
+        } else {
+            for idx in (oldCov + 1usize)..(want + 1usize) {
+                self.tree.push(fill)
+                low := idx & (0usize -% idx)
+                step := 1usize
+                while step < low {
+                    v := self.tree[idx - step]
+                    self.tree[idx] += v
+                    step = step << 1usize
+                }
+            }
+            self.coveredTotal += (want - oldCov).to(f32) * fill
+        }
+    }
+
+    /// Updates `heights[index]` to [`newStride`] in O(log covered). Returns the delta applied.
+    setMeasured :: fn(inout self, index: usize, newStride: f32) -> f32 {
+        if index >= self.totalCount { return 0.0 }
+        // Only materialize the Fenwick prefix if within a reasonable cap (65536); for items
+        // jumped to at e.g. index 500,000 we still update the running average in O(1)!
+        if index >= 65_536usize {
+            self.measuredSum += newStride
+            self.measuredCount += 1usize
+            return 0.0
+        }
+        if index >= self.covered {
+            self.ensureCovered(index + 1usize)
+        }
+        self.measuredSum += newStride
+        self.measuredCount += 1usize
+        old := self.heights[index]
+        delta := newStride - old
+        if delta.abs() < 0.25 { return 0.0 }
+        self.heights[index] = newStride
+        self.coveredTotal += delta
+        i := index + 1usize
+        while i <= self.covered {
+            self.tree[i] += delta
+            i += i & (0usize -% i)
+        }
+        return delta
+    }
+
+    /// Total virtual height across all `totalCount` items (including trailing gap) in O(1).
+    totalHeight :: fn(in self) -> f32 {
+        if self.totalCount == 0usize { return 0.0 }
+        rem := if self.totalCount > self.covered { self.totalCount - self.covered } else { 0usize }
+        return self.coveredTotal + rem.to(f32) * self.estimatedStride()
+    }
+
+    /// Stride of item [`index`] in O(1).
+    strideAt :: fn(in self, index: usize) -> f32 {
+        if index < self.covered {
+            return self.heights[index]
+        }
+        return self.estimatedStride()
+    }
+
+    /// Cumulative offset of item [`index`] in O(log covered) (or O(1) beyond `covered`).
+    prefixSum :: fn(in self, index: usize) -> f32 {
+        clamped := index.min(self.totalCount)
+        if clamped <= self.covered {
+            sum := 0.0f32
+            i := clamped
+            while i > 0usize {
+                sum += self.tree[i]
+                i -= i & (0usize -% i)
+            }
+            return sum
+        }
+        extra := clamped - self.covered
+        return self.coveredTotal + extra.to(f32) * self.estimatedStride()
+    }
+
+    /// First item index whose bottom edge exceeds [`target`] in O(log covered) (O(1) beyond `covered`).
+    lowerBound :: fn(in self, target: f32) -> usize {
+        if target <= 0.0 || self.totalCount == 0usize { return 0usize }
+        tot := self.totalHeight()
+        if target >= tot { return self.totalCount }
+        if target >= self.coveredTotal {
+            est := self.estimatedStride()
+            extra := ((target - self.coveredTotal) / est).floor().max(0.0).to(usize)
+            return (self.covered + extra).min(self.totalCount)
+        }
+        pos := 0usize
+        acc := 0.0f32
+        bit := 1usize
+        while (bit << 1usize) <= self.covered {
+            bit = bit << 1usize
+        }
+        while bit > 0usize {
+            next := pos + bit
+            if next <= self.covered && acc + self.tree[next] <= target {
+                acc += self.tree[next]
+                pos = next
+            }
+            bit = bit >> 1usize
+        }
+        return pos
+    }
+}
+
+// MARK: ScrollState (SwiftUI / Jetpack Compose-style API)
+
+/// Pending programmatic scroll request queued on a [`ScrollState`].
+@private(file)
+PendingScroll :: enum {
+    none,
+    toItem(usize, ScrollAlign, f32, bool),
+    toIdHash(u64, ScrollAlign, f32, bool),
+    toOffset(f32, bool),
+    byDelta(f32, bool),
+    toBottom(bool),
+}
+
+/// Persistent backing data for [`ScrollState`].
+@private(file)
+ScrollStateData :: struct {
+    scrollId: Option(UiId) = .none,
+    itemCount: usize = 0usize,
+    firstVisibleIndex: usize = 0usize,
+    firstVisibleOffset: f32 = 0.0,
+    visibleStart: usize = 0usize,
+    visibleEnd: usize = 0usize,
+    viewportHeight: f32 = 0.0,
+    totalHeight: f32 = 0.0,
+    scrollY: f32 = 0.0,
+    pending: PendingScroll = .none,
+    heights: LazyFenwick = .new(),
+    /// Measured row heights keyed by item ID hash (`hashOf(item[id])`), surviving inserts/reorders.
+    heightsById: Dict(u64, f32) = .new(),
+    /// Item ID hashes rendered in the previous frame (`visibleStart..visibleEnd`).
+    prevVisibleHashes: Vec(u64) = .new(),
+    hasPrevRange: bool = false,
+}
+
+/// Persistent scroll controller and position observer for [`virtualList`], [`virtualListFor`],
+/// [`virtualGrid`], and [`virtualGridFor`] — modeled after Jetpack Compose's `LazyListState` and
+/// SwiftUI's `ScrollViewReader` / `ScrollPosition`.
+///
+/// Create one inside your view with [`useScrollState`].
+ScrollState :: struct {
+    cell: State(ScrollStateData),
+}
+
+extend ScrollState {
+    /// Scrolls so that item [`index`] is positioned according to [`align`] plus an optional pixel
+    /// [`offset`] (positive shifts further down, negative leaves breathing room above).
+    /// Pass `animated = true` (or call [`animateScrollToItem`]) for smooth eased scrolling.
+    scrollToItem :: fn(
+        in self,
+        index: usize,
+        align: ScrollAlign = .start,
+        offset: f32 = 0.0,
+        animated: bool = false,
+    ) {
+        self.cell.mutate(fn(inout st: ScrollStateData) {
+            st.pending = .toItem(index, align, offset, animated)
+        })
+    }
+
+    /// Smoothly animates scrolling to item [`index`] with [`align`] and optional pixel [`offset`].
+    animateScrollToItem :: fn(
+        in self,
+        index: usize,
+        align: ScrollAlign = .start,
+        offset: f32 = 0.0,
+    ) {
+        self.scrollToItem(index, align = align, offset = offset, animated = true)
+    }
+
+    /// Scrolls to the item whose [`KeyPath`] ID equals [`id`] (SwiftUI `proxy.scrollTo(id)` style).
+    /// Used with [`virtualListFor`] and [`virtualGridFor`].
+    scrollToId :: fn(
+        in self,
+        id: in $Id,
+        align: ScrollAlign = .start,
+        offset: f32 = 0.0,
+        animated: bool = false,
+    ) where Hash(Id) {
+        idHash := hashOf(id)
+        self.cell.mutate(fn(inout st: ScrollStateData) {
+            st.pending = .toIdHash(idHash, align, offset, animated)
+        })
+    }
+
+    /// Smoothly animates scrolling to the item whose [`KeyPath`] ID equals [`id`].
+    animateScrollToId :: fn(
+        in self,
+        id: in $Id,
+        align: ScrollAlign = .start,
+        offset: f32 = 0.0,
+    ) where Hash(Id) {
+        self.scrollToId(id, align = align, offset = offset, animated = true)
+    }
+
+    /// Scrolls directly to vertical pixel offset [`y`].
+    scrollToOffset :: fn(in self, y: f32, animated: bool = false) {
+        self.cell.mutate(fn(inout st: ScrollStateData) {
+            st.pending = .toOffset(y.max(0.0), animated)
+        })
+    }
+
+    /// Smoothly animates scrolling to vertical pixel offset [`y`].
+    animateScrollToOffset :: fn(in self, y: f32) {
+        self.scrollToOffset(y, animated = true)
+    }
+
+    /// Scrolls relative to the current vertical offset by [`delta`] logical pixels
+    /// (positive scrolls down, negative scrolls up).
+    scrollBy :: fn(in self, delta: f32, animated: bool = false) {
+        self.cell.mutate(fn(inout st: ScrollStateData) {
+            st.pending = .byDelta(delta, animated)
+        })
+    }
+
+    /// Scrolls to the top of the list (`y = 0`).
+    scrollToTop :: fn(in self, animated: bool = false) {
+        self.scrollToOffset(0.0, animated = animated)
+    }
+
+    /// Scrolls to the bottom of the list.
+    scrollToBottom :: fn(in self, animated: bool = false) {
+        self.cell.mutate(fn(inout st: ScrollStateData) {
+            st.pending = .toBottom(animated)
+        })
+    }
+
+    /// Index of the first item currently visible at the top of the viewport (excluding overscan).
+    firstVisibleItemIndex :: fn(in self) -> usize = unsafe { self.cell.ptr.*.value.firstVisibleIndex }
+
+    /// Pixel offset scrolled past the top edge of [`firstVisibleItemIndex`].
+    firstVisibleItemScrollOffset :: fn(in self) -> f32 = unsafe { self.cell.ptr.*.value.firstVisibleOffset }
+
+    /// Inclusive-exclusive `(start, end)` index range rendered in the last frame (including overscan).
+    visibleRange :: fn(in self) -> (usize, usize) {
+        return unsafe { (self.cell.ptr.*.value.visibleStart, self.cell.ptr.*.value.visibleEnd) }
+    }
+
+    /// Current vertical scroll offset in logical pixels.
+    scrollOffset :: fn(in self) -> f32 = unsafe { self.cell.ptr.*.value.scrollY }
+
+    /// Current viewport height of the scroll container in logical pixels.
+    viewportHeight :: fn(in self) -> f32 = unsafe { self.cell.ptr.*.value.viewportHeight }
+
+    /// Total virtual content height in logical pixels.
+    totalHeight :: fn(in self) -> f32 = unsafe { self.cell.ptr.*.value.totalHeight }
+
+    /// Returns `true` if the list can scroll further upward (`scrollOffset > 0`).
+    canScrollBackward :: fn(in self) -> bool = unsafe { self.cell.ptr.*.value.scrollY > 0.5 }
+
+    /// Returns `true` if the list can scroll further downward (`scrollOffset < maxY`).
+    canScrollForward :: fn(in self) -> bool {
+        return unsafe {
+            st := Ptr.of(self.cell.ptr.*.value)
+            maxY := (st.*.totalHeight - st.*.viewportHeight).max(0.0)
+            st.*.scrollY < maxY - 0.5
+        }
+    }
+
+    /// Returns `true` while a user drag, fling, or animated programmatic scroll is in progress.
+    isScrolling :: fn(in self) -> bool {
+        return unsafe {
+            match self.cell.ptr.*.value.scrollId {
+                .some(sid) => activeSession().*.isScrollingId(sid),
+                .none => false,
+            }
+        }
+    }
+
+    /// Returns `true` when the scroll position is within [`threshold`] logical pixels of the end.
+    isNearEnd :: fn(in self, threshold: f32 = 240.0) -> bool {
+        return unsafe {
+            st := Ptr.of(self.cell.ptr.*.value)
+            if st.*.itemCount == 0usize {
+                false
+            } else {
+                remaining := st.*.totalHeight - (st.*.scrollY + st.*.viewportHeight)
+                remaining <= threshold
+            }
+        }
+    }
+
+    /// Clears all cached row heights (e.g. if underlying variable-height data changed in place).
+    invalidateHeights :: fn(in self) {
+        self.cell.mutate(fn(inout st: ScrollStateData) {
+            st.heights.clear()
+            st.heightsById.clear()
+            st.prevVisibleHashes.clear()
+            st.hasPrevRange = false
+        })
+    }
+}
+
+/// Allocates or retrieves a persistent [`ScrollState`] across frames (equivalent to Jetpack
+/// Compose's `rememberLazyListState()` / SwiftUI's `@State var scrollPosition`).
+useScrollState :: fn(key: str = "") -> ScrollState = .{
+    cell = useStateWith(key = key) { ScrollStateData.{} },
+}
+
+// MARK: Helpers
+
+@private(file)
+makeVirtualNode :: fn(id: UiId, kind: std.ui.runtime.UiNodeKind, style: Style, a11y: A11yProps) -> UiNode = .{
+    id = id,
+    kind = kind,
+    style = style,
+    theme = activeTheme(),
+    label = String.new(),
+    secondary = String.new(),
+    a11y = a11y,
+}
+
+@private(file)
+computeAlignedOffset :: fn(
+    itemTop: f32,
+    itemHeight: f32,
+    curScrollY: f32,
+    viewH: f32,
+    maxY: f32,
+    align: ScrollAlign,
+    extraOffset: f32,
+) -> f32 {
+    raw := match align {
+        .start => itemTop + extraOffset,
+        .center => itemTop - (viewH - itemHeight) * 0.5 + extraOffset,
+        .end => itemTop + itemHeight - viewH + extraOffset,
+        .nearest => {
+            itemBottom := itemTop + itemHeight
+            if itemTop < curScrollY {
+                itemTop + extraOffset
+            } else if itemBottom > curScrollY + viewH {
+                itemBottom - viewH + extraOffset
+            } else {
+                curScrollY
+            }
+        },
+    }
+    return raw.clamp(0.0, maxY)
+}
+
+@private(file)
+effectiveViewportHeight :: fn(scrollId: UiId, padTop: f32, padBottom: f32, style: Style) -> f32 {
+    s := activeSession()
+    rawH := match unsafe { s.*.scrollViewportOf(scrollId) } {
+        .some(r) if r.h > 1.0 => r.h,
+        _ => match style.height {
+            .px(h) if h > 1.0 => h,
+            _ => {
+                vp := unsafe { s.*.viewportSize.y }
+                if vp > 1.0 { vp } else { 640.0f32 }
+            },
+        },
+    }
+    return (rawH - padTop - padBottom).max(1.0)
+}
+
+@private(file)
+pushSpacerBox :: fn(f: Ptr(UiFrame), salt: u64, height: f32) {
+    if height <= 0.0 { return }
+    st := Style.{
+        width = Length.percent(1.0),
+        height = Length.px(height),
+        flexShrink = 0.0,
+    }
+    id := unsafe { f.*.keyedId(salt) }
+    _ = unsafe { f.*.pushNode(makeVirtualNode(id, .box, st, .{})) }
+}
+
+@private(file)
+applyTargetScroll :: fn(scrollId: UiId, curOffset: f32x2, targetY: f32, maxY: f32, animated: bool) -> f32 {
+    s := activeSession()
+    clamped := targetY.clamp(0.0, maxY)
+    if animated {
+        unsafe { s.*.scrollToAnimated(scrollId, clamped, maxY) }
+        return unsafe { s.*.scrollOffsetOf(scrollId).y }
+    }
+    unsafe { s.*.setScrollOffset(scrollId, f32x2.new(curOffset.x, clamped)) }
+    return clamped
+}
+
+@private(file)
+resolvePendingIdScroll :: fn(
+    items: []$T,
+    id: KeyPath(T, $Id),
+    state: Option(ScrollState),
+) where Hash(Id) {
+    if state is .some(ctrl) {
+        unsafe {
+            cst := Ptr.of(ctrl.cell.ptr.*.value)
+            if cst.*.pending is .toIdHash(targetHash, align, extraOffset, anim) {
+                found: Option(usize) = .none
+                for i in 0usize..items.len() {
+                    if hashOf(items[i][id]) == targetHash {
+                        found = .some(i)
+                        break
+                    }
+                }
+                cst.*.pending = match found {
+                    .some(idx) => PendingScroll.toItem(idx, align, extraOffset, anim),
+                    .none => PendingScroll.none,
+                }
+            }
+        }
+    }
+}
+
+// MARK: Unified Virtual List (Auto-Measured by Default, Optional Fixed-Height Fast Path)
+
+/// High-performance virtualized vertical list — works out of the box without specifying
+/// `itemHeight` (like Jetpack Compose's `LazyColumn` and SwiftUI's `LazyVStack`).
+///
+/// - **Default (`itemHeight = .none`)**: Automatically measures each rendered row's actual
+///   laid-out height using a lazy Fenwick tree (O(log visited) time, O(visited) memory) with
+///   scroll anchoring and running-average estimation for unvisited items.
+/// - **Optional fast path (`itemHeight = .some(px)`)**: Skips per-row measurement for exact O(1)
+///   stride math when all rows have uniform height.
+///
+/// Returns `true` when scrolled within [`nearEndThreshold`] logical pixels of the bottom (useful
+/// for triggering infinite-scroll pagination).
+virtualList :: fn(
+    itemCount: usize,
+    itemHeight: Option(f32) = .none,
+    gap: f32 = 0.0,
+    overscan: usize = 3usize,
+    padding: Insets = .zero(),
+    flex: f32 = 1.0,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+    state: Option(ScrollState) = .none,
+    nearEndThreshold: f32 = 240.0,
+    renderItem: inout fn(usize),
+) -> bool {
+    f := activeFrame()
+    s := activeSession()
+
+    st := style
+    st.gap = 0.0
+    if st.padding == Insets.zero() { st.padding = padding }
+    if st.flexGrow == 0.0 { st.flexGrow = flex }
+    st.overflow = .scroll
+    inset := contentBottomInset()
+    st.padding.bottom += inset
+    rowGap := gap.max(0.0)
+
+    scrollId := unsafe { f.*.nextId(key) }
+    scrollIdx := unsafe { f.*.pushNode(makeVirtualNode(scrollId, .scrollView, st, a11y)) }
+    viewH := effectiveViewportHeight(scrollId, st.padding.top, st.padding.bottom, st)
+    curOffset := unsafe { s.*.scrollOffsetOf(scrollId) }
+    scrollY := curOffset.y
+
+    if itemHeight is .some(fixedH) {
+        // O(1) fixed-height fast path
+        rowH := fixedH.max(1.0)
+        stride := rowH + rowGap
+        totalContentH := if itemCount == 0usize {
+            0.0f32
+        } else {
+            itemCount.to(f32) * rowH + (itemCount - 1usize).to(f32) * rowGap
+        }
+        maxY := (totalContentH - viewH).max(0.0)
+
+        if state is .some(ctrl) {
+            unsafe {
+                cst := Ptr.of(ctrl.cell.ptr.*.value)
+                cst.*.scrollId = .some(scrollId)
+                pending := cst.*.pending
+                cst.*.pending = .none
+                match pending {
+                    .none | .toIdHash(_, _, _, _) => {},
+                    .toOffset(targetY, anim) => {
+                        scrollY = applyTargetScroll(scrollId, curOffset, targetY, maxY, anim)
+                    },
+                    .byDelta(delta, anim) => {
+                        scrollY = applyTargetScroll(scrollId, curOffset, scrollY + delta, maxY, anim)
+                    },
+                    .toBottom(anim) => {
+                        scrollY = applyTargetScroll(scrollId, curOffset, maxY, maxY, anim)
+                    },
+                    .toItem(targetIdx, align, extraOffset, anim) => {
+                        targetY := if itemCount > 0usize {
+                            clampedIdx := targetIdx.min(itemCount - 1usize)
+                            itemTop := clampedIdx.to(f32) * stride
+                            computeAlignedOffset(itemTop, rowH, scrollY, viewH, maxY, align, extraOffset)
+                        } else {
+                            0.0f32
+                        }
+                        scrollY = applyTargetScroll(scrollId, curOffset, targetY, maxY, anim)
+                    },
+                }
+            }
+        }
+
+        if scrollY > maxY && unsafe { !s.*.scrollMotion.isMoving() } {
+            scrollY = maxY
+            unsafe { s.*.setScrollOffset(scrollId, f32x2.new(curOffset.x, scrollY)) }
+        }
+
+        effY := scrollY.max(0.0)
+        firstVisible := if itemCount == 0usize {
+            0usize
+        } else {
+            (effY / stride).floor().max(0.0).to(usize).min(itemCount)
+        }
+        firstVisibleOff := if itemCount == 0usize {
+            0.0f32
+        } else {
+            (effY - firstVisible.to(f32) * stride).max(0.0)
+        }
+        startIdx := if firstVisible > overscan { firstVisible - overscan } else { 0usize }
+        visibleCount := (viewH / stride).ceil().to(usize) + 2usize
+        endIdx := (firstVisible + visibleCount + overscan).min(itemCount)
+
+        topSpacerH := if startIdx > 0usize { startIdx.to(f32) * stride } else { 0.0f32 }
+        bottomSpacerH := if endIdx < itemCount {
+            ((itemCount - endIdx).to(f32) * stride - rowGap).max(0.0)
+        } else {
+            0.0f32
+        }
+
+        unsafe { f.*.pushParent(scrollIdx) }
+        withContentInset(0.0) {
+            pushSpacerBox(f, 0xFFFF_FFFF_FFFF_FFFEu64, topSpacerH)
+            for i in startIdx..endIdx {
+                rowMargin := if i + 1usize < itemCount {
+                    Insets.{ top = 0.0, right = 0.0, bottom = rowGap, left = 0.0 }
+                } else {
+                    Insets.zero()
+                }
+                rowStyle := Style.{
+                    width = Length.percent(1.0),
+                    height = Length.px(rowH),
+                    margin = rowMargin,
+                    flexShrink = 0.0,
+                }
+                rowId := unsafe { f.*.keyedId(i.to(u64)) }
+                rowIdx := unsafe { f.*.pushNode(makeVirtualNode(rowId, .box, rowStyle, .{})) }
+                unsafe { f.*.pushParent(rowIdx) }
+                renderItem(i)
+                unsafe { f.*.popParent() }
+            }
+            pushSpacerBox(f, 0xFFFF_FFFF_FFFF_FFFFu64, bottomSpacerH)
+        }
+        unsafe { f.*.popParent() }
+
+        if state is .some(ctrl) {
+            unsafe {
+                cst := Ptr.of(ctrl.cell.ptr.*.value)
+                cst.*.itemCount = itemCount
+                cst.*.firstVisibleIndex = firstVisible
+                cst.*.firstVisibleOffset = firstVisibleOff
+                cst.*.visibleStart = startIdx
+                cst.*.visibleEnd = endIdx
+                cst.*.viewportHeight = viewH
+                cst.*.totalHeight = totalContentH
+                cst.*.scrollY = scrollY
+            }
+        }
+
+        return itemCount > 0usize && (totalContentH - (effY + viewH)) <= nearEndThreshold
+    }
+
+    // Auto-measured variable-height path (lazy Fenwick tree, no itemHeight needed!)
+    stateCell := match state {
+        .some(ctrl) => ctrl.cell,
+        .none => useStateWith(key = key) { ScrollStateData.{} },
+    }
+
+    unsafe {
+        cst := Ptr.of(stateCell.ptr.*.value)
+        cst.*.scrollId = .some(scrollId)
+        cst.*.heights.syncCount(itemCount, 56.0 + rowGap)
+
+        if cst.*.hasPrevRange && itemCount > 0usize {
+            prevStart := cst.*.visibleStart.min(itemCount)
+            prevEnd := cst.*.visibleEnd.min(itemCount)
+            anchorDelta := 0.0f32
+            f.*.pushParent(scrollIdx)
+            for i in prevStart..prevEnd {
+                rowId := f.*.keyedId(i.to(u64))
+                if s.*.measuredRowHeightOf(rowId) is .some(measuredH) && measuredH > 0.5 {
+                    itemTop := cst.*.heights.prefixSum(i)
+                    delta := cst.*.heights.setMeasured(i, measuredH + rowGap)
+                    if delta != 0.0 && itemTop < scrollY {
+                        anchorDelta += delta
+                    }
+                }
+            }
+            f.*.popParent()
+            if anchorDelta != 0.0 {
+                scrollY = (scrollY + anchorDelta).max(0.0)
+                s.*.setScrollOffset(scrollId, f32x2.new(curOffset.x, scrollY))
+            }
+        }
+    }
+
+    totalContentH := unsafe {
+        if itemCount == 0usize {
+            0.0f32
+        } else {
+            (stateCell.ptr.*.value.heights.totalHeight() - rowGap).max(0.0)
+        }
+    }
+    maxY := (totalContentH - viewH).max(0.0)
+
+    unsafe {
+        cst := Ptr.of(stateCell.ptr.*.value)
+        pending := cst.*.pending
+        cst.*.pending = .none
+        match pending {
+            .none | .toIdHash(_, _, _, _) => {},
+            .toOffset(targetY, anim) => {
+                scrollY = applyTargetScroll(scrollId, curOffset, targetY, maxY, anim)
+            },
+            .byDelta(delta, anim) => {
+                scrollY = applyTargetScroll(scrollId, curOffset, scrollY + delta, maxY, anim)
+            },
+            .toBottom(anim) => {
+                scrollY = applyTargetScroll(scrollId, curOffset, maxY, maxY, anim)
+            },
+            .toItem(targetIdx, align, extraOffset, anim) => {
+                targetY := if itemCount > 0usize {
+                    clampedIdx := targetIdx.min(itemCount - 1usize)
+                    itemTop := cst.*.heights.prefixSum(clampedIdx)
+                    itemH := (cst.*.heights.strideAt(clampedIdx) - rowGap).max(1.0)
+                    computeAlignedOffset(itemTop, itemH, scrollY, viewH, maxY, align, extraOffset)
+                } else {
+                    0.0f32
+                }
+                scrollY = applyTargetScroll(scrollId, curOffset, targetY, maxY, anim)
+            },
+        }
+    }
+
+    if scrollY > maxY && unsafe { !s.*.scrollMotion.isMoving() } {
+        scrollY = maxY
+        unsafe { s.*.setScrollOffset(scrollId, f32x2.new(curOffset.x, scrollY)) }
+    }
+
+    effY := scrollY.max(0.0)
+    firstVisible := unsafe { stateCell.ptr.*.value.heights.lowerBound(effY) }.min(itemCount)
+    firstVisibleOff := unsafe {
+        if itemCount == 0usize {
+            0.0f32
+        } else {
+            (effY - stateCell.ptr.*.value.heights.prefixSum(firstVisible)).max(0.0)
+        }
+    }
+    lastVisible := unsafe { stateCell.ptr.*.value.heights.lowerBound(effY + viewH) }.min(itemCount)
+    startIdx := if firstVisible > overscan { firstVisible - overscan } else { 0usize }
+    endIdx := (lastVisible + 1usize + overscan).min(itemCount)
+
+    topSpacerH := unsafe {
+        if startIdx > 0usize { stateCell.ptr.*.value.heights.prefixSum(startIdx) } else { 0.0f32 }
+    }
+    bottomSpacerH := unsafe {
+        if endIdx < itemCount {
+            (stateCell.ptr.*.value.heights.totalHeight() - stateCell.ptr.*.value.heights.prefixSum(endIdx) - rowGap).max(0.0)
+        } else {
+            0.0f32
+        }
+    }
+
+    unsafe { f.*.pushParent(scrollIdx) }
+    withContentInset(0.0) {
+        pushSpacerBox(f, 0xFFFF_FFFF_FFFF_FFFEu64, topSpacerH)
+        for i in startIdx..endIdx {
+            rowMargin := if i + 1usize < itemCount {
+                Insets.{ top = 0.0, right = 0.0, bottom = rowGap, left = 0.0 }
+            } else {
+                Insets.zero()
+            }
+            rowStyle := Style.{
+                width = Length.percent(1.0),
+                margin = rowMargin,
+                flexShrink = 0.0,
+            }
+            rowId := unsafe { f.*.keyedId(i.to(u64)) }
+            node := makeVirtualNode(rowId, .box, rowStyle, .{})
+            node.recordMeasuredHeight = true
+            rowIdx := unsafe { f.*.pushNode(node) }
+            unsafe { f.*.pushParent(rowIdx) }
+            renderItem(i)
+            unsafe { f.*.popParent() }
+        }
+        pushSpacerBox(f, 0xFFFF_FFFF_FFFF_FFFFu64, bottomSpacerH)
+    }
+    unsafe { f.*.popParent() }
+
+    unsafe {
+        cst := Ptr.of(stateCell.ptr.*.value)
+        cst.*.itemCount = itemCount
+        cst.*.firstVisibleIndex = firstVisible
+        cst.*.firstVisibleOffset = firstVisibleOff
+        cst.*.visibleStart = startIdx
+        cst.*.visibleEnd = endIdx
+        cst.*.viewportHeight = viewH
+        cst.*.totalHeight = totalContentH
+        cst.*.scrollY = scrollY
+        cst.*.hasPrevRange = true
+    }
+
+    return itemCount > 0usize && (totalContentH - (effY + viewH)) <= nearEndThreshold
+}
+
+// MARK: KeyPath-Identified Virtual List (SwiftUI `id: \.id` Style)
+
+/// High-performance virtualized vertical list keyed by a typed [`KeyPath`] (e.g. `id = \.id`) —
+/// no `itemHeight` required!
+///
+/// Each rendered row gets a stable `UiId` derived from `hashOf(item[id])` rather than its slice
+/// index, so hover, focus, animations, `useState`, and cached measured row heights follow the item
+/// across prepends, insertions, deletions, and reorders.
+///
+/// Supports `state.scrollToId(itemId)` and `state.animateScrollToId(itemId)`.
+virtualListFor :: fn(
+    items: []$T,
+    id: KeyPath(T, $Id),
+    itemHeight: Option(f32) = .none,
+    gap: f32 = 0.0,
+    overscan: usize = 3usize,
+    padding: Insets = .zero(),
+    flex: f32 = 1.0,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+    state: Option(ScrollState) = .none,
+    nearEndThreshold: f32 = 240.0,
+    renderItem: inout fn(T, usize),
+) -> bool where Hash(Id) {
+    resolvePendingIdScroll(items, id, state)
+
+    f := activeFrame()
+    s := activeSession()
+    itemCount := items.len()
+
+    st := style
+    st.gap = 0.0
+    if st.padding == Insets.zero() { st.padding = padding }
+    if st.flexGrow == 0.0 { st.flexGrow = flex }
+    st.overflow = .scroll
+    inset := contentBottomInset()
+    st.padding.bottom += inset
+    rowGap := gap.max(0.0)
+
+    scrollId := unsafe { f.*.nextId(key) }
+    scrollIdx := unsafe { f.*.pushNode(makeVirtualNode(scrollId, .scrollView, st, a11y)) }
+    viewH := effectiveViewportHeight(scrollId, st.padding.top, st.padding.bottom, st)
+    curOffset := unsafe { s.*.scrollOffsetOf(scrollId) }
+    scrollY := curOffset.y
+
+    if itemHeight is .some(fixedH) {
+        rowH := fixedH.max(1.0)
+        stride := rowH + rowGap
+        totalContentH := if itemCount == 0usize {
+            0.0f32
+        } else {
+            itemCount.to(f32) * rowH + (itemCount - 1usize).to(f32) * rowGap
+        }
+        maxY := (totalContentH - viewH).max(0.0)
+
+        if state is .some(ctrl) {
+            unsafe {
+                cst := Ptr.of(ctrl.cell.ptr.*.value)
+                cst.*.scrollId = .some(scrollId)
+                pending := cst.*.pending
+                cst.*.pending = .none
+                match pending {
+                    .none | .toIdHash(_, _, _, _) => {},
+                    .toOffset(targetY, anim) => {
+                        scrollY = applyTargetScroll(scrollId, curOffset, targetY, maxY, anim)
+                    },
+                    .byDelta(delta, anim) => {
+                        scrollY = applyTargetScroll(scrollId, curOffset, scrollY + delta, maxY, anim)
+                    },
+                    .toBottom(anim) => {
+                        scrollY = applyTargetScroll(scrollId, curOffset, maxY, maxY, anim)
+                    },
+                    .toItem(targetIdx, align, extraOffset, anim) => {
+                        targetY := if itemCount > 0usize {
+                            clampedIdx := targetIdx.min(itemCount - 1usize)
+                            itemTop := clampedIdx.to(f32) * stride
+                            computeAlignedOffset(itemTop, rowH, scrollY, viewH, maxY, align, extraOffset)
+                        } else {
+                            0.0f32
+                        }
+                        scrollY = applyTargetScroll(scrollId, curOffset, targetY, maxY, anim)
+                    },
+                }
+            }
+        }
+
+        if scrollY > maxY && unsafe { !s.*.scrollMotion.isMoving() } {
+            scrollY = maxY
+            unsafe { s.*.setScrollOffset(scrollId, f32x2.new(curOffset.x, scrollY)) }
+        }
+
+        effY := scrollY.max(0.0)
+        firstVisible := if itemCount == 0usize {
+            0usize
+        } else {
+            (effY / stride).floor().max(0.0).to(usize).min(itemCount)
+        }
+        firstVisibleOff := if itemCount == 0usize {
+            0.0f32
+        } else {
+            (effY - firstVisible.to(f32) * stride).max(0.0)
+        }
+        startIdx := if firstVisible > overscan { firstVisible - overscan } else { 0usize }
+        visibleCount := (viewH / stride).ceil().to(usize) + 2usize
+        endIdx := (firstVisible + visibleCount + overscan).min(itemCount)
+
+        topSpacerH := if startIdx > 0usize { startIdx.to(f32) * stride } else { 0.0f32 }
+        bottomSpacerH := if endIdx < itemCount {
+            ((itemCount - endIdx).to(f32) * stride - rowGap).max(0.0)
+        } else {
+            0.0f32
+        }
+
+        unsafe { f.*.pushParent(scrollIdx) }
+        withContentInset(0.0) {
+            pushSpacerBox(f, 0xFFFF_FFFF_FFFF_FFFEu64, topSpacerH)
+            for i in startIdx..endIdx {
+                rowMargin := if i + 1usize < itemCount {
+                    Insets.{ top = 0.0, right = 0.0, bottom = rowGap, left = 0.0 }
+                } else {
+                    Insets.zero()
+                }
+                rowStyle := Style.{
+                    width = Length.percent(1.0),
+                    height = Length.px(rowH),
+                    margin = rowMargin,
+                    flexShrink = 0.0,
+                }
+                itemHash := hashOf(items[i][id])
+                rowId := unsafe { f.*.keyedId(itemHash) }
+                rowIdx := unsafe { f.*.pushNode(makeVirtualNode(rowId, .box, rowStyle, .{})) }
+                unsafe { f.*.pushParent(rowIdx) }
+                renderItem(items[i], i)
+                unsafe { f.*.popParent() }
+            }
+            pushSpacerBox(f, 0xFFFF_FFFF_FFFF_FFFFu64, bottomSpacerH)
+        }
+        unsafe { f.*.popParent() }
+
+        if state is .some(ctrl) {
+            unsafe {
+                cst := Ptr.of(ctrl.cell.ptr.*.value)
+                cst.*.itemCount = itemCount
+                cst.*.firstVisibleIndex = firstVisible
+                cst.*.firstVisibleOffset = firstVisibleOff
+                cst.*.visibleStart = startIdx
+                cst.*.visibleEnd = endIdx
+                cst.*.viewportHeight = viewH
+                cst.*.totalHeight = totalContentH
+                cst.*.scrollY = scrollY
+            }
+        }
+
+        return itemCount > 0usize && (totalContentH - (effY + viewH)) <= nearEndThreshold
+    }
+
+    // Auto-measured variable-height KeyPath mode: caches heights by item ID hash + lazy Fenwick tree.
+    stateCell := match state {
+        .some(ctrl) => ctrl.cell,
+        .none => useStateWith(key = key) { ScrollStateData.{} },
+    }
+
+    unsafe {
+        cst := Ptr.of(stateCell.ptr.*.value)
+        cst.*.scrollId = .some(scrollId)
+        cst.*.heights.syncCount(itemCount, 56.0 + rowGap)
+
+        if cst.*.hasPrevRange && cst.*.prevVisibleHashes.len() > 0usize {
+            f.*.pushParent(scrollIdx)
+            for k in 0usize..cst.*.prevVisibleHashes.len() {
+                itemHash := cst.*.prevVisibleHashes[k]
+                rowId := f.*.keyedId(itemHash)
+                if s.*.measuredRowHeightOf(rowId) is .some(measuredH) && measuredH > 0.5 {
+                    _ = cst.*.heightsById.insert(itemHash, measuredH + rowGap)
+                }
+            }
+            f.*.popParent()
+        }
+
+        if itemCount > 0usize {
+            anchorDelta := 0.0f32
+            prevStart := cst.*.visibleStart.min(itemCount)
+            prevEnd := cst.*.visibleEnd.min(itemCount)
+            for i in prevStart..prevEnd {
+                itemHash := hashOf(items[i][id])
+                if cst.*.heightsById.get(itemHash) is .some(cachedStride) {
+                    itemTop := cst.*.heights.prefixSum(i)
+                    delta := cst.*.heights.setMeasured(i, cachedStride)
+                    if delta != 0.0 && itemTop < scrollY {
+                        anchorDelta += delta
+                    }
+                }
+            }
+            if anchorDelta != 0.0 {
+                scrollY = (scrollY + anchorDelta).max(0.0)
+                s.*.setScrollOffset(scrollId, f32x2.new(curOffset.x, scrollY))
+            }
+        }
+    }
+
+    totalContentH := unsafe {
+        if itemCount == 0usize {
+            0.0f32
+        } else {
+            (stateCell.ptr.*.value.heights.totalHeight() - rowGap).max(0.0)
+        }
+    }
+    maxY := (totalContentH - viewH).max(0.0)
+
+    unsafe {
+        cst := Ptr.of(stateCell.ptr.*.value)
+        pending := cst.*.pending
+        cst.*.pending = .none
+        match pending {
+            .none | .toIdHash(_, _, _, _) => {},
+            .toOffset(targetY, anim) => {
+                scrollY = applyTargetScroll(scrollId, curOffset, targetY, maxY, anim)
+            },
+            .byDelta(delta, anim) => {
+                scrollY = applyTargetScroll(scrollId, curOffset, scrollY + delta, maxY, anim)
+            },
+            .toBottom(anim) => {
+                scrollY = applyTargetScroll(scrollId, curOffset, maxY, maxY, anim)
+            },
+            .toItem(targetIdx, align, extraOffset, anim) => {
+                targetY := if itemCount > 0usize {
+                    clampedIdx := targetIdx.min(itemCount - 1usize)
+                    itemTop := cst.*.heights.prefixSum(clampedIdx)
+                    itemH := (cst.*.heights.strideAt(clampedIdx) - rowGap).max(1.0)
+                    computeAlignedOffset(itemTop, itemH, scrollY, viewH, maxY, align, extraOffset)
+                } else {
+                    0.0f32
+                }
+                scrollY = applyTargetScroll(scrollId, curOffset, targetY, maxY, anim)
+            },
+        }
+    }
+
+    if scrollY > maxY && unsafe { !s.*.scrollMotion.isMoving() } {
+        scrollY = maxY
+        unsafe { s.*.setScrollOffset(scrollId, f32x2.new(curOffset.x, scrollY)) }
+    }
+
+    effY := scrollY.max(0.0)
+    firstVisible := unsafe { stateCell.ptr.*.value.heights.lowerBound(effY) }.min(itemCount)
+    firstVisibleOff := unsafe {
+        if itemCount == 0usize {
+            0.0f32
+        } else {
+            (effY - stateCell.ptr.*.value.heights.prefixSum(firstVisible)).max(0.0)
+        }
+    }
+    lastVisible := unsafe { stateCell.ptr.*.value.heights.lowerBound(effY + viewH) }.min(itemCount)
+    startIdx := if firstVisible > overscan { firstVisible - overscan } else { 0usize }
+    endIdx := (lastVisible + 1usize + overscan).min(itemCount)
+
+    topSpacerH := unsafe {
+        if startIdx > 0usize { stateCell.ptr.*.value.heights.prefixSum(startIdx) } else { 0.0f32 }
+    }
+    bottomSpacerH := unsafe {
+        if endIdx < itemCount {
+            (stateCell.ptr.*.value.heights.totalHeight() - stateCell.ptr.*.value.heights.prefixSum(endIdx) - rowGap).max(0.0)
+        } else {
+            0.0f32
+        }
+    }
+
+    unsafe { stateCell.ptr.*.value.prevVisibleHashes.clear() }
+
+    unsafe { f.*.pushParent(scrollIdx) }
+    withContentInset(0.0) {
+        pushSpacerBox(f, 0xFFFF_FFFF_FFFF_FFFEu64, topSpacerH)
+        for i in startIdx..endIdx {
+            rowMargin := if i + 1usize < itemCount {
+                Insets.{ top = 0.0, right = 0.0, bottom = rowGap, left = 0.0 }
+            } else {
+                Insets.zero()
+            }
+            rowStyle := Style.{
+                width = Length.percent(1.0),
+                margin = rowMargin,
+                flexShrink = 0.0,
+            }
+            itemHash := hashOf(items[i][id])
+            unsafe { stateCell.ptr.*.value.prevVisibleHashes.push(itemHash) }
+            rowId := unsafe { f.*.keyedId(itemHash) }
+            node := makeVirtualNode(rowId, .box, rowStyle, .{})
+            node.recordMeasuredHeight = true
+            rowIdx := unsafe { f.*.pushNode(node) }
+            unsafe { f.*.pushParent(rowIdx) }
+            renderItem(items[i], i)
+            unsafe { f.*.popParent() }
+        }
+        pushSpacerBox(f, 0xFFFF_FFFF_FFFF_FFFFu64, bottomSpacerH)
+    }
+    unsafe { f.*.popParent() }
+
+    unsafe {
+        cst := Ptr.of(stateCell.ptr.*.value)
+        cst.*.itemCount = itemCount
+        cst.*.firstVisibleIndex = firstVisible
+        cst.*.firstVisibleOffset = firstVisibleOff
+        cst.*.visibleStart = startIdx
+        cst.*.visibleEnd = endIdx
+        cst.*.viewportHeight = viewH
+        cst.*.totalHeight = totalContentH
+        cst.*.scrollY = scrollY
+        cst.*.hasPrevRange = true
+    }
+
+    return itemCount > 0usize && (totalContentH - (effY + viewH)) <= nearEndThreshold
+}
+
+// MARK: Virtual Grids (Auto-Measured or Optional Fixed Row Height)
+
+/// High-performance virtualized multi-column grid (no `rowHeight` required!).
+virtualGrid :: fn(
+    itemCount: usize,
+    columns: usize,
+    rowHeight: Option(f32) = .none,
+    rowGap: f32 = 8.0,
+    columnGap: f32 = 8.0,
+    overscanRows: usize = 2usize,
+    padding: Insets = .zero(),
+    flex: f32 = 1.0,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+    state: Option(ScrollState) = .none,
+    nearEndThreshold: f32 = 240.0,
+    renderItem: inout fn(usize),
+) -> bool {
+    cols := if columns == 0usize { 1usize } else { columns }
+    rowCount := if itemCount == 0usize { 0usize } else { (itemCount + cols - 1usize) / cols }
+
+    if state is .some(ctrl) {
+        unsafe {
+            cst := Ptr.of(ctrl.cell.ptr.*.value)
+            if cst.*.pending is .toItem(itemIdx, align, off, anim) {
+                cst.*.pending = .toItem(itemIdx / cols, align, off, anim)
+            }
+        }
+    }
+
+    return virtualList(
+        itemCount = rowCount,
+        itemHeight = rowHeight,
+        gap = rowGap,
+        overscan = overscanRows,
+        padding = padding,
+        flex = flex,
+        style = style,
+        key = key,
+        a11y = a11y,
+        state = state,
+        nearEndThreshold = nearEndThreshold,
+    ) { |rowIdx|
+        f := activeFrame()
+        rowStyle := Style.{
+            width = Length.percent(1.0),
+            gap = columnGap.max(0.0),
+            flexShrink = 0.0,
+        }
+        hId := unsafe { f.*.keyedId(0x4752_4944_524F_5700u64 ^ rowIdx.to(u64)) }
+        hIdx := unsafe { f.*.pushNode(makeVirtualNode(hId, .hstack, rowStyle, .{})) }
+        unsafe { f.*.pushParent(hIdx) }
+        baseIdx := rowIdx * cols
+        for c in 0usize..cols {
+            cellStyle := Style.{
+                width = Length.px(0.0),
+                flexGrow = 1.0,
+                flexShrink = 1.0,
+            }
+            itemIdx := baseIdx + c
+            cellId := unsafe { f.*.keyedId(itemIdx.to(u64)) }
+            cellIdx := unsafe { f.*.pushNode(makeVirtualNode(cellId, .box, cellStyle, .{})) }
+            if itemIdx < itemCount {
+                unsafe { f.*.pushParent(cellIdx) }
+                renderItem(itemIdx)
+                unsafe { f.*.popParent() }
+            }
+        }
+        unsafe { f.*.popParent() }
+    }
+}
+
+/// Virtualized multi-column grid keyed by a typed [`KeyPath`] (e.g. `id = \.id`) — no `rowHeight`
+/// required!
+virtualGridFor :: fn(
+    items: []$T,
+    id: KeyPath(T, $Id),
+    columns: usize,
+    rowHeight: Option(f32) = .none,
+    rowGap: f32 = 8.0,
+    columnGap: f32 = 8.0,
+    overscanRows: usize = 2usize,
+    padding: Insets = .zero(),
+    flex: f32 = 1.0,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+    state: Option(ScrollState) = .none,
+    nearEndThreshold: f32 = 240.0,
+    renderItem: inout fn(T, usize),
+) -> bool where Hash(Id) {
+    resolvePendingIdScroll(items, id, state)
+    cols := if columns == 0usize { 1usize } else { columns }
+    itemCount := items.len()
+    rowCount := if itemCount == 0usize { 0usize } else { (itemCount + cols - 1usize) / cols }
+
+    if state is .some(ctrl) {
+        unsafe {
+            cst := Ptr.of(ctrl.cell.ptr.*.value)
+            if cst.*.pending is .toItem(itemIdx, align, off, anim) {
+                cst.*.pending = .toItem(itemIdx / cols, align, off, anim)
+            }
+        }
+    }
+
+    return virtualList(
+        itemCount = rowCount,
+        itemHeight = rowHeight,
+        gap = rowGap,
+        overscan = overscanRows,
+        padding = padding,
+        flex = flex,
+        style = style,
+        key = key,
+        a11y = a11y,
+        state = state,
+        nearEndThreshold = nearEndThreshold,
+    ) { |rowIdx|
+        f := activeFrame()
+        rowStyle := Style.{
+            width = Length.percent(1.0),
+            gap = columnGap.max(0.0),
+            flexShrink = 0.0,
+        }
+        hId := unsafe { f.*.keyedId(0x4752_4944_524F_5700u64 ^ rowIdx.to(u64)) }
+        hIdx := unsafe { f.*.pushNode(makeVirtualNode(hId, .hstack, rowStyle, .{})) }
+        unsafe { f.*.pushParent(hIdx) }
+        baseIdx := rowIdx * cols
+        for c in 0usize..cols {
+            cellStyle := Style.{
+                width = Length.px(0.0),
+                flexGrow = 1.0,
+                flexShrink = 1.0,
+            }
+            itemIdx := baseIdx + c
+            if itemIdx < itemCount {
+                itemHash := hashOf(items[itemIdx][id])
+                cellId := unsafe { f.*.keyedId(itemHash) }
+                cellIdx := unsafe { f.*.pushNode(makeVirtualNode(cellId, .box, cellStyle, .{})) }
+                unsafe { f.*.pushParent(cellIdx) }
+                renderItem(items[itemIdx], itemIdx)
+                unsafe { f.*.popParent() }
+            } else {
+                cellId := unsafe { f.*.keyedId(0xFFFF_0000_0000_0000u64 ^ itemIdx.to(u64)) }
+                _ = unsafe { f.*.pushNode(makeVirtualNode(cellId, .box, cellStyle, .{})) }
+            }
+        }
+        unsafe { f.*.popParent() }
+    }
+}
+
+// MARK: Unit Tests
+
+@private(file) gRenderedCount: usize = 0usize
+@private(file) gFirstRendered: usize = 0usize
+@private(file) gLastRendered: usize = 0usize
+@private(file) gItem5IdBefore: UiId = .{ raw = 0u64 }
+@private(file) gItem5IdAfter: UiId = .{ raw = 0u64 }
+@private(file) gTotalItems: usize = 50usize
+@private(file) gNearEndTriggered: bool = false
+@private(file) gFirstVis: usize = 0usize
+@private(file) gFirstOff: f32 = 0.0
+@private(file) gCanBack: bool = false
+@private(file) gCanFwd: bool = false
+@private(file) gWasScrolling: bool = false
+@private(file) gFinalY: f32 = 0.0
+
+TestFeedItem :: struct {
+    id: u64,
+    title: str,
+}
+
+#[test]
+`virtualList renders O(visible) nodes for one million items without specifying itemHeight` :: fn() {
+    h := UiHarness.new(width = 400u32, height = 300u32, theme = Theme.dark())
+    gRenderedCount = 0usize
+    gFirstRendered = 999_999_999usize
+    gLastRendered = 0usize
+
+    // No itemHeight passed at all — auto-measures lazily with O(visited) memory!
+    h.step {
+        _ = virtualList(1_000_000usize, overscan = 2usize, key = "big_auto") { |idx|
+            gRenderedCount += 1usize
+            if idx < gFirstRendered { gFirstRendered = idx }
+            if idx > gLastRendered { gLastRendered = idx }
+            text("row")
+        }
+    }
+
+    assert(gRenderedCount >= 5usize && gRenderedCount <= 14usize)
+    assert(gFirstRendered == 0usize)
+    assert(h.frame.nodes.len() < 40usize)
+}
+
+#[test]
+`virtualList shifts visible window on scroll and keeps stable item IDs` :: fn() {
+    h := UiHarness.new(width = 400u32, height = 300u32, theme = Theme.dark())
+    gItem5IdBefore = .{ raw = 0u64 }
+    gItem5IdAfter = .{ raw = 0u64 }
+
+    h.step {
+        _ = virtualList(1000usize, itemHeight = .some(50.0), gap = 0.0, overscan = 2usize, key = "stable") { |idx|
+            f := activeFrame()
+            if idx == 5usize {
+                gItem5IdBefore = unsafe { f.*.nodes[f.*.currentParent() ?? 0usize].id }
+            }
+            text("item")
+        }
+    }
+    assert(gItem5IdBefore.raw != 0u64)
+
+    h.session.reduceMotion = true
+    h.sendEvent(Event.mouseMoved(f32x2.new(200.0, 150.0))) {
+        _ = virtualList(1000usize, itemHeight = .some(50.0), gap = 0.0, overscan = 2usize, key = "stable") { |idx|
+            text("item")
+        }
+    }
+    gFirstRendered = 999_999usize
+    h.sendEvent(Event.mouseWheel(f32x2.new(0.0, -200.0), Modifiers.none())) {
+        _ = virtualList(1000usize, itemHeight = .some(50.0), gap = 0.0, overscan = 2usize, key = "stable") { |idx|
+            if idx < gFirstRendered { gFirstRendered = idx }
+            f := activeFrame()
+            if idx == 5usize {
+                gItem5IdAfter = unsafe { f.*.nodes[f.*.currentParent() ?? 0usize].id }
+            }
+            text("item")
+        }
+    }
+
+    assert(gFirstRendered == 2usize)
+    assert(gItem5IdBefore == gItem5IdAfter)
+}
+
+#[test]
+`ScrollState scrollToItem, animateScrollToItem, and infinite nearEnd pagination` :: fn() {
+    h := UiHarness.new(width = 400u32, height = 300u32, theme = Theme.dark())
+    gTotalItems = 50usize
+    gNearEndTriggered = false
+    gFirstVis = 0usize
+    gFirstOff = 0.0f32
+    gCanBack = false
+    gCanFwd = false
+
+    // Frame 1: at top, canScrollForward=true, canScrollBackward=false
+    h.step {
+        scroll := useScrollState("inf")
+        near := virtualList(gTotalItems, itemHeight = .some(50.0), state = .some(scroll), nearEndThreshold = 120.0, key = "inf_list") { |idx|
+            text("row")
+        }
+        assert(!near)
+        assert(!scroll.canScrollBackward())
+        assert(scroll.canScrollForward())
+    }
+
+    // Frame 2: jump to item 10 with +12px offset (re-composes in same frame!)
+    h.step {
+        scroll := useScrollState("inf")
+        _ = virtualList(gTotalItems, itemHeight = .some(50.0), state = .some(scroll), nearEndThreshold = 120.0, key = "inf_list") { |idx|
+            text("row")
+        }
+        if scroll.firstVisibleItemIndex() == 0usize {
+            scroll.scrollToItem(10usize, align = .start, offset = 12.0)
+        }
+        gFirstVis = scroll.firstVisibleItemIndex()
+        gFirstOff = scroll.firstVisibleItemScrollOffset()
+        gCanBack = scroll.canScrollBackward()
+        gCanFwd = scroll.canScrollForward()
+    }
+    assert(gFirstVis == 10usize)
+    assert((gFirstOff - 12.0).abs() < 0.5)
+    assert(gCanBack && gCanFwd)
+
+    // Frame 3: scrollToBottom -> nearEnd fires and loads next page
+    h.step {
+        scroll := useScrollState("inf")
+        near := virtualList(gTotalItems, itemHeight = .some(50.0), state = .some(scroll), nearEndThreshold = 120.0, key = "inf_list") { |idx|
+            text("row")
+        }
+        if !near && !gNearEndTriggered {
+            scroll.scrollToBottom()
+        } else if near && !gNearEndTriggered {
+            gNearEndTriggered = true
+            gTotalItems += 50usize
+        }
+    }
+    assert(gNearEndTriggered)
+    assert(gTotalItems == 100usize)
+
+    // Frame 4: start an animated scroll back to item 20 centered
+    gWasScrolling = false
+    h.step {
+        scroll := useScrollState("inf")
+        _ = virtualList(gTotalItems, itemHeight = .some(50.0), state = .some(scroll), nearEndThreshold = 120.0, key = "inf_list") { |idx|
+            text("row")
+        }
+        if !scroll.isScrolling() {
+            scroll.animateScrollToItem(20usize, align = .center)
+        }
+        gWasScrolling = scroll.isScrolling()
+    }
+    assert(gWasScrolling)
+
+    for _ in 0usize..30usize {
+        _ = h.advanceAnimations(0.05) {
+            scroll := useScrollState("inf")
+            _ = virtualList(gTotalItems, itemHeight = .some(50.0), state = .some(scroll), nearEndThreshold = 120.0, key = "inf_list") { |idx|
+                text("row")
+            }
+        }
+    }
+    gFinalY = 0.0f32
+    h.step {
+        scroll := useScrollState("inf")
+        _ = virtualList(gTotalItems, itemHeight = .some(50.0), state = .some(scroll), nearEndThreshold = 120.0, key = "inf_list") { |idx|
+            text("row")
+        }
+        gFinalY = scroll.scrollOffset()
+    }
+    assert((gFinalY - 875.0).abs() < 2.0)
+}
+
+#[test]
+`virtualListFor uses KeyPath id for stable identity across prepends and scrollToId` :: fn() {
+    h := UiHarness.new(width = 400u32, height = 300u32, theme = Theme.dark())
+    items := Vec(TestFeedItem).new()
+    for i in 0u64..100u64 {
+        items.push(TestFeedItem.{ id = 1000u64 + i, title = "item" })
+    }
+
+    // No itemHeight passed — auto-measures variable-height rows and caches by KeyPath id!
+    gItem5IdBefore = .{ raw = 0u64 }
+    h.step {
+        scroll := useScrollState("kp")
+        _ = virtualListFor(items.asSlice(), id = \.id, state = .some(scroll), key = "kp_list") { |item, _idx|
+            if item.id == 1002u64 {
+                f := activeFrame()
+                gItem5IdBefore = unsafe { f.*.nodes[f.*.currentParent() ?? 0usize].id }
+            }
+            box(style = .{ height = Length.px(50.0) }) { text(item.title) }
+        }
+    }
+    assert(gItem5IdBefore.raw != 0u64)
+
+    shifted := Vec(TestFeedItem).new()
+    shifted.push(TestFeedItem.{ id = 999u64, title = "new" })
+    for i in 0usize..items.len() {
+        shifted.push(TestFeedItem.{ id = items[i].id, title = items[i].title })
+    }
+
+    gItem5IdAfter = .{ raw = 0u64 }
+    h.step {
+        scroll := useScrollState("kp")
+        _ = virtualListFor(shifted.asSlice(), id = \Self.id, state = .some(scroll), key = "kp_list") { |item, _idx|
+            if item.id == 1002u64 {
+                f := activeFrame()
+                gItem5IdAfter = unsafe { f.*.nodes[f.*.currentParent() ?? 0usize].id }
+            }
+            box(style = .{ height = Length.px(50.0) }) { text(item.title) }
+        }
+        scroll.scrollToId(1040u64, align = .start)
+    }
+
+    assert(gItem5IdBefore == gItem5IdAfter)
+
+    gFirstVis = 0usize
+    h.step {
+        scroll := useScrollState("kp")
+        _ = virtualListFor(shifted.asSlice(), id = \Self.id, state = .some(scroll), key = "kp_list") { |item, _idx|
+            box(style = .{ height = Length.px(50.0) }) { text(item.title) }
+        }
+        gFirstVis = scroll.firstVisibleItemIndex()
+    }
+    assert(gFirstVis == 41usize)
+
+    // Also verify bare `\Self` identity keypath on a slice of primitive IDs (`[]u64`)!
+    rawIds := Vec(u64).new()
+    for i in 0u64..20u64 {
+        rawIds.push(500u64 + i)
+    }
+    gRenderedCount = 0usize
+    h.step {
+        _ = virtualListFor(rawIds.asSlice(), id = \Self, key = "self_id_list") { |_val, _idx|
+            gRenderedCount += 1usize
+            text("id")
+        }
+    }
+    assert(gRenderedCount > 0usize && gRenderedCount <= 14usize)
+}
+
+#[test]
+`LazyFenwick measures variable heights lazily without allocating full array` :: fn() {
+    ft := LazyFenwick.new()
+    ft.syncCount(1_000_000usize, 50.0)
+    assert(ft.covered == 0usize)
+    assert(ft.totalHeight() == 50_000_000.0)
+    assert(ft.prefixSum(1000usize) == 50_000.0)
+    assert(ft.lowerBound(0.0) == 0usize)
+    assert(ft.lowerBound(50.0) == 1usize)
+
+    // Measure item 1 at 120px -> only 2 slots materialized, NOT 1,000,000!
+    _ = ft.setMeasured(1usize, 120.0)
+    assert(ft.covered == 2usize)
+    assert(ft.prefixSum(2usize) == 170.0)
+    assert(ft.lowerBound(169.0) == 1usize)
+    assert(ft.lowerBound(170.0) == 2usize)
+}
+
+#[test]
+`virtualGrid renders only visible rows across multi-column dataset` :: fn() {
+    h := UiHarness.new(width = 400u32, height = 300u32, theme = Theme.dark())
+    gRenderedCount = 0usize
+
+    h.step {
+        _ = virtualGrid(100_000usize, columns = 4usize, rowHeight = .some(60.0), rowGap = 8.0, columnGap = 8.0, overscanRows = 1usize, key = "grid") { |idx|
+            gRenderedCount += 1usize
+            text("cell")
+        }
+    }
+
+    assert(gRenderedCount >= 20usize && gRenderedCount <= 44usize)
+}

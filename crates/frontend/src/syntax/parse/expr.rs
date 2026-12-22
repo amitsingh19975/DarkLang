@@ -486,13 +486,14 @@ impl Parser<'_> {
         false
     }
 
-    /// `\Root.a.b` or `\.a.b` (section 47): (root | None, step...).
+    /// `\Root.a.b`, `\.a.b`, `\Self`, or `\Self.a.b` (section 47): (root | None, step...).
     /// Each step is `Name` (ident or tuple index), `Real` (chained tuple indices like `\.0.1`), or a generic type
     /// `Call` inside a module-qualified root (`\core.option.Option(i32).some`). Stops before trailing `.method(...)`
     /// calls so `\Point.x.offset()` parses as `(\Point.x).offset()`.
     fn keypath(&mut self) -> NodeId {
         let m = self.mark();
         self.bump(); // `\`
+        let mut is_bare_self = false;
         if self.at(Tok::Dot) {
             self.none();
         } else if self.at(Tok::LParen) {
@@ -506,6 +507,7 @@ impl Parser<'_> {
                 self.within(true, |p| p.list(|p| p.arg()));
                 self.finish(cm, K::Call);
             } else {
+                is_bare_self = self.t.get_token_text(self.tok(self.pos)) == "Self";
                 self.leaf(K::Name);
             }
         } else {
@@ -542,7 +544,7 @@ impl Parser<'_> {
             }
             steps += 1;
         }
-        if steps == 0 {
+        if steps == 0 && !is_bare_self {
             self.expected("`.` and a member name in key path");
             return self.finish(m, K::Error);
         }

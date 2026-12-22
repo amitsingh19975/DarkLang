@@ -129,6 +129,23 @@ picker("Renderer", pickIdx, items, elevation = .raised)
 
 ---
 
+### Mobile and Desktop Design Languages
+
+Components style themselves from `Theme.language` (`.mobile` or `.desktop`). Single-line labels use `text(..., singleLine = true)`, which shrinks to `minFontSize` and then ends with `...` instead of wrapping. `dragHandle`, `settingsRow` and `floatingActionButton` are described in [ui_responsive_preview.md](ui_responsive_preview.md).
+
+---
+
+### Modal layers
+
+Sheets, dialogs and drawers are modal, like an HTML `<dialog>` opened with `showModal()`. While one is open:
+
+- everything outside it is inert: no clicks, hover, scrolling, drags, keyboard activation or assistive-technology actions;
+- Tab and Shift+Tab stay inside it, and focus returns to where it was when the layer closes;
+- it is drawn above everything else and dims the whole window, wherever it is declared (so a `toast` shows beneath it);
+- several stack by `Style.zIndex`, then by the order they opened, and only the top one takes input.
+
+`Style.modal = true` gives a custom container the same behaviour.
+
 ## 4. Named Dynamic Type (`FontRole` + `shrinkToFit`)
 
 Instead of hardcoding pixel sizes, pass a semantic `FontRole` (`.largeTitle`, `.title`, `.title2`, `.title3`, `.headline`, `.body`, `.callout`, `.subheadline`, `.footnote`, `.caption`, `.caption2`). Every role automatically scales with `Theme.baseFontSize` (auto-adjusted by `Density`) and `Theme.textScale` (OS / accessibility Dynamic Type):
@@ -196,10 +213,48 @@ svgIcon(
 
 ---
 
-## 7. Hardware-Accelerated GPU Presentation (`MetalBackend` + `RendererMode`)
+## 7. GPU Rendering (`MetalRenderer` + `RendererMode`)
 
-`NativeShell` automatically attaches an Apple Metal `CAMetalLayer` on macOS/iOS (`ShellConfig.renderer = .auto`) and presents the linear-light `PremulRgba` (`f32x4`) framebuffer directly through a persistent Apple Silicon unified-memory `MTLTexture` (`MTLPixelFormatRGBA32Float`) into `MTLPixelFormatBGRA8Unorm_sRGB`:
+On Apple targets `NativeShell` draws the whole frame on the GPU (`std.gfx.platform.apple.renderer.MetalRenderer`,
+`ShellConfig.renderer = .auto`):
 
-- **Zero CPU linear→sRGB conversion** and **zero per-frame `CGImage` allocation** (offloaded to Metal GPU hardware at up to 120Hz ProMotion).
-- **Graceful fallback**: automatically falls back to CPU `SoftwareRenderer` + OS surface presentation on non-Metal platforms, headless CI, or when `DARK_UI_RENDERER=software` / `ShellConfig.{ renderer = .software }` is selected.
-- **Direct GPU `MeshBackend`**: `std.gfx.platform.apple.metal.MetalBackend` also implements `MeshBackend` (`lowerToMesh` + `submitMesh` / `presentToLayer`) for direct GPU triangle & glyph-atlas rendering.
+- Rects, strokes, shadows, glyphs and images are instanced quads whose shader uses the same distance functions as the
+  CPU renderer, so the two look alike. Backdrop blur and Liquid Glass blur a half resolution copy of what is behind them.
+- Vector paths (icons) are rasterized once on the CPU into a mask atlas and reused.
+- `DARK_UI_RENDERER=software` or `ShellConfig.{ renderer = .software }` selects the CPU `SoftwareRenderer`, which is also
+  the fallback where there is no Metal.
+- Limits: a rotated or skewed rect, glyph or image draws its bounding box; detached panel windows still use the CPU.
+- `std.gfx.platform.apple.metal.MetalBackend` is separate: a `MeshBackend` (`lowerToMesh` + `submitMesh`) for triangle
+  meshes. A mesh cannot blur, so glass draws as its flat tint there.
+
+---
+
+## 8. Virtualized Lists & Infinite Scrolling (`std.ui.virtual_list`)
+
+For large or unbounded/infinite datasets (tens of thousands to millions of items), use the virtualized containers exported from `std.ui` so layout, hit-testing, and rendering stay **O(visible)** rather than O(N):
+
+- **`virtualList(itemCount, ...)` / `virtualListFor(items, id = \.id, ...)`**: Virtualized vertical list — **no `itemHeight` required** (just like Jetpack Compose's `LazyColumn` and SwiftUI's `LazyVStack`). Automatically measures each rendered row's actual laid-out height using a lazy Fenwick tree (O(log visited) time, O(visited) memory — handles 1,000,000+ variable-height items) with scroll anchoring and ID-keyed height caching across prepends/inserts/reorders. Optionally pass `itemHeight = .some(px)` for the O(1) uniform-height fast path. Returns `true` when scrolled within `nearEndThreshold` logical pixels of the bottom for effortless infinite-scroll pagination.
+- **`virtualGrid(itemCount, columns, ...)` / `virtualGridFor(items, id = \.id, columns, ...)`**: Multi-column virtualized grid with automatic or optional fixed `rowHeight = .some(px)`.
+- **`useScrollState(key)` -> `ScrollState`**: SwiftUI / Jetpack Compose-style scroll state & controller with `scrollToItem(idx, align, offset, animated)`, `animateScrollToItem(idx, align, offset)`, `scrollToId(id, align, offset, animated)`, `animateScrollToId(id, align, offset)`, `scrollToOffset(y, animated)`, `animateScrollToOffset(y)`, `scrollBy(delta, animated)`, `scrollToTop(animated)`, `scrollToBottom(animated)`, `firstVisibleItemIndex()`, `firstVisibleItemScrollOffset()`, `visibleRange()`, `scrollOffset()`, `viewportHeight()`, `totalHeight()`, `canScrollBackward()`, `canScrollForward()`, `isScrolling()`, `isNearEnd(threshold)`, and `invalidateHeights()`.
+
+```dark
+use std.ui.{ ScrollAlign, button, listRow, useScrollState, virtualListFor }
+
+scroll := useScrollState("feed")
+if button("Jump to pinned") {
+    scroll.animateScrollToId(pinnedId, align = .center)
+}
+
+nearEnd := virtualListFor(
+    items = items.asSlice(),
+    id = \.id,
+    gap = 8.0,
+    state = .some(scroll),
+    key = "feed",
+) { |item, _idx|
+    listRow(item.title.view(), subtitle = item.subtitle.view())
+}
+if nearEnd {
+    loadNextPage(&items)
+}
+```

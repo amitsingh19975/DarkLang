@@ -132,10 +132,26 @@ impl<'a> Checker<'a> {
         }))
     }
 
-    /// Visits a `K::KeyPath` node: inferred-root (`\.name`) stays soft until its parent supplies `Root`;
-    /// explicit-root (`\Point.x`) resolves immediately.
+    /// True if `K::KeyPath` node `n` has an inferred root: either `\.member` (`K::None`), or
+    /// `\Self` / `\Self.member` when `Self` is not bound in the current lexical scope.
+    fn is_inferred_keypath_root(&self, n: NodeId) -> bool {
+        let first = self.tree.child(n, 0);
+        if self.tree.kind(first) == K::None {
+            return true;
+        }
+        if self.tree.kind(first) == K::Name
+            && let Some(at) = self.tree.token(first)
+            && self.tokens.get_identifier(at) == self.s.common.self_type
+        {
+            return self.env().get(self.s.common.self_type).is_none();
+        }
+        false
+    }
+
+    /// Visits a `K::KeyPath` node: inferred-root (`\.name`, `\Self`, `\Self.name`) stays soft until
+    /// its parent supplies `Root`; explicit-root (`\Point.x`) resolves immediately.
     pub(super) fn keypath_visit(&mut self, n: NodeId) -> Visit {
-        if self.tree.kind(self.tree.child(n, 0)) == K::None {
+        if self.is_inferred_keypath_root(n) {
             return Visit::Soft;
         }
         match self.resolve_keypath(n, None) {
@@ -241,14 +257,14 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Resolves `K::KeyPath` node `n` (with optional `inferred_root` for `\.member`), checking visibility and
-    /// returning `(KeyPath/MemberPath/CasePath TypeId, CtKeyPath)`.
+    /// Resolves `K::KeyPath` node `n` (with optional `inferred_root` for `\.member` / `\Self`),
+    /// checking visibility and returning `(KeyPath/MemberPath/CasePath TypeId, CtKeyPath)`.
     pub(super) fn resolve_keypath(&mut self, n: NodeId, inferred_root: Option<TypeId>) -> Result<(TypeId, CtKeyPath), Visit> {
         let children: SmallVec<[NodeId; 6]> = self.tree.nodes(n).collect();
-        if children.len() < 2 {
+        if children.is_empty() {
             return Err(Visit::Error);
         }
-        let (root, step_nodes) = if self.tree.kind(children[0]) == K::None {
+        let (root, step_nodes) = if self.is_inferred_keypath_root(n) {
             let Some(r) = inferred_root else {
                 return self.problem(n, Problem::NeedsType(self.text(n)));
             };
@@ -259,8 +275,10 @@ impl<'a> Checker<'a> {
         if root == self.s.types.error() {
             return Err(Visit::Error);
         }
+        // Bare `\Self` with no trailing steps is the identity key path `KeyPath(root, root)`.
         if step_nodes.is_empty() {
-            return self.problem(n, Problem::NeedsType(self.text(n)));
+            let ty = self.make_keypath_ty(n, root, root)?;
+            return Ok((ty, CtKeyPath::Field { root, value: root, steps: Box::new([]) }));
         }
         self.resolve_keypath_steps(n, root, step_nodes)
     }
