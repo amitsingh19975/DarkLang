@@ -250,9 +250,14 @@ infiniteCanvasView :: fn(app: State(CockpitState), showToast: State(bool)) {
                     }
                 }
                 if bgPan.gesture == .pinch {
-                    app.mutate { |inout s|
-                        s.canvasZoom = (s.canvasZoom * bgPan.scale).clamp(0.4, 2.5)
-                    }
+                    nextZoom := (zoom * bgPan.scale).clamp(0.4, 2.5)
+                    ratio := nextZoom / zoom
+                    // Keep the world point under the pinch focal point stationary
+                    fx := (bgPan.center.x - 300.0).max(0.0)
+                    fy := (bgPan.center.y - 180.0).max(0.0)
+                    panX.set(fx - (fx - curPanX) * ratio)
+                    panY.set(fy - (fy - curPanY) * ratio)
+                    app.mutate { |inout s| s.canvasZoom = nextZoom }
                 } else if bgPan.gesture == .press && dragActive.get() < 0i64 {
                     panning.set(true)
                     panOriginX.set(curPanX)
@@ -264,12 +269,17 @@ infiniteCanvasView :: fn(app: State(CockpitState), showToast: State(bool)) {
                     panning.set(false)
                 }
 
-                // Layer 2: Four Unbounded Draggable Floating Cards
+                // Layer 2: Four Unbounded Draggable Floating Cards (uniform camera zoom via Style.scale)
                 for ni in 0usize..nodeCount {
-                    nx := app.withRef { |s| s.canvasNodes[ni].x * zoom + curPanX }
-                    ny := app.withRef { |s| s.canvasNodes[ni].y * zoom + curPanY }
-                    nw := app.withRef { |s| s.canvasNodes[ni].w * zoom }
-                    nh := app.withRef { |s| s.canvasNodes[ni].h * zoom }
+                    wx := app.withRef { |s| s.canvasNodes[ni].x }
+                    wy := app.withRef { |s| s.canvasNodes[ni].y }
+                    ww := app.withRef { |s| s.canvasNodes[ni].w }
+                    wh := app.withRef { |s| s.canvasNodes[ni].h }
+                    // Position unscaled (ww x wh) box so its center matches the scaled world center
+                    scx := (wx + ww * 0.5) * zoom + curPanX
+                    scy := (wy + wh * 0.5) * zoom + curPanY
+                    boxLeft := scx - ww * 0.5
+                    boxTop := scy - wh * 0.5
                     nKind := app.withRef { |s| String.from(s.canvasNodes[ni].kind.view()) }
                     nTitle := app.withRef { |s| String.from(s.canvasNodes[ni].title.view()) }
                     nSub := app.withRef { |s| String.from(s.canvasNodes[ni].subtitle.view()) }
@@ -281,9 +291,10 @@ infiniteCanvasView :: fn(app: State(CockpitState), showToast: State(bool)) {
                     box(
                         style = .{
                             position = .absolute,
-                            inset = Insets.{ top = ny, right = 0.0, bottom = 0.0, left = nx },
-                            width = .px(nw),
-                            height = .px(nh),
+                            inset = Insets.{ top = boxTop, right = 0.0, bottom = 0.0, left = boxLeft },
+                            width = .px(ww),
+                            height = .px(wh),
+                            scale = zoom,
                         },
                     ) {
                         g := gestureArea(key = nKey.view()) {
@@ -292,7 +303,7 @@ infiniteCanvasView :: fn(app: State(CockpitState), showToast: State(bool)) {
                                 padding = Insets.all(11.0),
                                 elevation = .raised,
                                 style = .{
-                                    height = .px(nh),
+                                    height = .px(wh),
                                     borderColor = .some(acc),
                                     borderWidth = 1.0,
                                 },
@@ -308,9 +319,13 @@ infiniteCanvasView :: fn(app: State(CockpitState), showToast: State(bool)) {
                             }
                         }
                         if g.gesture == .pinch {
-                            app.mutate { |inout s|
-                                s.canvasZoom = (s.canvasZoom * g.scale).clamp(0.4, 2.5)
-                            }
+                            nextZoom := (zoom * g.scale).clamp(0.4, 2.5)
+                            ratio := nextZoom / zoom
+                            fx := (g.center.x - 300.0).max(0.0)
+                            fy := (g.center.y - 180.0).max(0.0)
+                            panX.set(fx - (fx - curPanX) * ratio)
+                            panY.set(fy - (fy - curPanY) * ratio)
+                            app.mutate { |inout s| s.canvasZoom = nextZoom }
                         } else if g.gesture == .press {
                             panning.set(false)
                             dragActive.set(ni.to(i64))
