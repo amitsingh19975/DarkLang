@@ -1588,7 +1588,24 @@ extend SoftwareRenderer {
                 .pushClip(r, radius) => {
                     world := curT.applyRect(r)
                     nextBounds := curClip.bounds.intersect(world) ?? Rect.zero()
-                    clips.push(.{ bounds = nextBounds, radius = radius })
+                    sc := (curT.a * curT.a + curT.b * curT.b).sqrt().max(1.0)
+                    sRad := CornerRadius.{
+                        tl = radius.tl * sc,
+                        tr = radius.tr * sc,
+                        br = radius.br * sc,
+                        bl = radius.bl * sc,
+                    }
+                    touchL := (nextBounds.x - curClip.bounds.x).abs() < 2.0
+                    touchR := (nextBounds.maxX() - curClip.bounds.maxX()).abs() < 2.0
+                    touchT := (nextBounds.y - curClip.bounds.y).abs() < 2.0
+                    touchB := (nextBounds.maxY() - curClip.bounds.maxY()).abs() < 2.0
+                    effRad := CornerRadius.{
+                        tl = if touchT && touchL { sRad.tl.max(curClip.radius.tl) } else { sRad.tl },
+                        tr = if touchT && touchR { sRad.tr.max(curClip.radius.tr) } else { sRad.tr },
+                        br = if touchB && touchR { sRad.br.max(curClip.radius.br) } else { sRad.br },
+                        bl = if touchB && touchL { sRad.bl.max(curClip.radius.bl) } else { sRad.bl },
+                    }
+                    clips.push(.{ bounds = nextBounds, radius = effRad })
                 },
                 .popClip => {
                     if clips.len() > 1usize { _ = clips.pop() }

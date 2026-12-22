@@ -1,0 +1,7 @@
+//! Build file for the Xcode-like Responsive Mobile + Desktop Preview example.
+
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    b.default(&w)
+}

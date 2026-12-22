@@ -1,0 +1,595 @@
+//! Responsive breakpoints and adaptive mobile ↔ desktop components (`std.ui.responsive`).
+//!
+//! Write one declarative UI tree and let `std.ui` automatically adapt across phone (`.compact`),
+//! tablet (`.medium`), and desktop (`.expanded`) viewports:
+//! - [`adaptiveSheet`]: bottom sheet with grab handle on mobile, centered modal dialog on desktop.
+//! - [`adaptiveActionSheet`]: iOS bottom action sheet on mobile, compact dialog on desktop.
+//! - [`adaptiveNavigation`]: floating bottom tab bar on mobile, left navigation sidebar on desktop.
+//! - [`adaptiveSplitView`]: single-pane push/back flow on mobile, side-by-side master-detail on desktop.
+//! - [`adaptiveStack`] & [`adaptiveGrid`]: automatic column/axis adaptation.
+
+use std.core.base
+use std.core.geom.{ Insets, Rect, Size }
+use std.core.geom.vec
+use std.core.option.{ Option }
+use.syntax std.core.syntax
+use std.gfx.color.{ Color, CornerRadius, Paint, Stroke }
+use std.gfx.layout.{ Align, Justify, Length, Overflow }
+use std.gfx.path.{ Path }
+use std.gfx.text.{ FontWeight }
+use std.ui.anim.{ Animation }
+use std.ui.components.{ DrawerDetent, floatingTabBar }
+use std.ui.runtime.{ activeFrame, animateForId, animatedVisibility, useState }
+use std.ui.state.{ State, activeSession, activeTheme, safeAreaInsets }
+use std.ui.style.{ Style }
+use std.ui.theme.{ ControlSize, Elevation, FontRole, Theme, Tone, Variant }
+use std.ui.widgets.{
+    badge,
+    box,
+    button,
+    card,
+    customCanvas,
+    divider,
+    grid,
+    heading,
+    hstack,
+    spacer,
+    text,
+    vstack,
+    zstack,
+}
+
+// MARK: SizeClass & Breakpoints
+
+/// Responsive horizontal viewport size class (matches SwiftUI `UserInterfaceSizeClass` + M3 Window Size Classes).
+SizeClass :: enum {
+    /// Phone / narrow pane (`width < 600px`).
+    compact,
+    /// Tablet / split-screen (`600px <= width < 960px`).
+    medium,
+    /// Desktop / widescreen (`width >= 960px`).
+    expanded,
+}
+
+/// Returns the current logical viewport size (`width × height`) of the active UI context or preview device.
+activeViewport :: fn() -> f32x2 {
+    s := activeSession()
+    return unsafe { s.*.viewportSize }
+}
+
+/// Returns the active responsive [`SizeClass`] derived from [`activeViewport`].
+activeSizeClass :: fn() -> SizeClass {
+    w := activeViewport().x
+    if w < 600.0 {
+        return .compact
+    }
+    if w < 960.0 {
+        return .medium
+    }
+    return .expanded
+}
+
+/// Returns `true` when the active viewport is `.compact` (phone / narrow pane).
+isCompact :: fn() -> bool = activeSizeClass() == .compact
+
+/// Selects an `f32` value based on the current [`SizeClass`].
+responsive :: fn(compact: f32, medium: f32, expanded: f32) -> f32 = match activeSizeClass() {
+    .compact => compact,
+    .medium => medium,
+    .expanded => expanded,
+}
+
+/// Selects a `u32` value based on the current [`SizeClass`].
+responsive :: fn(compact: u32, medium: u32, expanded: u32) -> u32 = match activeSizeClass() {
+    .compact => compact,
+    .medium => medium,
+    .expanded => expanded,
+}
+
+/// Selects a `str` value based on the current [`SizeClass`].
+responsive :: fn(compact: str, medium: str, expanded: str) -> str = match activeSizeClass() {
+    .compact => compact,
+    .medium => medium,
+    .expanded => expanded,
+}
+
+// MARK: Responsive Layout Primitives
+
+/// Renders children in an `hstack` on tablet/desktop (`.medium`/`.expanded`) and automatically
+/// stacks them vertically in a `vstack` on phone (`.compact`).
+adaptiveStack :: fn(
+    gap: f32 = 12.0,
+    align: Align = .stretch,
+    justify: Justify = .start,
+    flex: f32 = 0.0,
+    style: Style = .{},
+    key: str = "",
+    body: inout fn(),
+) {
+    if isCompact() {
+        vstack(gap = gap, align = align, justify = justify, flex = flex, style = style, key = key) {
+            body()
+        }
+    } else {
+        hstack(gap = gap, align = align, justify = justify, flex = flex, style = style, key = key) {
+            body()
+        }
+    }
+}
+
+/// Responsive grid that automatically switches column count across `.compact`, `.medium`, and `.expanded`.
+adaptiveGrid :: fn(
+    compactCols: u32 = 1u32,
+    mediumCols: u32 = 2u32,
+    expandedCols: u32 = 3u32,
+    gap: f32 = 12.0,
+    flex: f32 = 0.0,
+    style: Style = .{},
+    key: str = "",
+    body: inout fn(),
+) {
+    cols := responsive(compactCols, mediumCols, expandedCols).max(1u32)
+    grid(columns = cols, gap = gap, flex = flex, style = style, key = key) {
+        body()
+    }
+}
+
+// MARK: Mobile-First Navigation Bar
+
+/// Top navigation bar that respects safe-area top insets on mobile and adapts cleanly to desktop.
+/// Returns `1` when the leading/back button is pressed, `2` when the trailing action is pressed, `0` otherwise.
+navigationBar :: fn(
+    title: str,
+    backLabel: str = "",
+    trailingLabel: str = "",
+    key: str = "",
+) -> i32 {
+    th := activeTheme()
+    sa := safeAreaInsets()
+    compact := isCompact()
+    topPad := sa.top + if compact { 6.0f32 } else { 10.0f32 }
+    result := 0i32
+
+    hstack(
+        gap = 8.0,
+        align = .center,
+        justify = .spaceBetween,
+        style = .{
+            width = .percent(1.0),
+            flexShrink = 0.0,
+            padding = Insets.{ top = topPad, right = 14.0, bottom = 10.0, left = 14.0 },
+            bg = .some(Paint.color(th.surface)),
+            borderColor = .some(th.border),
+            borderWidth = 1.0,
+        },
+        key = key,
+    ) {
+        hstack(gap = 6.0, align = .center) {
+            if backLabel.len() > 0usize {
+                if button(backLabel, variant = .ghost, tone = .accent, size = .sm, key = "nav-back") {
+                    result = 1i32
+                }
+            }
+            heading(title, role = if compact { .headline } else { .title3 }, shrinkToFit = true)
+        }
+        if trailingLabel.len() > 0usize {
+            if button(trailingLabel, variant = .tonal, tone = .accent, size = .sm, key = "nav-trail") {
+                result = 2i32
+            }
+        }
+    }
+    return result
+}
+
+// MARK: Adaptive Sheet (Bottom Sheet on Mobile -> Centered Modal on Desktop)
+
+/// Adaptive sheet presentation:
+/// - **Mobile (`.compact`)**: full-width bottom sheet sliding up from the bottom edge with a grab handle,
+///   rounded top corners (`22px`), bottom safe-area inset, and `.half` / `.full` detent toggle.
+/// - **Desktop (`.medium` / `.expanded`)**: centered floating modal dialog with spring scale + scrim.
+adaptiveSheet :: fn(
+    open: State(bool),
+    title: str = "",
+    desktopWidth: f32 = 440.0,
+    elevation: Elevation = .glass,
+    key: str = "",
+    body: inout fn(),
+) {
+    th := activeTheme()
+    compact := isCompact()
+    sa := safeAreaInsets()
+    vp := activeViewport()
+    fullMobile := useState(false, key = key)
+
+    animatedVisibility(open.get(), anim = Animation.spatialDefault(), key = key) { |prog|
+        p := prog.clamp(0.0, 1.0)
+        scrimAlpha := (0.48 * p).clamp(0.0, 0.48)
+        cardOpacity := (prog * 1.8).clamp(0.0, 1.0)
+
+        if compact {
+            // Mobile: full-width bottom sheet sliding up from bottom edge.
+            targetH := if fullMobile.get() { (vp.y * 0.84).max(260.0) } else { (vp.y * 0.48).max(210.0) }
+            slideY := (1.0 - p) * targetH
+            vstack(
+                align = .stretch,
+                justify = .end,
+                flex = 1.0,
+                style = .{
+                    width = .percent(1.0),
+                    height = .percent(1.0),
+                    bg = .some(Paint.color(Color.black().withAlpha(scrimAlpha))),
+                },
+                key = key,
+            ) {
+                card(
+                    elevation = elevation,
+                    gap = 10.0,
+                    padding = Insets.{ top = 10.0, right = 16.0, bottom = 16.0 + sa.bottom, left = 16.0 },
+                    style = .{
+                        width = .percent(1.0),
+                        minHeight = targetH,
+                        radius = CornerRadius.{ tl = 22.0, tr = 22.0, br = 0.0, bl = 0.0 },
+                        opacity = cardOpacity,
+                        offset = f32x2.new(0.0, slideY),
+                    },
+                ) {
+                    // Grab handle
+                    hstack(justify = .center, style = .{ width = .percent(1.0) }) {
+                        box(style = .{ width = .px(40.0), height = .px(4.0), bg = .some(Paint.color(th.textMuted.withAlpha(0.45))), radius = CornerRadius.all(2.0) }) {}
+                    }
+                    hstack(gap = 8.0, align = .center, justify = .spaceBetween, style = .{ width = .percent(1.0) }) {
+                        if title.len() > 0usize {
+                            heading(title, role = .headline, shrinkToFit = true)
+                        }
+                        hstack(gap = 6.0, align = .center) {
+                            if button(if fullMobile.get() { "Half" } else { "Expand" }, variant = .ghost, tone = .neutral, size = .sm) {
+                                fullMobile.set(!fullMobile.get())
+                            }
+                            if button("Done", variant = .tonal, tone = .accent, size = .sm) {
+                                fullMobile.set(false)
+                                open.set(false)
+                            }
+                        }
+                    }
+                    divider()
+                    body()
+                }
+            }
+        } else {
+            // Desktop / Tablet: centered floating modal dialog.
+            vstack(
+                align = .center,
+                justify = .center,
+                flex = 1.0,
+                style = .{
+                    width = .percent(1.0),
+                    height = .percent(1.0),
+                    bg = .some(Paint.color(Color.black().withAlpha(scrimAlpha))),
+                },
+                key = key,
+            ) {
+                card(
+                    elevation = elevation,
+                    gap = 12.0,
+                    padding = Insets.all(20.0),
+                    style = .{
+                        width = .px(desktopWidth),
+                        radius = CornerRadius.all(18.0),
+                        opacity = cardOpacity,
+                        scale = 0.92 + 0.08 * p,
+                        offset = f32x2.new(0.0, 20.0 * (1.0 - p)),
+                    },
+                ) {
+                    if title.len() > 0usize {
+                        hstack(gap = 8.0, align = .center, justify = .spaceBetween, style = .{ width = .percent(1.0) }) {
+                            heading(title, role = .title3)
+                            if button("Close", variant = .ghost, tone = .neutral, size = .sm) {
+                                open.set(false)
+                            }
+                        }
+                        divider()
+                    }
+                    body()
+                }
+            }
+        }
+    }
+}
+
+// MARK: Adaptive Action Sheet (iOS Bottom Sheet on Mobile -> Compact Dialog on Desktop)
+
+/// Adaptive action sheet:
+/// - **Mobile (`.compact`)**: iOS-style bottom grouped action stack + separated `Cancel` pill.
+/// - **Desktop (`.medium` / `.expanded`)**: centered compact confirmation dialog.
+/// Returns `.some(index)` when an action is tapped, `.none` otherwise.
+adaptiveActionSheet :: fn(
+    open: State(bool),
+    title: str,
+    actions: []str,
+    destructiveIndex: Option(usize) = .none,
+    cancelLabel: str = "Cancel",
+    elevation: Elevation = .glass,
+    key: str = "",
+) -> Option(usize) {
+    compact := isCompact()
+    sa := safeAreaInsets()
+    picked: Option(usize) = .none
+
+    animatedVisibility(open.get(), anim = Animation.spatialDefault(), key = key) { |prog|
+        p := prog.clamp(0.0, 1.0)
+        scrimAlpha := (0.48 * p).clamp(0.0, 0.48)
+        cardOpacity := (prog * 1.8).clamp(0.0, 1.0)
+
+        if compact {
+            // Mobile: iOS bottom action sheet with separated Cancel pill.
+            vstack(
+                align = .stretch,
+                justify = .end,
+                gap = 8.0,
+                flex = 1.0,
+                style = .{
+                    width = .percent(1.0),
+                    height = .percent(1.0),
+                    padding = Insets.{ top = 12.0, right = 12.0, bottom = 12.0 + sa.bottom, left = 12.0 },
+                    bg = .some(Paint.color(Color.black().withAlpha(scrimAlpha))),
+                },
+                key = key,
+            ) {
+                card(
+                    elevation = elevation,
+                    gap = 4.0,
+                    padding = Insets.all(8.0),
+                    style = .{
+                        width = .percent(1.0),
+                        radius = CornerRadius.all(18.0),
+                        opacity = cardOpacity,
+                        offset = f32x2.new(0.0, 80.0 * (1.0 - p)),
+                    },
+                ) {
+                    if title.len() > 0usize {
+                        hstack(justify = .center, style = .{ width = .percent(1.0), padding = Insets.symmetric(h = 8.0, v = 6.0) }) {
+                            text(title, role = .caption, muted = true)
+                        }
+                        divider()
+                    }
+                    for i in 0usize..actions.len() {
+                        isDestr := destructiveIndex is .some(di) && di == i
+                        if button(
+                            actions[i],
+                            variant = .ghost,
+                            tone = if isDestr { .danger } else { .accent },
+                            size = .md,
+                            style = .{ width = .percent(1.0), radius = CornerRadius.all(12.0) },
+                        ) {
+                            picked = .some(i)
+                            open.set(false)
+                        }
+                    }
+                }
+                card(
+                    elevation = elevation,
+                    padding = Insets.all(4.0),
+                    style = .{
+                        width = .percent(1.0),
+                        radius = CornerRadius.all(16.0),
+                        opacity = cardOpacity,
+                        offset = f32x2.new(0.0, 96.0 * (1.0 - p)),
+                    },
+                ) {
+                    if button(cancelLabel, variant = .ghost, tone = .neutral, size = .md, style = .{ width = .percent(1.0), radius = CornerRadius.all(12.0) }) {
+                        open.set(false)
+                    }
+                }
+            }
+        } else {
+            // Desktop: centered compact modal action list.
+            vstack(
+                align = .center,
+                justify = .center,
+                flex = 1.0,
+                style = .{
+                    width = .percent(1.0),
+                    height = .percent(1.0),
+                    bg = .some(Paint.color(Color.black().withAlpha(scrimAlpha))),
+                },
+                key = key,
+            ) {
+                card(
+                    elevation = elevation,
+                    gap = 8.0,
+                    padding = Insets.all(18.0),
+                    style = .{
+                        width = .px(300.0),
+                        radius = CornerRadius.all(18.0),
+                        opacity = cardOpacity,
+                        scale = 0.92 + 0.08 * p,
+                    },
+                ) {
+                    if title.len() > 0usize {
+                        heading(title, role = .headline)
+                        divider()
+                    }
+                    for i in 0usize..actions.len() {
+                        isDestr := destructiveIndex is .some(di) && di == i
+                        if button(
+                            actions[i],
+                            variant = if isDestr { .solid } else { .tonal },
+                            tone = if isDestr { .danger } else { .neutral },
+                            size = .md,
+                            style = .{ width = .percent(1.0), radius = CornerRadius.all(999.0) },
+                        ) {
+                            picked = .some(i)
+                            open.set(false)
+                        }
+                    }
+                    if button(cancelLabel, variant = .ghost, tone = .neutral, size = .sm, style = .{ width = .percent(1.0), radius = CornerRadius.all(999.0) }) {
+                        open.set(false)
+                    }
+                }
+            }
+        }
+    }
+    return picked
+}
+
+// MARK: Adaptive Navigation (Bottom Tab Bar on Mobile -> Left Sidebar on Desktop)
+
+/// Adaptive navigation container (SwiftUI `TabView` / Material 3 Adaptive Navigation Suite):
+/// - **Mobile (`.compact`)**: renders `body()` above a floating bottom tab bar with safe-area padding.
+/// - **Desktop (`.medium` / `.expanded`)**: renders a left navigation sidebar beside `body()`.
+adaptiveNavigation :: fn(
+    selected: State(usize),
+    items: []str,
+    badgeIndex: Option(usize) = .none,
+    badgeText: str = "",
+    sidebarTitle: str = "Navigation",
+    elevation: Elevation = .glass,
+    key: str = "",
+    body: inout fn(),
+) {
+    th := activeTheme()
+    compact := isCompact()
+    sa := safeAreaInsets()
+    cur := selected.get()
+
+    if compact {
+        // Mobile: content stacked above a floating bottom tab bar.
+        vstack(gap = 0.0, flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0) }, key = key) {
+            vstack(gap = 0.0, flex = 1.0, style = .{ width = .percent(1.0), overflow = .clip }) {
+                body()
+            }
+            hstack(
+                justify = .center,
+                align = .center,
+                style = .{
+                    width = .percent(1.0),
+                    flexShrink = 0.0,
+                    padding = Insets.{ top = 6.0, right = 10.0, bottom = 8.0 + sa.bottom, left = 10.0 },
+                },
+            ) {
+                floatingTabBar(selected, items, badgeIndex = badgeIndex, badgeText = badgeText, elevation = elevation, key = key)
+            }
+        }
+    } else {
+        // Tablet / Desktop: left navigation sidebar + main content pane.
+        hstack(gap = 0.0, flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0) }, key = key) {
+            vstack(
+                gap = 6.0,
+                style = .{
+                    width = .px(184.0),
+                    height = .percent(1.0),
+                    flexShrink = 0.0,
+                    padding = Insets.all(12.0),
+                    bg = .some(Paint.color(th.surface)),
+                    borderColor = .some(th.border),
+                    borderWidth = 1.0,
+                },
+            ) {
+                if sidebarTitle.len() > 0usize {
+                    text(sidebarTitle, role = .caption, muted = true, style = .{ padding = Insets.symmetric(h = 8.0, v = 4.0) })
+                }
+                for i in 0usize..items.len() {
+                    isSel := i == cur
+                    hasBadge := badgeIndex is .some(bi) && bi == i && badgeText.len() > 0usize
+                    zstack(
+                        align = .center,
+                        style = .{
+                            width = .percent(1.0),
+                            bg = if isSel { .some(Paint.color(th.accent.withAlpha(if th.mode == .light { 0.14 } else { 0.24 }))) } else { .none },
+                            radius = th.controlRadius,
+                        },
+                    ) {
+                        if button(
+                            items[i],
+                            variant = .ghost,
+                            tone = .neutral,
+                            size = .sm,
+                            textColor = if isSel { .some(if th.mode == .light { th.accent } else { th.text }) } else { .none },
+                            style = .{
+                                width = .percent(1.0),
+                                alignItems = .start,
+                                padding = Insets.{ top = 8.0, right = 34.0, bottom = 8.0, left = 10.0 },
+                                radius = th.controlRadius,
+                            },
+                        ) {
+                            selected.set(i)
+                        }
+                        if hasBadge {
+                            hstack(justify = .end, align = .center, style = .{ width = .percent(1.0), padding = Insets.{ top = 0.0, right = 8.0, bottom = 0.0, left = 0.0 } }) {
+                                badge(badgeText, tone = .danger)
+                            }
+                        }
+                    }
+                }
+            }
+            vstack(gap = 0.0, flex = 1.0, style = .{ height = .percent(1.0), overflow = .clip }) {
+                body()
+            }
+        }
+    }
+}
+
+// MARK: Adaptive Split View (Master-Detail Push/Back on Mobile -> Side-by-Side on Desktop)
+
+/// Adaptive master-detail layout (SwiftUI `NavigationSplitView`):
+/// - **Mobile (`.compact`)**: shows `sidebar` when `!showDetail.get()`, or `detail` with a `< Back` bar when `showDetail.get()`.
+/// - **Desktop (`.medium` / `.expanded`)**: renders `sidebar` and `detail` side-by-side.
+adaptiveSplitView :: fn(
+    showDetail: State(bool),
+    backTitle: str = "< Back",
+    detailTitle: str = "Details",
+    sidebarWidth: f32 = 240.0,
+    key: str = "",
+    sidebar: inout fn(),
+    detail: inout fn(),
+) {
+    th := activeTheme()
+    if isCompact() {
+        vstack(gap = 0.0, flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0) }, key = key) {
+            if showDetail.get() {
+                if navigationBar(detailTitle, backLabel = backTitle) == 1i32 {
+                    showDetail.set(false)
+                }
+                vstack(gap = 10.0, flex = 1.0, style = .{ width = .percent(1.0), padding = Insets.all(14.0) }) {
+                    detail()
+                }
+            } else {
+                vstack(gap = 8.0, flex = 1.0, style = .{ width = .percent(1.0), padding = Insets.all(12.0) }) {
+                    sidebar()
+                }
+            }
+        }
+    } else {
+        hstack(gap = 12.0, flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0), padding = Insets.all(12.0) }, key = key) {
+            vstack(
+                gap = 8.0,
+                style = .{
+                    width = .px(sidebarWidth),
+                    height = .percent(1.0),
+                    flexShrink = 0.0,
+                    padding = Insets.all(10.0),
+                    bg = .some(Paint.color(th.surface)),
+                    borderColor = .some(th.border),
+                    borderWidth = 1.0,
+                    radius = th.cardRadius,
+                },
+            ) {
+                sidebar()
+            }
+            vstack(
+                gap = 10.0,
+                flex = 1.0,
+                style = .{
+                    height = .percent(1.0),
+                    padding = Insets.all(14.0),
+                    bg = .some(Paint.color(th.surface)),
+                    borderColor = .some(th.border),
+                    borderWidth = 1.0,
+                    radius = th.cardRadius,
+                },
+            ) {
+                detail()
+            }
+        }
+    }
+}

@@ -1,0 +1,202 @@
+//! Xcode-like Live Preview Canvas (`std.ui.preview`).
+//!
+//! Wrap any `std.ui` view in [`runPreview`] to preview it live across **iPhone**, **iPad**,
+//! **Desktop**, and **Side-by-Side (Phone + Desktop)** device frames with simulated safe-area
+//! insets, Dynamic Island bezel, and live Dark/Light, Glass, Motion, and Dynamic Type toggles.
+
+use std.core.base
+use std.core.geom.{ Insets }
+use std.core.geom.vec
+use.syntax std.core.syntax
+use std.gfx.color.{ Color, CornerRadius, Paint }
+use std.gfx.layout.{ Align, Justify, Length, Overflow }
+use std.string.{ String }
+use std.ui.inspector.{ runApp }
+use std.ui.runtime.{ useState }
+use std.ui.state.{ activeTheme, withAnimations, withTheme, withViewport }
+use std.ui.style.{ Style }
+use std.ui.theme.{ Density, Elevation, FontRole, Theme, ThemeMode, Tone, Variant }
+use std.ui.widgets.{
+    badge,
+    box,
+    button,
+    heading,
+    hstack,
+    segmentedControl,
+    spacer,
+    text,
+    toolbar,
+    vstack,
+    zstack,
+}
+
+/// Simulated target device preset for [`runPreview`].
+PreviewDevice :: enum {
+    /// iPhone portrait (`375 × 640`, `.compact`, `.touch`, Dynamic Island safe-area).
+    iphone,
+    /// iPad (`740 × 640`, `.medium`, `.touch`).
+    ipad,
+    /// Desktop (`960 × 620`, `.expanded`, `.comfortable`).
+    desktop,
+    /// Side-by-side live comparison: iPhone (`375 × 620`) + Desktop (`640 × 620`) simultaneously.
+    sideBySide,
+}
+
+@private(file)
+renderPhoneBezel :: fn(
+    baseTheme: Theme,
+    width: f32,
+    height: f32,
+    view: inout fn(),
+) {
+    th := activeTheme()
+    phoneTheme := Theme.fromSeed(baseTheme.accent, baseTheme.mode, .touch)
+        .withTextScale(baseTheme.textScale)
+        .withGlass(baseTheme.glass)
+        .withGlassEnabled(baseTheme.glassEnabled)
+    phoneSafe := Insets.{ top = 36.0, right = 0.0, bottom = 20.0, left = 0.0 }
+
+    vstack(gap = 6.0, align = .center, style = .{ flexShrink = 0.0 }) {
+        text("iPhone · 375px (.compact · .touch)", role = .caption, muted = true)
+        zstack(
+            style = .{
+                width = .px(width),
+                height = .px(height),
+                bg = .some(Paint.color(phoneTheme.bg)),
+                borderColor = .some(th.border),
+                borderWidth = 3.0,
+                radius = CornerRadius.all(36.0),
+                overflow = .clip,
+            },
+        ) {
+            withTheme(phoneTheme) {
+                withViewport(f32x2.new(width, height), phoneSafe) {
+                    view()
+                }
+            }
+            // Simulated Dynamic Island pill at top center.
+            vstack(align = .center, style = .{ width = .percent(1.0), padding = Insets.{ top = 10.0, right = 0.0, bottom = 0.0, left = 0.0 } }) {
+                box(style = .{ width = .px(92.0), height = .px(22.0), bg = .some(Paint.color(Color.hex(0x05070Cu32))), radius = CornerRadius.all(11.0) }) {}
+            }
+            // Simulated iOS home indicator pill at bottom center.
+            vstack(align = .center, justify = .end, style = .{ width = .percent(1.0), height = .percent(1.0), padding = Insets.{ top = 0.0, right = 0.0, bottom = 6.0, left = 0.0 } }) {
+                box(style = .{ width = .px(110.0), height = .px(4.0), bg = .some(Paint.color(phoneTheme.textMuted.withAlpha(0.45))), radius = CornerRadius.all(2.0) }) {}
+            }
+        }
+    }
+}
+
+@private(file)
+renderDeviceFrame :: fn(
+    label: str,
+    theme: Theme,
+    width: f32,
+    height: f32,
+    view: inout fn(),
+) {
+    th := activeTheme()
+    vstack(gap = 6.0, align = .center, style = .{ flexShrink = 0.0 }) {
+        text(label, role = .caption, muted = true)
+        zstack(
+            style = .{
+                width = .px(width),
+                height = .px(height),
+                bg = .some(Paint.color(theme.bg)),
+                borderColor = .some(th.border),
+                borderWidth = 1.5,
+                radius = CornerRadius.all(16.0),
+                overflow = .clip,
+            },
+        ) {
+            withTheme(theme) {
+                withViewport(f32x2.new(width, height), Insets.zero()) {
+                    view()
+                }
+            }
+        }
+    }
+}
+
+/// Launches an Xcode-like interactive Live Preview window for [`view`].
+///
+/// Switch live between **iPhone**, **iPad**, **Desktop**, and **Side-by-Side** frames,
+/// toggle Dark/Light mode, Liquid Glass, Animations, and Dynamic Type without changing app code.
+runPreview :: fn(
+    title: str = "Dark UI Preview",
+    initialDevice: PreviewDevice = .sideBySide,
+    width: u32 = 1120u32,
+    height: u32 = 760u32,
+    view: inout fn(),
+) {
+    initIdx := match initialDevice {
+        .iphone => 0usize,
+        .ipad => 1usize,
+        .desktop => 2usize,
+        .sideBySide => 3usize,
+    }
+    runApp(title = title, width = width, height = height) {
+        devIdx := useState(initIdx, key = "prv-dev")
+        modeIdx := useState(0usize, key = "prv-mode")
+        glassOn := useState(true, key = "prv-glass")
+        animOn := useState(true, key = "prv-anim")
+
+        mode := if modeIdx.get() == 1usize { ThemeMode.light } else { ThemeMode.dark }
+        chromeTheme := Theme.fromSeed(Color.hex(0x3B82F6u32), mode, .comfortable)
+            .withGlassEnabled(glassOn.get())
+
+        withTheme(chromeTheme) {
+            withAnimations(animOn.get()) {
+                vstack(
+                    gap = 12.0,
+                    padding = Insets.all(14.0),
+                    flex = 1.0,
+                    style = .{ width = .percent(1.0), height = .percent(1.0), bg = .some(Paint.color(activeTheme().bg)) },
+                ) {
+                    // Xcode-like Preview Canvas Toolbar
+                    toolbar(gap = 10.0, elevation = .glass, style = .{ flexShrink = 0.0 }, key = "prv-bar") {
+                        heading("Preview", role = .headline)
+                        badge("Live Responsive", tone = .accent)
+                        devices := ["iPhone", "iPad", "Desktop", "Side-by-Side"]
+                        segmentedControl(devIdx, devices.asSlice(), variant = .tonal, key = "prv-devs")
+                        spacer()
+                        modes := ["Dark", "Light"]
+                        segmentedControl(modeIdx, modes.asSlice(), variant = .solid, key = "prv-md")
+                        if button(if glassOn.get() { "Glass: On" } else { "Glass: Off" }, variant = .tonal, size = .sm, key = "prv-gl") {
+                            glassOn.set(!glassOn.get())
+                        }
+                        if button(if animOn.get() { "Anim: On" } else { "Anim: Off" }, variant = .tonal, size = .sm, key = "prv-an") {
+                            animOn.set(!animOn.get())
+                        }
+                    }
+
+                    // Centered Preview Canvas Stage
+                    hstack(
+                        gap = 20.0,
+                        align = .center,
+                        justify = .center,
+                        flex = 1.0,
+                        style = .{ width = .percent(1.0) },
+                    ) {
+                        match devIdx.get() {
+                            0usize => {
+                                renderPhoneBezel(activeTheme(), 375.0, 640.0) { view() }
+                            },
+                            1usize => {
+                                cur := activeTheme()
+                                ipadTheme := Theme.fromSeed(cur.accent, mode, .touch).withGlassEnabled(glassOn.get())
+                                renderDeviceFrame("iPad · 740px (.medium · .touch)", ipadTheme, 740.0, 630.0) { view() }
+                            },
+                            2usize => {
+                                renderDeviceFrame("Desktop · 980px (.expanded · .comfortable)", activeTheme(), 980.0, 630.0) { view() }
+                            },
+                            _ => {
+                                renderPhoneBezel(activeTheme(), 375.0, 620.0) { view() }
+                                renderDeviceFrame("Desktop · 660px (.medium · .comfortable)", activeTheme(), 660.0, 620.0) { view() }
+                            },
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,363 @@
+//! Cross-platform filesystem watcher (`std.fs_watch`, re-exported by `std.fs`).
+//!
+//! Uses `std.fs.metadata` + `std.fs.readDir` nanosecond timestamps so [`FileWatcher`] works identically
+//! on macOS, Linux, Windows, iOS, and Android with zero OS-specific code in user apps.
+
+async :: use std.async
+use std.collections.dict.{ Dict }
+use std.collections.vec.{ Vec }
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.option.{ Option }
+use std.core.result.{ Result }
+use std.core.test.{ test }
+use.syntax std.core.syntax
+fs :: use std.fs
+use std.hash.{ DefaultHasher }
+use std.io.{ IoError }
+use std.string.{ String }
+use std.core.atomic.{ Atomic, Ordering }
+thread :: use std.thread
+use std.time.{ Duration }
+
+// MARK: Watch Event & Config Types
+
+/// Kind of filesystem change detected by [`FileWatcher`].
+WatchEventKind :: enum: u8 {
+    created,
+    modified,
+    removed,
+}
+
+/// Single filesystem change event reported by [`FileWatcher.poll`] / [`FileWatcher.waitNext`].
+WatchEvent :: struct {
+    kind: WatchEventKind,
+    path: String,
+}
+
+/// Configuration for [`FileWatcher`].
+WatchConfig :: struct {
+    /// When `true`, recursively watches subdirectories.
+    recursive: bool = true,
+    /// Optional filename suffix filter (e.g. `".dk"`). Empty string matches all files.
+    extensionFilter: String = String.from(""),
+    /// When `true`, skips hidden entries (`.git`, `.DS_Store`, etc.) and common build dirs (`build`, `target`).
+    ignoreHidden: bool = true,
+    /// Sleep interval in milliseconds used by [`FileWatcher.waitNext`].
+    pollIntervalMs: u64 = 150u64,
+}
+
+@private(file)
+FileStamp :: struct {
+    modifiedSec: i64,
+    modifiedNsec: u32,
+    len: u64,
+}
+
+@private(file)
+endsWithStr :: fn(s: str, suffix: str) -> bool {
+    if suffix.len() == 0usize { return true }
+    sb := s.asBytes()
+    xb := suffix.asBytes()
+    if xb.len() > sb.len() { return false }
+    off := sb.len() - xb.len()
+    for i in 0usize..xb.len() {
+        if sb[off + i] != xb[i] { return false }
+    }
+    return true
+}
+
+@private(file)
+shouldSkipName :: fn(name: str, ignoreHidden: bool) -> bool {
+    if name == "." || name == ".." { return true }
+    if !ignoreHidden { return false }
+    b := name.asBytes()
+    if b.len() > 0usize && b[0usize] == 46u8 { return true } // leading '.'
+    if name == "build" || name == "target" || name == "node_modules" { return true }
+    return false
+}
+
+@private(file)
+hashPath :: fn(s: str) -> u64 {
+    h := DefaultHasher.new()
+    s.hash(&h)
+    return h.finish()
+}
+
+// MARK: FileWatcher
+
+/// Cross-platform recursive file and directory watcher.
+///
+/// Example:
+/// ```dark
+/// w := FileWatcher.new(.{ extensionFilter = String.from(".dk") })
+/// w.watch("./examples/ui_preview")?
+/// events := w.poll()
+/// ```
+FileWatcher :: struct {
+    config: WatchConfig,
+    roots: Vec(String) = .new(),
+    snapshotKeys: Vec(String) = .new(),
+    snapshot: Dict(u64, FileStamp) = .new(),
+}
+
+extend FileWatcher {
+    /// Creates a new [`FileWatcher`] with optional [`config`].
+    new :: fn(move config: WatchConfig = .{}) -> Self = .{
+        config = config,
+        roots = .new(),
+        snapshotKeys = .new(),
+        snapshot = .new(),
+    }
+
+    @private(file)
+    scanPath :: fn(in config: WatchConfig, path: str, inout keys: Vec(String), inout out: Dict(u64, FileStamp)) {
+        if fs.metadata(path) is .ok(meta) {
+            if meta.fileType.isDir() {
+                if fs.readDir(path) is .ok(iter) {
+                    mutIter := iter
+                    while mutIter.next() is .some(res) {
+                        if res is .ok(entry) {
+                            name := entry.name.view()
+                            if shouldSkipName(name, config.ignoreHidden) {
+                                continue
+                            }
+                            childPath := entry.path.view()
+                            if entry.fileType == .directory {
+                                if config.recursive {
+                                    Self.scanPath(&config, childPath, &keys, &out)
+                                }
+                            } else if entry.fileType == .file {
+                                if endsWithStr(name, config.extensionFilter.view()) {
+                                    if fs.metadata(childPath) is .ok(fm) {
+                                        kh := hashPath(childPath)
+                                        if out.get(kh) is .none {
+                                            keys.push(String.from(childPath))
+                                        }
+                                        _ = out.insert(kh, FileStamp.{
+                                            modifiedSec = fm.modifiedSec,
+                                            modifiedNsec = fm.modifiedNsec,
+                                            len = fm.size,
+                                        })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if meta.fileType.isFile() {
+                if endsWithStr(path, config.extensionFilter.view()) {
+                    kh := hashPath(path)
+                    if out.get(kh) is .none {
+                        keys.push(String.from(path))
+                    }
+                    _ = out.insert(kh, FileStamp.{
+                        modifiedSec = meta.modifiedSec,
+                        modifiedNsec = meta.modifiedNsec,
+                        len = meta.size,
+                    })
+                }
+            }
+        }
+    }
+
+    /// Starts watching a file or directory root and captures its initial baseline snapshot.
+    watch :: fn(inout self, path: str) -> Result((), IoError) {
+        _ = fs.metadata(path)?
+        self.roots.push(String.from(path))
+        newKeys := Vec(String).new()
+        newMap := Dict(u64, FileStamp).new()
+        Self.scanPath(&self.config, path, &newKeys, &newMap)
+        for i in 0usize..newKeys.len() {
+            k := newKeys[i].view()
+            kh := hashPath(k)
+            if newMap.get(kh) is .some(st) {
+                if self.snapshot.get(kh) is .none {
+                    self.snapshotKeys.push(String.from(k))
+                }
+                _ = self.snapshot.insert(kh, st)
+            }
+        }
+        return .ok(())
+    }
+
+    /// Stops watching `path` (if currently watched).
+    unwatch :: fn(inout self, path: str) {
+        nextRoots := Vec(String).new()
+        for i in 0usize..self.roots.len() {
+            if self.roots[i].view() != path {
+                nextRoots.push(String.from(self.roots[i].view()))
+            }
+        }
+        self.roots = nextRoots
+        freshKeys := Vec(String).new()
+        fresh := Dict(u64, FileStamp).new()
+        for i in 0usize..self.roots.len() {
+            Self.scanPath(&self.config, self.roots[i].view(), &freshKeys, &fresh)
+        }
+        self.snapshotKeys = freshKeys
+        self.snapshot = fresh
+    }
+
+    /// Non-blocking poll returning all [`WatchEvent`]s (`created`, `modified`, `removed`) since the previous poll.
+    poll :: fn(inout self) -> Vec(WatchEvent) {
+        curKeys := Vec(String).new()
+        current := Dict(u64, FileStamp).new()
+        for i in 0usize..self.roots.len() {
+            Self.scanPath(&self.config, self.roots[i].view(), &curKeys, &current)
+        }
+
+        events := Vec(WatchEvent).new()
+        for i in 0usize..curKeys.len() {
+            k := curKeys[i].view()
+            kh := hashPath(k)
+            if current.get(kh) is .some(nowStamp) {
+                match self.snapshot.get(kh) {
+                    .none => events.push(WatchEvent.{ kind = .created, path = String.from(k) }),
+                    .some(oldStamp) => {
+                        if oldStamp.modifiedSec != nowStamp.modifiedSec || oldStamp.modifiedNsec != nowStamp.modifiedNsec || oldStamp.len != nowStamp.len {
+                            events.push(WatchEvent.{ kind = .modified, path = String.from(k) })
+                        }
+                    },
+                }
+            }
+        }
+        for i in 0usize..self.snapshotKeys.len() {
+            k := self.snapshotKeys[i].view()
+            kh := hashPath(k)
+            if current.get(kh) is .none {
+                events.push(WatchEvent.{ kind = .removed, path = String.from(k) })
+            }
+        }
+
+        self.snapshotKeys = curKeys
+        self.snapshot = current
+        return events
+    }
+
+    /// Waits (polling every `config.pollIntervalMs`) until at least one change occurs or `timeoutMs` elapses.
+    /// Automatically yields via `std.async.sleep` when running inside an async executor, or sleeps the thread
+    /// when called synchronously. Pass `timeoutMs = 0` to wait indefinitely.
+    waitNext :: fn(inout self, timeoutMs: u64 = 0u64) -> Vec(WatchEvent) {
+        stepMs := self.config.pollIntervalMs.max(20u64)
+        elapsed := 0u64
+        while true {
+            ev := self.poll()
+            if ev.len() > 0usize {
+                return ev
+            }
+            if timeoutMs > 0u64 && elapsed >= timeoutMs {
+                return ev
+            }
+            if async.isActive() {
+                async.sleep(Duration.fromMillis(stepMs))
+            } else {
+                thread.sleep(Duration.fromMillis(stepMs))
+            }
+            elapsed += stepMs
+        }
+        return Vec(WatchEvent).new()
+    }
+
+    /// Cooperative async wait: yields to the `std.async` executor between scans until a change occurs or
+    /// `timeoutMs` elapses (`0` = wait indefinitely).
+    waitNextAsync :: fn(inout self, timeoutMs: u64 = 0u64) -> Vec(WatchEvent) {
+        stepMs := self.config.pollIntervalMs.max(20u64)
+        elapsed := 0u64
+        while true {
+            ev := self.poll()
+            if ev.len() > 0usize {
+                return ev
+            }
+            if timeoutMs > 0u64 && elapsed >= timeoutMs {
+                return ev
+            }
+            if async.isActive() {
+                async.sleep(Duration.fromMillis(stepMs))
+            } else {
+                thread.sleep(Duration.fromMillis(stepMs))
+            }
+            elapsed += stepMs
+        }
+        return Vec(WatchEvent).new()
+    }
+
+    /// Cooperative cancelable wait (async-aware): returns early with an empty `Vec` if `cancel` becomes `true`.
+    waitNextCancelable :: fn(inout self, cancel: in Atomic(bool), timeoutMs: u64 = 0u64) -> Vec(WatchEvent) {
+        stepMs := self.config.pollIntervalMs.max(20u64)
+        elapsed := 0u64
+        while !cancel.load(.acquire) {
+            ev := self.poll()
+            if ev.len() > 0usize {
+                return ev
+            }
+            if timeoutMs > 0u64 && elapsed >= timeoutMs {
+                return ev
+            }
+            if async.isActive() {
+                async.sleep(Duration.fromMillis(stepMs))
+            } else {
+                thread.sleep(Duration.fromMillis(stepMs))
+            }
+            elapsed += stepMs
+        }
+        return Vec(WatchEvent).new()
+    }
+}
+
+// MARK: Tests
+
+#[test]
+`cross-platform FileWatcher detects create, modify, and remove` :: fn() {
+    dir := "/tmp/dark_fs_watch_test"
+    _ = fs.createDirAll(dir)
+    fPath := "/tmp/dark_fs_watch_test/sample.dk"
+    _ = fs.removeFile(fPath)
+
+    w := FileWatcher.new(.{ extensionFilter = String.from(".dk") })
+    assert(w.watch(dir) is .ok(_))
+    assert(w.poll().len() == 0usize)
+
+    // 1. Create file -> .created
+    _ = fs.write(fPath, "v1".asBytes())
+    ev1 := w.poll()
+    assert(ev1.len() == 1usize)
+    assert(ev1[0usize].kind == .created)
+
+    // 2. Modify file (different length guarantees immediate detection even on 1s mtime filesystems) -> .modified
+    _ = fs.write(fPath, "v2_updated".asBytes())
+    ev2 := w.poll()
+    assert(ev2.len() == 1usize)
+    assert(ev2[0usize].kind == .modified)
+
+    // 3. Remove file -> .removed
+    _ = fs.removeFile(fPath)
+    ev3 := w.poll()
+    assert(ev3.len() == 1usize)
+    assert(ev3[0usize].kind == .removed)
+}
+
+#[test]
+`async FileWatcher yields cooperatively via std.async` :: fn() {
+    dir := "/tmp/dark_fs_watch_async_test"
+    _ = fs.createDirAll(dir)
+    fPath := "/tmp/dark_fs_watch_async_test/live.dk"
+    _ = fs.removeFile(fPath)
+
+    detected := async.run {
+        w := FileWatcher.new(.{ extensionFilter = String.from(".dk"), pollIntervalMs = 20u64 })
+        assert(w.watch(dir) is .ok(_))
+        found := false
+        async.scope { |s|
+            s.launch {
+                async.sleep(Duration.fromMillis(35u64))
+                _ = fs.write(fPath, "async_change".asBytes())
+            }
+            events := w.waitNextAsync(1000u64)
+            found = events.len() == 1usize && events[0usize].kind == .created
+        }
+        found
+    }
+    _ = fs.removeFile(fPath)
+    assert(detected)
+}

@@ -1,0 +1,192 @@
+//! Xcode-like Responsive Mobile + Desktop Live Preview (`examples/ui_preview`).
+//!
+//! Run with:
+//!   dark run ./examples/ui_preview
+//! Or with live file-watching hot reload:
+//!   dark run ./examples/ui_hotreload -- examples/ui_preview
+//!
+//! Demonstrates writing ONE single declarative UI tree that automatically adapts between:
+//! - Mobile (`.compact` / iPhone): bottom floating tab bar, bottom sheet with grab handle,
+//!   iOS bottom action sheet, single-pane push/back master-detail, 1-column grid.
+//! - Desktop (`.medium` / `.expanded`): left navigation sidebar, centered modal sheet,
+//!   compact confirmation dialog, side-by-side master-detail, 2–3 column grid.
+
+use std.core.geom.{ Insets }
+use std.string.{ String }
+use std.ui.{
+    Align,
+    AvatarStatus,
+    Elevation,
+    FontRole,
+    Justify,
+    PreviewDevice,
+    Tone,
+    Variant,
+    adaptiveActionSheet,
+    adaptiveGrid,
+    adaptiveNavigation,
+    adaptiveSheet,
+    adaptiveSplitView,
+    badge,
+    button,
+    card,
+    divider,
+    heading,
+    hstack,
+    isCompact,
+    listRow,
+    navigationBar,
+    responsive,
+    runPreview,
+    scrollView,
+    spacer,
+    text,
+    toggle,
+    useState,
+    useStateWith,
+    vstack,
+    zstack,
+}
+
+responsiveApp :: fn() {
+    navIdx := useState(0usize, key = "app-nav")
+    showDetail := useState(false, key = "app-det")
+    selectedItem := useState(0usize, key = "app-item")
+    showSheet := useState(false, key = "app-sh")
+    showActions := useState(false, key = "app-act")
+    syncOn := useState(true, key = "app-sync")
+    lastMsg := useStateWith(key = "app-msg") { String.from("Tap any item or sheet button") }
+
+    navItems := ["Inbox", "Explore", "Settings"]
+    itemTitles := ["Liquid Glass Specs", "Mobile Adaptive Sheets", "Hot Reload Watcher"]
+    itemSubs := ["Snell refraction & rims", "Bottom sheet -> Desktop modal", "Cross-platform std.fs_watch"]
+
+    zstack(flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0) }) {
+        adaptiveNavigation(
+            navIdx,
+            navItems.asSlice(),
+            badgeIndex = .some(0usize),
+            badgeText = "3",
+            sidebarTitle = "Dark App",
+            key = "app-nav-shell",
+        ) {
+            match navIdx.get() {
+                0usize => {
+                    vstack(gap = 0.0, flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0) }) {
+                        if !isCompact() || !showDetail.get() {
+                            if navigationBar("Inbox", trailingLabel = "Sheet", key = "nb-inbox") == 2i32 {
+                                showSheet.set(true)
+                            }
+                        }
+                        adaptiveSplitView(
+                            showDetail,
+                            backTitle = "< Inbox",
+                            detailTitle = itemTitles[selectedItem.get()],
+                            sidebarWidth = 210.0,
+                            key = "app-split",
+                            sidebar = {
+                                for i in 0usize..3usize {
+                                    rowKey := f"row-{i}"
+                                    if listRow(
+                                        itemTitles[i],
+                                        subtitle = itemSubs[i],
+                                        initials = if i == 0usize { "LG" } else if i == 1usize { "AS" } else { "HR" },
+                                        status = if i == 0usize { AvatarStatus.online } else { AvatarStatus.none },
+                                        key = rowKey.view(),
+                                    ) {
+                                        selectedItem.set(i)
+                                        showDetail.set(true)
+                                    }
+                                }
+                            },
+                            detail = {
+                                cur := selectedItem.get()
+                                heading(itemTitles[cur], role = .title3)
+                                text(itemSubs[cur], role = .callout, muted = true)
+                                divider()
+                                modeNote := responsive(
+                                    "Mobile (.compact): sheet slides up from bottom; actions use iOS bottom sheet.",
+                                    "Tablet/Split (.medium): side-by-side master-detail + centered modal sheet.",
+                                    "Desktop (.expanded): full sidebar + centered modal sheet & compact dialog.",
+                                )
+                                text(modeNote, role = .caption, muted = true)
+                                hstack(gap = 8.0, align = .center) {
+                                    if button("Open Sheet", variant = .solid, tone = .accent, size = .sm, key = "open-sh") {
+                                        showSheet.set(true)
+                                    }
+                                    if button("Actions", variant = .tonal, tone = .neutral, size = .sm, key = "open-ac") {
+                                        showActions.set(true)
+                                    }
+                                }
+                                msgCopy := lastMsg.withRef { |s| String.from(s.view()) }
+                                text(msgCopy.view(), role = .caption, muted = true)
+                            },
+                        )
+                    }
+                },
+                1usize => {
+                    vstack(gap = 0.0, flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0) }) {
+                        _ = navigationBar("Explore", key = "nb-exp")
+                        scrollView(gap = 10.0, padding = Insets.all(12.0), flex = 1.0, key = "exp-sc") {
+                            adaptiveGrid(compactCols = 1u32, mediumCols = 2u32, expandedCols = 3u32, gap = 10.0) {
+                                card(gap = 6.0, padding = Insets.all(12.0), elevation = .raised) {
+                                    heading("Adaptive Grid", role = .headline)
+                                    text("1 col on iPhone, 2 on iPad, 3 on Desktop.", role = .caption, muted = true)
+                                }
+                                card(gap = 6.0, padding = Insets.all(12.0), elevation = .raised) {
+                                    heading("Safe Area", role = .headline)
+                                    text("Respects Dynamic Island & home bar.", role = .caption, muted = true)
+                                }
+                                card(gap = 6.0, padding = Insets.all(12.0), elevation = .raised) {
+                                    heading("Hot Reload", role = .headline)
+                                    text("Powered by std.fs_watch.FileWatcher.", role = .caption, muted = true)
+                                }
+                            }
+                        }
+                    }
+                },
+                _ => {
+                    vstack(gap = 0.0, flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0) }) {
+                        _ = navigationBar("Settings", key = "nb-set")
+                        vstack(gap = 12.0, padding = Insets.all(14.0), flex = 1.0) {
+                            toggle("Live Sync", syncOn, key = "set-sync")
+                            if button("Show Action Sheet", variant = .tonal, tone = .danger, size = .sm, key = "set-act") {
+                                showActions.set(true)
+                            }
+                        }
+                    }
+                },
+            }
+        }
+
+        // Adaptive Sheet: bottom sheet on iPhone -> centered modal on Desktop!
+        adaptiveSheet(showSheet, title = "Adaptive Sheet", key = "app-ad-sheet") {
+            text("On mobile (< 600px) this slides up as a full-width bottom sheet with a grab handle and safe-area inset.")
+            text("On desktop (>= 600px) the exact same code renders as a centered floating Liquid Glass modal.", role = .caption, muted = true)
+            toggle("Enable Cloud Sync", syncOn, key = "sh-sync")
+        }
+
+        // Adaptive Action Sheet: iOS bottom action sheet on iPhone -> compact dialog on Desktop!
+        actItems := ["Share Link", "Duplicate Item", "Delete Item"]
+        if adaptiveActionSheet(
+            showActions,
+            title = "Item Actions",
+            actions = actItems.asSlice(),
+            destructiveIndex = .some(2usize),
+            key = "app-ad-act",
+        ) is .some(ai) {
+            lastMsg.set(String.from(actItems[ai]))
+        }
+    }
+}
+
+main :: fn() {
+    runPreview(
+        title = "Dark UI — Xcode-Style Responsive Preview",
+        initialDevice = .sideBySide,
+        width = 1120u32,
+        height = 760u32,
+    ) {
+        responsiveApp()
+    }
+}

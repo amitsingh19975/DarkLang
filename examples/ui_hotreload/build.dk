@@ -1,0 +1,7 @@
+//! Build file for the cross-platform UI Hot Reload runner (`examples/ui_hotreload`).
+
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    b.default(&w)
+}

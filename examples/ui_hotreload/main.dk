@@ -1,0 +1,104 @@
+//! Cross-platform UI Hot Reload Runner (`examples/ui_hotreload`).
+//!
+//! Powered by `std.fs_watch.FileWatcher` and `std.process.Command`.
+//! Watches `.dk` source files in a project directory (and optionally `std/ui`), incrementally
+//! rebuilds on save, and cleanly restarts the live preview window while keeping the previous
+//! window open if a compile error occurs.
+//!
+//! Usage:
+//!   ./target/release/dark run ./examples/ui_hotreload -- examples/ui_preview
+
+use std.core.base
+use std.core.option.{ Option }
+use.syntax std.core.syntax
+env :: use std.env
+use std.fs_watch.{ FileWatcher, WatchConfig }
+use std.io.{ println }
+use std.process.{ Child, Command }
+use std.string.{ String }
+
+binNameFor :: fn(targetDir: str) -> String {
+    // Extract final path segment (e.g. "examples/ui_preview" -> "ui_preview").
+    b := targetDir.asBytes()
+    start := 0usize
+    for i in 0usize..b.len() {
+        if b[i] == 47u8 || b[i] == 92u8 {
+            if i + 1usize < b.len() {
+                start = i + 1usize
+            }
+        }
+    }
+    out := String.from("")
+    for i in start..b.len() {
+        if b[i] != 47u8 && b[i] != 92u8 {
+            out.pushStr(targetDir.slice(i, i + 1usize))
+        }
+    }
+    return out
+}
+
+buildTarget :: fn(darkBin: str, targetDir: str) -> bool {
+    cmd := Command.new(darkBin)
+    _ = cmd.arg("build")
+    _ = cmd.arg(targetDir)
+    return match cmd.status() {
+        .ok(st) => st.success(),
+        .err(_) => false,
+    }
+}
+
+spawnTarget :: fn(targetDir: str) -> Option(Child) {
+    name := binNameFor(targetDir)
+    // Standard Dark debug output path on macOS Apple Silicon (extendable via env DARK_TARGET_TRIPLE).
+    triple := env.var("DARK_TARGET_TRIPLE") ?? String.from("aarch64-apple-darwin")
+    binPath := f"{targetDir}/build/{triple.view()}/debug/{name.view()}"
+    cmd := Command.new(binPath.view())
+    _ = cmd.env("DARK_UI_HOTRELOAD", "1")
+    return match cmd.spawn() {
+        .ok(child) => Option(Child).some(child),
+        .err(_) => Option(Child).none,
+    }
+}
+
+main :: fn() {
+    targetDir := env.var("DARK_WATCH_TARGET") ?? String.from("examples/ui_preview")
+    darkBin := env.var("DARK_BIN") ?? String.from("./target/release/dark")
+
+    println(f"[hotreload] watching '{targetDir.view()}' (Ctrl+C to stop)")
+
+    watcher := FileWatcher.new(WatchConfig.{
+        recursive = true,
+        extensionFilter = String.from(".dk"),
+        ignoreHidden = true,
+        pollIntervalMs = 150u64,
+    })
+    if watcher.watch(targetDir.view()) is .err(_) {
+        println(f"[hotreload] error: cannot watch '{targetDir.view()}'")
+        return
+    }
+
+    running: Option(Child) = .none
+    if buildTarget(darkBin.view(), targetDir.view()) {
+        running = spawnTarget(targetDir.view())
+        println("[hotreload] launched preview window")
+    } else {
+        println("[hotreload] initial build failed — waiting for file save...")
+    }
+
+    while true {
+        events := watcher.waitNext(0u64)
+        if events.len() == 0usize { continue }
+        println(f"[hotreload] detected {events.len()} change(s) -> rebuilding...")
+        if buildTarget(darkBin.view(), targetDir.view()) {
+            if running is .some(prev) {
+                mutPrev := prev
+                _ = mutPrev.kill()
+                _ = mutPrev.wait()
+            }
+            running = spawnTarget(targetDir.view())
+            println("[hotreload] reloaded preview window")
+        } else {
+            println("[hotreload] build failed — keeping previous preview alive")
+        }
+    }
+}

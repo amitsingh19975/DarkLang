@@ -62,6 +62,7 @@ use.export std.ui.state.{
     withGlassDisabled,
     withSession,
     withTheme,
+    withViewport,
 }
 use.export std.ui.lifecycle.{
     onAppLifecycle,
@@ -150,4 +151,22 @@ use.export std.ui.components.{
     splitButton,
     stepper,
     toastStack,
+}
+use.export std.ui.responsive.{
+    SizeClass,
+    activeSizeClass,
+    activeViewport,
+    adaptiveActionSheet,
+    adaptiveGrid,
+    adaptiveNavigation,
+    adaptiveSheet,
+    adaptiveSplitView,
+    adaptiveStack,
+    isCompact,
+    navigationBar,
+    responsive,
+}
+use.export std.ui.preview.{
+    PreviewDevice,
+    runPreview,
 }

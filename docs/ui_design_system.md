@@ -159,6 +159,7 @@ Every interactive `std.ui` component is driven by the 4-lane SIMD `AnimTrack` sp
 - **Shared-element `transitionId`**: morphs container bounds and clamped corner radius directly at crisp 1x resolution while translating children cleanly inside the morphing rounded clip.
 - **CSS `:focus-visible`**: outer focus rings on `button`, `toggle`, `checkbox`, and `slider` appear only on keyboard/assistive navigation (`Tab`, arrows, `Space`/`Enter`) and stay hidden on pointer/touch clicks.
 
-### Showcase & Visual Debugging
+### Showcase, Responsive Preview & Visual Debugging
 - Run the complete component gallery: `dark run ./examples/ui_components`
+- Run the Xcode-like responsive mobile + desktop preview: `dark run ./examples/ui_preview` (see [`docs/ui_responsive_preview.md`](./ui_responsive_preview.md) for adaptive components, `runPreview`, `std.fs_watch.FileWatcher`, and hot reload)
 - Capture deterministic screenshots and step animations from the CLI or tests: see [`docs/ui_inspector.md`](./ui_inspector.md) (`DARK_UI_INSPECT` & `UiInspector`).

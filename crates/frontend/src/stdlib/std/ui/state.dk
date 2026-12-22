@@ -992,6 +992,23 @@ withGlassDisabled :: fn(body: inout fn()) {
     withGlass(false, &body)
 }
 
+/// Temporarily overrides [`UiSession.viewportSize`] and [`UiSession.safeArea`] for the scoped subtree
+/// [`body`]. Powers responsive breakpoints inside simulated device preview frames (e.g. iPhone inside desktop).
+withViewport :: fn(size: f32x2, safeArea: Insets = Insets.zero(), body: inout fn()) {
+    s := activeSession()
+    prevSize := unsafe { s.*.viewportSize }
+    prevSafe := unsafe { s.*.safeArea }
+    unsafe {
+        s.*.viewportSize = size
+        s.*.safeArea = safeArea
+    }
+    body()
+    unsafe {
+        s.*.viewportSize = prevSize
+        s.*.safeArea = prevSafe
+    }
+}
+
 // MARK: Tests
 
 #[test]
