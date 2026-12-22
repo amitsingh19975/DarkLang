@@ -42,10 +42,12 @@ use crate::types::header::{FnHeader, Header};
 use crate::units::entity::EntityKind;
 use crate::units::{EntityStage, Key, Stages, UnitId};
 
-/// What lowering made: the module, and the name each root got in it.
+/// What lowering made: the module, the name each root got in it, and the lowered symbol names
+/// belonging purely to `std` (used by AOT 2-CGU incremental object caching).
 pub struct Program {
     pub built: Built,
     pub roots: Vec<(EntityId, String)>,
+    pub std_symbols: Vec<String>,
 }
 
 /// One instance of a function: its binders' types, and its extension's arguments for a member of a generic extension.
@@ -679,7 +681,33 @@ impl LowerSession {
                 Arc::new(generic::FrontendSpecializeHook::new()),
             );
         }
-        Ok(Program { built, roots: named_roots })
+        let std_symbols: Vec<String> = if let Some(std_pkg) = s.workspace.std {
+            let mut syms = Vec::new();
+            for (inst, sym) in &lw.names {
+                let file = s.entities.get(inst.f).file;
+                let pkg = s.sources.get(file).package;
+                if pkg != std_pkg && Some(pkg) != s.workspace.core {
+                    continue;
+                }
+                // Exclude `std` generics instantiated with non-`std` nominal types (e.g. `runApp(AppState)`)
+                // so editing app types does not invalidate the cached `std` CGU.
+                let has_non_std_arg = inst.binders.iter().flatten().any(|&ty| {
+                    matches!(s.types.get(ty), crate::types::ty::Type::Nominal { entity, .. }
+                        if {
+                            let ep = s.sources.get(s.entities.get(*entity).file).package;
+                            ep != std_pkg && Some(ep) != s.workspace.core
+                        })
+                });
+                if !has_non_std_arg {
+                    syms.push(sym.clone());
+                }
+            }
+            syms.sort();
+            syms
+        } else {
+            Vec::new()
+        };
+        Ok(Program { built, roots: named_roots, std_symbols })
     }
 }
 
@@ -1224,12 +1252,17 @@ pub(super) struct Lowerer {
 }
 
 impl Lowerer {
-    /// Interns a raw byte buffer as a read-only string global, returning its symbol name.
+    /// Interns a raw byte buffer as a read-only string global, returning its content-hashed symbol name.
     pub(super) fn intern_string(&mut self, bytes: &[u8]) -> String {
         if let Some(g) = self.strings.get(bytes) {
             return g.clone();
         }
-        let g = format!("str${}${}", self.module, self.strings.len());
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x1000_0000_01b3);
+        }
+        let g = format!("str${}${h:016x}_{}", self.module, bytes.len());
         self.strings.insert(bytes.to_vec(), g.clone());
         g
     }

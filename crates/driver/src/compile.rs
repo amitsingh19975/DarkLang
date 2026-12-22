@@ -1444,6 +1444,7 @@ pub(crate) fn compile_artifact_in_process(
             let obj_fp = crate::cache::object_fingerprint(&lowered.built.text(), cfg);
             root.join("build").join(".cache").join("obj").join(format!("{obj_fp}.o"))
         });
+        let cgu_cache_dir = (!crate::cache::is_disabled()).then(|| root.join("build").join(".cache").join("cgu"));
         let aot_opts = AotOptions {
             opt_level: cfg.opt_level(),
             target: target_spec,
@@ -1457,6 +1458,8 @@ pub(crate) fn compile_artifact_in_process(
             link_libs,
             link_args,
             cached_object,
+            cgu_std_symbols: lowered.std_symbols,
+            cgu_cache_dir,
             ..AotOptions::default()
         };
         if let Err(e) = compile_aot(&MlirProgram::Built(lowered.built), &aot_opts) {

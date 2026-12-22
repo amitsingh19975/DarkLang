@@ -4,6 +4,8 @@ use std::ffi::{CStr, CString, c_char};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use dark_lang_common::index::Index;
+
 use llvm_sys::core::{
     LLVMAddGlobal, LLVMArrayType2, LLVMConstInt, LLVMConstStringInContext2, LLVMConstStructInContext,
     LLVMContextDispose, LLVMDeleteGlobal, LLVMDisposeMemoryBuffer, LLVMDisposeMessage,
@@ -83,6 +85,10 @@ pub struct AotOptions {
     /// neither `.ll` nor `.s` is requested), MLIR/LLVM lowering is skipped and the cached object
     /// bytes are linked directly; on a miss, the freshly compiled object bytes are saved here.
     pub cached_object: Option<PathBuf>,
+    /// Optional list of `std` symbol names for 2-CGU debug incremental caching (`cgu_std.o` + `cgu_app.o`).
+    pub cgu_std_symbols: Vec<String>,
+    /// Directory for cached CGU object files (e.g. `build/.cache/obj`).
+    pub cgu_cache_dir: Option<PathBuf>,
 }
 
 impl Default for AotOptions {
@@ -104,6 +110,8 @@ impl Default for AotOptions {
             link_args: Vec::new(),
             bitcode_files: Vec::new(),
             cached_object: None,
+            cgu_std_symbols: Vec::new(),
+            cgu_cache_dir: None,
         }
     }
 }
@@ -187,6 +195,88 @@ unsafe fn strip_objc_arc_noop_uses(module: LLVMModuleRef) {
     }
 }
 
+struct StreamingFnv1a(u64);
+
+impl StreamingFnv1a {
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn update(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 ^= u64::from(b);
+            self.0 = self.0.wrapping_mul(0x1000_0000_01b3);
+        }
+    }
+}
+
+impl std::fmt::Write for StreamingFnv1a {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.update(s.as_bytes());
+        Ok(())
+    }
+}
+
+/// Hashes `dil_text` while canonicalizing `%value` names in first-seen order so non-semantic
+/// SSA value numbering differences across parallel scheduler runs produce the exact same hash.
+fn hash_canonical_dil(h: &mut StreamingFnv1a, dil_text: &str) {
+    let mut numbers: dark_lang_adt::map::FastMap<&str, u32> = Default::default();
+    let bytes = dil_text.as_bytes();
+    let (mut from, mut i, mut quoted) = (0usize, 0usize, false);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if quoted => i += 1,
+            b'"' => quoted = !quoted,
+            b'%' if !quoted => {
+                let end = (i + 1..bytes.len())
+                    .find(|&k| !(bytes[k].is_ascii_alphanumeric() || bytes[k] == b'_'))
+                    .unwrap_or(bytes.len());
+                let next = numbers.len() as u32;
+                let number = *numbers.entry(&dil_text[i + 1..end]).or_insert(next);
+                h.update(&bytes[from..=i]);
+                h.update(&number.to_le_bytes());
+                (from, i) = (end, end);
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    h.update(&bytes[from..]);
+}
+
+fn hash_cgu_ops(
+    compiled: &crate::frontend::Compiled,
+    ops: &[(String, dark_lang_dil::parser::ir::ids::OpId)],
+    opts: &AotOptions,
+) -> u64 {
+    use dark_lang_dil::parser::ir::dumper::{DumpOptions, Writer};
+    let mut h = StreamingFnv1a::new();
+    h.update(b"dark-cgu-std-v2");
+    h.update(&[opts.opt_level]);
+    if let Some(t) = &opts.target {
+        h.update(t.triple.llvm_string().as_bytes());
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Ok(meta) = std::fs::metadata(&exe)
+    {
+        h.update(&meta.len().to_le_bytes());
+        if let Ok(mt) = meta.modified()
+            && let Ok(d) = mt.duration_since(std::time::UNIX_EPOCH)
+        {
+            h.update(&d.as_nanos().to_le_bytes());
+        }
+    }
+    let mut op_buf = String::with_capacity(4096);
+    for (_, op_id) in ops {
+        op_buf.clear();
+        let _ = Writer::with_options(&mut op_buf, DumpOptions::default())
+            .write_op(&compiled.ctx, &compiled.module, *op_id);
+        hash_canonical_dil(&mut h, &op_buf);
+    }
+    h.0
+}
+
 /// Compiles `program` ahead of time through DIL → MLIR → LLVM IR → native object code,
 /// writing any requested `.ll` / `.s` / `.o` / linked executable outputs.
 pub fn compile_aot(program: &Program, opts: &AotOptions) -> Result<AotArtifacts, String> {
@@ -238,33 +328,143 @@ pub fn compile_aot(program: &Program, opts: &AotOptions) -> Result<AotArtifacts,
             }
         }
 
-        let t_mlir_build = std::time::Instant::now();
-        let mlir_ctx = crate::jit::context();
-        let mut mlir_mod = crate::build::build(&mlir_ctx, &compiled)?;
-        let globals = crate::build::static_data(&mlir_ctx, &compiled)?;
-        let mlir_build_ms = t_mlir_build.elapsed().as_secs_f64() * 1000.0;
+        // 2-CGU debug incremental path: split `std` functions into a content-addressed cached
+        // `cgu_std_<hash>.o` so edits to `app` only lower & codegen the tiny `app` CGU.
+        let use_two_cgu = effective_opts.opt_level == 0
+            && effective_opts.emit_llvm.is_none()
+            && effective_opts.emit_asm.is_none()
+            && effective_opts.emit_obj.is_none()
+            && effective_opts.output.is_some()
+            && effective_opts.emit_dylib.is_none()
+            && effective_opts.cgu_cache_dir.is_some()
+            && !effective_opts.cgu_std_symbols.is_empty();
 
-        let t_mlir_lower = std::time::Instant::now();
-        crate::jit::lower_with(&mlir_ctx, &mut mlir_mod, effective_opts.opt_level > 0)?;
-        let mlir_lower_ms = t_mlir_lower.elapsed().as_secs_f64() * 1000.0;
-
-        let t_llvm = std::time::Instant::now();
-        let artifacts = emit_native_from_llvm_dialect(&mlir_mod, &globals, &effective_opts)?;
-        let llvm_ms = t_llvm.elapsed().as_secs_f64() * 1000.0;
-        if timing {
-            eprintln!(
-                "[timing] aot: dil_passes={dil_ms:.1}ms mlir_build={mlir_build_ms:.1}ms mlir_lower={mlir_lower_ms:.1}ms llvm_emit={llvm_ms:.1}ms (opt={})",
-                effective_opts.opt_level
-            );
-        }
-        if let Some(cache_path) = &opts.cached_object {
-            if let Some(parent) = cache_path.parent() {
-                let _ = std::fs::create_dir_all(parent);
+        if use_two_cgu {
+            let std_allow: dark_lang_adt::map::FastSet<&str> =
+                effective_opts.cgu_std_symbols.iter().map(String::as_str).collect();
+            let mut std_set: dark_lang_adt::map::FastSet<String> = Default::default();
+            let mut app_set: dark_lang_adt::map::FastSet<String> = Default::default();
+            let mut std_ops: Vec<(String, dark_lang_dil::parser::ir::ids::OpId)> = Vec::new();
+            let m = &compiled.module;
+            for op_id in m.block_ops(m.module_block()) {
+                let op = m.op(op_id);
+                if m.get_string(op.name) != "func.func"
+                    || !op.sym_name.is_valid()
+                    || !op.regions.iter().any(|&r| !m.region(r).blocks.is_empty())
+                {
+                    continue;
+                }
+                let sym = m.get_ident(op.sym_name).to_owned();
+                if std_allow.contains(sym.as_str()) {
+                    std_ops.push((sym.clone(), op_id));
+                    std_set.insert(sym);
+                } else {
+                    app_set.insert(sym);
+                }
             }
-            let _ = std::fs::write(cache_path, &artifacts.object_bytes);
-            let _ = std::fs::write(cache_path.with_extension("o.libs"), auto_libs.join("\n"));
+            if std_set.len() >= 32 && !app_set.is_empty() {
+                std_ops.sort_by(|a, b| a.0.cmp(&b.0));
+                let cgu_hash = hash_cgu_ops(&compiled, &std_ops, &effective_opts);
+                let cache_dir = effective_opts.cgu_cache_dir.as_ref().unwrap();
+                let cgu_std_path = cache_dir.join(format!("cgu_std_{cgu_hash:016x}.o"));
+                let mlir_ctx = crate::jit::context();
+                let std_hit = cgu_std_path.is_file();
+                let t_std = std::time::Instant::now();
+                if !std_hit {
+                    let mut std_mlir = crate::build::build_functions(&mlir_ctx, &compiled, None, &std_set, false)?;
+                    crate::jit::lower_with(&mlir_ctx, &mut std_mlir, false)?;
+                    let mut std_opts = effective_opts.clone();
+                    std_opts.bitcode_files.clear();
+                    let std_art = emit_native_from_llvm_dialect_ex(&std_mlir, &[], &std_opts, false, false)?;
+                    let _ = std::fs::create_dir_all(cache_dir);
+                    let tmp = cgu_std_path.with_extension(format!("o.tmp.{}", std::process::id()));
+                    if std::fs::write(&tmp, &std_art.object_bytes).is_ok() {
+                        let _ = std::fs::rename(&tmp, &cgu_std_path);
+                    }
+                }
+                let std_ms = t_std.elapsed().as_secs_f64() * 1000.0;
+
+                let t_app_build = std::time::Instant::now();
+                let mut app_mlir = crate::build::build_functions(&mlir_ctx, &compiled, None, &app_set, false)?;
+                let globals = crate::build::static_data(&mlir_ctx, &compiled)?;
+                let app_build_ms = t_app_build.elapsed().as_secs_f64() * 1000.0;
+
+                let t_app_lower = std::time::Instant::now();
+                crate::jit::lower_with(&mlir_ctx, &mut app_mlir, false)?;
+                let app_lower_ms = t_app_lower.elapsed().as_secs_f64() * 1000.0;
+
+                let t_app_llvm = std::time::Instant::now();
+                let app_art = emit_native_from_llvm_dialect_ex(&app_mlir, &globals, &effective_opts, true, false)?;
+                let app_llvm_ms = t_app_llvm.elapsed().as_secs_f64() * 1000.0;
+
+                effective_opts.link_args.push(cgu_std_path.to_string_lossy().into_owned());
+                if timing {
+                    eprintln!(
+                        "[timing] aot(2-cgu): dil_passes={dil_ms:.1}ms std_cgu({} fns, {})={std_ms:.1}ms app_cgu({} fns: build={app_build_ms:.1}ms lower={app_lower_ms:.1}ms llvm={app_llvm_ms:.1}ms)",
+                        std_set.len(),
+                        if std_hit { "HIT" } else { "MISS" },
+                        app_set.len()
+                    );
+                }
+                app_art
+            } else {
+                let t_mlir_build = std::time::Instant::now();
+                let mlir_ctx = crate::jit::context();
+                let mut mlir_mod = crate::build::build(&mlir_ctx, &compiled)?;
+                let globals = crate::build::static_data(&mlir_ctx, &compiled)?;
+                let mlir_build_ms = t_mlir_build.elapsed().as_secs_f64() * 1000.0;
+
+                let t_mlir_lower = std::time::Instant::now();
+                crate::jit::lower_with(&mlir_ctx, &mut mlir_mod, effective_opts.opt_level > 0)?;
+                let mlir_lower_ms = t_mlir_lower.elapsed().as_secs_f64() * 1000.0;
+
+                let t_llvm = std::time::Instant::now();
+                let artifacts = emit_native_from_llvm_dialect(&mlir_mod, &globals, &effective_opts)?;
+                let llvm_ms = t_llvm.elapsed().as_secs_f64() * 1000.0;
+                if timing {
+                    eprintln!(
+                        "[timing] aot: dil_passes={dil_ms:.1}ms mlir_build={mlir_build_ms:.1}ms mlir_lower={mlir_lower_ms:.1}ms llvm_emit={llvm_ms:.1}ms (opt={})",
+                        effective_opts.opt_level
+                    );
+                }
+                if let Some(cache_path) = &opts.cached_object {
+                    if let Some(parent) = cache_path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let _ = std::fs::write(cache_path, &artifacts.object_bytes);
+                    let _ = std::fs::write(cache_path.with_extension("o.libs"), auto_libs.join("\n"));
+                }
+                artifacts
+            }
+        } else {
+            let t_mlir_build = std::time::Instant::now();
+            let mlir_ctx = crate::jit::context();
+            let mut mlir_mod = crate::build::build(&mlir_ctx, &compiled)?;
+            let globals = crate::build::static_data(&mlir_ctx, &compiled)?;
+            let mlir_build_ms = t_mlir_build.elapsed().as_secs_f64() * 1000.0;
+
+            let t_mlir_lower = std::time::Instant::now();
+            crate::jit::lower_with(&mlir_ctx, &mut mlir_mod, effective_opts.opt_level > 0)?;
+            let mlir_lower_ms = t_mlir_lower.elapsed().as_secs_f64() * 1000.0;
+
+            let t_llvm = std::time::Instant::now();
+            let artifacts = emit_native_from_llvm_dialect(&mlir_mod, &globals, &effective_opts)?;
+            let llvm_ms = t_llvm.elapsed().as_secs_f64() * 1000.0;
+            if timing {
+                eprintln!(
+                    "[timing] aot: dil_passes={dil_ms:.1}ms mlir_build={mlir_build_ms:.1}ms mlir_lower={mlir_lower_ms:.1}ms llvm_emit={llvm_ms:.1}ms (opt={})",
+                    effective_opts.opt_level
+                );
+            }
+            if let Some(cache_path) = &opts.cached_object {
+                if let Some(parent) = cache_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(cache_path, &artifacts.object_bytes);
+                let _ = std::fs::write(cache_path.with_extension("o.libs"), auto_libs.join("\n"));
+            }
+            artifacts
         }
-        artifacts
     };
 
     if let Some(ll_path) = &opts.emit_llvm
@@ -304,6 +504,16 @@ pub fn emit_native_from_llvm_dialect(
     globals: &[dark_lang_dil::parser::ir::mlir::MlirData],
     opts: &AotOptions,
 ) -> Result<AotArtifacts, String> {
+    emit_native_from_llvm_dialect_ex(module, globals, opts, false, true)
+}
+
+fn emit_native_from_llvm_dialect_ex(
+    module: &melior::ir::Module<'_>,
+    globals: &[dark_lang_dil::parser::ir::mlir::MlirData],
+    opts: &AotOptions,
+    external_globals: bool,
+    internalize_bc: bool,
+) -> Result<AotArtifacts, String> {
     unsafe {
         let is_cross = opts.target.is_some();
         {
@@ -324,7 +534,7 @@ pub fn emit_native_from_llvm_dialect(
         }
 
         let (context, ir) = translate(module)?;
-        materialize_static_data(context, ir, globals);
+        materialize_static_data(context, ir, globals, external_globals);
         keep_frame_pointers(context, ir);
 
         let triple = match &opts.target {
@@ -423,7 +633,7 @@ pub fn emit_native_from_llvm_dialect(
                 triple.as_ptr(),
                 layout_str,
                 &opts.bitcode_files,
-                true,
+                internalize_bc,
             ) {
                 LLVMDisposeMessage(layout_str);
                 LLVMDisposeTargetData(data_layout);
@@ -530,6 +740,7 @@ unsafe fn materialize_static_data(
     context: LLVMContextRef,
     ir: LLVMModuleRef,
     globals: &[dark_lang_dil::parser::ir::mlir::MlirData],
+    external_globals: bool,
 ) {
     unsafe {
         let i8_ty = LLVMInt8TypeInContext(context);
@@ -612,7 +823,14 @@ unsafe fn materialize_static_data(
             if item.align > 0 {
                 LLVMSetAlignment(def, item.align as u32);
             }
-            LLVMSetLinkage(def, LLVMLinkage::LLVMInternalLinkage);
+            LLVMSetLinkage(
+                def,
+                if external_globals {
+                    LLVMLinkage::LLVMExternalLinkage
+                } else {
+                    LLVMLinkage::LLVMInternalLinkage
+                },
+            );
             if !existing.is_null() {
                 LLVMReplaceAllUsesWith(existing, def);
                 LLVMDeleteGlobal(existing);
