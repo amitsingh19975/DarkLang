@@ -17,14 +17,32 @@ use std.gfx.layout.{ Align, DisplayMode, Justify, Length, Overflow }
 use std.gfx.text.{ FontWeight }
 use std.string.{ String }
 use std.ui.a11y.{ A11yAction, A11yProps, A11yRole, UiId }
-use std.ui.anim.{ Animation }
+use std.ui.anim.{ Animation, Spring }
 use std.ui.platform.{ clipboardGet, clipboardSet, isLineJumpMod, isPrimaryShortcutMod, isWordJumpMod }
-use std.ui.runtime.{ UiFrame, UiHarness, UiNode, UiNodeKind, activeFrame, animatedVisibility, useAnimate, viewTransition }
+use std.ui.runtime.{ UiFrame, UiHarness, UiNode, UiNodeKind, activeFrame, animateForId, animatedVisibility, useAnimate, viewTransition }
 use std.ui.state.{ Signal, State, activeSession, activeTheme, safeAreaInsets }
 use std.ui.style.{ Style }
 use std.ui.theme.{ ControlSize, Elevation, FontRole, Theme, Tone, Variant }
 use std.window.{ Event, Key, Modifiers }
 use.syntax std.core.syntax
+
+@private(file)
+isHoveredId :: fn(id: UiId) -> bool {
+    s := activeSession()
+    return match unsafe { s.*.hoveredId } { .some(h) => h == id, .none => false }
+}
+
+@private(file)
+isActiveId :: fn(id: UiId) -> bool {
+    s := activeSession()
+    return match unsafe { s.*.activeId } { .some(a) => a == id, .none => false }
+}
+
+@private(file)
+isFocusedId :: fn(id: UiId) -> bool {
+    s := activeSession()
+    return match unsafe { s.*.focusedId } { .some(f) => f == id, .none => false }
+}
 
 @private(file)
 makeNode :: fn(id: UiId, kind: UiNodeKind, style: Style, a11y: A11yProps) -> UiNode = .{
@@ -354,7 +372,8 @@ badge :: fn(
     _ = unsafe { f.*.pushNode(move node) }
 }
 
-/// Linear progress indicator (`ratio` in `0.0..=1.0`, exposed with `A11yRole.progressBar`).
+/// Linear progress indicator (`ratio` in `0.0..=1.0`, exposed with `A11yRole.progressBar`)
+/// with smooth spring-animated fill transitions.
 progressBar :: fn(
     ratio: f32,
     label: str = "Progress",
@@ -364,9 +383,12 @@ progressBar :: fn(
 ) {
     f := activeFrame()
     id := unsafe { f.*.nextId("") }
+    clamped := ratio.clamp(0.0, 1.0)
+    animRatio := animateForId(id, 1u64, clamped, Animation.spatialDefault())
     node := makeNode(id, .progressBar, style, a11y)
     node.label = String.from(label)
-    node.numVal = ratio.clamp(0.0, 1.0)
+    node.numVal = clamped
+    node.animState = animRatio
     node.minVal = 0.0
     node.maxVal = 1.0
     node.textColor = color
@@ -399,17 +421,26 @@ button :: fn(
     tone: Tone = .accent,
     size: ControlSize = .md,
     disabled: bool = false,
+    textColor: Option(Color) = .none,
     style: Style = .{},
     key: str = "",
     a11y: A11yProps = .{},
 ) -> bool {
     f := activeFrame()
     id := unsafe { f.*.nextId(key) }
+    hovered := !disabled && isHoveredId(id)
+    pressed := !disabled && isActiveId(id)
+    animHover := animateForId(id, 1u64, if hovered { 1.0f32 } else { 0.0f32 }, Animation.effectsFast())
+    animPress := animateForId(id, 2u64, if pressed { 1.0f32 } else { 0.0f32 }, Animation.spatialFast())
+
     node := makeNode(id, .button, style, a11y)
     node.label = String.from(label)
     node.variant = variant
     node.tone = tone
     node.controlSize = size
+    node.textColor = textColor
+    node.animHover = animHover
+    node.animPress = animPress
     node.disabled = disabled
     node.focusable = !disabled
     _ = unsafe { f.*.pushNode(move node) }
@@ -445,7 +476,7 @@ chip :: fn(
     )
 }
 
-/// Horizontal segmented control bound to [`State(usize)`] with a smooth spring indicator.
+/// Horizontal segmented control bound to [`State(usize)`] with a smooth spring sliding pill indicator.
 segmentedControl :: fn(
     selected: State(usize),
     items: []str,
@@ -455,6 +486,24 @@ segmentedControl :: fn(
 ) {
     th := activeTheme()
     cur := selected.get()
+    toneCol := th.toneColor(tone)
+    pillCol := match variant {
+        .solid => toneCol,
+        .glass => th.glassFill,
+        _ => th.toneSubtle(tone),
+    }
+    pillRad := Theme.concentricRadius(CornerRadius.all(12.0), 4.0)
+    selTextCol := match variant {
+        .solid => Option(Color).some(Theme.onColor(toneCol)),
+        _ => if tone == .neutral {
+            Option(Color).some(th.text)
+        } else if th.mode == .light {
+            Option(Color).some(toneCol)
+        } else {
+            Option(Color).some(toneCol.scaleExposure(1.22))
+        },
+    }
+
     box(
         padding = .all(4.0),
         style = .{
@@ -465,46 +514,81 @@ segmentedControl :: fn(
         },
         key = key,
     ) {
-        hstack(gap = 4.0, align = .center) {
-            for i in 0usize..items.len() {
-                isSel := i == cur
-                segVar := if isSel { variant } else { Variant.ghost }
-                segTone := if isSel { tone } else { Tone.neutral }
-                segKey := f"{key}-seg-{i}"
-                segStyle := Style.{
-                    radius = Theme.concentricRadius(CornerRadius.all(12.0), 4.0),
-                }
-                if button(items[i], variant = segVar, tone = segTone, size = .sm, style = segStyle, key = segKey.view()) {
-                    selected.set(i)
-                }
+        f := activeFrame()
+        rowId := unsafe { f.*.nextId(key) }
+        rowNode := makeNode(rowId, .hstack, Style.{ gap = 4.0, alignItems = .center }, .{})
+        if cur < items.len() {
+            rowNode.activeChildIdx = .some(cur)
+            rowNode.indicatorColor = .some(pillCol)
+            rowNode.indicatorRadius = pillRad
+        }
+        rowIdx := unsafe { f.*.pushNode(move rowNode) }
+        unsafe { f.*.pushParent(rowIdx) }
+        for i in 0usize..items.len() {
+            isSel := i == cur
+            segKey := f"{key}-seg-{i}"
+            segStyle := Style.{ radius = pillRad }
+            fg := if isSel { selTextCol } else { Option(Color).none }
+            if button(
+                items[i],
+                variant = .ghost,
+                tone = .neutral,
+                size = .sm,
+                textColor = fg,
+                style = segStyle,
+                key = segKey.view(),
+            ) {
+                selected.set(i)
             }
         }
+        unsafe { f.*.popParent() }
     }
 }
 
-/// Horizontal tab bar bound to [`State(usize)`] with active tonal highlight.
+/// Horizontal tab bar bound to [`State(usize)`] with a clean M3 Expressive sliding underline bar.
 tabs :: fn(
     selected: State(usize),
     items: []str,
     tone: Tone = .accent,
     key: str = "",
 ) {
+    th := activeTheme()
     cur := selected.get()
-    hstack(gap = 6.0, align = .center, key = key) {
-        for i in 0usize..items.len() {
-            isSel := i == cur
-            tabKey := f"{key}-tab-{i}"
-            if button(
-                items[i],
-                variant = if isSel { .tonal } else { .ghost },
-                tone = if isSel { tone } else { .neutral },
-                size = .md,
-                key = tabKey.view(),
-            ) {
-                selected.set(i)
-            }
+    toneCol := th.toneColor(tone)
+    f := activeFrame()
+    rowId := unsafe { f.*.nextId(key) }
+    rowNode := makeNode(
+        rowId,
+        .hstack,
+        Style.{ gap = 4.0, padding = Insets.{ top = 0.0, right = 0.0, bottom = 4.0, left = 0.0 }, alignItems = .center },
+        .{},
+    )
+    if cur < items.len() {
+        rowNode.activeChildIdx = .some(cur)
+        rowNode.indicatorAccent = .some(toneCol)
+    }
+    rowIdx := unsafe { f.*.pushNode(move rowNode) }
+    unsafe { f.*.pushParent(rowIdx) }
+    for i in 0usize..items.len() {
+        isSel := i == cur
+        tabKey := f"{key}-tab-{i}"
+        fg := if isSel {
+            Option(Color).some(if tone == .neutral { th.text } else { toneCol })
+        } else {
+            Option(Color).some(th.textMuted)
+        }
+        if button(
+            items[i],
+            variant = .ghost,
+            tone = .neutral,
+            size = .md,
+            textColor = fg,
+            key = tabKey.view(),
+        ) {
+            selected.set(i)
         }
     }
+    unsafe { f.*.popParent() }
 }
 
 /// Adaptive Liquid Glass modal sheet powered by `animatedVisibility` (smooth enter/exit).
@@ -516,7 +600,7 @@ sheet :: fn(
     key: str = "",
     body: inout fn(),
 ) {
-    animatedVisibility(open.get(), anim = Animation.spatialFast(), key = key) { |prog|
+    animatedVisibility(open.get(), anim = Animation.spatialDefault(), key = key) { |prog|
         zstack(
             align = .center,
             justify = .center,
@@ -531,7 +615,12 @@ sheet :: fn(
                 gap = 12.0,
                 padding = .all(20.0),
                 elevation = elevation,
-                style = .{ width = .px(width), radius = .all(18.0) },
+                style = .{
+                    width = .px(width),
+                    radius = .all(18.0),
+                    scale = 0.92 + 0.08 * prog,
+                    offset = f32x2.new(0.0, 24.0 * (1.0 - prog)),
+                },
             ) {
                 if title.len() > 0usize {
                     hstack(align = .center) {
@@ -557,7 +646,7 @@ toast :: fn(
     key: str = "",
 ) {
     th := activeTheme()
-    animatedVisibility(open.get(), anim = Animation.spatialFast(), key = key) { |prog|
+    animatedVisibility(open.get(), anim = Animation.bouncy(), key = key) { |prog|
         accentCol := th.toneColor(tone)
         card(
             gap = 0.0,
@@ -565,6 +654,8 @@ toast :: fn(
             elevation = .glass,
             style = .{
                 opacity = prog,
+                scale = 0.94 + 0.06 * prog,
+                offset = f32x2.new(0.0, 16.0 * (1.0 - prog)),
                 radius = .all(999.0),
                 borderColor = .some(if tone == .neutral { th.glassRim } else { accentCol }),
                 borderWidth = 1.0,
@@ -597,11 +688,17 @@ toggle :: fn(
         }
     }
     on := value.get()
-    knobT := useAnimate(if on { 1.0f32 } else { 0.0f32 }, Animation.spatialFast(), key = key)
+    hovered := !disabled && isHoveredId(id)
+    pressed := !disabled && isActiveId(id)
+    knobT := animateForId(id, 1u64, if on { 1.0f32 } else { 0.0f32 }, Animation.bouncy())
+    pressT := animateForId(id, 2u64, if pressed { 1.0f32 } else { 0.0f32 }, Animation.spatialFast())
+    hoverT := animateForId(id, 3u64, if hovered { 1.0f32 } else { 0.0f32 }, Animation.effectsFast())
     node := makeNode(id, .toggle, style, a11y)
     node.label = String.from(label)
     node.boolVal = on
     node.numVal = knobT
+    node.animPress = pressT
+    node.animHover = hoverT
     node.disabled = disabled
     node.focusable = !disabled
     _ = unsafe { f.*.pushNode(move node) }
@@ -635,9 +732,18 @@ checkbox :: fn(
             value.set(!value.get())
         }
     }
+    on := value.get()
+    hovered := !disabled && isHoveredId(id)
+    pressed := !disabled && isActiveId(id)
+    checkT := animateForId(id, 1u64, if on { 1.0f32 } else { 0.0f32 }, Animation.bouncy())
+    pressT := animateForId(id, 2u64, if pressed { 1.0f32 } else { 0.0f32 }, Animation.spatialFast())
+    hoverT := animateForId(id, 3u64, if hovered { 1.0f32 } else { 0.0f32 }, Animation.effectsFast())
     node := makeNode(id, .checkbox, style, a11y)
     node.label = String.from(label)
-    node.boolVal = value.get()
+    node.boolVal = on
+    node.animState = checkT
+    node.animPress = pressT
+    node.animHover = hoverT
     node.disabled = disabled
     node.focusable = !disabled
     _ = unsafe { f.*.pushNode(move node) }
@@ -706,9 +812,33 @@ slider :: fn(
             value.set(next)
         }
     }
+    curVal := value.get()
+    hovered := !disabled && isHoveredId(id)
+    pressed := !disabled && isActiveId(id)
+    valAnim := if pressed {
+        Animation.spring(Spring.new(0.06, 1.0))
+    } else {
+        Animation.spatialFast()
+    }
+    animVal := animateForId(id, 1u64, curVal, valAnim)
+    thumbScale := animateForId(
+        id,
+        2u64,
+        if pressed { 1.28f32 } else if hovered { 1.12f32 } else { 1.0f32 },
+        Animation.spatialFast(),
+    )
+    haloT := animateForId(
+        id,
+        3u64,
+        if pressed { 1.0f32 } else if hovered { 0.5f32 } else { 0.0f32 },
+        Animation.effectsFast(),
+    )
     node := makeNode(id, .slider, style, a11y)
     node.label = String.from(label)
-    node.numVal = value.get()
+    node.numVal = curVal
+    node.animState = animVal
+    node.animPress = thumbScale
+    node.animHover = haloT
     node.minVal = min
     node.maxVal = max
     node.disabled = disabled
@@ -1006,9 +1136,15 @@ textField :: fn(
         }
     }
 
+    focused := !disabled && isFocusedId(id)
+    hovered := !disabled && isHoveredId(id)
+    focusT := animateForId(id, 1u64, if focused { 1.0f32 } else { 0.0f32 }, Animation.effectsFast())
+    hoverT := animateForId(id, 2u64, if hovered { 1.0f32 } else { 0.0f32 }, Animation.effectsFast())
     node := makeNode(id, .textField, style, a11y)
     node.label = String.from(value.value.view())
     node.secondary = String.from(placeholder)
+    node.animState = focusT
+    node.animHover = hoverT
     node.disabled = disabled
     node.focusable = !disabled
     _ = unsafe { f.*.pushNode(move node) }

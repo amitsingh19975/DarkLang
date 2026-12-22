@@ -130,7 +130,7 @@ extend UiDriver {
     /// Returns `true` when a text input currently holds focus (mobile shells show the soft keyboard).
     @inline textInputActive :: fn(in self) -> bool = self.session.textInputActive
 
-    /// Advances one vsync tick. Returns `true` if a new frame was rendered into [`renderer`].
+    /// Advances one vsync tick using wall-clock elapsed time. Returns `true` if a new frame was rendered.
     tick :: fn(
         inout self,
         /// Logical viewport rectangle `(0, 0, width, height)`.
@@ -150,6 +150,29 @@ extend UiDriver {
     ) -> bool {
         dt := self.lastTick.elapsed().asMicros().to(f32) * 0.000001
         self.lastTick = Instant.now()
+        return self.tickWithDt(dt, viewport, scale, &textBackend, &renderer, &atlas, &a11y, &view)
+    }
+
+    /// Advances one deterministic tick by [`dt`] seconds. Returns `true` if a new frame was rendered.
+    tickWithDt :: fn(
+        inout self,
+        /// Deterministic time step in seconds (`>= 0.0`).
+        dt: f32,
+        /// Logical viewport rectangle `(0, 0, width, height)`.
+        viewport: Rect,
+        /// Display HiDPI scale factor (`>= 1.0`).
+        scale: f32,
+        /// Active platform text backend.
+        textBackend: inout some TextBackend,
+        /// Software renderer receiving the rendered physical-pixel frame.
+        renderer: inout SoftwareRenderer,
+        /// Glyph atlas shared across frames.
+        atlas: inout GlyphAtlas,
+        /// Accessibility backend synchronized after layout.
+        a11y: inout some A11yBackend,
+        /// Declarative UI view function.
+        view: inout fn(),
+    ) -> bool {
         _ = self.session.drainDispatcher()
         _ = self.session.stepAnimations(dt)
         self.flushPendingEvents()

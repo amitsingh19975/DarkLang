@@ -1,0 +1,686 @@
+//! Deterministic headless UI inspector & AI visual debugging driver for `std.ui`.
+//!
+//! Enables automated tests and AI agents to:
+//! - **See the UI**: capture native PNG screenshots ([`UiInspector.savePng`]) using the real
+//!   platform text engine (`DefaultTextBackend` / CoreText) and `SoftwareRenderer`, plus dump
+//!   laid-out `A11yTree` bounds and active `AnimTrack` physics state ([`UiInspector.dumpTree`]).
+//! - **Interact with the UI**: hover, press, release, click by label or coordinates, send keys,
+//!   and type text (`click`, `hover`, `press`, `release`, `pressKey`, `typeText`).
+//! - **Control the tick**: step animations deterministically frame-by-frame (`tick`, `tickFrames`,
+//!   `settle`) using the exact same `UiDriver.tickWithDt` pipeline as `NativeShell.run`.
+//!
+//! Any app using `runApp(...)` automatically supports scriptable inspection via the
+//! `DARK_UI_INSPECT` environment variable (semicolon-separated commands):
+//! ```sh
+//! DARK_UI_INSPECT="shot f0.png; click Expand Hero Card; shot f1.png; tick 2; shot f3.png; dump" \
+//!   ./examples/ui_components/build/ui_components
+//! ```
+
+use std.collections.vec.{ Vec }
+use std.core.base
+use std.core.geom.{ Rect, Size }
+use std.core.geom.vec
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.str.{ str }
+env :: use std.env
+fs :: use std.fs
+use std.gfx.color.{ Rgba8 }
+use std.gfx.software.{ SoftwareRenderer }
+use std.gfx.text.{ GlyphAtlas }
+use std.io.{ println }
+use std.string.{ String }
+use std.ui.a11y.{ NoopA11yBackend }
+use std.gfx.platform.{ DefaultTextBackend, defaultTextBackend }
+use std.ui.shell.{ NativeShell, UiDriver }
+use std.ui.state.{ withSession }
+use std.ui.theme.{ Theme }
+use std.window.{ Event, Key, Modifiers, MouseButton }
+use.syntax std.core.syntax
+
+// MARK: Zero-Dependency Pure-Dark PNG Encoder (RGBA8, Uncompressed Stored DEFLATE)
+
+@private(file)
+pushU32Be :: fn(buf: inout Vec(u8), v: u32) {
+    buf.push(((v >> 24u32) & 0xFFu32).to(u8))
+    buf.push(((v >> 16u32) & 0xFFu32).to(u8))
+    buf.push(((v >> 8u32) & 0xFFu32).to(u8))
+    buf.push((v & 0xFFu32).to(u8))
+}
+
+@private(file)
+crc32Bytes :: fn(data: []u8) -> u32 {
+    crc := 0xFFFFFFFFu32
+    for i in 0usize..data.len() {
+        b := unsafe { data.getUnchecked(i) }.to(u32)
+        crc = crc ^ b
+        for _ in 0usize..8usize {
+            if (crc & 1u32) != 0u32 {
+                crc = (crc >> 1u32) ^ 0xEDB88320u32
+            } else {
+                crc = crc >> 1u32
+            }
+        }
+    }
+    return crc ^ 0xFFFFFFFFu32
+}
+
+@private(file)
+pushPngChunk :: fn(out: inout Vec(u8), tag: [4]u8, payload: []u8) {
+    pushU32Be(&out, payload.len().to(u32))
+    crcStart := out.len()
+    out.push(tag[0])
+    out.push(tag[1])
+    out.push(tag[2])
+    out.push(tag[3])
+    for i in 0usize..payload.len() {
+        out.push(unsafe { payload.getUnchecked(i) })
+    }
+    crc := crc32Bytes(out.asSlice()[crcStart..out.len()])
+    pushU32Be(&out, crc)
+}
+
+/// Encodes an RGBA8 pixel buffer into a valid PNG byte stream (no external dependencies).
+encodePng :: fn(width: u32, height: u32, in pixels: Vec(Rgba8)) -> Vec(u8) {
+    w := width.to(usize)
+    h := height.to(usize)
+    rowBytes := 1usize + w * 4usize
+    rawLen := rowBytes * h
+
+    // Build raw filtered scanlines (filter type 0 = None) + compute Adler-32.
+    raw := Vec(u8).withCapacity(rawLen)
+    s1 := 1u32
+    s2 := 0u32
+    for y in 0usize..h {
+        raw.push(0u8)
+        s1 = s1 % 65521u32
+        s2 = (s2 + s1) % 65521u32
+        rowBase := y * w
+        for x in 0usize..w {
+            px := unsafe { pixels.getUnchecked(rowBase + x) }
+            raw.push(px.r)
+            s1 = (s1 + px.r.to(u32)) % 65521u32
+            s2 = (s2 + s1) % 65521u32
+            raw.push(px.g)
+            s1 = (s1 + px.g.to(u32)) % 65521u32
+            s2 = (s2 + s1) % 65521u32
+            raw.push(px.b)
+            s1 = (s1 + px.b.to(u32)) % 65521u32
+            s2 = (s2 + s1) % 65521u32
+            raw.push(px.a)
+            s1 = (s1 + px.a.to(u32)) % 65521u32
+            s2 = (s2 + s1) % 65521u32
+        }
+    }
+    adler := (s2 << 16u32) | s1
+
+    // Wrap raw scanlines in a valid zlib stream using uncompressed DEFLATE stored blocks (<= 65535B each).
+    zlib := Vec(u8).withCapacity(rawLen + 64usize)
+    zlib.push(0x78u8)
+    zlib.push(0x01u8)
+    pos := 0usize
+    while pos < rawLen {
+        rem := rawLen - pos
+        blk := if rem > 65535usize { 65535usize } else { rem }
+        isLast := pos + blk >= rawLen
+        zlib.push(if isLast { 0x01u8 } else { 0x00u8 })
+        lo := (blk & 0xFFusize).to(u8)
+        hi := ((blk >> 8usize) & 0xFFusize).to(u8)
+        zlib.push(lo)
+        zlib.push(hi)
+        zlib.push(lo ^ 0xFFu8)
+        zlib.push(hi ^ 0xFFu8)
+        for i in 0usize..blk {
+            zlib.push(unsafe { raw.getUnchecked(pos + i) })
+        }
+        pos += blk
+    }
+    pushU32Be(&zlib, adler)
+
+    out := Vec(u8).withCapacity(zlib.len() + 64usize)
+    // PNG magic signature
+    out.push(137u8)
+    out.push(80u8)
+    out.push(78u8)
+    out.push(71u8)
+    out.push(13u8)
+    out.push(10u8)
+    out.push(26u8)
+    out.push(10u8)
+
+    // IHDR chunk
+    ihdr := Vec(u8).withCapacity(13usize)
+    pushU32Be(&ihdr, width)
+    pushU32Be(&ihdr, height)
+    ihdr.push(8u8) // bit depth
+    ihdr.push(6u8) // color type: RGBA
+    ihdr.push(0u8) // compression
+    ihdr.push(0u8) // filter
+    ihdr.push(0u8) // interlace
+    pushPngChunk(&out, [73u8, 72u8, 68u8, 82u8], ihdr.asSlice())
+
+    // IDAT chunk
+    pushPngChunk(&out, [73u8, 68u8, 65u8, 84u8], zlib.asSlice())
+
+    // IEND chunk
+    empty := Vec(u8).new()
+    pushPngChunk(&out, [73u8, 69u8, 78u8, 68u8], empty.asSlice())
+    return out
+}
+
+// MARK: String Parsing Helpers
+
+@private(file)
+trimAscii :: fn(s: str) -> str {
+    bytes := s.asBytes()
+    lo := 0usize
+    hi := bytes.len()
+    while lo < hi {
+        b := unsafe { bytes.getUnchecked(lo) }
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            lo += 1usize
+        } else {
+            break
+        }
+    }
+    while hi > lo {
+        b := unsafe { bytes.getUnchecked(hi - 1usize) }
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            hi -= 1usize
+        } else {
+            break
+        }
+    }
+    return unsafe { str.fromBytesUnchecked(bytes[lo..hi]) }
+}
+
+@private(file)
+startsWith :: fn(s: str, prefix: str) -> bool {
+    sb := s.asBytes()
+    pb := prefix.asBytes()
+    if sb.len() < pb.len() { return false }
+    for i in 0usize..pb.len() {
+        if unsafe { sb.getUnchecked(i) } != unsafe { pb.getUnchecked(i) } {
+            return false
+        }
+    }
+    return true
+}
+
+@private(file)
+containsStr :: fn(haystack: str, needle: str) -> bool {
+    hb := haystack.asBytes()
+    nb := needle.asBytes()
+    if nb.len() == 0usize { return true }
+    if hb.len() < nb.len() { return false }
+    limit := hb.len() - nb.len() + 1usize
+    for i in 0usize..limit {
+        ok := true
+        for j in 0usize..nb.len() {
+            if unsafe { hb.getUnchecked(i + j) } != unsafe { nb.getUnchecked(j) } {
+                ok = false
+                break
+            }
+        }
+        if ok { return true }
+    }
+    return false
+}
+
+@private(file)
+parseU64 :: fn(s: str, fallback: u64) -> u64 {
+    t := trimAscii(s)
+    bytes := t.asBytes()
+    if bytes.len() == 0usize { return fallback }
+    acc := 0u64
+    for i in 0usize..bytes.len() {
+        b := unsafe { bytes.getUnchecked(i) }
+        if b < 48u8 || b > 57u8 { return fallback }
+        acc = acc * 10u64 + (b - 48u8).to(u64)
+    }
+    return acc
+}
+
+@private(file)
+parseF32 :: fn(s: str, fallback: f32) -> f32 {
+    t := trimAscii(s)
+    bytes := t.asBytes()
+    if bytes.len() == 0usize { return fallback }
+    i := 0usize
+    neg := false
+    if unsafe { bytes.getUnchecked(0usize) } == 45u8 {
+        neg = true
+        i = 1usize
+    }
+    whole := 0.0f32
+    frac := 0.0f32
+    fracScale := 0.1f32
+    inFrac := false
+    sawDigit := false
+    while i < bytes.len() {
+        b := unsafe { bytes.getUnchecked(i) }
+        if b == 46u8 && !inFrac {
+            inFrac = true
+        } else if b >= 48u8 && b <= 57u8 {
+            sawDigit = true
+            d := (b - 48u8).to(f32)
+            if inFrac {
+                frac += d * fracScale
+                fracScale *= 0.1f32
+            } else {
+                whole = whole * 10.0f32 + d
+            }
+        } else {
+            return fallback
+        }
+        i += 1usize
+    }
+    if !sawDigit { return fallback }
+    v := whole + frac
+    return if neg { -v } else { v }
+}
+
+@private(file)
+splitFirstSpace :: fn(s: str) -> (str, str) {
+    bytes := s.asBytes()
+    for i in 0usize..bytes.len() {
+        if unsafe { bytes.getUnchecked(i) } == 32u8 {
+            left := unsafe { str.fromBytesUnchecked(bytes[0usize..i]) }
+            right := trimAscii(unsafe { str.fromBytesUnchecked(bytes[(i + 1usize)..bytes.len()]) })
+            return (left, right)
+        }
+    }
+    return (s, "")
+}
+
+// MARK: UiInspector
+
+/// Deterministic headless UI inspector for visual debugging, AI observation, and automated testing.
+UiInspector :: struct {
+    driver: UiDriver,
+    renderer: SoftwareRenderer,
+    textBackend: DefaultTextBackend,
+    atlas: GlyphAtlas,
+    a11y: NoopA11yBackend,
+    viewport: Rect,
+    scale: f32,
+    frameNum: u64 = 0u64,
+}
+
+extend UiInspector {
+    /// Creates a headless [`UiInspector`] matching a logical `width × height` window at [`scale`].
+    new :: fn(
+        width: u32 = 900u32,
+        height: u32 = 600u32,
+        scale: f32 = 1.0,
+        theme: Theme = Theme.dark(),
+    ) -> Self {
+        effScale := scale.max(1.0)
+        physW := (width.to(f32) * effScale + 0.5).to(u32).max(1u32)
+        physH := (height.to(f32) * effScale + 0.5).to(u32).max(1u32)
+        tb := defaultTextBackend()
+        tb.scale = effScale
+        return .{
+            driver = UiDriver.new(theme),
+            renderer = SoftwareRenderer.new(physW, physH),
+            textBackend = tb,
+            atlas = GlyphAtlas.new(2048u32, 2048u32),
+            a11y = NoopA11yBackend.{},
+            viewport = Rect.new(0.0, 0.0, width.to(f32), height.to(f32)),
+            scale = effScale,
+            frameNum = 0u64,
+        }
+    }
+
+    @private(file)
+    stepWithDt :: fn(inout self, dt: f32, view: inout fn()) {
+        drvPtr := Ptr.of(self.driver)
+        tbPtr := Ptr.of(self.textBackend)
+        renPtr := Ptr.of(self.renderer)
+        atlasPtr := Ptr.of(self.atlas)
+        a11yPtr := Ptr.of(self.a11y)
+        vp := self.viewport
+        sc := self.scale
+        _ = unsafe {
+            drvPtr.*.tickWithDt(dt, vp, sc, &tbPtr.*, &renPtr.*, &atlasPtr.*, &a11yPtr.*, &view)
+        }
+        self.frameNum += 1u64
+    }
+
+    /// Renders the current state immediately with `dt = 0.0` (no animation time advance).
+    renderFrame :: fn(inout self, view: inout fn()) {
+        self.driver.needRender = true
+        self.stepWithDt(0.0, &view)
+    }
+
+    /// Deterministically advances all animations by [`dt`] seconds and renders one frame.
+    tick :: fn(inout self, dt: f32 = 1.0 / 60.0, view: inout fn()) -> bool {
+        self.stepWithDt(dt, &view)
+        return self.driver.session.hasActiveAnimations()
+    }
+
+    /// Advances [`count`] deterministic frames at [`dt`] seconds per frame.
+    tickFrames :: fn(inout self, count: usize, dt: f32 = 1.0 / 60.0, view: inout fn()) {
+        for _ in 0usize..count {
+            _ = self.tick(dt, &view)
+        }
+    }
+
+    /// Advances frames until all animations settle (up to [`maxFrames`]).
+    settle :: fn(inout self, maxFrames: usize = 180usize, dt: f32 = 1.0 / 60.0, view: inout fn()) {
+        for _ in 0usize..maxFrames {
+            if !self.tick(dt, &view) {
+                break
+            }
+        }
+    }
+
+    /// Finds the laid-out bounds of the first A11y node matching [`label`] (exact match first, then substring).
+    findBounds :: fn(in self, label: str) -> Option(Rect) {
+        nLen := self.driver.session.a11yTree.nodes.len()
+        for i in 0usize..nLen {
+            if self.driver.session.a11yTree.nodes[i].label.view() == label {
+                return .some(self.driver.session.a11yTree.nodes[i].bounds)
+            }
+        }
+        for i in 0usize..nLen {
+            if containsStr(self.driver.session.a11yTree.nodes[i].label.view(), label) {
+                return .some(self.driver.session.a11yTree.nodes[i].bounds)
+            }
+        }
+        return .none
+    }
+
+    /// Moves the pointer to logical coordinates `(x, y)` and renders.
+    moveTo :: fn(inout self, x: f32, y: f32, view: inout fn()) {
+        self.driver.dispatchEvent(.mouseMoved(f32x2.new(x, y)))
+        self.renderFrame(&view)
+    }
+
+    /// Hovers the center of the widget matching [`label`].
+    hover :: fn(inout self, label: str, view: inout fn()) -> bool {
+        if self.findBounds(label) is .some(r) {
+            self.moveTo(r.x + r.w * 0.5, r.y + r.h * 0.5, &view)
+            return true
+        }
+        println(f"[inspect] hover: widget not found: {label}")
+        return false
+    }
+
+    /// Presses primary mouse button at `(x, y)` and renders (without releasing).
+    downAt :: fn(inout self, x: f32, y: f32, view: inout fn()) {
+        p := f32x2.new(x, y)
+        self.driver.dispatchEvent(.mouseMoved(p))
+        self.driver.dispatchEvent(.mouseDown(.left, p, Modifiers.none()))
+        self.renderFrame(&view)
+    }
+
+    /// Releases primary mouse button at `(x, y)` and renders.
+    upAt :: fn(inout self, x: f32, y: f32, view: inout fn()) {
+        p := f32x2.new(x, y)
+        self.driver.dispatchEvent(.mouseUp(.left, p, Modifiers.none()))
+        self.renderFrame(&view)
+    }
+
+    /// Clicks (moves, presses, renders, releases, renders) at `(x, y)`.
+    clickAt :: fn(inout self, x: f32, y: f32, view: inout fn()) {
+        self.downAt(x, y, &view)
+        self.upAt(x, y, &view)
+    }
+
+    /// Presses and holds the widget matching [`label`].
+    press :: fn(inout self, label: str, view: inout fn()) -> bool {
+        if self.findBounds(label) is .some(r) {
+            self.downAt(r.x + r.w * 0.5, r.y + r.h * 0.5, &view)
+            return true
+        }
+        println(f"[inspect] down: widget not found: {label}")
+        return false
+    }
+
+    /// Releases the pointer over the widget matching [`label`].
+    release :: fn(inout self, label: str, view: inout fn()) -> bool {
+        if self.findBounds(label) is .some(r) {
+            self.upAt(r.x + r.w * 0.5, r.y + r.h * 0.5, &view)
+            return true
+        }
+        println(f"[inspect] up: widget not found: {label}")
+        return false
+    }
+
+    /// Clicks the center of the widget matching [`label`].
+    click :: fn(inout self, label: str, view: inout fn()) -> bool {
+        if self.findBounds(label) is .some(r) {
+            self.clickAt(r.x + r.w * 0.5, r.y + r.h * 0.5, &view)
+            return true
+        }
+        println(f"[inspect] click: widget not found: {label}")
+        return false
+    }
+
+    /// Dispatches a keyboard key press and renders.
+    pressKey :: fn(inout self, key: Key, mods: Modifiers = Modifiers.none(), view: inout fn()) {
+        self.driver.dispatchEvent(.keyDown(key, mods))
+        self.renderFrame(&view)
+    }
+
+    /// Types UTF-8 text into the currently focused textField and renders.
+    typeText :: fn(inout self, text: str, view: inout fn()) {
+        bytes := text.asBytes()
+        for i in 0usize..bytes.len() {
+            if char.fromU32(unsafe { bytes.getUnchecked(i) }.to(u32)) is .some(ch) {
+                self.driver.dispatchEvent(.textInput(ch))
+            }
+        }
+        self.renderFrame(&view)
+    }
+
+    /// Saves the current rendered framebuffer as a PNG image at [`path`].
+    savePng :: fn(in self, path: str) -> bool {
+        pixels := self.renderer.toRgba8Pixels()
+        png := encodePng(self.renderer.width, self.renderer.height, pixels)
+        return match fs.write(path, png.asSlice()) {
+            .ok(_) => {
+                println(f"[inspect] saved {path} ({self.renderer.width}x{self.renderer.height}, frame={self.frameNum})")
+                true
+            },
+            .err(_) => {
+                println(f"[inspect] failed to write {path}")
+                false
+            },
+        }
+    }
+
+    /// Prints a structured summary of the A11y tree, focus state, and active animation tracks.
+    dumpTree :: fn(in self) {
+        println(f"[inspect] === frame={self.frameNum} activeAnims={self.driver.session.activeAnimCount} focusVisible={self.driver.session.focusVisible} ===")
+        nLen := self.driver.session.a11yTree.nodes.len()
+        for i in 0usize..nLen {
+            r := self.driver.session.a11yTree.nodes[i].bounds
+            foc := self.driver.session.a11yTree.nodes[i].state.focused
+            lbl := self.driver.session.a11yTree.nodes[i].label.view()
+            println(f"  node[{i}] label=\"{lbl}\" rect=({r.x.to(i32)},{r.y.to(i32)},{r.w.to(i32)},{r.h.to(i32)}) focused={foc}")
+        }
+        tLen := self.driver.session.animTracks.len()
+        for i in 0usize..tLen {
+            tr := self.driver.session.animTracks[i]
+            if tr.active {
+                println(f"  anim[{i}] val=({tr.value.x},{tr.value.y},{tr.value.z},{tr.value.w}) tgt=({tr.target.x},{tr.target.y},{tr.target.z},{tr.target.w}) vel=({tr.velocity.x},{tr.velocity.y},{tr.velocity.z},{tr.velocity.w})")
+            }
+        }
+    }
+
+    /// Executes a semicolon-separated inspection script against [`view`].
+    ///
+    /// Supported commands:
+    /// - `shot <path.png>` — save current framebuffer as PNG
+    /// - `dump` — print layout tree + active animations
+    /// - `hover <label>` / `move <x> <y>`
+    /// - `down <label>` / `up <label>` / `click <label>` / `clickAt <x> <y>`
+    /// - `key <tab|shift+tab|enter|space|left|right|up|down|backspace|esc>`
+    /// - `type <text>`
+    /// - `tick [frames] [dt_ms]` (default: 1 frame at 16.667ms)
+    /// - `settle` (tick until all animations finish)
+    runScript :: fn(inout self, script: str, view: inout fn()) {
+        // Always render initial frame 0 before running commands.
+        self.renderFrame(&view)
+
+        bytes := script.asBytes()
+        start := 0usize
+        n := bytes.len()
+        while start <= n {
+            end := start
+            while end < n && unsafe { bytes.getUnchecked(end) } != 59u8 && unsafe { bytes.getUnchecked(end) } != 10u8 {
+                end += 1usize
+            }
+            rawCmd := unsafe { str.fromBytesUnchecked(bytes[start..end]) }
+            cmd := trimAscii(rawCmd)
+            if cmd.len() > 0usize {
+                self.execCommand(cmd, &view)
+            }
+            start = end + 1usize
+        }
+    }
+
+    @private(file)
+    execCommand :: fn(inout self, cmd: str, view: inout fn()) {
+        if cmd == "dump" {
+            self.dumpTree()
+        } else if cmd == "settle" {
+            self.settle(180usize, 1.0 / 60.0, &view)
+        } else if startsWith(cmd, "shot ") {
+            path := trimAscii(unsafe { str.fromBytesUnchecked(cmd.asBytes()[5usize..cmd.len()]) })
+            _ = self.savePng(path)
+        } else if startsWith(cmd, "click ") {
+            lbl := trimAscii(unsafe { str.fromBytesUnchecked(cmd.asBytes()[6usize..cmd.len()]) })
+            _ = self.click(lbl, &view)
+        } else if startsWith(cmd, "down ") {
+            lbl := trimAscii(unsafe { str.fromBytesUnchecked(cmd.asBytes()[5usize..cmd.len()]) })
+            _ = self.press(lbl, &view)
+        } else if startsWith(cmd, "up ") {
+            lbl := trimAscii(unsafe { str.fromBytesUnchecked(cmd.asBytes()[3usize..cmd.len()]) })
+            _ = self.release(lbl, &view)
+        } else if startsWith(cmd, "hover ") {
+            lbl := trimAscii(unsafe { str.fromBytesUnchecked(cmd.asBytes()[6usize..cmd.len()]) })
+            _ = self.hover(lbl, &view)
+        } else if startsWith(cmd, "move ") {
+            args := trimAscii(unsafe { str.fromBytesUnchecked(cmd.asBytes()[5usize..cmd.len()]) })
+            parts := splitFirstSpace(args)
+            self.moveTo(parseF32(parts.0, 0.0), parseF32(parts.1, 0.0), &view)
+        } else if startsWith(cmd, "clickAt ") {
+            args := trimAscii(unsafe { str.fromBytesUnchecked(cmd.asBytes()[8usize..cmd.len()]) })
+            parts := splitFirstSpace(args)
+            self.clickAt(parseF32(parts.0, 0.0), parseF32(parts.1, 0.0), &view)
+        } else if startsWith(cmd, "type ") {
+            txt := unsafe { str.fromBytesUnchecked(cmd.asBytes()[5usize..cmd.len()]) }
+            self.typeText(txt, &view)
+        } else if startsWith(cmd, "key ") {
+            k := trimAscii(unsafe { str.fromBytesUnchecked(cmd.asBytes()[4usize..cmd.len()]) })
+            if k == "tab" {
+                self.pressKey(.tab, Modifiers.none(), &view)
+            } else if k == "shift+tab" {
+                self.pressKey(.tab, Modifiers.{ shift = true }, &view)
+            } else if k == "enter" {
+                self.pressKey(.enter, Modifiers.none(), &view)
+            } else if k == "space" {
+                self.pressKey(.space, Modifiers.none(), &view)
+            } else if k == "left" {
+                self.pressKey(.left, Modifiers.none(), &view)
+            } else if k == "right" {
+                self.pressKey(.right, Modifiers.none(), &view)
+            } else if k == "up" {
+                self.pressKey(.up, Modifiers.none(), &view)
+            } else if k == "down" {
+                self.pressKey(.down, Modifiers.none(), &view)
+            } else if k == "backspace" {
+                self.pressKey(.backspace, Modifiers.none(), &view)
+            } else if k == "esc" {
+                self.pressKey(.escape, Modifiers.none(), &view)
+            } else {
+                println(f"[inspect] unknown key: {k}")
+            }
+        } else if cmd == "tick" {
+            _ = self.tick(1.0 / 60.0, &view)
+        } else if startsWith(cmd, "tick ") {
+            args := trimAscii(unsafe { str.fromBytesUnchecked(cmd.asBytes()[5usize..cmd.len()]) })
+            parts := splitFirstSpace(args)
+            count := parseU64(parts.0, 1u64).to(usize)
+            dtMs := if parts.1.len() > 0usize { parseF32(parts.1, 16.6667) } else { 16.6667 }
+            self.tickFrames(count, dtMs * 0.001, &view)
+        } else {
+            println(f"[inspect] unknown command: {cmd}")
+        }
+    }
+}
+
+// MARK: Top-Level runApp Entry Points with Built-In DARK_UI_INSPECT Support
+
+/// Runs a reactive `std.ui` application where state is declared directly inside [`view`] via `useState(...)`.
+///
+/// When `DARK_UI_INSPECT` is set in the environment, runs headlessly via [`UiInspector`]
+/// executing the semicolon-separated inspection script (screenshots, interactions, deterministic ticks).
+runApp :: fn(
+    /// Window title bar text.
+    title: str = "Dark UI",
+    /// Initial window width in logical pixels.
+    width: u32 = 800u32,
+    /// Initial window height in logical pixels.
+    height: u32 = 520u32,
+    /// Initial theme (defaults to [`Theme.dark`]).
+    theme: Theme = Theme.dark(),
+    /// Declarative UI view function (declare local state inside via `useState`).
+    view: inout fn(),
+) {
+    if env.var("DARK_UI_INSPECT") is .ok(script) && script.len() > 0usize {
+        sc := match env.var("DARK_UI_INSPECT_SCALE") {
+            .ok(s) => parseF32(s.view(), 1.0).max(1.0),
+            .err(_) => 1.0f32,
+        }
+        insp := UiInspector.new(width, height, scale = sc, theme = theme)
+        insp.runScript(script.view(), &view)
+        return
+    }
+    match NativeShell.open(.{ title = title, width = width, height = height, theme = theme }) {
+        .some(shell) => {
+            s := shell
+            s.run(&view)
+        },
+        .none => println("error: failed to open native window"),
+    }
+}
+
+/// Runs a reactive `std.ui` application with an explicit top-level state struct initialized by [`init`].
+///
+/// Automatically supports headless inspection when `DARK_UI_INSPECT` is set.
+runApp :: fn(
+    /// Window title bar text.
+    title: str = "Dark UI",
+    /// Initial window width in logical pixels.
+    width: u32 = 800u32,
+    /// Initial window height in logical pixels.
+    height: u32 = 520u32,
+    /// Initial theme (defaults to [`Theme.dark`]).
+    theme: Theme = Theme.dark(),
+    /// State initializer run with [`UiSession`] bound in `context.user`.
+    init: inout fn() -> $S,
+    /// Declarative UI view builder invoked whenever state or interaction changes.
+    view: inout fn(inout S),
+) {
+    if env.var("DARK_UI_INSPECT") is .ok(script) && script.len() > 0usize {
+        sc := match env.var("DARK_UI_INSPECT_SCALE") {
+            .ok(s) => parseF32(s.view(), 1.0).max(1.0),
+            .err(_) => 1.0f32,
+        }
+        insp := UiInspector.new(width, height, scale = sc, theme = theme)
+        state := withSession(&insp.driver.session) { init() }
+        insp.runScript(script.view()) { view(&state) }
+        return
+    }
+    match NativeShell.open(.{ title = title, width = width, height = height, theme = theme }) {
+        .some(shell) => {
+            s := shell
+            s.runWithState(&init, &view)
+        },
+        .none => println("error: failed to open native window"),
+    }
+}

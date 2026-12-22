@@ -16,8 +16,9 @@ use.export std.gfx.color.{ Color, CornerRadius, Paint, Shadow }
 use.export std.gfx.layout.{ Align, AlignSelf, DisplayMode, FlexWrap, Justify, Length, Overflow }
 use.export std.gfx.text.{ FontWeight }
 
-// MARK: Layer 1 — Platform Shell
-use.export std.ui.shell.{ AppShell, NativeShell, ShellConfig, UiDriver, runApp }
+// MARK: Layer 1 — Platform Shell & Inspector
+use.export std.ui.shell.{ AppShell, NativeShell, ShellConfig, UiDriver }
+use.export std.ui.inspector.{ UiInspector, encodePng, runApp }
 use.export std.window.{ KeyboardKind }
 
 // MARK: Layer 2 — Core UI Engine

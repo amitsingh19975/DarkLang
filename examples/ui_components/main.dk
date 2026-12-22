@@ -1,0 +1,496 @@
+//! Complete `std.ui` Component Gallery & Expressive Motion Showcase.
+//!
+//! Run with:
+//!   dark run ./examples/ui_components
+//!
+//! Demonstrates every built-in `std.ui` component with SwiftUI + Material 3 Expressive spring physics:
+//! - Layout: `vstack`, `hstack`, `zstack`, `grid`, `box`, `card`, `toolbar`, `scrollView`, `spacer`, `divider`
+//! - Display: `heading`, `text` (all 11 `FontRole`s + `shrinkToFit`), `badge`, `progressBar`, `customCanvas`
+//! - Controls: `button` (all 5 `Variant`s, 5 `Tone`s, 3 `ControlSize`s), `chip`, `segmentedControl`, `tabs`,
+//!   `toggle`, `checkbox`, `slider`, `textField`
+//! - Overlays & Motion: `sheet`, `toast`, `viewTransition`, `transitionId`, `Animation.bouncy` / `spatialFast`
+
+use std.core.geom.{ Insets, Rect }
+use std.core.geom.vec
+use std.gfx.color.{ Color, CornerRadius, Paint }
+use std.string.{ String }
+use std.ui.{
+    Align,
+    Animation,
+    ControlSize,
+    Density,
+    Elevation,
+    FontRole,
+    Justify,
+    State,
+    Style,
+    Theme,
+    ThemeMode,
+    Tone,
+    Variant,
+    activeTheme,
+    badge,
+    box,
+    button,
+    card,
+    checkbox,
+    chip,
+    customCanvas,
+    divider,
+    grid,
+    heading,
+    hstack,
+    progressBar,
+    runApp,
+    scrollView,
+    segmentedControl,
+    sheet,
+    slider,
+    spacer,
+    tabs,
+    text,
+    textField,
+    toast,
+    toggle,
+    toolbar,
+    useState,
+    useStateWith,
+    viewTransition,
+    vstack,
+    withTheme,
+    zstack,
+}
+
+buttonsAndChipsPage :: fn(lastAction: State(String)) {
+    fSpring := useState(true)
+    fGlass := useState(true)
+    fA11y := useState(false)
+    fSimd := useState(true)
+
+    grid(columns = 2u32, gap = 14.0, flex = 1.0) {
+        card(gap = 12.0, elevation = .raised) {
+            heading("Button Variants & Sizes", role = .headline)
+            text("Press and hold to see M3 Expressive corner morph + tactile spring scale.", role = .caption, muted = true)
+
+            hstack(gap = 8.0, align = .center) {
+                if button("Solid", variant = .solid, tone = .accent, key = "b-solid") {
+                    lastAction.set(String.from("Clicked Solid Button"))
+                }
+                if button("Tonal", variant = .tonal, tone = .accent, key = "b-tonal") {
+                    lastAction.set(String.from("Clicked Tonal Button"))
+                }
+                if button("Outline", variant = .outline, tone = .accent, key = "b-outline") {
+                    lastAction.set(String.from("Clicked Outline Button"))
+                }
+                if button("Ghost", variant = .ghost, tone = .accent, key = "b-ghost") {
+                    lastAction.set(String.from("Clicked Ghost Button"))
+                }
+                if button("Glass", variant = .glass, tone = .accent, key = "b-glass") {
+                    lastAction.set(String.from("Clicked Glass Button"))
+                }
+            }
+
+            divider()
+            text("Control Sizes & Disabled", role = .subheadline, muted = true)
+            hstack(gap = 8.0, align = .center) {
+                if button("Small", variant = .solid, size = .sm, key = "b-sm") {
+                    lastAction.set(String.from("Small Button"))
+                }
+                if button("Medium", variant = .solid, size = .md, key = "b-md") {
+                    lastAction.set(String.from("Medium Button"))
+                }
+                if button("Large", variant = .solid, size = .lg, key = "b-lg") {
+                    lastAction.set(String.from("Large Button"))
+                }
+                _ = button("Disabled", variant = .solid, disabled = true, key = "b-dis")
+            }
+        }
+
+        card(gap = 12.0, elevation = .raised) {
+            heading("Semantic Tones, Chips & Badges", role = .headline)
+            hstack(gap = 8.0, align = .center) {
+                if button("Accent", variant = .tonal, tone = .accent, size = .sm, key = "t-acc") {
+                    lastAction.set(String.from("Tone: Accent"))
+                }
+                if button("Neutral", variant = .tonal, tone = .neutral, size = .sm, key = "t-neu") {
+                    lastAction.set(String.from("Tone: Neutral"))
+                }
+                if button("Success", variant = .tonal, tone = .success, size = .sm, key = "t-suc") {
+                    lastAction.set(String.from("Tone: Success"))
+                }
+                if button("Warning", variant = .tonal, tone = .warning, size = .sm, key = "t-wrn") {
+                    lastAction.set(String.from("Tone: Warning"))
+                }
+                if button("Danger", variant = .tonal, tone = .danger, size = .sm, key = "t-dng") {
+                    lastAction.set(String.from("Tone: Danger"))
+                }
+            }
+
+            divider()
+            text("Interactive Filter Chips", role = .subheadline, muted = true)
+            hstack(gap = 6.0, align = .center) {
+                if chip("Springs", selected = fSpring.get(), tone = .accent, key = "ch-sp") {
+                    fSpring.update { |v| !v }
+                }
+                if chip("Liquid Glass", selected = fGlass.get(), tone = .success, key = "ch-gl") {
+                    fGlass.update { |v| !v }
+                }
+                if chip("A11y Tree", selected = fA11y.get(), tone = .warning, key = "ch-a11y") {
+                    fA11y.update { |v| !v }
+                }
+                if chip("SIMD 120Hz", selected = fSimd.get(), tone = .danger, key = "ch-simd") {
+                    fSimd.update { |v| !v }
+                }
+            }
+
+            divider()
+            text("Semantic Badges", role = .subheadline, muted = true)
+            hstack(gap = 8.0, align = .center) {
+                badge("Accent", tone = .accent)
+                badge("Neutral", tone = .neutral)
+                badge("Success", tone = .success)
+                badge("Warning", tone = .warning)
+                badge("Danger", tone = .danger)
+            }
+        }
+    }
+}
+
+controlsAndCanvasPage :: fn() {
+    swHaptics := useState(true)
+    swBlur := useState(true)
+    cbAutoSave := useState(true)
+    cbTelemetry := useState(false)
+    level := useState(0.65f32)
+    inputVal := useStateWith { String.from("Dark Expressive UI") }
+
+    grid(columns = 2u32, gap = 14.0, flex = 1.0) {
+        card(gap = 12.0, elevation = .raised) {
+            heading("Spring Toggles, Checkboxes & Input", role = .headline)
+            toggle("Squishy Spring Switch", swHaptics, key = "sw-haptics")
+            toggle("Adaptive Backdrop Blur", swBlur, key = "sw-blur")
+            divider()
+            checkbox("Auto-save workspace", cbAutoSave, key = "cb-save")
+            checkbox("Send anonymous metrics", cbTelemetry, key = "cb-tel")
+            divider()
+            text("Text Field (smooth focus glow + native shortcuts)", role = .caption, muted = true)
+            textField(inputVal, placeholder = "Type something...", key = "tf-main")
+            lenStr := f"Length: {inputVal.withRef { |s| s.len() }} bytes"
+            text(lenStr.view(), role = .caption2, muted = true)
+        }
+
+        card(gap = 12.0, elevation = .raised) {
+            heading("Slider, Progress & Custom Canvas", role = .headline)
+            slider("Expressive Level", level, min = 0.0, max = 1.0, step = 0.05, key = "sl-level")
+            progressBar(level.get(), label = "Spring Progress")
+
+            hstack(gap = 6.0, align = .center) {
+                text("Jump to:", role = .caption, muted = true)
+                if button("15%", variant = .tonal, size = .sm, key = "jmp-15") { level.set(0.15f32) }
+                if button("50%", variant = .tonal, size = .sm, key = "jmp-50") { level.set(0.50f32) }
+                if button("95%", variant = .tonal, size = .sm, key = "jmp-95") { level.set(0.95f32) }
+            }
+
+            curLevel := level.get()
+            th := activeTheme()
+            customCanvas(
+                width = 380.0,
+                height = 84.0,
+                style = .{ bg = .some(Paint.color(th.surfaceInset)), radius = .all(10.0) },
+            ) { |canvas|
+                bars := 14usize
+                gap := 6.0f32
+                bw := (360.0 - gap * 13.0) / 14.0
+                for i in 0usize..bars {
+                    frac := (i + 1usize).to(f32) / bars.to(f32)
+                    active := frac <= curLevel + 0.02
+                    h := if active { 14.0 + frac * 56.0 } else { 12.0 }
+                    x := 10.0 + i.to(f32) * (bw + gap)
+                    y := 74.0 - h
+                    col := if active {
+                        th.accent.toOklab().lerp(th.success.toOklab(), frac).toLinearSrgb()
+                    } else {
+                        th.surfaceHover
+                    }
+                    canvas.fillRoundedRect(Rect.new(x, y, bw, h), CornerRadius.all(4.0), Paint.color(col))
+                }
+            }
+        }
+    }
+}
+
+typographyAndSurfacesPage :: fn() {
+    grid(columns = 2u32, gap = 14.0, flex = 1.0) {
+        card(gap = 8.0, elevation = .raised) {
+            heading("Dynamic Type FontRole Scale", role = .headline)
+            scrollView(gap = 4.0, flex = 1.0, style = .{ height = .px(260.0) }, key = "typo-scroll") {
+                text("largeTitle (2.0x)", role = .largeTitle)
+                text("title (1.55x)", role = .title)
+                text("title2 (1.35x)", role = .title2)
+                text("title3 (1.20x)", role = .title3)
+                text("headline (1.08x Semibold)", role = .headline)
+                text("body (1.00x Regular)", role = .body)
+                text("callout (0.95x)", role = .callout)
+                text("subheadline (0.90x)", role = .subheadline)
+                text("footnote (0.85x)", role = .footnote, muted = true)
+                text("caption (0.80x)", role = .caption, muted = true)
+                text("caption2 (0.72x)", role = .caption2, muted = true)
+            }
+        }
+
+        vstack(gap = 12.0, flex = 1.0) {
+            card(gap = 8.0, elevation = .raised) {
+                heading("Shrink-to-Fit Text", role = .headline)
+                box(
+                    padding = .symmetric(10.0, 8.0),
+                    style = .{
+                        width = .px(220.0),
+                        bg = .some(Paint.color(activeTheme().surfaceInset)),
+                        borderColor = .some(activeTheme().border),
+                        borderWidth = 1.0,
+                        radius = .all(8.0),
+                    },
+                ) {
+                    text(
+                        "Long title that automatically shrinks to fit 220px",
+                        role = .title3,
+                        shrinkToFit = true,
+                        minFontSize = 9.0,
+                    )
+                }
+            }
+
+            grid(columns = 2u32, gap = 10.0, flex = 1.0) {
+                card(gap = 4.0, padding = .all(12.0), elevation = .flat) {
+                    text("Flat Surface", role = .headline)
+                    text("Zero shadow, subtle hairline.", role = .caption, muted = true)
+                }
+                card(gap = 4.0, padding = .all(12.0), elevation = .raised) {
+                    text("Raised Surface", role = .headline)
+                    text("Soft drop shadow + specular rim.", role = .caption, muted = true)
+                }
+                card(gap = 4.0, padding = .all(12.0), elevation = .overlay) {
+                    text("Overlay Surface", role = .headline)
+                    text("Elevated floating popovers.", role = .caption, muted = true)
+                }
+                card(gap = 4.0, padding = .all(12.0), elevation = .glass) {
+                    text("Liquid Glass", role = .headline)
+                    text("SIMD backdrop blur + rim.", role = .caption, muted = true)
+                }
+            }
+        }
+    }
+}
+
+overlaysAndMotionPage :: fn(
+    showSheet: State(bool),
+    showToast: State(bool),
+    toastTone: State(usize),
+) {
+    expanded := useState(false, key = "hero-exp")
+    th := activeTheme()
+
+    grid(columns = 2u32, gap = 14.0, flex = 1.0) {
+        card(gap = 12.0, elevation = .raised) {
+            heading("Sheets, Toasts & Glass Toolbar", role = .headline)
+            text("Sheets spring-scale & slide up with frosted glass; toasts pop in with bouncy physics.", role = .caption, muted = true)
+
+            hstack(gap = 8.0, align = .center) {
+                if button("Open Glass Sheet", variant = .solid, tone = .accent, key = "ov-sheet") {
+                    showSheet.set(true)
+                }
+                if button("Success Toast", variant = .tonal, tone = .success, size = .sm, key = "ov-t-ok") {
+                    toastTone.set(1usize)
+                    showToast.set(true)
+                }
+                if button("Warning Toast", variant = .tonal, tone = .warning, size = .sm, key = "ov-t-wrn") {
+                    toastTone.set(2usize)
+                    showToast.set(true)
+                }
+                if button("Danger Toast", variant = .tonal, tone = .danger, size = .sm, key = "ov-t-err") {
+                    toastTone.set(3usize)
+                    showToast.set(true)
+                }
+            }
+
+            divider()
+            text("Adaptive Liquid Glass Toolbar", role = .subheadline, muted = true)
+            toolbar(elevation = .glass, key = "ov-toolbar") {
+                _ = button("Bold", variant = .ghost, tone = .neutral, size = .sm, key = "tb-b")
+                _ = button("Italic", variant = .ghost, tone = .neutral, size = .sm, key = "tb-i")
+                _ = button("Link", variant = .tonal, tone = .accent, size = .sm, key = "tb-l")
+                spacer()
+                badge("Glass Bar", tone = .accent)
+            }
+        }
+
+        card(gap = 12.0, elevation = .raised) {
+            heading("Shared-Element Hero Morph", role = .headline)
+            text("Click Toggle to morph bounds & radius via `transitionId` spring physics.", role = .caption, muted = true)
+
+            if button(
+                if expanded.get() { "Collapse Card" } else { "Expand Hero Card" },
+                variant = .tonal,
+                tone = .accent,
+                size = .sm,
+                key = "hero-toggle",
+            ) {
+                expanded.update { |v| !v }
+            }
+
+            if expanded.get() {
+                card(
+                    gap = 6.0,
+                    padding = .all(16.0),
+                    elevation = .glass,
+                    style = .{
+                        bg = .some(Paint.color(th.accentSubtle)),
+                        radius = .all(18.0),
+                        transitionId = "gallery-hero",
+                        transitionAnim = .some(Animation.bouncy()),
+                    },
+                ) {
+                    heading("Expanded Hero State", role = .title3)
+                    text("Interruptible 4-lane SIMD spring morphs position, size, and corner radius automatically.", role = .caption)
+                }
+            } else {
+                hstack(align = .center) {
+                    card(
+                        gap = 2.0,
+                        padding = .symmetric(14.0, 8.0),
+                        elevation = .flat,
+                        style = .{
+                            bg = .some(Paint.color(th.accentSubtle)),
+                            radius = .all(999.0),
+                            transitionId = "gallery-hero",
+                            transitionAnim = .some(Animation.bouncy()),
+                        },
+                    ) {
+                        text("Compact Pill", role = .subheadline)
+                    }
+                    spacer()
+                }
+            }
+        }
+    }
+}
+
+main :: fn() {
+    runApp(
+        title = "Dark std.ui — Complete Component Gallery",
+        width = 980u32,
+        height = 680u32,
+    ) {
+        modeIdx := useState(0usize)
+        seedIdx := useState(0usize)
+        densityIdx := useState(1usize)
+        tabIdx := useState(0usize)
+        textScalePct := useState(100i64)
+        showSheet := useState(false)
+        showToast := useState(false)
+        toastToneIdx := useState(1usize)
+        lastAction := useStateWith { String.from("Interact with any control to see spring animations") }
+
+        seed := match seedIdx.get() {
+            1usize => Color.hex(0x8B5CF6u32),
+            2usize => Color.hex(0x10B981u32),
+            3usize => Color.hex(0xF97316u32),
+            _ => Color.hex(0x3B82F6u32),
+        }
+        mode := match modeIdx.get() {
+            1usize => ThemeMode.light,
+            2usize => ThemeMode.highContrast,
+            _ => ThemeMode.dark,
+        }
+        density := match densityIdx.get() {
+            0usize => Density.compact,
+            2usize => Density.touch,
+            _ => Density.comfortable,
+        }
+        curTheme := Theme.fromSeed(seed, mode, density).withTextScale(textScalePct.get().to(f32) * 0.01)
+
+        withTheme(curTheme) {
+            zstack(flex = 1.0, style = .{ bg = .some(Paint.color(activeTheme().bg)) }) {
+                vstack(gap = 12.0, padding = .all(20.0), flex = 1.0) {
+                    // Header
+                    hstack(gap = 10.0, align = .center) {
+                        heading("Dark std.ui Component Gallery", role = .title2, shrinkToFit = true)
+                        badge("SwiftUI + M3 Expressive")
+                        spacer()
+                        modes := ["Dark", "Light", "Contrast"]
+                        segmentedControl(modeIdx, modes.asSlice(), variant = .solid, key = "gal-mode")
+                    }
+
+                    // Theme & Dynamic Type Controls
+                    toolbar(gap = 10.0, elevation = .glass, key = "gal-theme-bar") {
+                        seeds := ["Ocean", "Violet", "Emerald", "Coral"]
+                        segmentedControl(seedIdx, seeds.asSlice(), variant = .tonal, key = "gal-seed")
+                        densities := ["Compact", "Comfort", "Touch"]
+                        segmentedControl(densityIdx, densities.asSlice(), variant = .tonal, key = "gal-dens")
+                        spacer()
+                        text("Type:", role = .caption, muted = true)
+                        if button("-", variant = .ghost, tone = .neutral, size = .sm, key = "ts-dec") {
+                            textScalePct.set((textScalePct.get() - 10i64).max(70i64))
+                        }
+                        tsStr := f"{textScalePct.get()}%"
+                        text(tsStr.view(), role = .caption)
+                        if button("+", variant = .ghost, tone = .neutral, size = .sm, key = "ts-inc") {
+                            textScalePct.set((textScalePct.get() + 10i64).min(180i64))
+                        }
+                    }
+
+                    // Section Tabs with sliding FLIP indicator
+                    hstack(gap = 10.0, align = .center) {
+                        sections := ["Buttons & Chips", "Controls & Canvas", "Typography & Surfaces", "Overlays & Motion"]
+                        tabs(tabIdx, sections.asSlice(), tone = .accent, key = "gal-tabs")
+                        spacer()
+                        statusStr := lastAction.withRef { |s| String.from(s.view()) }
+                        text(statusStr.view(), role = .caption, muted = true, shrinkToFit = true)
+                    }
+
+                    // Route-transitioned page content
+                    routeKey := match tabIdx.get() {
+                        1usize => "controls",
+                        2usize => "typography",
+                        3usize => "overlays",
+                        _ => "buttons",
+                    }
+                    viewTransition(routeKey, anim = Animation.effectsFast(), key = "gal-route") {
+                        match tabIdx.get() {
+                            1usize => controlsAndCanvasPage(),
+                            2usize => typographyAndSurfacesPage(),
+                            3usize => overlaysAndMotionPage(showSheet, showToast, toastToneIdx),
+                            _ => buttonsAndChipsPage(lastAction),
+                        }
+                    }
+
+                    // Floating Toast
+                    tTone := match toastToneIdx.get() {
+                        1usize => Tone.success,
+                        2usize => Tone.warning,
+                        3usize => Tone.danger,
+                        _ => Tone.neutral,
+                    }
+                    tMsg := match toastToneIdx.get() {
+                        1usize => "Success toast — bouncy spring entrance!",
+                        2usize => "Warning toast — OKLCH contrast checked!",
+                        3usize => "Danger toast — interruptible exit animation!",
+                        _ => "Neutral Liquid Glass toast!",
+                    }
+                    toast(showToast, tMsg, tone = tTone, key = "gal-toast")
+                }
+
+                // Modal Glass Sheet
+                sheet(showSheet, title = "Adaptive Liquid Glass Sheet", width = 460.0, key = "gal-sheet") {
+                    text("Enters with spring scale (0.92 -> 1.0), vertical slide-up, and separable SIMD backdrop blur.")
+                    text("Try switching Theme Mode to 'Contrast' or resizing Dynamic Type above!", role = .caption, muted = true)
+                    hstack(justify = .end, gap = 8.0) {
+                        if button("Done", variant = .solid, tone = .accent, key = "gal-sheet-ok") {
+                            showSheet.set(false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

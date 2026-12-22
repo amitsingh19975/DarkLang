@@ -375,6 +375,8 @@ UiSession :: struct: ~Send, ~Sync {
     activeId: Option(UiId) = .none,
     /// Widget currently holding keyboard & a11y focus.
     focusedId: Option(UiId) = .none,
+    /// CSS `:focus-visible` flag: `true` when focus was moved via keyboard or a11y, `false` on pointer/touch.
+    focusVisible: bool = false,
     /// Last known pointer position in logical window pixels.
     pointerPos: f32x2 = [0.0, 0.0],
     /// `true` while the primary mouse button or primary touch is pressed.

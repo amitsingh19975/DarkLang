@@ -104,6 +104,12 @@ UiNode :: struct {
     minVal: f32 = 0.0,
     /// Maximum numeric bound.
     maxVal: f32 = 1.0,
+    /// Animated hover progress (`0.0..=1.0`).
+    animHover: f32 = 0.0,
+    /// Animated press/active progress (`0.0..=1.0`, may overshoot slightly with spring).
+    animPress: f32 = 0.0,
+    /// Widget-specific animated state (e.g. checkbox check pop, slider animated value, textField focus).
+    animState: f32 = 0.0,
     /// Whether this control is disabled.
     disabled: bool = false,
     /// Whether this node can receive keyboard / a11y focus.
@@ -114,6 +120,16 @@ UiNode :: struct {
     imageId: Option(ImageId) = .none,
     /// Index into [`UiFrame.customLists`] for `.customCanvas` widgets.
     customListIdx: Option(usize) = .none,
+    /// Optional active child ordinal for spring-animated sliding indicators (`segmentedControl`, `tabs`).
+    activeChildIdx: Option(usize) = .none,
+    /// Background fill color for the sliding indicator pill.
+    indicatorColor: Option(Color) = .none,
+    /// Optional bottom accent bar color for the sliding indicator (M3 Expressive tabs).
+    indicatorAccent: Option(Color) = .none,
+    /// Corner radius for the sliding indicator pill.
+    indicatorRadius: CornerRadius = .zero(),
+    /// Live spring-interpolated bounds of the sliding indicator (populated after layout).
+    indicatorRect: Option(Rect) = .none,
 
     /// Accessibility overrides.
     a11y: A11yProps = .{},
@@ -404,6 +420,25 @@ extend UiFrame {
             self.layoutTree.compute(NodeId.{ raw = r.to(u32) }, viewport, &measurer)
         }
 
+        // Update spring-animated sliding indicators (`segmentedControl`, `tabs`).
+        for i in 0usize..self.nodes.len() {
+            if self.nodes[i].activeChildIdx is .some(targetOrdinal) {
+                cOpt := self.nodes[i].firstChild
+                ord := 0usize
+                while cOpt is .some(cIdx) {
+                    if ord == targetOrdinal {
+                        targetRect := self.layoutTree.rectOf(NodeId.{ raw = cIdx.to(u32) })
+                        indId := UiId.{ raw = self.nodes[i].id.raw ^ 0x494E444943415452u64 }
+                        curRect := session.animateValue(indId, targetRect, Animation.spatialFast())
+                        self.nodes[i].indicatorRect = .some(curRect)
+                        break
+                    }
+                    ord += 1usize
+                    cOpt = self.nodes[cIdx].nextSibling
+                }
+            }
+        }
+
         // Update CSS-style `transitionId` FLIP snapshots & active rect/radius springs.
         for i in 0usize..self.nodes.len() {
             tid := self.nodes[i].style.transitionId
@@ -411,10 +446,17 @@ extend UiFrame {
                 bounds := self.layoutTree.rectOf(NodeId.{ raw = i.to(u32) })
                 st := self.nodes[i].style
                 th := self.nodes[i].theme
-                effRad := if st.radius.isZero() && self.nodes[i].kind == .card {
+                rawRad := if st.radius.isZero() && self.nodes[i].kind == .card {
                     th.cardRadius
                 } else {
                     st.radius
+                }
+                maxR := (bounds.w * 0.5).min(bounds.h * 0.5).max(0.0)
+                effRad := CornerRadius.{
+                    tl = rawRad.tl.min(maxR),
+                    tr = rawRad.tr.min(maxR),
+                    br = rawRad.br.min(maxR),
+                    bl = rawRad.bl.min(maxR),
                 }
                 spec := st.transitionAnim ?? Animation.spatialDefault()
                 session.updateViewTransition(hashTransitionId(tid), bounds, effRad, spec)
@@ -579,28 +621,47 @@ extend UiFrame {
         isHovered := match session.hoveredId { .some(h) => h == id, .none => false }
         isActive := match session.activeId { .some(a) => a == id, .none => false }
         isFocused := match session.focusedId { .some(f) => f == id, .none => false }
+        isFocusVisible := isFocused && session.focusVisible
 
         hasOpacity := st.opacity < 1.0
         if hasOpacity {
             canvas.pushOpacity(st.opacity)
         }
 
-        hasTransitionXform := false
+        hasStyleXform := (st.scale - 1.0).abs() > 0.0005 || st.offset.x.abs() > 0.0005 || st.offset.y.abs() > 0.0005
+        if hasStyleXform {
+            cx := r.x + r.w * 0.5
+            cy := r.y + r.h * 0.5
+            sc := st.scale
+            tx := cx * (1.0 - sc) + st.offset.x
+            ty := cy * (1.0 - sc) + st.offset.y
+            canvas.pushTransform(Affine2.{ a = sc, b = 0.0, c = 0.0, d = sc, tx = tx, ty = ty })
+        }
+
+        transitionDx := 0.0f32
+        transitionDy := 0.0f32
+        hasTransitionOffset := false
         if st.transitionId.len() > 0usize {
-            effRad := if st.radius.isZero() && self.nodes[idx].kind == .card {
+            rawRad := if st.radius.isZero() && self.nodes[idx].kind == .card {
                 th.cardRadius
             } else {
                 st.radius
             }
+            maxR := (r.w * 0.5).min(r.h * 0.5).max(0.0)
+            effRad := CornerRadius.{
+                tl = rawRad.tl.min(maxR),
+                tr = rawRad.tr.min(maxR),
+                br = rawRad.br.min(maxR),
+                bl = rawRad.bl.min(maxR),
+            }
             if session.activeTransitionOverride(hashTransitionId(st.transitionId), r, effRad) is .some(ov) {
-                animRect := ov.rect
+                // Morph container bounds & radius directly at crisp 1x resolution (no stretched text/strokes);
+                // children translate with the morphing origin inside the rounded clip.
+                transitionDx = ov.rect.x - r.x
+                transitionDy = ov.rect.y - r.y
+                hasTransitionOffset = transitionDx.abs() > 0.01 || transitionDy.abs() > 0.01
+                r = ov.rect
                 st.radius = ov.radius
-                sx := if r.w > 0.5 { animRect.w / r.w } else { 1.0 }
-                sy := if r.h > 0.5 { animRect.h / r.h } else { 1.0 }
-                tx := animRect.x - r.x * sx
-                ty := animRect.y - r.y * sy
-                canvas.pushTransform(Affine2.{ a = sx, b = 0.0, c = 0.0, d = sy, tx = tx, ty = ty })
-                hasTransitionXform = true
             }
         }
 
@@ -730,7 +791,7 @@ extend UiFrame {
             .progressBar => {
                 rad := CornerRadius.all(r.h * 0.5)
                 canvas.fillRoundedRect(r, rad, Paint.color(th.surfaceHover))
-                ratio := self.nodes[idx].numVal.clamp(0.0, 1.0)
+                ratio := self.nodes[idx].animState.clamp(0.0, 1.0)
                 fillW := r.w * ratio
                 if fillW > 1.0 {
                     fillRect := Rect.new(r.x, r.y, fillW, r.h)
@@ -747,13 +808,34 @@ extend UiFrame {
             },
             .button => {
                 baseRad := if st.radius.isZero() { th.controlRadius } else { st.radius }
-                // M3 Expressive tactile shape morph: slightly rounder corners on press.
-                rad := if isActive && !self.nodes[idx].disabled {
+                pressT := self.nodes[idx].animPress
+                hoverT := self.nodes[idx].animHover.clamp(0.0, 1.0)
+                dis := self.nodes[idx].disabled
+
+                // SwiftUI + M3 Expressive tactile spring scale on press.
+                btnScale := if dis { 1.0f32 } else { 1.0 - 0.04 * pressT }
+                hasBtnScale := (btnScale - 1.0).abs() > 0.0005
+                if hasBtnScale {
+                    cx := r.x + r.w * 0.5
+                    cy := r.y + r.h * 0.5
+                    canvas.pushTransform(Affine2.{
+                        a = btnScale,
+                        b = 0.0,
+                        c = 0.0,
+                        d = btnScale,
+                        tx = cx * (1.0 - btnScale),
+                        ty = cy * (1.0 - btnScale),
+                    })
+                }
+
+                // M3 Expressive continuous corner-radius morph on press.
+                morph := if dis { 0.0f32 } else { pressT.clamp(0.0, 1.25) * 4.0 }
+                rad := if morph > 0.05 {
                     CornerRadius.{
-                        tl = (baseRad.tl + 3.0).min(r.h * 0.5),
-                        tr = (baseRad.tr + 3.0).min(r.h * 0.5),
-                        br = (baseRad.br + 3.0).min(r.h * 0.5),
-                        bl = (baseRad.bl + 3.0).min(r.h * 0.5),
+                        tl = (baseRad.tl + morph).min(r.h * 0.5),
+                        tr = (baseRad.tr + morph).min(r.h * 0.5),
+                        br = (baseRad.br + morph).min(r.h * 0.5),
+                        bl = (baseRad.bl + morph).min(r.h * 0.5),
                     }
                 } else {
                     baseRad
@@ -762,19 +844,18 @@ extend UiFrame {
                 variant := self.nodes[idx].variant
                 toneCol := th.toneColor(tone)
                 subtleCol := th.toneSubtle(tone)
-                dis := self.nodes[idx].disabled
+                pt := pressT.clamp(0.0, 1.0)
 
                 fgCol := th.text
                 match variant {
                     .solid => {
                         fill := if dis {
                             th.surface.mulAlpha(0.5)
-                        } else if isActive {
-                            toneCol.scaleExposure(0.84)
-                        } else if isHovered {
-                            toneCol.scaleExposure(1.12)
-                        } else {
+                        } else if hoverT <= 0.001 && pt <= 0.001 {
                             toneCol
+                        } else {
+                            c1 := toneCol.toOklab().lerp(toneCol.scaleExposure(1.12).toOklab(), hoverT)
+                            c1.lerp(toneCol.scaleExposure(0.84).toOklab(), pt).toLinearSrgb()
                         }
                         canvas.fillRoundedRect(r, rad, Paint.color(fill))
                         fgCol = if dis { th.textMuted } else { Theme.onColor(toneCol) }
@@ -782,12 +863,11 @@ extend UiFrame {
                     .tonal => {
                         fill := if dis {
                             th.surface.mulAlpha(0.4)
-                        } else if isActive {
-                            subtleCol.scaleExposure(0.90)
-                        } else if isHovered {
-                            subtleCol.scaleExposure(1.18)
-                        } else {
+                        } else if hoverT <= 0.001 && pt <= 0.001 {
                             subtleCol
+                        } else {
+                            c1 := subtleCol.toOklab().lerp(subtleCol.scaleExposure(1.18).toOklab(), hoverT)
+                            c1.lerp(subtleCol.scaleExposure(0.90).toOklab(), pt).toLinearSrgb()
                         }
                         canvas.fillRoundedRect(r, rad, Paint.color(fill))
                         fgCol = if dis {
@@ -801,18 +881,19 @@ extend UiFrame {
                         }
                     },
                     .outline => {
-                        if !dis && (isHovered || isActive) {
-                            bgHover := if isActive { subtleCol } else { subtleCol.mulAlpha(0.6) }
-                            canvas.fillRoundedRect(r, rad, Paint.color(bgHover))
+                        if !dis && (hoverT > 0.005 || pt > 0.005) {
+                            alpha := (hoverT * 0.6 + pt * 0.4).clamp(0.0, 1.0)
+                            canvas.fillRoundedRect(r, rad, Paint.color(subtleCol.mulAlpha(alpha)))
                         }
                         bCol := if dis { th.border.mulAlpha(0.4) } else if tone == .neutral { th.border } else { toneCol }
                         canvas.strokeRect(r, rad, Stroke.new(1.0), Paint.color(bCol))
                         fgCol = if dis { th.textMuted } else if tone == .neutral { th.text } else { toneCol }
                     },
                     .ghost => {
-                        if !dis && (isHovered || isActive) {
-                            bgHover := if isActive { th.surfaceActive } else { th.surfaceHover }
-                            canvas.fillRoundedRect(r, rad, Paint.color(bgHover))
+                        if !dis && (hoverT > 0.005 || pt > 0.005) {
+                            bgHover := th.surfaceHover.toOklab().lerp(th.surfaceActive.toOklab(), pt).toLinearSrgb()
+                            alpha := hoverT.max(pt).clamp(0.0, 1.0)
+                            canvas.fillRoundedRect(r, rad, Paint.color(bgHover.mulAlpha(alpha)))
                         }
                         fgCol = if dis { th.textMuted } else if tone == .neutral { th.text } else { toneCol }
                     },
@@ -820,12 +901,11 @@ extend UiFrame {
                         if th.glassBlur > 0.5 {
                             canvas.backdropBlur(r, rad, th.glassBlur * 0.75)
                         }
-                        gFill := if isActive {
-                            th.glassFill.scaleExposure(0.90)
-                        } else if isHovered {
-                            th.glassFill.scaleExposure(1.15)
-                        } else {
+                        gFill := if hoverT <= 0.001 && pt <= 0.001 {
                             th.glassFill
+                        } else {
+                            c1 := th.glassFill.toOklab().lerp(th.glassFill.scaleExposure(1.15).toOklab(), hoverT)
+                            c1.lerp(th.glassFill.scaleExposure(0.90).toOklab(), pt).toLinearSrgb()
                         }
                         canvas.fillRoundedRect(r, rad, Paint.color(gFill))
                         canvas.strokeRect(r, rad, Stroke.new(1.0), Paint.color(th.glassRim))
@@ -833,7 +913,10 @@ extend UiFrame {
                     },
                 }
 
-                if isFocused {
+                if self.nodes[idx].textColor is .some(overrideFg) {
+                    fgCol = overrideFg
+                }
+                if isFocusVisible {
                     canvas.strokeRect(r.grow(2.0), rad, Stroke.new(2.0), Paint.color(th.borderFocus))
                 }
                 csz := self.nodes[idx].controlSize
@@ -851,18 +934,27 @@ extend UiFrame {
                 tx := r.x + (r.w - layout.bounds.w).max(0.0) * 0.5
                 ty := r.y + (r.h - layout.bounds.h).max(0.0) * 0.5
                 canvas.drawText(layout, f32x2.new(tx, ty))
+                if hasBtnScale {
+                    canvas.popTransform()
+                }
             },
             .toggle => {
-                t := self.nodes[idx].numVal.clamp(0.0, 1.0)
+                tRaw := self.nodes[idx].numVal
+                tCol := tRaw.clamp(0.0, 1.0)
+                pressT := self.nodes[idx].animPress.clamp(0.0, 1.2)
+                hoverT := self.nodes[idx].animHover.clamp(0.0, 1.0)
                 track := Rect.new(r.x, r.y + (r.h - 22.0).max(0.0) * 0.5, 42.0, 22.0)
-                offCol := if isHovered { th.surfaceActive } else { th.surfaceHover }
-                trackCol := offCol.toOklab().lerp(th.accent.toOklab(), t).toLinearSrgb()
+                offCol := th.surfaceHover.toOklab().lerp(th.surfaceActive.toOklab(), hoverT).toLinearSrgb()
+                trackCol := offCol.toOklab().lerp(th.accent.toOklab(), tCol).toLinearSrgb()
                 canvas.fillRoundedRect(track, CornerRadius.all(11.0), Paint.color(trackCol))
-                if isFocused {
+                if isFocusVisible {
                     canvas.strokeRect(track.grow(2.0), CornerRadius.all(13.0), Stroke.new(2.0), Paint.color(th.borderFocus))
                 }
-                knobX := (track.x + 3.0) + (track.w - 22.0) * t
-                knob := Rect.new(knobX, track.y + 3.0, 16.0, 16.0)
+                // SwiftUI + M3 Expressive squishy thumb stretch while pressed.
+                knobW := 16.0 + 5.0 * pressT
+                travel := (track.w - 6.0 - knobW).max(0.0)
+                knobX := (track.x + 3.0) + travel * tRaw.clamp(-0.06, 1.06)
+                knob := Rect.new(knobX, track.y + 3.0, knobW, 16.0)
                 canvas.fillRoundedRect(knob, CornerRadius.all(8.0), Paint.color(Color.white()))
 
                 if self.nodes[idx].label.len() > 0usize {
@@ -872,31 +964,51 @@ extend UiFrame {
                 }
             },
             .checkbox => {
-                on := self.nodes[idx].boolVal
-                boxRect := Rect.new(r.x, r.y + (r.h - 18.0).max(0.0) * 0.5, 18.0, 18.0)
-                rad := CornerRadius.all(4.0)
-                if on {
-                    canvas.fillRoundedRect(boxRect, rad, Paint.color(th.accent))
-                    // Crisp inner checkmark dot/bar
-                    inner := boxRect.shrink(5.0)
-                    canvas.fillRoundedRect(inner, CornerRadius.all(2.0), Paint.color(Color.white()))
-                } else {
-                    bg := if isHovered { th.surfaceHover } else { th.surface }
-                    canvas.fillRoundedRect(boxRect, rad, Paint.color(bg))
-                    canvas.strokeRect(boxRect, rad, Stroke.new(1.5), Paint.color(th.border))
+                checkT := self.nodes[idx].animState
+                checkColT := checkT.clamp(0.0, 1.0)
+                pressT := self.nodes[idx].animPress.clamp(0.0, 1.2)
+                hoverT := self.nodes[idx].animHover.clamp(0.0, 1.0)
+                baseBox := Rect.new(r.x, r.y + (r.h - 18.0).max(0.0) * 0.5, 18.0, 18.0)
+                boxScale := 1.0 - 0.10 * pressT
+                bw := 18.0 * boxScale
+                boxRect := Rect.new(
+                    baseBox.x + (18.0 - bw) * 0.5,
+                    baseBox.y + (18.0 - bw) * 0.5,
+                    bw,
+                    bw,
+                )
+                rad := CornerRadius.all(4.5 * boxScale)
+                offBg := th.surface.toOklab().lerp(th.surfaceHover.toOklab(), hoverT).toLinearSrgb()
+                fillCol := offBg.toOklab().lerp(th.accent.toOklab(), checkColT).toLinearSrgb()
+                canvas.fillRoundedRect(boxRect, rad, Paint.color(fillCol))
+                if checkColT < 0.99 {
+                    canvas.strokeRect(boxRect, rad, Stroke.new(1.5), Paint.color(th.border.mulAlpha(1.0 - checkColT)))
                 }
-                if isFocused {
-                    canvas.strokeRect(boxRect.grow(2.0), CornerRadius.all(6.0), Stroke.new(2.0), Paint.color(th.borderFocus))
+                // Bouncy spring inner check mark pop.
+                if checkT > 0.05 {
+                    innerSz := (8.0 * checkT.clamp(0.0, 1.18) * boxScale).min(bw - 4.0).max(1.0)
+                    inner := Rect.new(
+                        boxRect.x + (bw - innerSz) * 0.5,
+                        boxRect.y + (bw - innerSz) * 0.5,
+                        innerSz,
+                        innerSz,
+                    )
+                    canvas.fillRoundedRect(inner, CornerRadius.all(2.0), Paint.color(Color.white().mulAlpha(checkColT)))
+                }
+                if isFocusVisible {
+                    canvas.strokeRect(baseBox.grow(2.0), CornerRadius.all(6.0), Stroke.new(2.0), Paint.color(th.borderFocus))
                 }
                 if self.nodes[idx].label.len() > 0usize {
                     ts := TextStyle.{ size = th.fontSizeMd, color = th.text }
                     layout := textBackend.layoutText(self.nodes[idx].label.view(), ts, TextLayoutOptions.singleLine())
-                    canvas.drawText(layout, f32x2.new(boxRect.maxX() + 10.0, r.y + (r.h - layout.bounds.h).max(0.0) * 0.5))
+                    canvas.drawText(layout, f32x2.new(baseBox.maxX() + 10.0, r.y + (r.h - layout.bounds.h).max(0.0) * 0.5))
                 }
             },
             .slider => {
                 span := (self.nodes[idx].maxVal - self.nodes[idx].minVal).max(0.0001)
-                ratio := ((self.nodes[idx].numVal - self.nodes[idx].minVal) / span).clamp(0.0, 1.0)
+                ratio := ((self.nodes[idx].animState - self.nodes[idx].minVal) / span).clamp(0.0, 1.0)
+                thumbScale := self.nodes[idx].animPress.clamp(0.85, 1.4)
+                haloT := self.nodes[idx].animHover.clamp(0.0, 1.0)
                 if self.nodes[idx].label.len() > 0usize {
                     ts := TextStyle.{ size = th.fontSizeSm, color = th.textMuted }
                     lbl := textBackend.layoutText(self.nodes[idx].label.view(), ts, TextLayoutOptions.singleLine())
@@ -910,19 +1022,36 @@ extend UiFrame {
                     canvas.fillRoundedRect(fill, CornerRadius.all(3.0), Paint.color(th.accent))
                 }
                 thumbCx := track.x + track.w * ratio
-                thumb := Rect.new(thumbCx - 8.0, trackY - 5.0, 16.0, 16.0)
-                canvas.fillRoundedRect(thumb, CornerRadius.all(8.0), Paint.color(Color.white()))
-                if isFocused {
-                    canvas.strokeRect(thumb.grow(2.0), CornerRadius.all(10.0), Stroke.new(2.0), Paint.color(th.borderFocus))
+                thumbCy := trackY + 3.0
+                if haloT > 0.01 {
+                    haloD := 26.0 * thumbScale
+                    halo := Rect.new(thumbCx - haloD * 0.5, thumbCy - haloD * 0.5, haloD, haloD)
+                    canvas.fillRoundedRect(halo, CornerRadius.all(haloD * 0.5), Paint.color(th.accent.mulAlpha(0.22 * haloT)))
+                }
+                thumbD := 16.0 * thumbScale
+                thumb := Rect.new(thumbCx - thumbD * 0.5, thumbCy - thumbD * 0.5, thumbD, thumbD)
+                canvas.fillRoundedRect(thumb, CornerRadius.all(thumbD * 0.5), Paint.color(Color.white()))
+                if isFocusVisible {
+                    canvas.strokeRect(thumb.grow(2.0), CornerRadius.all(thumbD * 0.5 + 2.0), Stroke.new(2.0), Paint.color(th.borderFocus))
                 } else {
-                    canvas.strokeRect(thumb, CornerRadius.all(8.0), Stroke.new(1.5), Paint.color(th.accent))
+                    canvas.strokeRect(thumb, CornerRadius.all(thumbD * 0.5), Stroke.new(1.5), Paint.color(th.accent))
                 }
             },
             .textField => {
                 rad := th.controlRadius
+                focusT := self.nodes[idx].animState.clamp(0.0, 1.0)
+                hoverT := self.nodes[idx].animHover.clamp(0.0, 1.0)
                 canvas.fillRoundedRect(r, rad, Paint.color(th.surface))
-                bCol := if isFocused { th.borderFocus } else if isHovered { th.textMuted } else { th.border }
-                bW := if isFocused { 2.0f32 } else { 1.0f32 }
+                if focusT > 0.01 {
+                    canvas.strokeRect(r.grow(2.0), rad, Stroke.new(2.0), Paint.color(th.borderFocus.mulAlpha(0.25 * focusT)))
+                }
+                bCol := if focusT <= 0.001 && hoverT <= 0.001 {
+                    th.border
+                } else {
+                    c1 := th.border.toOklab().lerp(th.textMuted.toOklab(), hoverT)
+                    c1.lerp(th.borderFocus.toOklab(), focusT).toLinearSrgb()
+                }
+                bW := 1.0 + focusT
                 canvas.strokeRect(r, rad, Stroke.new(bW), Paint.color(bCol))
 
                 hasText := self.nodes[idx].label.len() > 0usize
@@ -989,16 +1118,42 @@ extend UiFrame {
         if shouldClip {
             canvas.pushClip(r, st.radius)
         }
+        // Paint spring-animated sliding pill / tab indicator behind children.
+        if self.nodes[idx].indicatorRect is .some(ir) {
+            if self.nodes[idx].indicatorColor is .some(ic) {
+                canvas.drawShadow(ir, self.nodes[idx].indicatorRadius, Shadow.{
+                    offset = f32x2.new(0.0, 1.5),
+                    blur = 5.0,
+                    spread = 0.0,
+                    color = Color.black().withAlpha(if th.mode == .light { 0.12 } else { 0.30 }),
+                })
+                canvas.fillRoundedRect(ir, self.nodes[idx].indicatorRadius, Paint.color(ic))
+            }
+            if self.nodes[idx].indicatorAccent is .some(ac) {
+                // Subtle full-width hairline track + crisp M3 Expressive sliding 3px accent bar.
+                canvas.fillRect(Rect.new(r.x, r.maxY() - 1.0, r.w, 1.0), Paint.color(th.border))
+                barW := (ir.w - 12.0).max(16.0)
+                barX := ir.x + (ir.w - barW) * 0.5
+                barRect := Rect.new(barX, r.maxY() - 3.0, barW, 3.0)
+                canvas.fillRoundedRect(barRect, CornerRadius.all(1.5), Paint.color(ac))
+            }
+        }
+        if hasTransitionOffset {
+            canvas.pushTransform(Affine2.translate(transitionDx, transitionDy))
+        }
         cur := self.nodes[idx].firstChild
         while cur is .some(c) {
             self.paintNode(c, &canvas, &textBackend, session)
             cur = self.nodes[c].nextSibling
         }
+        if hasTransitionOffset {
+            canvas.popTransform()
+        }
         if shouldClip {
             canvas.popClip()
         }
 
-        if hasTransitionXform {
+        if hasStyleXform {
             canvas.popTransform()
         }
         if hasOpacity {
@@ -1051,6 +1206,7 @@ extend UiFrame {
                 if btn != .left { return }
                 session.pointerPos = p
                 session.pointerDown = true
+                session.focusVisible = false
                 match self.hitTest(p) {
                     .some(idx) => {
                         id := self.nodes[idx].id
@@ -1114,6 +1270,7 @@ extend UiFrame {
             },
             .keyDown(k, mods) => {
                 if k == .tab {
+                    session.focusVisible = true
                     session.focusedId = session.a11yTree.nextFocusable(session.focusedId, backwards = mods.shift)
                     self.updateTextInputActive(&session)
                     session.markDirty()
@@ -1124,15 +1281,18 @@ extend UiFrame {
                         match self.nodes[idx].kind {
                             .button | .toggle | .checkbox => {
                                 if k == .enter || k == .space {
+                                    session.focusVisible = true
                                     self.pending.activatedId = .some(fid)
                                     session.markDirty()
                                 }
                             },
                             .slider => {
                                 if k == .right || k == .up {
+                                    session.focusVisible = true
                                     self.pending.stepDelta = .some((fid, 1))
                                     session.markDirty()
                                 } else if k == .left || k == .down {
+                                    session.focusVisible = true
                                     self.pending.stepDelta = .some((fid, -1))
                                     session.markDirty()
                                 }
@@ -1215,6 +1375,7 @@ extend UiFrame {
                 session.markDirty()
             },
             .focus => {
+                session.focusVisible = true
                 session.focusedId = .some(target)
                 session.markDirty()
             },
@@ -1291,6 +1452,19 @@ hashTransitionId :: fn(name: str) -> u64 {
 ///
 /// Automatically keyed by deterministic call-site identity (just like `useState`) and retargets
 /// seamlessly mid-flight while preserving spring velocity.
+/// Animates a widget-internal scalar track keyed by `(id, salt)` without consuming a frame `nextId` slot.
+animateForId :: fn(
+    id: UiId,
+    salt: u64,
+    target: f32,
+    anim: Animation = Animation.spatialFast(),
+) -> f32 {
+    s := activeSession()
+    mix := (salt << 48u64) ^ (salt * 0x0100000001B3u64)
+    subId := UiId.{ raw = id.raw ^ mix }
+    return unsafe { s.*.animateValue(subId, target, anim) }
+}
+
 useAnimate :: fn(
     /// Target value to animate toward.
     target: $T,

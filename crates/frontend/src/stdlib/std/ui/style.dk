@@ -2,6 +2,7 @@
 
 use std.core.base
 use std.core.geom.{ Insets }
+use std.core.geom.vec
 use std.core.option.{ Option }
 use std.gfx.color.{ Color, CornerRadius, Paint, Shadow }
 use std.gfx.layout.{ Align, AlignSelf, DisplayMode, FlexDirection, FlexWrap, Justify, LayoutStyle, Length, Overflow, PositionMode }
@@ -69,6 +70,10 @@ Style :: struct {
     shadow: Option(Shadow) = .none,
     /// Group opacity multiplier (`0.0..=1.0`).
     opacity: f32 = 1.0,
+    /// Centered uniform scale transform (`1.0` = identity, great for spring press/enter effects).
+    scale: f32 = 1.0,
+    /// Translation offset in logical pixels (`f32x2.zero()` = identity).
+    offset: f32x2 = f32x2.zero(),
     /// CSS-style shared-element view transition name (`view-transition-name`).
     ///
     /// Any two widgets on different pages/routes sharing the same non-empty `transitionId`

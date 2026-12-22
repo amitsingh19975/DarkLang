@@ -1,0 +1,7 @@
+//! Build file for the complete `std.ui` component gallery example.
+
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    b.default(&w)
+}
