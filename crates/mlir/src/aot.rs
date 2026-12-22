@@ -214,10 +214,17 @@ pub fn compile_aot(program: &Program, opts: &AotOptions) -> Result<AotArtifacts,
         None
     };
 
+    let timing = std::env::var_os("DARK_TIMING").is_some();
+    let t0 = std::time::Instant::now();
     let artifacts = if let Some(hit) = cached_hit {
+        if timing {
+            eprintln!("[timing] aot: cached_object hit={:.1}ms", t0.elapsed().as_secs_f64() * 1000.0);
+        }
         hit
     } else {
+        let t_dil = std::time::Instant::now();
         let compiled = program.compile_for_target(opts.target.as_ref(), false)?;
+        let dil_ms = t_dil.elapsed().as_secs_f64() * 1000.0;
         let (mut auto_bc, auto_libs) = collect_external_libs(&compiled);
         for bc in &opts.bitcode_files {
             if !auto_bc.contains(bc) {
@@ -231,12 +238,25 @@ pub fn compile_aot(program: &Program, opts: &AotOptions) -> Result<AotArtifacts,
             }
         }
 
+        let t_mlir_build = std::time::Instant::now();
         let mlir_ctx = crate::jit::context();
         let mut mlir_mod = crate::build::build(&mlir_ctx, &compiled)?;
         let globals = crate::build::static_data(&mlir_ctx, &compiled)?;
-        crate::jit::lower(&mlir_ctx, &mut mlir_mod)?;
+        let mlir_build_ms = t_mlir_build.elapsed().as_secs_f64() * 1000.0;
 
+        let t_mlir_lower = std::time::Instant::now();
+        crate::jit::lower_with(&mlir_ctx, &mut mlir_mod, effective_opts.opt_level > 0)?;
+        let mlir_lower_ms = t_mlir_lower.elapsed().as_secs_f64() * 1000.0;
+
+        let t_llvm = std::time::Instant::now();
         let artifacts = emit_native_from_llvm_dialect(&mlir_mod, &globals, &effective_opts)?;
+        let llvm_ms = t_llvm.elapsed().as_secs_f64() * 1000.0;
+        if timing {
+            eprintln!(
+                "[timing] aot: dil_passes={dil_ms:.1}ms mlir_build={mlir_build_ms:.1}ms mlir_lower={mlir_lower_ms:.1}ms llvm_emit={llvm_ms:.1}ms (opt={})",
+                effective_opts.opt_level
+            );
+        }
         if let Some(cache_path) = &opts.cached_object {
             if let Some(parent) = cache_path.parent() {
                 let _ = std::fs::create_dir_all(parent);
@@ -264,7 +284,11 @@ pub fn compile_aot(program: &Program, opts: &AotOptions) -> Result<AotArtifacts,
             .map_err(|e| format!("failed to write object file to {}: {e}", obj_path.display()))?;
     }
     if let Some(out_exe) = &effective_opts.output {
+        let t_link = std::time::Instant::now();
         link_executable(&artifacts.object_bytes, out_exe, &effective_opts)?;
+        if timing {
+            eprintln!("[timing] aot: link={:.1}ms", t_link.elapsed().as_secs_f64() * 1000.0);
+        }
     }
     if let Some(out_dylib) = &effective_opts.emit_dylib {
         link_shared_library(&artifacts.object_bytes, out_dylib, &effective_opts)?;

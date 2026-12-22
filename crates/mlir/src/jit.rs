@@ -50,6 +50,7 @@ pub fn lower_with(context: &Context, module: &mut Module, canonicalize: bool) ->
     let has = dialects_in(module);
     let scf = has.scf || has.affine || has.vector || has.memref_realloc || has.math;
     let manager = PassManager::new(context);
+    manager.enable_verifier(std::env::var_os("DARK_VERIFY_MLIR").is_some());
     if canonicalize {
         manager.add_pass(pass::transform::create_sccp());
         if has.memref {
@@ -172,6 +173,7 @@ fn dialects_in(module: &Module) -> DialectFlags {
 /// Attaches DWARF `DISubprogram` scopes so ORC's debugger support can hand line tables to `lldb`/`gdb`.
 pub fn add_debug_info(context: &Context, module: &mut Module) -> Result<(), String> {
     let manager = PassManager::new(context);
+    manager.enable_verifier(std::env::var_os("DARK_VERIFY_MLIR").is_some());
     manager.add_pass(pass::llvm::create_di_scope_for_llvm_func_op_pass());
     manager.run(module).map_err(|e| format!("{e}"))
 }
