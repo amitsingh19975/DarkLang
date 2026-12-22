@@ -25,6 +25,7 @@ use std.string.{ String }
 use std.thread.{ sleep }
 use std.time.{ Duration, Instant }
 use std.ui.a11y.{ A11yAction, A11yBackend, A11yNode, A11yProps, A11yRole, A11yState, A11yTree, NoopA11yBackend, UiId }
+use std.ui.annotated.{ AnnotatedString, drawAnnotatedText, layoutAnnotatedText }
 use std.ui.anim.{ AnimTrack, Animatable, Animation }
 use std.ui.state.{ ModalEntry, Signal, State, UiSession, activeSession, activeTheme, withSession }
 use std.ui.style.{ Style }
@@ -46,6 +47,7 @@ UiNodeKind :: enum {
     spacer,
     divider,
     text,
+    richText,
     badge,
     progressBar,
     button,
@@ -151,6 +153,8 @@ UiNode :: struct {
     a11y: A11yProps = .{},
     /// Owned copy of `a11y.label` captured during `pushNode` so temporary `f"..."` strings never dangle.
     a11yLabel: String = String.new(),
+    /// Index into `UiFrame.annotatedStrings` when `kind == .richText`.
+    annotatedIdx: Option(usize) = .none,
 }
 
 // MARK: Pending Frame Input Events
@@ -247,6 +251,7 @@ ellipsized :: fn(bytes: []u8, len: usize) -> String {
 @private(file)
 FrameMeasurer :: struct($TB: type where TextBackend) {
     nodesPtr: Ptr(Vec(UiNode)),
+    annotatedPtr: Ptr(Vec(AnnotatedString)),
     tbPtr: Ptr(TB),
 }
 
@@ -275,6 +280,22 @@ extend FrameMeasurer($TB): Measurer {
                 layout := unsafe { layoutTextFitting(&self.tbPtr.*, self.nodesPtr.*[idx].label.view(), st, opts) }
                 w := layout.bounds.w.ceil()
                 Size.new(if single && available.w > 0.0 { w.min(available.w) } else { w }, layout.bounds.h.ceil().max(effSz * 1.15))
+            },
+            .richText => {
+                sz := unsafe { self.nodesPtr.*[idx].fontSize }
+                effSz := if sz > 0.0 { sz } else { th.fontSizeMd }
+                st := TextStyle.{
+                    size = effSz,
+                    weight = unsafe { self.nodesPtr.*[idx].fontWeight },
+                    color = th.text,
+                }
+                match unsafe { self.nodesPtr.*[idx].annotatedIdx } {
+                    .some(ai) => {
+                        layout := unsafe { layoutAnnotatedText(&self.tbPtr.*, self.annotatedPtr.*[ai], st, available.w) }
+                        Size.new(layout.bounds.w.ceil(), layout.bounds.h.ceil().max(effSz * 1.15))
+                    },
+                    .none => Size.new(0.0, effSz * 1.15),
+                }
             },
             .button => {
                 csz := unsafe { self.nodesPtr.*[idx].controlSize }
@@ -357,6 +378,7 @@ UiFrame :: struct: ~Send, ~Sync {
     siblingCounts: Vec(u32) = .new(),
     layoutTree: LayoutTree = .new(),
     customLists: Vec(DisplayList) = .new(),
+    annotatedStrings: Vec(AnnotatedString) = .new(),
     pending: PendingInput,
     /// The modal layers of the last layout, bottom to top. The last one takes the input.
     modals: Vec(usize) = .new(),
@@ -377,6 +399,7 @@ extend UiFrame {
         self.siblingCounts.push(0u32)
         self.layoutTree.clear()
         self.customLists.clear()
+        self.annotatedStrings.clear()
     }
 
     /// Returns the active parent node index on the stack.
@@ -524,7 +547,7 @@ extend UiFrame {
                 ls.scrollOffset = session.scrollOffsetOf(self.nodes[i].id)
             }
             hasMeasure := match kind {
-                .text | .button | .toggle | .checkbox | .badge | .slider | .progressBar | .textField | .divider => true,
+                .text | .richText | .button | .toggle | .checkbox | .badge | .slider | .progressBar | .textField | .divider => true,
                 _ => false,
             }
             // A modal is out of its parent's flow: it is laid out against the window below.
@@ -538,6 +561,7 @@ extend UiFrame {
         if self.root is .some(r) {
             measurer := FrameMeasurer(_).{
                 nodesPtr = Ptr.of(self.nodes),
+                annotatedPtr = Ptr.of(self.annotatedStrings),
                 tbPtr = Ptr.of(textBackend),
             }
             self.layoutTree.compute(NodeId.{ raw = r.to(u32) }, viewport, &measurer)
@@ -615,6 +639,7 @@ extend UiFrame {
                 .scrollView => A11yRole.scrollView,
                 .divider => A11yRole.separator,
                 .text => if self.nodes[i].fontSize >= 18.0 { A11yRole.heading } else { A11yRole.label },
+                .richText => A11yRole.label,
                 .badge => A11yRole.label,
                 .progressBar => A11yRole.progressBar,
                 .button => A11yRole.button,
@@ -1082,6 +1107,19 @@ extend UiFrame {
                     r.y
                 }
                 canvas.drawText(layout, f32x2.new(r.x, ty))
+            },
+            .richText => {
+                if self.nodes[idx].annotatedIdx is .some(ai) {
+                    sz := if self.nodes[idx].fontSize > 0.0 { self.nodes[idx].fontSize } else { th.fontSizeMd }
+                    col := self.nodes[idx].textColor ?? th.text
+                    ts := TextStyle.{
+                        size = sz,
+                        weight = self.nodes[idx].fontWeight,
+                        color = col,
+                    }
+                    layout := layoutAnnotatedText(&textBackend, self.annotatedStrings[ai], ts, r.w.max(1.0))
+                    drawAnnotatedText(&canvas, layout, f32x2.new(r.x, r.y), col)
+                }
             },
             .badge => {
                 isNeutral := self.nodes[idx].textColor is .none && self.nodes[idx].tone == .neutral

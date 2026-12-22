@@ -258,3 +258,28 @@ if nearEnd {
     loadNextPage(&items)
 }
 ```
+
+---
+
+## 9. Rich Styled Text (`AnnotatedString` + `richText` / `text`)
+
+`std.ui.annotated` provides a Jetpack Compose `AnnotatedString` / SwiftUI `AttributedString`-style rich text model exported directly from `std.ui`:
+
+- **`SpanStyle`**: Inline style overrides (`color`, `background`, `backgroundRadius`, `fontSize`, `fontScale`, `weight`, `slant`, `underline`, `strikethrough`, `letterSpacing`, `baselineShift` for superscript/subscript) with shorthand constructors (`bold()`, `semibold()`, `italic()`, `colored(c)`, `highlighted(bg, fg, radius)`, `underlined()`, `struck()`, `superscript()`, `subscript()`).
+- **`AnnotatedStringBuilder` / `buildAnnotatedString`**: Fluent builder supporting `append`, `appendStyled`, `appendBold`, `appendItalic`, `appendColor`, `appendHighlight`, `appendCode`, `appendLink`, plus nested `withStyle(span, ...)` and `withAnnotation(tag, item, ...)`.
+- **`text(rich)` / `richText(rich)`**: Baseline-aligned multi-span word-wrapping widget rendering on both `SoftwareRenderer` and `MetalRenderer`, with full accessibility (`A11yNode.label = rich.plainText()`).
+
+```dark
+use std.ui.{ AnnotatedStringBuilder, SpanStyle, activeTheme, buildAnnotatedString, text }
+
+th := activeTheme()
+rich := buildAnnotatedString(fn(inout b: AnnotatedStringBuilder) {
+    b.append("Hello ")
+    b.appendBold("Dark", color = .some(th.accent))
+    b.append(" with ")
+    b.appendHighlight("pills", th.accent.withAlpha(0.2), fg = .some(th.accent))
+    b.append(" and ")
+    b.appendLink("docs", "https://darklang.dev", th.accent)
+})
+text(rich)
+```

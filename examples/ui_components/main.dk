@@ -19,6 +19,7 @@ use std.ui.{
     ActionState,
     Align,
     Animation,
+    AnnotatedStringBuilder,
     AvatarStatus,
     BlurDirection,
     BlurMaterial,
@@ -34,6 +35,7 @@ use std.ui.{
     Length,
     LoadingVariant,
     ScrollAlign,
+    SpanStyle,
     State,
     Style,
     Theme,
@@ -47,6 +49,7 @@ use std.ui.{
     badge,
     blurBox,
     box,
+    buildAnnotatedString,
     button,
     buttonGroup,
     card,
@@ -543,6 +546,35 @@ typographyAndSurfacesPage :: fn() {
                         minFontSize = 8.0,
                     )
                 }
+            }
+
+            card(gap = 8.0, elevation = .raised) {
+                heading("AnnotatedString Rich Text", role = .headline)
+                th := activeTheme()
+                rich := buildAnnotatedString(fn(inout b: AnnotatedStringBuilder) {
+                    b.append("Mix ")
+                    b.appendBold("bold")
+                    b.append(", ")
+                    b.appendItalic("italic")
+                    b.append(", ")
+                    b.appendColor("accent", th.accent)
+                    b.append(", ")
+                    b.appendHighlight("highlighted", th.accent.withAlpha(0.22), fg = .some(th.accent), radius = 5.0)
+                    b.append(", ")
+                    b.appendCode("std.ui", th.surfaceInset, th.success)
+                    b.append(", ")
+                    b.appendStyled("underlined", SpanStyle.underlined())
+                    b.append(", ")
+                    b.appendStyled("struck", SpanStyle.struck(color = .some(th.textMuted)))
+                    b.append(", and E = mc")
+                    b.appendStyled("2", SpanStyle.superscript())
+                    b.append(" + H")
+                    b.appendStyled("2", SpanStyle.subscript())
+                    b.append("O with ")
+                    b.appendLink("links", "https://darklang.dev", th.accent)
+                    b.append(".")
+                })
+                text(rich, role = .body)
             }
 
             grid(columns = 2u32, gap = 10.0, flex = 1.0) {

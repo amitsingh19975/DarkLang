@@ -1,0 +1,673 @@
+//! Styled rich text ([`AnnotatedString`], [`SpanStyle`], [`AnnotatedStringBuilder`]) and
+//! multi-span baseline-aligned word-wrapping layout/painting (`std.ui.annotated`).
+//!
+//! Modeled after Jetpack Compose's `AnnotatedString` / `buildAnnotatedString` and SwiftUI's
+//! `AttributedString`:
+//! - Inline styling spans: color, highlight background, font weight, italic/oblique slant,
+//!   font size / scale, underline, strikethrough, letter spacing, and baseline shift (sup/sub).
+//! - Arbitrary byte-range [`StringAnnotation`] tags (e.g. `"URL"` links, `@mentions`, `#tags`).
+//! - Multi-span word wrapping with shared per-line baseline alignment and backend-agnostic
+//!   rendering on both `SoftwareRenderer` and `MetalRenderer`.
+
+use std.collections.vec.{ Vec }
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.geom.{ Rect, Size }
+use std.core.option.{ Option }
+use std.core.test.{ test }
+use std.gfx.display_list.{ Canvas }
+use std.gfx.color.{ Color, CornerRadius, Paint }
+use std.gfx.text.{
+    BitmapTextBackend,
+    FontSlant,
+    FontWeight,
+    TextBackend,
+    TextLayout,
+    TextLayoutOptions,
+    TextStyle,
+}
+use std.string.{ String }
+use.syntax std.core.syntax
+
+// MARK: SpanStyle & Annotations
+
+/// Inline visual style applied to a byte range `[start, end)` of an [`AnnotatedString`].
+/// Any `Option` field left `.none` inherits from the parent span or base widget text style.
+SpanStyle :: struct {
+    color: Option(Color) = .none,
+    background: Option(Color) = .none,
+    backgroundRadius: f32 = 4.0,
+    fontSize: Option(f32) = .none,
+    fontScale: f32 = 1.0,
+    weight: Option(FontWeight) = .none,
+    slant: Option(FontSlant) = .none,
+    underline: bool = false,
+    strikethrough: bool = false,
+    letterSpacing: Option(f32) = .none,
+    /// Vertical baseline offset in logical pixels (negative raises superscript, positive lowers subscript).
+    baselineShift: f32 = 0.0,
+}
+
+extend SpanStyle {
+    /// Merges [`overlay`] on top of `self`, overriding any set fields while preserving inherited ones.
+    merge :: fn(self, overlay: SpanStyle) -> SpanStyle = .{
+        color = if overlay.color is .some(_) { overlay.color } else { self.color },
+        background = if overlay.background is .some(_) { overlay.background } else { self.background },
+        backgroundRadius = if overlay.background is .some(_) { overlay.backgroundRadius } else { self.backgroundRadius },
+        fontSize = if overlay.fontSize is .some(_) { overlay.fontSize } else { self.fontSize },
+        fontScale = self.fontScale * overlay.fontScale,
+        weight = if overlay.weight is .some(_) { overlay.weight } else { self.weight },
+        slant = if overlay.slant is .some(_) { overlay.slant } else { self.slant },
+        underline = self.underline || overlay.underline,
+        strikethrough = self.strikethrough || overlay.strikethrough,
+        letterSpacing = if overlay.letterSpacing is .some(_) { overlay.letterSpacing } else { self.letterSpacing },
+        baselineShift = self.baselineShift + overlay.baselineShift,
+    }
+
+    /// Shorthand for bold text.
+    bold :: fn() -> SpanStyle = .{ weight = .some(FontWeight.BOLD) }
+    /// Shorthand for semi-bold text.
+    semibold :: fn() -> SpanStyle = .{ weight = .some(FontWeight.SEMIBOLD) }
+    /// Shorthand for italic text.
+    italic :: fn() -> SpanStyle = .{ slant = .some(.italic) }
+    /// Shorthand for colored text.
+    colored :: fn(c: Color) -> SpanStyle = .{ color = .some(c) }
+    /// Shorthand for highlighted text with background pill.
+    highlighted :: fn(bg: Color, fg: Option(Color) = .none, radius: f32 = 4.0) -> SpanStyle = .{
+        color = fg,
+        background = .some(bg),
+        backgroundRadius = radius,
+    }
+    /// Shorthand for underlined text.
+    underlined :: fn(color: Option(Color) = .none) -> SpanStyle = .{ color = color, underline = true }
+    /// Shorthand for struck-through text.
+    struck :: fn(color: Option(Color) = .none) -> SpanStyle = .{ color = color, strikethrough = true }
+    /// Shorthand for superscript text.
+    superscript :: fn() -> SpanStyle = .{ fontScale = 0.72, baselineShift = -4.5 }
+    /// Shorthand for subscript text.
+    subscript :: fn() -> SpanStyle = .{ fontScale = 0.72, baselineShift = 3.5 }
+}
+
+/// A [`SpanStyle`] attached to the half-open UTF-8 byte range `[start, end)`.
+StyleRange :: struct {
+    start: usize,
+    end: usize,
+    style: SpanStyle,
+}
+
+/// Arbitrary metadata annotation (such as a `"URL"` link or `"MENTION"` tag) attached to `[start, end)`.
+StringAnnotation :: struct {
+    tag: String,
+    item: String,
+    start: usize,
+    end: usize,
+}
+
+// MARK: AnnotatedString
+
+/// Immutable-friendly rich text string carrying plain UTF-8 [`text`], inline [`spanStyles`],
+/// and metadata [`annotations`].
+AnnotatedString :: struct {
+    text: String,
+    spanStyles: Vec(StyleRange),
+    annotations: Vec(StringAnnotation),
+}
+
+extend AnnotatedString {
+    /// Creates an empty [`AnnotatedString`].
+    new :: fn() -> Self = .{
+        text = String.new(),
+        spanStyles = Vec(StyleRange).new(),
+        annotations = Vec(StringAnnotation).new(),
+    }
+
+    /// Creates a plain unstyled [`AnnotatedString`] from [`s`].
+    from :: fn(s: str) -> Self = .{
+        text = String.from(s),
+        spanStyles = Vec(StyleRange).new(),
+        annotations = Vec(StringAnnotation).new(),
+    }
+
+    /// Returns a deep copy of this [`AnnotatedString`].
+    clone :: fn(in self) -> Self {
+        spans := Vec(StyleRange).new()
+        for i in 0usize..self.spanStyles.len() {
+            spans.push(StyleRange.{
+                start = self.spanStyles[i].start,
+                end = self.spanStyles[i].end,
+                style = self.spanStyles[i].style,
+            })
+        }
+        annots := Vec(StringAnnotation).new()
+        for i in 0usize..self.annotations.len() {
+            annots.push(StringAnnotation.{
+                tag = String.from(self.annotations[i].tag.view()),
+                item = String.from(self.annotations[i].item.view()),
+                start = self.annotations[i].start,
+                end = self.annotations[i].end,
+            })
+        }
+        return .{
+            text = String.from(self.text.view()),
+            spanStyles = spans,
+            annotations = annots,
+        }
+    }
+
+    /// Plain UTF-8 text view (for accessibility, search, or plain fallback).
+    @inline plainText :: fn(in self) -> str = self.text.view()
+
+    /// Byte length of the underlying plain text.
+    @inline len :: fn(in self) -> usize = self.text.len()
+
+    /// Computes the effective merged [`SpanStyle`] active at UTF-8 byte [`offset`].
+    styleAt :: fn(in self, offset: usize) -> SpanStyle {
+        acc := SpanStyle.{}
+        for i in 0usize..self.spanStyles.len() {
+            r := self.spanStyles[i]
+            if offset >= r.start && offset < r.end {
+                acc = acc.merge(r.style)
+            }
+        }
+        return acc
+    }
+
+    /// Returns the first annotation with [`tag`] covering byte [`offset`], if any.
+    annotationAt :: fn(in self, tag: str, offset: usize) -> Option(str) {
+        for i in 0usize..self.annotations.len() {
+            if offset >= self.annotations[i].start && offset < self.annotations[i].end && self.annotations[i].tag.view() == tag {
+                return .some(self.annotations[i].item.view())
+            }
+        }
+        return .none
+    }
+}
+
+// MARK: AnnotatedStringBuilder
+
+@private(file)
+OpenStyle :: struct {
+    start: usize,
+    style: SpanStyle,
+}
+
+@private(file)
+OpenAnnotation :: struct {
+    start: usize,
+    tag: String,
+    item: String,
+}
+
+/// Fluent builder for constructing [`AnnotatedString`] values with nested styles and annotations.
+AnnotatedStringBuilder :: struct {
+    text: String = String.new(),
+    spanStyles: Vec(StyleRange) = .new(),
+    annotations: Vec(StringAnnotation) = .new(),
+    styleStack: Vec(OpenStyle) = .new(),
+    annotStack: Vec(OpenAnnotation) = .new(),
+}
+
+extend AnnotatedStringBuilder {
+    new :: fn() -> Self = .{}
+
+    /// Appends plain text [`s`] inheriting any currently pushed styles/annotations.
+    append :: fn(inout self, s: str) {
+        self.text.pushStr(s)
+    }
+
+    /// Appends [`s`] with a one-shot [`SpanStyle`].
+    appendStyled :: fn(inout self, s: str, style: SpanStyle) {
+        start := self.text.len()
+        self.text.pushStr(s)
+        end := self.text.len()
+        if end > start {
+            self.spanStyles.push(StyleRange.{ start = start, end = end, style = style })
+        }
+    }
+
+    /// Appends bold text [`s`].
+    appendBold :: fn(inout self, s: str, color: Option(Color) = .none) {
+        self.appendStyled(s, SpanStyle.{ weight = .some(FontWeight.BOLD), color = color })
+    }
+
+    /// Appends italic text [`s`].
+    appendItalic :: fn(inout self, s: str, color: Option(Color) = .none) {
+        self.appendStyled(s, SpanStyle.{ slant = .some(.italic), color = color })
+    }
+
+    /// Appends colored text [`s`].
+    appendColor :: fn(inout self, s: str, color: Color) {
+        self.appendStyled(s, SpanStyle.{ color = .some(color) })
+    }
+
+    /// Appends highlighted pill text [`s`].
+    appendHighlight :: fn(inout self, s: str, bg: Color, fg: Option(Color) = .none, radius: f32 = 4.0) {
+        self.appendStyled(s, SpanStyle.highlighted(bg, fg = fg, radius = radius))
+    }
+
+    /// Appends inline code-styled text [`s`] with a subtle tinted pill background.
+    appendCode :: fn(inout self, s: str, bg: Color, fg: Color) {
+        self.appendStyled(s, SpanStyle.{
+            color = .some(fg),
+            background = .some(bg),
+            backgroundRadius = 5.0,
+            weight = .some(FontWeight.MEDIUM),
+            fontScale = 0.92,
+        })
+    }
+
+    /// Appends a clickable underlined link with `"URL"` annotation.
+    appendLink :: fn(inout self, label: str, url: str, color: Color) {
+        start := self.text.len()
+        self.text.pushStr(label)
+        end := self.text.len()
+        if end > start {
+            self.spanStyles.push(StyleRange.{
+                start = start,
+                end = end,
+                style = SpanStyle.{ color = .some(color), underline = true, weight = .some(FontWeight.MEDIUM) },
+            })
+            self.annotations.push(StringAnnotation.{
+                tag = String.from("URL"),
+                item = String.from(url),
+                start = start,
+                end = end,
+            })
+        }
+    }
+
+    /// Pushes [`style`] onto the style stack until the matching [`popStyle`].
+    pushStyle :: fn(inout self, style: SpanStyle) {
+        self.styleStack.push(OpenStyle.{ start = self.text.len(), style = style })
+    }
+
+    /// Pops the most recently pushed style and records its byte range.
+    popStyle :: fn(inout self) {
+        if self.styleStack.pop() is .some(open) {
+            end := self.text.len()
+            if end > open.start {
+                self.spanStyles.push(StyleRange.{ start = open.start, end = end, style = open.style })
+            }
+        }
+    }
+
+    /// Runs [`body`] with [`style`] applied to everything appended inside it.
+    withStyle :: fn(inout self, style: SpanStyle, body: inout fn(inout AnnotatedStringBuilder)) {
+        self.pushStyle(style)
+        body(&self)
+        self.popStyle()
+    }
+
+    /// Pushes a string annotation (`tag`, `item`) until the matching [`popAnnotation`].
+    pushAnnotation :: fn(inout self, tag: str, item: str) {
+        self.annotStack.push(OpenAnnotation.{
+            start = self.text.len(),
+            tag = String.from(tag),
+            item = String.from(item),
+        })
+    }
+
+    /// Pops the most recently pushed annotation and records its byte range.
+    popAnnotation :: fn(inout self) {
+        if self.annotStack.pop() is .some(open) {
+            end := self.text.len()
+            if end > open.start {
+                self.annotations.push(StringAnnotation.{
+                    tag = String.from(open.tag.view()),
+                    item = String.from(open.item.view()),
+                    start = open.start,
+                    end = end,
+                })
+            }
+        }
+    }
+
+    /// Runs [`body`] with string annotation `(tag, item)` covering everything appended inside it.
+    withAnnotation :: fn(inout self, tag: str, item: str, body: inout fn(inout AnnotatedStringBuilder)) {
+        self.pushAnnotation(tag, item)
+        body(&self)
+        self.popAnnotation()
+    }
+
+    /// Finalizes and returns the built [`AnnotatedString`], automatically closing any unpopped scopes.
+    build :: fn(inout self) -> AnnotatedString {
+        while self.styleStack.len() > 0usize {
+            self.popStyle()
+        }
+        while self.annotStack.len() > 0usize {
+            self.popAnnotation()
+        }
+        spans := Vec(StyleRange).new()
+        for i in 0usize..self.spanStyles.len() {
+            spans.push(StyleRange.{
+                start = self.spanStyles[i].start,
+                end = self.spanStyles[i].end,
+                style = self.spanStyles[i].style,
+            })
+        }
+        annots := Vec(StringAnnotation).new()
+        for i in 0usize..self.annotations.len() {
+            annots.push(StringAnnotation.{
+                tag = String.from(self.annotations[i].tag.view()),
+                item = String.from(self.annotations[i].item.view()),
+                start = self.annotations[i].start,
+                end = self.annotations[i].end,
+            })
+        }
+        return AnnotatedString.{
+            text = String.from(self.text.view()),
+            spanStyles = spans,
+            annotations = annots,
+        }
+    }
+}
+
+/// Jetpack Compose-style builder entrypoint:
+///
+/// ```dark
+/// rich := buildAnnotatedString { |b|
+///     b.append("Hello ")
+///     b.appendBold("Dark")
+///     b.append("!")
+/// }
+/// ```
+buildAnnotatedString :: fn(body: inout fn(inout AnnotatedStringBuilder)) -> AnnotatedString {
+    b := AnnotatedStringBuilder.new()
+    body(&b)
+    return b.build()
+}
+
+// MARK: Multi-Span Rich Text Layout & Rendering
+
+/// One positioned, styled visual run produced by [`layoutAnnotatedText`].
+StyledRun :: struct {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    baselineY: f32,
+    startByte: usize,
+    endByte: usize,
+    span: SpanStyle,
+    layout: TextLayout,
+}
+
+/// Complete laid-out rich text block with total [`bounds`] and positioned [`runs`].
+AnnotatedLayout :: struct {
+    runs: Vec(StyledRun),
+    bounds: Size,
+}
+
+@private(file)
+sliceStr :: fn(s: str, start: usize, end: usize) -> str {
+    b := s.asBytes()
+    lo := start.min(b.len())
+    hi := end.min(b.len()).max(lo)
+    if lo == hi { return "" }
+    return unsafe { str.fromBytesUnchecked(b[lo..hi]) }
+}
+
+@private(file)
+collectBoundaries :: fn(in ann: AnnotatedString) -> Vec(usize) {
+    n := ann.text.len()
+    pts := Vec(usize).new()
+    pts.push(0usize)
+    pts.push(n)
+    for i in 0usize..ann.spanStyles.len() {
+        r := ann.spanStyles[i]
+        pts.push(r.start.min(n))
+        pts.push(r.end.min(n))
+    }
+    // Insertion sort + deduplicate (typically < 32 boundaries).
+    for i in 1usize..pts.len() {
+        key := pts[i]
+        j := i
+        while j > 0usize && pts[j - 1usize] > key {
+            prev := pts[j - 1usize]
+            pts[j] = prev
+            j -= 1usize
+        }
+        pts[j] = key
+    }
+    dedup := Vec(usize).new()
+    for i in 0usize..pts.len() {
+        if dedup.len() == 0usize || dedup[dedup.len() - 1usize] != pts[i] {
+            dedup.push(pts[i])
+        }
+    }
+    return dedup
+}
+
+@private(file)
+resolveSpanTextStyle :: fn(base: TextStyle, span: SpanStyle) -> TextStyle {
+    baseSz := span.fontSize ?? base.size
+    effSz := (baseSz * span.fontScale).max(4.0)
+    return TextStyle.{
+        font = base.font,
+        size = effSz,
+        weight = span.weight ?? base.weight,
+        stretch = base.stretch,
+        slant = span.slant ?? base.slant,
+        opticalSize = base.opticalSize,
+        color = span.color ?? base.color,
+        letterSpacing = span.letterSpacing ?? base.letterSpacing,
+        lineHeight = base.lineHeight,
+    }
+}
+
+@private(file)
+flushAnnotatedLine :: fn(
+    inout runs: Vec(StyledRun),
+    inout lineStartRun: usize,
+    inout penX: f32,
+    inout penY: f32,
+    inout maxLineW: f32,
+    inout curLineMaxAscent: f32,
+    inout curLineMaxDescent: f32,
+    baseSize: f32,
+    lineGap: f32,
+) {
+    lineH := (curLineMaxAscent + curLineMaxDescent).max(baseSize * 1.15)
+    for ri in lineStartRun..runs.len() {
+        runAscent := runs[ri].h * 0.80
+        runs[ri].y = penY + (curLineMaxAscent - runAscent) + runs[ri].span.baselineShift
+        runs[ri].baselineY = penY + curLineMaxAscent + runs[ri].span.baselineShift
+    }
+    maxLineW = maxLineW.max(penX)
+    penY += lineH + lineGap
+    penX = 0.0
+    lineStartRun = runs.len()
+    curLineMaxAscent = baseSize * 0.85
+    curLineMaxDescent = baseSize * 0.30
+}
+
+/// Lays out an [`AnnotatedString`] into baseline-aligned wrapped [`StyledRun`]s within [`maxWidth`]
+/// (pass `maxWidth <= 0.0` for single-line / unbounded layout).
+layoutAnnotatedText :: fn(
+    tb: inout some TextBackend,
+    in ann: AnnotatedString,
+    base: TextStyle,
+    maxWidth: f32 = 0.0,
+) -> AnnotatedLayout {
+    runs := Vec(StyledRun).new()
+    full := ann.text.view()
+    bytes := full.asBytes()
+    n := bytes.len()
+    if n == 0usize {
+        return .{ runs = runs, bounds = Size.new(0.0, (base.size * 1.2).ceil()) }
+    }
+
+    bounds := collectBoundaries(ann)
+    wrap := maxWidth > 1.0
+    lineStartRun := 0usize
+    penX := 0.0f32
+    penY := 0.0f32
+    maxLineW := 0.0f32
+    curLineMaxAscent := base.size * 0.85
+    curLineMaxDescent := base.size * 0.30
+    lineGap := (base.size * 0.18).max(2.0)
+
+    // Walk each atomic style segment [segStart, segEnd) and split into word/space/newline tokens.
+    for bi in 0usize..(bounds.len() - 1usize) {
+        segStart := bounds[bi]
+        segEnd := bounds[bi + 1usize]
+        if segStart >= segEnd { continue }
+        span := ann.styleAt(segStart)
+        ts := resolveSpanTextStyle(base, span)
+        hasBg := span.background is .some(_)
+        bgPadX := if hasBg { 4.0f32 } else { 0.0f32 }
+
+        pos := segStart
+        while pos < segEnd {
+            if bytes[pos] == b'\n' {
+                flushAnnotatedLine(&runs, &lineStartRun, &penX, &penY, &maxLineW, &curLineMaxAscent, &curLineMaxDescent, base.size, lineGap)
+                pos += 1usize
+                continue
+            }
+            // Group either a run of spaces or a non-space word (so wrapping breaks cleanly between words).
+            tokStart := pos
+            isSpace := bytes[pos] == b' ' || bytes[pos] == b'\t'
+            while pos < segEnd && bytes[pos] != b'\n' {
+                sp := bytes[pos] == b' ' || bytes[pos] == b'\t'
+                if sp != isSpace { break }
+                pos += 1usize
+            }
+            tokStr := sliceStr(full, tokStart, pos)
+            // Skip leading whitespace at the start of a wrapped line.
+            if isSpace && penX == 0.0 && lineStartRun == runs.len() && penY > 0.0 {
+                continue
+            }
+            tl := tb.layoutText(tokStr, ts, TextLayoutOptions.singleLine())
+            tokW := tl.bounds.w + bgPadX * 2.0
+            tokH := tl.bounds.h.max(ts.size * 1.15)
+
+            if wrap && penX > 0.0 && !isSpace && penX + tokW > maxWidth {
+                flushAnnotatedLine(&runs, &lineStartRun, &penX, &penY, &maxLineW, &curLineMaxAscent, &curLineMaxDescent, base.size, lineGap)
+            }
+
+            ascent := tokH * 0.80
+            descent := tokH * 0.25
+            if ascent > curLineMaxAscent { curLineMaxAscent = ascent }
+            if descent > curLineMaxDescent { curLineMaxDescent = descent }
+
+            runs.push(StyledRun.{
+                x = penX,
+                y = penY,
+                w = tokW,
+                h = tokH,
+                baselineY = penY + ascent,
+                startByte = tokStart,
+                endByte = pos,
+                span = span,
+                layout = tl,
+            })
+            penX += tokW
+        }
+    }
+
+    // Finalize the last line.
+    if runs.len() > lineStartRun || penY == 0.0 {
+        lineH := (curLineMaxAscent + curLineMaxDescent).max(base.size * 1.15)
+        for ri in lineStartRun..runs.len() {
+            runAscent := runs[ri].h * 0.80
+            runs[ri].y = penY + (curLineMaxAscent - runAscent) + runs[ri].span.baselineShift
+            runs[ri].baselineY = penY + curLineMaxAscent + runs[ri].span.baselineShift
+        }
+        maxLineW = maxLineW.max(penX)
+        penY += lineH
+    }
+
+    return .{
+        runs = runs,
+        bounds = Size.new(maxLineW.ceil(), penY.ceil()),
+    }
+}
+
+/// Paints a laid-out [`AnnotatedLayout`] at [`origin`] onto [`canvas`] (works on both
+/// `SoftwareRenderer` and `MetalRenderer`).
+drawAnnotatedText :: fn(
+    canvas: inout Canvas,
+    in layout: AnnotatedLayout,
+    origin: f32x2,
+    defaultColor: Color,
+) {
+    for i in 0usize..layout.runs.len() {
+        rx := origin.x + layout.runs[i].x
+        ry := origin.y + layout.runs[i].y
+        rw := layout.runs[i].w
+        rh := layout.runs[i].h
+        rSpan := layout.runs[i].span
+        hasBg := rSpan.background is .some(_)
+        bgPadX := if hasBg { 4.0f32 } else { 0.0f32 }
+
+        if rSpan.background is .some(bg) {
+            bgRect := Rect.new(rx, ry - 1.0, rw, rh + 2.0)
+            canvas.fillRoundedRect(bgRect, CornerRadius.all(rSpan.backgroundRadius), Paint.color(bg))
+        }
+
+        canvas.drawText(layout.runs[i].layout, f32x2.new(rx + bgPadX, ry))
+
+        lineCol := rSpan.color ?? defaultColor
+        if rSpan.underline {
+            uy := origin.y + layout.runs[i].baselineY + 1.5
+            canvas.fillRect(Rect.new(rx + bgPadX, uy, (rw - bgPadX * 2.0).max(0.0), 1.25), Paint.color(lineCol))
+        }
+        if rSpan.strikethrough {
+            sy := ry + rh * 0.48
+            canvas.fillRect(Rect.new(rx + bgPadX, sy, (rw - bgPadX * 2.0).max(0.0), 1.25), Paint.color(lineCol))
+        }
+    }
+}
+
+// MARK: Unit Tests
+
+#[test]
+`buildAnnotatedString composes nested styles and string annotations` :: fn() {
+    rich := buildAnnotatedString(fn(inout b: AnnotatedStringBuilder) {
+        b.append("Hello ")
+        b.withStyle(SpanStyle.bold(), fn(inout b2: AnnotatedStringBuilder) {
+            b2.append("Dark")
+            b2.appendColor(" Lang", Color.hex(0x3399FFu32))
+        })
+        b.append(" ")
+        b.appendLink("docs", "https://darklang.dev", Color.hex(0x4DB3FFu32))
+    })
+
+    assert(rich.plainText() == "Hello Dark Lang docs")
+    // "Hello " has default weight (.none)
+    assert(rich.styleAt(0usize).weight is .none)
+    // "Dark" (byte 6..10) is bold
+    assert(rich.styleAt(6usize).weight is .some(_))
+    // " Lang" (byte 10..15) inherits bold AND has color
+    sLang := rich.styleAt(11usize)
+    assert(sLang.weight is .some(_))
+    assert(sLang.color is .some(_))
+    // "docs" (byte 16..20) has URL annotation and underline
+    assert(rich.styleAt(16usize).underline)
+    assert(match rich.annotationAt("URL", 16usize) {
+        .some(u) => u == "https://darklang.dev",
+        .none => false,
+    })
+    assert(rich.annotationAt("URL", 0usize) is .none)
+}
+
+#[test]
+`layoutAnnotatedText wraps multi-span text and handles newlines` :: fn() {
+    tb := BitmapTextBackend.new()
+    rich := buildAnnotatedString(fn(inout b: AnnotatedStringBuilder) {
+        b.append("Alpha ")
+        b.appendBold("Beta ")
+        b.appendItalic("Gamma\nDelta")
+    })
+    base := TextStyle.{ size = 14.0, color = Color.white() }
+
+    // Unbounded layout with explicit newline -> 2 lines
+    unbounded := layoutAnnotatedText(&tb, rich, base, maxWidth = 0.0)
+    assert(unbounded.runs.len() >= 4usize)
+    assert(unbounded.bounds.h >= 28.0)
+
+    // Narrow wrapped layout -> taller than unbounded
+    wrapped := layoutAnnotatedText(&tb, rich, base, maxWidth = 65.0)
+    assert(wrapped.bounds.h > unbounded.bounds.h)
+    assert(wrapped.bounds.w <= 75.0)
+}

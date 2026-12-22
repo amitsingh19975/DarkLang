@@ -6,7 +6,7 @@
 
 use std.core.assert.{ assert }
 use std.core.base
-use std.core.geom.{ Insets }
+use std.core.geom.{ Insets, Rect }
 use std.core.geom.vec
 use std.core.option.{ Option }
 use std.core.str.{ str }
@@ -17,10 +17,12 @@ use std.gfx.layout.{ Align, DisplayMode, Justify, Length, Overflow }
 use std.gfx.text.{ FontWeight }
 use std.string.{ String }
 use std.ui.a11y.{ A11yAction, A11yProps, A11yRole, UiId }
+use std.ui.annotated.{ AnnotatedString }
 use std.ui.anim.{ Animation, Spring }
 use std.ui.platform.{ clipboardGet, clipboardSet, isLineJumpMod, isPrimaryShortcutMod, isWordJumpMod }
-use std.ui.runtime.{ UiFrame, UiHarness, UiNode, UiNodeKind, activeFrame, animateForId, animatedVisibility, useAnimate, viewTransition }
-use std.ui.state.{ Signal, State, activeSession, activeTheme, safeAreaInsets }
+use std.ui.gesture.{ trackGesture }
+use std.ui.runtime.{ UiFrame, UiHarness, UiNode, UiNodeKind, activeFrame, animateForId, animatedVisibility, useAnimate, useState, viewTransition }
+use std.ui.state.{ Signal, State, activeSession, activeTheme, contentBottomInset, safeAreaInsets, withContentInset }
 use std.ui.style.{ Style }
 use std.ui.theme.{ ControlSize, Elevation, FontRole, Theme, Tone, Variant }
 use std.window.{ Event, Key, Modifiers }
@@ -313,12 +315,23 @@ scrollView :: fn(
     if st.padding == Insets.zero() { st.padding = padding }
     if st.flexGrow == 0.0 { st.flexGrow = flex }
     st.overflow = .scroll
+    inset := contentBottomInset()
+    st.padding.bottom += inset
 
     id := unsafe { f.*.nextId(key) }
     idx := unsafe { f.*.pushNode(makeNode(id, .scrollView, st, a11y)) }
     unsafe { f.*.pushParent(idx) }
-    body()
+    // Consumed here, so nested scroll views are not padded a second time.
+    withContentInset(0.0) { body() }
     unsafe { f.*.popParent() }
+    // Content that does not fit scrolls; squeezing it to fit would overlap its neighbours.
+    unsafe {
+        child := f.*.nodes[idx].firstChild
+        while child is .some(c) {
+            f.*.nodes[c].style.flexShrink = 0.0
+            child = f.*.nodes[c].nextSibling
+        }
+    }
 }
 
 /// Flexible empty space expanding along the parent's main axis.
@@ -348,6 +361,8 @@ text :: fn(
     muted: bool = false,
     shrinkToFit: bool = false,
     minFontSize: f32 = 8.0,
+    /// Never wrap: after shrinking, cut the tail with `...`.
+    singleLine: bool = false,
     style: Style = .{},
     a11y: A11yProps = .{},
 ) {
@@ -360,11 +375,67 @@ text :: fn(
     node.fontWeight = weight ?? role.defaultWeight()
     node.shrinkToFit = shrinkToFit
     node.minFontSize = minFontSize
+    node.singleLine = singleLine
     node.textColor = match color {
         .some(c) => .some(c),
         .none => if muted { .some(th.textMuted) } else { .none },
     }
     _ = unsafe { f.*.pushNode(move node) }
+}
+
+/// Multi-span styled rich text widget accepting an [`AnnotatedString`] with automatic word wrapping
+/// and baseline alignment.
+richText :: fn(
+    in content: AnnotatedString,
+    role: FontRole = .body,
+    size: f32 = 0.0,
+    weight: Option(FontWeight) = .none,
+    color: Option(Color) = .none,
+    muted: bool = false,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+) {
+    f := activeFrame()
+    th := activeTheme()
+    id := unsafe { f.*.nextId(key) }
+    node := makeNode(id, .richText, style, a11y)
+    node.label = String.from(content.plainText())
+    node.fontSize = if size > 0.0 { size } else { th.fontSize(role) }
+    node.fontWeight = weight ?? role.defaultWeight()
+    node.textColor = match color {
+        .some(c) => .some(c),
+        .none => if muted { .some(th.textMuted) } else { .none },
+    }
+    ai := unsafe { f.*.annotatedStrings.len() }
+    unsafe { f.*.annotatedStrings.push(content.clone()) }
+    node.annotatedIdx = .some(ai)
+    _ = unsafe { f.*.pushNode(move node) }
+}
+
+/// Overload of [`text`] accepting an [`AnnotatedString`] directly.
+text :: fn(
+    in content: AnnotatedString,
+    role: FontRole = .body,
+    size: f32 = 0.0,
+    weight: Option(FontWeight) = .none,
+    color: Option(Color) = .none,
+    muted: bool = false,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+) {
+    richText(
+        content,
+        role = role,
+        size = size,
+        weight = weight,
+        color = color,
+        muted = muted,
+        style = style,
+        key = key,
+        a11y = a11y,
+    )
 }
 
 /// Semantic heading text (exposed with `A11yRole.heading`), defaulting to [`FontRole.title`].
@@ -626,6 +697,27 @@ tabs :: fn(
     unsafe { f.*.popParent() }
 }
 
+/// The full-window root of a modal sheet or dialog shown by [`open`]: a modal layer (`Style.modal`) whose identity follows [`open`].
+modalLayer :: fn(
+    open: State(bool),
+    align: Align = .center,
+    justify: Justify = .center,
+    style: Style = .{},
+    key: str = "",
+    body: inout fn(),
+) {
+    f := activeFrame()
+    st := style
+    st.modal = true
+    st.alignItems = align
+    st.justifyContent = justify
+    id := unsafe { f.*.modalId(open, key) }
+    idx := unsafe { f.*.pushNode(makeNode(id, .vstack, st, .{})) }
+    unsafe { f.*.pushParent(idx) }
+    body()
+    unsafe { f.*.popParent() }
+}
+
 /// Adaptive Liquid Glass modal sheet powered by `animatedVisibility` (smooth enter/exit).
 sheet :: fn(
     open: State(bool),
@@ -638,10 +730,10 @@ sheet :: fn(
     animatedVisibility(open.get(), anim = Animation.spatialDefault(), key = key) { |prog|
         scrimAlpha := (0.50 * prog).clamp(0.0, 0.50)
         cardOpacity := (prog * 1.8).clamp(0.0, 1.0)
-        vstack(
+        modalLayer(
+            open,
             align = .center,
             justify = .center,
-            flex = 1.0,
             style = .{
                 width = .percent(1.0),
                 height = .percent(1.0),
@@ -988,6 +1080,79 @@ replaceByteRange :: fn(bytes: []u8, lo: usize, hi: usize, insert: str) -> String
         out.pushStr(unsafe { str.fromBytesUnchecked(bytes[b..n]) })
     }
     return out
+}
+
+// MARK: Drag Handle
+
+/// Live state of a [`dragHandle`] gesture for the current frame.
+DragInfo :: struct {
+    /// `true` while the pointer / finger is held on the handle.
+    dragging: bool = false,
+    /// Movement since the press, in logical window pixels (`+y` is down).
+    delta: f32x2 = [0.0, 0.0],
+    /// `true` for the single frame in which the pointer was lifted.
+    released: bool = false,
+    /// Released without moving more than 4px: treat as a tap.
+    tapped: bool = false,
+}
+
+/// Grab handle with a draggable hit area, for sheets, drawers, split panes, reorderable rows or
+/// any custom component. The handle only reports the gesture; the caller decides what moves.
+///
+/// ```dark
+/// drag := dragHandle(key = "panel-grip")
+/// if drag.dragging { offset.set(drag.delta.y) }
+/// if drag.released && drag.delta.y > 120.0 { open.set(false) }
+/// ```
+dragHandle :: fn(
+    key: str = "",
+    /// Hit area size; the visible pill is centered inside it.
+    width: f32 = 96.0,
+    height: f32 = 22.0,
+    /// Vertical grip bar (for resizing side-by-side panes) instead of a horizontal pill.
+    vertical: bool = false,
+    a11yLabel: str = "Drag handle",
+    /// `false` for an invisible hit area, such as a swipe strip along a screen edge.
+    showGrip: bool = true,
+) -> DragInfo {
+    f := activeFrame()
+    th := activeTheme()
+    id := unsafe { f.*.nextId(key) }
+    g := trackGesture(id, key = key, longPress = false)
+    active := isActiveId(id)
+    info := DragInfo.{ dragging = g.isHeld(), delta = g.delta, released = g.isReleased() }
+    info.tapped = g.gesture == .tap || g.gesture == .doubleTap
+
+    hovered := isHoveredId(id)
+    grow := animateForId(id, 1u64, if active { 1.0f32 } else { 0.0f32 }, Animation.spatialFast())
+    thick := 4.0f32
+    len := 36.0f32 + 12.0 * grow.clamp(0.0, 1.2)
+    alpha: f32 = if active { 1.0 } else if hovered { 0.75 } else { 0.5 }
+    col := th.textMuted.withAlpha(alpha)
+
+    c := Canvas.new()
+    pill := if vertical {
+        Rect.new((width - thick) * 0.5, (height - len) * 0.5, thick, len)
+    } else {
+        Rect.new((width - len) * 0.5, (height - thick) * 0.5, len, thick)
+    }
+    if showGrip {
+        c.fillRoundedRect(pill, CornerRadius.all(thick * 0.5), Paint.color(col))
+    }
+    dl := c.finish()
+    cIdx := unsafe { f.*.customLists.len() }
+    unsafe { f.*.customLists.push(move dl) }
+
+    node := makeNode(
+        id,
+        .customCanvas,
+        Style.{ width = .px(width), height = .px(height), flexShrink = 0.0 },
+        A11yProps.{ label = a11yLabel, role = .button },
+    )
+    node.customListIdx = .some(cIdx)
+    node.interactive = true
+    _ = unsafe { f.*.pushNode(move node) }
+    return info
 }
 
 /// Editable single-line text field bound directly to a reactive `Signal(String)`.

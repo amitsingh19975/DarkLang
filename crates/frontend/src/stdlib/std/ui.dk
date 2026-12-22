@@ -14,7 +14,7 @@
 use.export std.core.geom.{ Insets, Rect, Size }
 use.export std.gfx.color.{ BlurDirection, BlurMaterial, Color, CornerRadius, GlassStyle, GlassVariant, Paint, Shadow }
 use.export std.gfx.layout.{ Align, AlignSelf, DisplayMode, FlexWrap, Justify, Length, Overflow }
-use.export std.gfx.text.{ FontWeight }
+use.export std.gfx.text.{ FontSlant, FontWeight }
 
 // MARK: Layer 1 — Platform Shell & Inspector
 use.export std.ui.shell.{ AppShell, NativeShell, RendererMode, ShellConfig, UiDriver }
@@ -116,6 +116,7 @@ use.export std.ui.widgets.{
     hstack,
     image,
     progressBar,
+    richText,
     safeArea,
     scrollView,
     segmentedControl,
@@ -197,4 +198,16 @@ use.export std.ui.virtual_list.{
     virtualGridFor,
     virtualList,
     virtualListFor,
+}
+use.export std.ui.annotated.{
+    AnnotatedLayout,
+    AnnotatedString,
+    AnnotatedStringBuilder,
+    SpanStyle,
+    StringAnnotation,
+    StyleRange,
+    StyledRun,
+    buildAnnotatedString,
+    drawAnnotatedText,
+    layoutAnnotatedText,
 }
