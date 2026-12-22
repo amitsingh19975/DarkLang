@@ -495,7 +495,7 @@ segmentedControl :: fn(
     pillRad := Theme.concentricRadius(CornerRadius.all(12.0), 4.0)
     selTextCol := match variant {
         .solid => Option(Color).some(Theme.onColor(toneCol)),
-        _ => if tone == .neutral {
+        _ => if tone == .neutral || th.mode == .highContrast {
             Option(Color).some(th.text)
         } else if th.mode == .light {
             Option(Color).some(toneCol)
@@ -601,14 +601,15 @@ sheet :: fn(
     body: inout fn(),
 ) {
     animatedVisibility(open.get(), anim = Animation.spatialDefault(), key = key) { |prog|
-        zstack(
+        vstack(
             align = .center,
             justify = .center,
+            flex = 1.0,
             style = .{
-                position = .absolute,
-                inset = .zero(),
+                width = .percent(1.0),
+                height = .percent(1.0),
                 opacity = prog,
-                bg = .some(Paint.color(Color.black().withAlpha(0.45 * prog))),
+                bg = .some(Paint.color(Color.black().withAlpha(0.50 * prog))),
             },
         ) {
             card(
@@ -648,23 +649,25 @@ toast :: fn(
     th := activeTheme()
     animatedVisibility(open.get(), anim = Animation.bouncy(), key = key) { |prog|
         accentCol := th.toneColor(tone)
-        card(
-            gap = 0.0,
-            padding = .symmetric(14.0, 10.0),
-            elevation = .glass,
-            style = .{
-                opacity = prog,
-                scale = 0.94 + 0.06 * prog,
-                offset = f32x2.new(0.0, 16.0 * (1.0 - prog)),
-                radius = .all(999.0),
-                borderColor = .some(if tone == .neutral { th.glassRim } else { accentCol }),
-                borderWidth = 1.0,
-            },
-        ) {
-            hstack(gap = 10.0, align = .center) {
-                text(message, color = .some(if tone == .neutral { th.text } else { accentCol }))
-                if button("Dismiss", variant = .ghost, tone = .neutral, size = .sm, key = "toast-dismiss") {
-                    open.set(false)
+        hstack(justify = .center, align = .center) {
+            card(
+                gap = 0.0,
+                padding = .symmetric(16.0, 8.0),
+                elevation = .glass,
+                style = .{
+                    opacity = prog,
+                    scale = 0.94 + 0.06 * prog,
+                    offset = f32x2.new(0.0, 16.0 * (1.0 - prog)),
+                    radius = .all(999.0),
+                    borderColor = .some(if tone == .neutral { th.glassRim } else { accentCol }),
+                    borderWidth = 1.0,
+                },
+            ) {
+                hstack(gap = 12.0, align = .center) {
+                    text(message, color = .some(if tone == .neutral { th.text } else { accentCol }))
+                    if button("Dismiss", variant = .ghost, tone = .neutral, size = .sm, key = "toast-dismiss") {
+                        open.set(false)
+                    }
                 }
             }
         }

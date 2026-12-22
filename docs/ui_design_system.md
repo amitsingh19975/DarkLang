@@ -86,3 +86,22 @@ withTheme(activeTheme().withTextScale(1.25)) {
     myView()
 }
 ```
+
+---
+
+## 5. Expressive Component Motion, `:focus-visible` & Inspection
+
+Every interactive `std.ui` component is driven by the 4-lane SIMD `AnimTrack` spring engine (respecting `UiSession.reduceMotion` and idling at 0% CPU once settled):
+
+- **`button` / `chip`**: tactile press scale (`1.0 → 0.96`), continuous M3 Expressive corner-radius morph (`+4px`), and smooth OKLab hover/press color crossfade.
+- **`toggle`**: bouncy spring thumb glide + squishy pill stretch (`+5px` width) while pressed.
+- **`checkbox`**: bouncy spring check-pop + press scale + OKLab fill/border crossfade.
+- **`slider` / `progressBar`**: spring-interpolated track fill, thumb swell (`1.0 → 1.12 → 1.28`), and translucent state-layer halo.
+- **`segmentedControl` / `tabs`**: dedicated spring-animated sliding indicator (elevated pill for `segmentedControl`, 3px M3 accent underline bar for `tabs`) behind stationary labels.
+- **`sheet` / `toast`**: spring scale + slide-up entrance/exit (`Style.scale` + `Style.offset`) with centered modal scrim and floating pill layout.
+- **Shared-element `transitionId`**: morphs container bounds and clamped corner radius directly at crisp 1x resolution while translating children cleanly inside the morphing rounded clip.
+- **CSS `:focus-visible`**: outer focus rings on `button`, `toggle`, `checkbox`, and `slider` appear only on keyboard/assistive navigation (`Tab`, arrows, `Space`/`Enter`) and stay hidden on pointer/touch clicks.
+
+### Showcase & Visual Debugging
+- Run the complete component gallery: `dark run ./examples/ui_components`
+- Capture deterministic screenshots and step animations from the CLI or tests: see [`docs/ui_inspector.md`](./ui_inspector.md) (`DARK_UI_INSPECT` & `UiInspector`).

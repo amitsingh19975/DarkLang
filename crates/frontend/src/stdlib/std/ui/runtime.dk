@@ -780,9 +780,14 @@ extend UiFrame {
                 canvas.drawText(layout, f32x2.new(r.x, ty))
             },
             .badge => {
-                col := self.nodes[idx].textColor ?? th.toneColor(self.nodes[idx].tone)
+                isNeutral := self.nodes[idx].textColor is .none && self.nodes[idx].tone == .neutral
+                col := if isNeutral { th.surfaceActive } else { self.nodes[idx].textColor ?? th.toneColor(self.nodes[idx].tone) }
+                fg := if isNeutral { th.text } else { Theme.onColor(col) }
                 canvas.fillRoundedRect(r, CornerRadius.all(r.h * 0.5), Paint.color(col))
-                ts := TextStyle.{ size = th.fontSizeSm, color = Theme.onColor(col) }
+                if isNeutral {
+                    canvas.strokeRect(r, CornerRadius.all(r.h * 0.5), Stroke.new(1.0), Paint.color(th.border))
+                }
+                ts := TextStyle.{ size = th.fontSizeSm, color = fg }
                 layout := textBackend.layoutText(self.nodes[idx].label.view(), ts, TextLayoutOptions.singleLine())
                 tx := r.x + (r.w - layout.bounds.w).max(0.0) * 0.5
                 ty := r.y + (r.h - layout.bounds.h).max(0.0) * 0.5
@@ -850,7 +855,7 @@ extend UiFrame {
                 match variant {
                     .solid => {
                         fill := if dis {
-                            th.surface.mulAlpha(0.5)
+                            th.surfaceHover.mulAlpha(0.65)
                         } else if hoverT <= 0.001 && pt <= 0.001 {
                             toneCol
                         } else {
@@ -858,11 +863,14 @@ extend UiFrame {
                             c1.lerp(toneCol.scaleExposure(0.84).toOklab(), pt).toLinearSrgb()
                         }
                         canvas.fillRoundedRect(r, rad, Paint.color(fill))
+                        if dis {
+                            canvas.strokeRect(r, rad, Stroke.new(1.0), Paint.color(th.border.mulAlpha(0.55)))
+                        }
                         fgCol = if dis { th.textMuted } else { Theme.onColor(toneCol) }
                     },
                     .tonal => {
                         fill := if dis {
-                            th.surface.mulAlpha(0.4)
+                            th.surfaceHover.mulAlpha(0.50)
                         } else if hoverT <= 0.001 && pt <= 0.001 {
                             subtleCol
                         } else {
@@ -870,9 +878,15 @@ extend UiFrame {
                             c1.lerp(subtleCol.scaleExposure(0.90).toOklab(), pt).toLinearSrgb()
                         }
                         canvas.fillRoundedRect(r, rad, Paint.color(fill))
+                        if dis {
+                            canvas.strokeRect(r, rad, Stroke.new(1.0), Paint.color(th.border.mulAlpha(0.45)))
+                        } else if th.mode == .highContrast {
+                            bCol := if tone == .neutral { th.border } else { toneCol }
+                            canvas.strokeRect(r, rad, Stroke.new(1.0), Paint.color(bCol))
+                        }
                         fgCol = if dis {
                             th.textMuted
-                        } else if tone == .neutral {
+                        } else if tone == .neutral || th.mode == .highContrast {
                             th.text
                         } else if th.mode == .light {
                             toneCol

@@ -215,9 +215,14 @@ extend CoreTextBackend: TextBackend {
             if opts.maxLines is .some(limit) && layout.lines.len() >= limit {
                 break
             }
+            lineStartIdx := i
             lineGlyphStart := layout.glyphs.len()
             x := 0.0f32
             lineEndByte := unsafe { clusters.getUnchecked(i) }
+            lastBreakIdx := lineStartIdx
+            lastBreakGlyphLen := lineGlyphStart
+            lastBreakX := 0.0f32
+            lastBreakByte := lineEndByte
 
             while i < uLen {
                 cu := unsafe { utf16.getUnchecked(i) }
@@ -229,7 +234,21 @@ extend CoreTextBackend: TextBackend {
                 }
                 adv := unsafe { advances.getUnchecked(i) }.width.to(f32) + style.letterSpacing
                 if canWrap && x > 0.0 && x + adv > maxW {
+                    if opts.wrap == .word && lastBreakIdx > lineStartIdx {
+                        while layout.glyphs.len() > lastBreakGlyphLen {
+                            _ = layout.glyphs.pop()
+                        }
+                        x = lastBreakX
+                        lineEndByte = lastBreakByte
+                        i = lastBreakIdx
+                    }
                     break
+                }
+                if cu == 32u16 {
+                    lastBreakIdx = i + 1usize
+                    lastBreakGlyphLen = layout.glyphs.len()
+                    lastBreakX = x
+                    lastBreakByte = cl
                 }
                 gid := unsafe { glyphs.getUnchecked(i) }
                 if cu != 32u16 && gid != 0u16 {

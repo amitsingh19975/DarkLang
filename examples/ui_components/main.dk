@@ -62,10 +62,10 @@ use std.ui.{
 }
 
 buttonsAndChipsPage :: fn(lastAction: State(String)) {
-    fSpring := useState(true)
-    fGlass := useState(true)
-    fA11y := useState(false)
-    fSimd := useState(true)
+    fSpring := useState(true, key = "b-ch-sp")
+    fGlass := useState(true, key = "b-ch-gl")
+    fA11y := useState(false, key = "b-ch-a11y")
+    fSimd := useState(true, key = "b-ch-simd")
 
     grid(columns = 2u32, gap = 14.0, flex = 1.0) {
         card(gap = 12.0, elevation = .raised) {
@@ -157,12 +157,12 @@ buttonsAndChipsPage :: fn(lastAction: State(String)) {
 }
 
 controlsAndCanvasPage :: fn() {
-    swHaptics := useState(true)
-    swBlur := useState(true)
-    cbAutoSave := useState(true)
-    cbTelemetry := useState(false)
-    level := useState(0.65f32)
-    inputVal := useStateWith { String.from("Dark Expressive UI") }
+    swHaptics := useState(true, key = "c-sw-h")
+    swBlur := useState(true, key = "c-sw-b")
+    cbAutoSave := useState(true, key = "c-cb-s")
+    cbTelemetry := useState(false, key = "c-cb-t")
+    level := useState(0.65f32, key = "c-sl-l")
+    inputVal := useStateWith(key = "c-tf-v") { String.from("Dark Expressive UI") }
 
     grid(columns = 2u32, gap = 14.0, flex = 1.0) {
         card(gap = 12.0, elevation = .raised) {
@@ -210,7 +210,7 @@ controlsAndCanvasPage :: fn() {
                     col := if active {
                         th.accent.toOklab().lerp(th.success.toOklab(), frac).toLinearSrgb()
                     } else {
-                        th.surfaceHover
+                        th.border
                     }
                     canvas.fillRoundedRect(Rect.new(x, y, bw, h), CornerRadius.all(4.0), Paint.color(col))
                 }
@@ -244,7 +244,7 @@ typographyAndSurfacesPage :: fn() {
                 box(
                     padding = .symmetric(10.0, 8.0),
                     style = .{
-                        width = .px(220.0),
+                        width = .px(260.0),
                         bg = .some(Paint.color(activeTheme().surfaceInset)),
                         borderColor = .some(activeTheme().border),
                         borderWidth = 1.0,
@@ -252,10 +252,10 @@ typographyAndSurfacesPage :: fn() {
                     },
                 ) {
                     text(
-                        "Long title that automatically shrinks to fit 220px",
+                        "Long heading that shrinks to fit 260px",
                         role = .title3,
                         shrinkToFit = true,
-                        minFontSize = 9.0,
+                        minFontSize = 8.0,
                     )
                 }
             }

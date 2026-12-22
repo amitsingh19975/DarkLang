@@ -569,7 +569,7 @@ layoutTextFitting :: fn(
         return single
     }
     minSz := style.minFontSize.max(4.0).min(style.size)
-    fittedSz := (style.size * (maxW / single.bounds.w)).clamp(minSz, style.size)
+    fittedSz := (style.size * (maxW / single.bounds.w) * 0.98).clamp(minSz, style.size)
     fittedStyle := TextStyle.{
         font = style.font,
         size = fittedSz,
@@ -584,6 +584,10 @@ layoutTextFitting :: fn(
         minFontSize = minSz,
     }
     fitted := backend.layoutText(text, fittedStyle, TextLayoutOptions.singleLine())
+    if fitted.bounds.w > maxW && fittedSz > minSz {
+        fittedStyle.size = (fittedSz * (maxW / fitted.bounds.w) * 0.98).clamp(minSz, fittedSz)
+        fitted = backend.layoutText(text, fittedStyle, TextLayoutOptions.singleLine())
+    }
     if fitted.bounds.w <= maxW + 0.5 || opts.wrap == .none {
         return fitted
     }
