@@ -569,10 +569,27 @@ extend UiFrame {
         self.computeLayoutAndA11yWith(viewport, &session, &tb)
     }
 
+    /// Returns the maximum `zIndex` along the ancestor chain of node `idx` (used for floating dropdown/overlay hit-testing).
+    @private(file)
+    effectiveZIndex :: fn(in self, idx: usize) -> i32 {
+        best := self.nodes[idx].style.zIndex
+        cur := self.nodes[idx].parent
+        while cur is .some(pi) {
+            if self.nodes[pi].style.zIndex > best {
+                best = self.nodes[pi].style.zIndex
+            }
+            cur = self.nodes[pi].parent
+        }
+        return best
+    }
+
     /// Reverse paint-order hit-testing returning the topmost interactive node index containing [`p`].
     hitTest :: fn(in self, p: f32x2) -> Option(usize) {
         n := self.nodes.len()
         if n == 0usize { return .none }
+        // Pass 1: floating / elevated zIndex > 0 subtrees win over normal-flow siblings.
+        bestIdx: Option(usize) = .none
+        bestZ := 0i32
         i := n
         while i > 0usize {
             i -= 1usize
@@ -583,11 +600,14 @@ extend UiFrame {
             }
             if !interactive { continue }
             r := self.layoutTree.rectOf(NodeId.{ raw = i.to(u32) })
-            if r.contains(p) {
-                return .some(i)
+            if !r.contains(p) { continue }
+            z := self.effectiveZIndex(i)
+            if bestIdx is .none || z > bestZ {
+                bestIdx = .some(i)
+                bestZ = z
             }
         }
-        return .none
+        return bestIdx
     }
 
     /// Returns the index of the node matching [`id`], if present in this frame.
@@ -739,10 +759,19 @@ extend UiFrame {
                             spread = 0.0,
                             color = Color.black().withAlpha(if th.mode == .light { 0.12 } else { 0.36 }),
                         })
-                        g := st.glass ?? th.glass
-                        canvas.drawLiquidGlass(r, rad, g)
-                        if st.borderColor is .none && th.mode == .light {
-                            canvas.strokeRect(r, rad, Stroke.new(1.0), Paint.color(th.border.withAlpha(0.55)))
+                        if !th.glassEnabled || st.bg is .some(_) {
+                            if st.bg is .none {
+                                canvas.fillRoundedRect(r, rad, Paint.color(th.surface))
+                            }
+                            if st.borderColor is .none {
+                                canvas.strokeRect(r, rad, Stroke.new(1.0), Paint.color(th.border))
+                            }
+                        } else {
+                            g := st.glass ?? th.glass
+                            canvas.drawLiquidGlass(r, rad, g)
+                            if st.borderColor is .none && th.mode == .light {
+                                canvas.strokeRect(r, rad, Stroke.new(1.0), Paint.color(th.border.withAlpha(0.55)))
+                            }
                         }
                     },
                 }
@@ -908,14 +937,25 @@ extend UiFrame {
                         fgCol = if dis { th.textMuted } else if tone == .neutral { th.text } else { toneCol }
                     },
                     .glass => {
-                        g := st.glass ?? th.glass
-                        g = g.withBlur(g.blurRadius * 0.75).withRimWidth((g.rimWidth * 0.75).max(3.0))
-                        if !dis {
-                            g = g.withHover(hoverT - pt * 0.35)
-                        }
-                        canvas.drawLiquidGlass(r, rad, g)
-                        if th.mode == .light {
-                            canvas.strokeRect(r, rad, Stroke.new(1.0), Paint.color(th.border.withAlpha(0.55)))
+                        if !th.glassEnabled {
+                            fill := if dis {
+                                th.surface.mulAlpha(0.6)
+                            } else {
+                                c1 := th.surface.toOklab().lerp(th.surfaceHover.toOklab(), hoverT)
+                                c1.lerp(th.surfaceActive.toOklab(), pt).toLinearSrgb()
+                            }
+                            canvas.fillRoundedRect(r, rad, Paint.color(fill))
+                            canvas.strokeRect(r, rad, Stroke.new(1.0), Paint.color(th.border))
+                        } else {
+                            g := st.glass ?? th.glass
+                            g = g.withBlur(g.blurRadius * 0.75).withRimWidth((g.rimWidth * 0.75).max(3.0))
+                            if !dis {
+                                g = g.withHover(hoverT - pt * 0.35)
+                            }
+                            canvas.drawLiquidGlass(r, rad, g)
+                            if th.mode == .light {
+                                canvas.strokeRect(r, rad, Stroke.new(1.0), Paint.color(th.border.withAlpha(0.55)))
+                            }
                         }
                         fgCol = if dis { th.textMuted } else if tone == .neutral { th.text } else { toneCol }
                     },
@@ -939,7 +979,11 @@ extend UiFrame {
                 }
                 ts := TextStyle.{ size = sz, weight = FontWeight.MEDIUM, color = fgCol }
                 layout := textBackend.layoutText(self.nodes[idx].label.view(), ts, TextLayoutOptions.singleLine())
-                tx := r.x + (r.w - layout.bounds.w).max(0.0) * 0.5
+                tx := if st.alignItems == .start {
+                    r.x + st.padding.left
+                } else {
+                    r.x + (r.w - layout.bounds.w).max(0.0) * 0.5
+                }
                 ty := r.y + (r.h - layout.bounds.h).max(0.0) * 0.5
                 canvas.drawText(layout, f32x2.new(tx, ty))
                 if hasBtnScale {
@@ -979,7 +1023,7 @@ extend UiFrame {
                     color = Color.black().withAlpha(if pressT > 0.25 { if isLight { 0.26 } else { 0.55 } } else { if isLight { 0.18 } else { 0.30 } }),
                     outerOnly = pressT > 0.25 && th.mode != .highContrast,
                 })
-                if pressT > 0.25 && th.mode != .highContrast {
+                if pressT > 0.25 && th.glassEnabled && th.mode != .highContrast {
                     lens := GlassStyle.clear(!isLight)
                         .withBlur(0.0)
                         .withIor(1.56)
@@ -1124,7 +1168,7 @@ extend UiFrame {
                 }
                 // iOS 26 / macOS 26 signature behavior: thumb morphs into a crystal-clear Liquid Glass droplet
                 // (zero milky blur, strong Snell rim refraction, prominent drop shadow, crisp specular rim).
-                if isActive && th.mode != .highContrast {
+                if isActive && th.glassEnabled && th.mode != .highContrast {
                     lens := GlassStyle.clear(!isLight)
                         .withBlur(0.0)
                         .withIor(1.58)
@@ -1156,18 +1200,21 @@ extend UiFrame {
                 rad := th.controlRadius
                 focusT := self.nodes[idx].animState.clamp(0.0, 1.0)
                 hoverT := self.nodes[idx].animHover.clamp(0.0, 1.0)
-                canvas.fillRoundedRect(r, rad, Paint.color(th.surface))
-                if focusT > 0.01 {
-                    canvas.strokeRect(r.grow(2.0), rad, Stroke.new(2.0), Paint.color(th.borderFocus.mulAlpha(0.25 * focusT)))
+                isBorderless := st.borderColor is .some(bc) && bc.rgba.w <= 0.001
+                if !isBorderless {
+                    canvas.fillRoundedRect(r, rad, Paint.color(th.surface))
+                    if focusT > 0.01 {
+                        canvas.strokeRect(r.grow(2.0), rad, Stroke.new(2.0), Paint.color(th.borderFocus.mulAlpha(0.25 * focusT)))
+                    }
+                    bCol := if focusT <= 0.001 && hoverT <= 0.001 {
+                        th.border
+                    } else {
+                        c1 := th.border.toOklab().lerp(th.textMuted.toOklab(), hoverT)
+                        c1.lerp(th.borderFocus.toOklab(), focusT).toLinearSrgb()
+                    }
+                    bW := 1.0 + focusT
+                    canvas.strokeRect(r, rad, Stroke.new(bW), Paint.color(bCol))
                 }
-                bCol := if focusT <= 0.001 && hoverT <= 0.001 {
-                    th.border
-                } else {
-                    c1 := th.border.toOklab().lerp(th.textMuted.toOklab(), hoverT)
-                    c1.lerp(th.borderFocus.toOklab(), focusT).toLinearSrgb()
-                }
-                bW := 1.0 + focusT
-                canvas.strokeRect(r, rad, Stroke.new(bW), Paint.color(bCol))
 
                 hasText := self.nodes[idx].label.len() > 0usize
                 shown := if hasText { self.nodes[idx].label.view() } else { self.nodes[idx].secondary.view() }
@@ -1218,7 +1265,20 @@ extend UiFrame {
                             .drawShadow(sr, srad, ssh) => canvas.drawShadow(sr, srad, ssh),
                             .backdropBlur(sr, srad, sb) => canvas.backdropBlur(sr, srad, sb),
                             .liquidGlass(sr, srad, sg) => canvas.drawLiquidGlass(sr, srad, sg),
+                            .liquidGlassMorph(srA, sradA, srB, sradB, sk, sg) => canvas.drawLiquidGlassMorph(srA, sradA, srB, sradB, sk, sg),
                             .progressiveBlur(sr, srad, sb, sd, stc) => canvas.progressiveBlur(sr, srad, sb, sd, stc),
+                            .fillPath(pIdx, spaint) => {
+                                pi := pIdx.to(usize)
+                                if pi < self.customLists[cIdx].paths.len() {
+                                    canvas.fillPath(self.customLists[cIdx].paths[pi].clone(), spaint)
+                                }
+                            },
+                            .strokePath(pIdx, sstr, spaint) => {
+                                pi := pIdx.to(usize)
+                                if pi < self.customLists[cIdx].paths.len() {
+                                    canvas.strokePath(self.customLists[cIdx].paths[pi].clone(), sstr, spaint)
+                                }
+                            },
                             .pushTransform(st2) => canvas.pushTransform(st2),
                             .popTransform => canvas.popTransform(),
                             .pushOpacity(sa) => canvas.pushOpacity(sa),
@@ -1259,10 +1319,25 @@ extend UiFrame {
         if hasTransitionOffset {
             canvas.pushTransform(Affine2.translate(transitionDx, transitionDy))
         }
+        // Paint normal-flow children (`zIndex <= 0`) first, then elevated floating children (`zIndex > 0`).
+        hasElevated := false
         cur := self.nodes[idx].firstChild
         while cur is .some(c) {
-            self.paintNode(c, &canvas, &textBackend, session)
+            if self.nodes[c].style.zIndex > 0 {
+                hasElevated = true
+            } else {
+                self.paintNode(c, &canvas, &textBackend, session)
+            }
             cur = self.nodes[c].nextSibling
+        }
+        if hasElevated {
+            cur2 := self.nodes[idx].firstChild
+            while cur2 is .some(c) {
+                if self.nodes[c].style.zIndex > 0 {
+                    self.paintNode(c, &canvas, &textBackend, session)
+                }
+                cur2 = self.nodes[c].nextSibling
+            }
         }
         if hasTransitionOffset {
             canvas.popTransform()

@@ -44,7 +44,7 @@ isFocusedId :: fn(id: UiId) -> bool {
     return match unsafe { s.*.focusedId } { .some(f) => f == id, .none => false }
 }
 
-@private(file)
+@private
 makeNode :: fn(id: UiId, kind: UiNodeKind, style: Style, a11y: A11yProps) -> UiNode = .{
     id = id,
     kind = kind,

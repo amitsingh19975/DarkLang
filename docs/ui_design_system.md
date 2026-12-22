@@ -77,6 +77,13 @@ blurBox(material = .ultraThin, padding = .all(14.0)) {
 
 // iOS progressive / variable edge blur in Canvas:
 canvas.progressiveBlur(rect, CornerRadius.zero(), 22.0, .bottomToTop, Color.black().withAlpha(0.25))
+
+// Liquid Glass is optional — disable globally via Theme, per-subtree via `withGlass(false)`,
+// or per-component via `elevation = .raised | .flat | .overlay` (or an explicit `style.bg`):
+withGlassDisabled {
+    picker("Renderer", pickIdx, items) // renders as a crisp solid surface!
+}
+picker("Renderer", pickIdx, items, elevation = .raised)
 ```
 
 ---
@@ -97,10 +104,27 @@ canvas.progressiveBlur(rect, CornerRadius.zero(), 22.0, .bottomToTop, Color.blac
 - `checkbox(label, value)`
 - `slider(label, value, min, max, step)`
 - `textField(value, placeholder)` — OS-native keyboard editing (`Cmd/Ctrl+A/C/X/V`, word/line jump & delete)
+- `radioGroup(selected, options)` — spring-pop inner dot radio group with active row tint
+- `stepper(label, value, min, max, step)` — SwiftUI compact capsule `- | value | +` stepper
+- `picker(label, selected, items)` — trigger button + floating Liquid Glass dropdown menu
+- `searchBar(query, placeholder, shortcut)` — pill search bar with vector magnifying glass, live clear `×`, and shortcut badge
+- `splitButton(items, selected, tone)` — M3 Expressive primary action pill + connected chevron dropdown
+- `buttonGroup(selected, items, tone)` — M3 Expressive connected button group where the active item spring-expands while neighbors compress
+- `fabMenu(open, items, tone)` — morphing squircle→circle FAB + stacked Liquid Glass action pills
+- `floatingTabBar(selected, items, badgeIndex, badgeText)` — SwiftUI iOS 26 floating Liquid Glass tab bar with active glass pill & badge
+- `disclosureGroup(title, expanded) { ... }` — SwiftUI accordion with spring-rotating vector chevron
+- `avatar(initials, size, tone, status)` & `listRow(title, subtitle, initials, badgeText)` — grouped inset list rows & presence avatars
 
-### Overlays & Feedback
+### Morphing Loaders, Overlays & Cross-Library Patterns
+- `loadingIndicator(variant = .morph | .spinner | .ring, progress, phase)` — M3 Expressive continuous polar-radial `MorphShape` loader (`.softBurst`, `.clover`, `.squircle`, `.star`, `.pill`, `.circle`), SwiftUI spinner, and determinate ring
+- `actionButton(label, state = .idle | .loading | .done)` — pill → spinner circle → success pill morph
+- `glassMorphDroplets(expanded)` — SwiftUI `GlassEffectContainer`-style Liquid Glass droplet merge/split via `Canvas.drawLiquidGlassMorph` (smooth-min SDF `smin` liquid bridge)
+- `dynamicPill(expanded, title, trailing, detail)` — Dynamic Island pill→card Liquid Glass morph
 - `sheet(open, title, elevation = .glass) { ... }` — Adaptive Liquid Glass modal sheet with `animatedVisibility`
-- `toast(open, message, tone)` — floating Liquid Glass notification pill with `animatedVisibility`
+- `alertDialog(open, title, message, destructive)` — centered Liquid Glass confirmation dialog
+- `commandPalette(open, query, commands, shortcuts)` — Raycast / Shadcn `⌘K` fuzzy-filtered Liquid Glass command palette
+- `toast(open, message, tone)` & `toastStack(items, expanded)` — floating Liquid Glass toast & Sonner-style 3D stacked expanding toast deck
+- `detentDrawer(detent = .peek | .half | .full, title) { ... }` — Vaul / SwiftUI spring detent drawer
 - `badge(label, tone)`, `progressBar(ratio)`, `heading`, `text`, `image`, `customCanvas`
 
 ---
@@ -124,7 +148,7 @@ withTheme(activeTheme().withTextScale(1.25)) {
 
 ## 5. Expressive Component Motion, `:focus-visible` & Inspection
 
-Every interactive `std.ui` component is driven by the 4-lane SIMD `AnimTrack` spring engine (respecting `UiSession.reduceMotion` and idling at 0% CPU once settled):
+Every interactive `std.ui` component is driven by the 4-lane SIMD `AnimTrack` spring engine (respecting `UiSession.reduceMotion`, scoped `withAnimations(false) { ... }` / `withAnimationsDisabled { ... }` on any component or subtree, and idling at 0% CPU once settled):
 
 - **`button` / `chip`**: tactile press scale (`1.0 → 0.96`), continuous M3 Expressive corner-radius morph (`+4px`), and smooth OKLab hover/press color crossfade.
 - **`toggle`**: macOS 27 / iOS 26 capsule knob (`1.42×` aspect at rest, stretching when pressed) with bouncy spring glide, morphing into a crystal-clear refractive Liquid Glass lens (`blur = 0`, `Shadow.outerOnly = true` elevation shadow, and directional specular rim) while pressed.

@@ -1,0 +1,1454 @@
+//! Unified Material 3 Expressive, SwiftUI, and cross-library UI components (`std.ui.components`).
+//!
+//! Every component in this module shares the exact same [`Theme`] material hierarchy:
+//! - Content containers: `th.surface` + `1px` `th.border` + `th.cardRadius` / `th.controlRadius`
+//! - Floating & overlay chrome: Adaptive Liquid Glass (`Elevation.glass` / `GlassStyle`) + `Shadow.outerOnly` + concentric radii
+//! - Motion: 4-lane SIMD springs (`Animation.spatialFast`, `Animation.spatialDefault`, `Animation.effectsFast`)
+
+use std.string.{ String }
+use std.collections.vec.{ Vec }
+use std.core.base
+use std.core.geom.{ Insets, Rect, Size }
+use std.core.geom.vec
+use std.core.option.{ Option }
+use.syntax std.core.syntax
+use std.gfx.color.{ Color, CornerRadius, GlassStyle, Paint, Shadow, Stroke }
+use std.gfx.layout.{ Align, Justify, Length, Overflow }
+use std.gfx.path.{ MorphShape, Path }
+use std.gfx.text.{ FontWeight }
+use std.ui.anim.{ Animation }
+use std.ui.runtime.{ UiNode, activeFrame, animateForId, animatedVisibility, useState }
+use std.ui.state.{ State, activeSession, activeTheme }
+use std.ui.style.{ Style }
+use std.ui.theme.{ ControlSize, Elevation, FontRole, Theme, Tone, Variant }
+use std.ui.widgets.{
+    badge,
+    box,
+    button,
+    card,
+    customCanvas,
+    divider,
+    heading,
+    hstack,
+    makeNode,
+    spacer,
+    text,
+    textField,
+    vstack,
+    zstack,
+}
+
+// MARK: Shared Helpers
+
+@private(file)
+toneColor :: fn(in th: Theme, tone: Tone) -> Color = match tone {
+    .accent => th.accent,
+    .neutral => th.textMuted,
+    .success => th.success,
+    .warning => th.warning,
+    .danger => th.danger,
+}
+
+@private(file)
+floatingGlassStyle :: fn(in th: Theme) -> GlassStyle {
+    isLight := th.mode == .light
+    return GlassStyle.regular(!isLight)
+        .withBlur(if isLight { 12.0 } else { 14.0 })
+        .withIor(1.50)
+        .withThickness(14.0)
+        .withRimWidth(5.0)
+        .withSpecular(if isLight { 0.90 } else { 1.10 })
+        .withTint(th.surface, if isLight { 0.28 } else { 0.22 })
+}
+
+@private(file)
+formatI64 :: fn(v: i64) -> String = f"{v}"
+
+@private(file)
+containsAsciiCI :: fn(haystack: str, needle: str) -> bool {
+    if needle.len() == 0usize { return true }
+    hb := haystack.asBytes()
+    nb := needle.asBytes()
+    if nb.len() > hb.len() { return false }
+    last := hb.len() - nb.len() + 1usize
+    for i in 0usize..last {
+        ok := true
+        for j in 0usize..nb.len() {
+            a := hb[i + j]
+            b := nb[j]
+            la := if a >= 65u8 && a <= 90u8 { a + 32u8 } else { a }
+            lb := if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+            if la != lb {
+                ok = false
+                break
+            }
+        }
+        if ok { return true }
+    }
+    return false
+}
+
+// MARK: 1. Morphing Loaders, Stateful Action Button & Liquid Glass Droplets
+
+/// Visual style for [`loadingIndicator`].
+LoadingVariant :: enum {
+    /// Material 3 Expressive continuous polar-radial polygon morph inside a soft tonal circle.
+    morph,
+    /// SwiftUI-style rotating arc spinner with rounded caps.
+    spinner,
+    /// Determinate circular progress ring (`progress` in `0.0..=1.0`).
+    ring,
+}
+
+/// Material 3 Expressive organic morph loader, SwiftUI spinner, or determinate ring progress indicator.
+loadingIndicator :: fn(
+    variant: LoadingVariant = .morph,
+    progress: f32 = 0.0,
+    size: f32 = 40.0,
+    tone: Tone = .accent,
+    phase: f32 = 0.0,
+    key: str = "",
+) {
+    th := activeTheme()
+    col := toneColor(&th, tone)
+    f := activeFrame()
+    id := unsafe { f.*.nextId(key) }
+    animProg := animateForId(id, 1u64, progress.clamp(0.0, 1.0), Animation.spatialFast())
+    sz := size.max(20.0)
+    customCanvas(sz, sz, key = key) { |canvas|
+        rect := Rect.new(0.0, 0.0, sz, sz)
+        cx := sz * 0.5
+        cy := sz * 0.5
+        r := sz * 0.5
+        match variant {
+            .morph => {
+                canvas.fillRoundedRect(rect, CornerRadius.all(r), Paint.color(col.withAlpha(0.14)))
+                raw := phase.abs()
+                idx := raw.floor().to(usize) % 6usize
+                frac := raw - raw.floor()
+                sFrom := match idx {
+                    0usize => MorphShape.softBurst,
+                    1usize => MorphShape.clover,
+                    2usize => MorphShape.squircle,
+                    3usize => MorphShape.star,
+                    4usize => MorphShape.pill,
+                    _ => MorphShape.circle,
+                }
+                sTo := match (idx + 1usize) % 6usize {
+                    0usize => MorphShape.softBurst,
+                    1usize => MorphShape.clover,
+                    2usize => MorphShape.squircle,
+                    3usize => MorphShape.star,
+                    4usize => MorphShape.pill,
+                    _ => MorphShape.circle,
+                }
+                path := MorphShape.buildPath(sFrom, sTo, frac, f32x2.new(cx, cy), r * 0.54, rotation = phase * 0.85, segments = 48usize)
+                canvas.fillPath(move path, Paint.color(col))
+            },
+            .spinner => {
+                ringR := r - 3.5
+                trackPath := Path.new()
+                trackPath.addCircle(f32x2.new(cx, cy), ringR)
+                canvas.strokePath(move trackPath, Stroke.{ width = 3.2, cap = .round, join = .round, miterLimit = 4.0 }, Paint.color(th.surfaceHover))
+                arcPath := Path.new()
+                startA := phase * 4.5
+                sweep := 4.2f32
+                segs := 24usize
+                for i in 0usize..(segs + 1usize) {
+                    a := startA + sweep * (i.to(f32) / segs.to(f32))
+                    pt := f32x2.new(cx + a.cos() * ringR, cy + a.sin() * ringR)
+                    if i == 0usize { arcPath.moveTo(pt) } else { arcPath.lineTo(pt) }
+                }
+                canvas.strokePath(move arcPath, Stroke.{ width = 3.2, cap = .round, join = .round, miterLimit = 4.0 }, Paint.color(col))
+            },
+            .ring => {
+                ringR := r - 3.5
+                trackPath := Path.new()
+                trackPath.addCircle(f32x2.new(cx, cy), ringR)
+                canvas.strokePath(move trackPath, Stroke.{ width = 3.5, cap = .round, join = .round, miterLimit = 4.0 }, Paint.color(th.surfaceHover))
+                if animProg > 0.005 {
+                    arcPath := Path.new()
+                    startA := -1.5707963f32
+                    sweep := 6.2831853f32 * animProg.clamp(0.0, 1.0)
+                    segs := 32usize
+                    for i in 0usize..(segs + 1usize) {
+                        a := startA + sweep * (i.to(f32) / segs.to(f32))
+                        pt := f32x2.new(cx + a.cos() * ringR, cy + a.sin() * ringR)
+                        if i == 0usize { arcPath.moveTo(pt) } else { arcPath.lineTo(pt) }
+                    }
+                    canvas.strokePath(move arcPath, Stroke.{ width = 3.5, cap = .round, join = .round, miterLimit = 4.0 }, Paint.color(col))
+                }
+            },
+        }
+    }
+}
+
+/// Interactive state for [`actionButton`].
+ActionState :: enum {
+    idle,
+    loading,
+    done,
+}
+
+/// Stateful morphing action button: pill (`idle`) -> circular spinner (`loading`) -> success pill (`done`).
+actionButton :: fn(
+    label: str,
+    state: ActionState,
+    doneLabel: str = "Saved",
+    tone: Tone = .accent,
+    phase: f32 = 0.0,
+    key: str = "",
+) -> bool {
+    th := activeTheme()
+    f := activeFrame()
+    id := unsafe { f.*.nextId(key) }
+    targetW := match state {
+        .idle => 144.0f32,
+        .loading => 38.0f32,
+        .done => 116.0f32,
+    }
+    w := animateForId(id, 1u64, targetW, Animation.spatialDefault())
+    doneT := animateForId(id, 2u64, if state == .done { 1.0f32 } else { 0.0f32 }, Animation.effectsFast())
+    baseCol := toneColor(&th, tone)
+    bgCol := baseCol.toOklab().lerp(th.success.toOklab(), doneT).toLinearSrgb()
+
+    clicked := false
+    zstack(
+        align = .center,
+        justify = .center,
+        style = .{
+            width = .px(w),
+            height = .px(38.0),
+            bg = .some(Paint.color(bgCol)),
+            radius = CornerRadius.all(999.0),
+            overflow = .clip,
+        },
+        key = key,
+    ) {
+        if state == .loading {
+            if button(
+                "",
+                variant = .ghost,
+                tone = .neutral,
+                size = .sm,
+                style = .{ width = .percent(1.0), height = .px(38.0), padding = Insets.zero(), radius = CornerRadius.all(999.0) },
+                a11y = .{ label = "Loading" },
+            ) {
+                clicked = true
+            }
+            customCanvas(22.0, 22.0) { |canvas|
+                cx := 11.0f32
+                cy := 11.0f32
+                ringR := 8.0f32
+                arc := Path.new()
+                startA := phase * 5.0
+                for i in 0usize..18usize {
+                    a := startA + 4.0 * (i.to(f32) / 17.0)
+                    pt := f32x2.new(cx + a.cos() * ringR, cy + a.sin() * ringR)
+                    if i == 0usize { arc.moveTo(pt) } else { arc.lineTo(pt) }
+                }
+                canvas.strokePath(move arc, Stroke.{ width = 2.4, cap = .round, join = .round, miterLimit = 4.0 }, Paint.color(Color.white()))
+            }
+        } else {
+            shown := if state == .done { doneLabel } else { label }
+            if button(
+                shown,
+                variant = .solid,
+                tone = if state == .done { .success } else { tone },
+                size = .md,
+                style = .{
+                    width = .percent(1.0),
+                    height = .px(38.0),
+                    radius = CornerRadius.all(999.0),
+                },
+            ) {
+                clicked = true
+            }
+        }
+    }
+    return clicked
+}
+
+/// SwiftUI `GlassEffectContainer`-style Liquid Glass droplet morph:
+/// two glass droplets smoothly merge and split via smooth-min SDF (`Canvas.drawLiquidGlassMorph`).
+/// Returns `0` (none), `1` (center toggled), `2` (left clicked), `3` (right clicked).
+glassMorphDroplets :: fn(
+    expanded: State(bool),
+    leftLabel: str = "Edit",
+    rightLabel: str = "Share",
+    key: str = "",
+) -> i32 {
+    th := activeTheme()
+    f := activeFrame()
+    id := unsafe { f.*.nextId(key) }
+    isOpen := expanded.get()
+    sep := animateForId(id, 1u64, if isOpen { 1.0f32 } else { 0.0f32 }, Animation.spatialDefault())
+    action := 0i32
+
+    zstack(align = .center, justify = .center, style = .{ width = .px(230.0), height = .px(52.0) }, key = key) {
+        customCanvas(230.0, 52.0) { |canvas|
+            cy := 26.0f32
+            cx := 115.0f32
+            dx := 62.0 * sep
+            dSz := 40.0f32
+            rA := Rect.new(cx - dx - dSz * 0.5, cy - dSz * 0.5, dSz, dSz)
+            rB := Rect.new(cx + dx - dSz * 0.5, cy - dSz * 0.5, dSz, dSz)
+            rad := CornerRadius.all(dSz * 0.5)
+            canvas.drawShadow(rA, rad, Shadow.{ offset = f32x2.new(0.0, 4.0), blur = 12.0, spread = 0.0, color = Color.black().withAlpha(0.28), outerOnly = true })
+            canvas.drawShadow(rB, rad, Shadow.{ offset = f32x2.new(0.0, 4.0), blur = 12.0, spread = 0.0, color = Color.black().withAlpha(0.28), outerOnly = true })
+            if th.glassEnabled {
+                blendK := (24.0 * (1.0 - sep * 0.55)).max(4.0)
+                g := floatingGlassStyle(&th)
+                    .withTint(th.accent, if th.mode == .light { 0.24 } else { 0.34 })
+                    .withBlur(3.0)
+                    .withIor(1.56)
+                    .withRimWidth(7.0)
+                canvas.drawLiquidGlassMorph(rA, rad, rB, rad, blendK, g)
+            } else {
+                canvas.fillRoundedRect(rA, rad, Paint.color(th.surfaceHover))
+                canvas.strokeRect(rA, rad, Stroke.new(1.0), Paint.color(th.border))
+                canvas.fillRoundedRect(rB, rad, Paint.color(th.surfaceHover))
+                canvas.strokeRect(rB, rad, Stroke.new(1.0), Paint.color(th.border))
+            }
+        }
+        hstack(gap = 18.0, align = .center, justify = .center, style = .{ width = .px(230.0) }) {
+            if isOpen {
+                if button(leftLabel, variant = .ghost, tone = .neutral, size = .sm, style = .{ width = .px(48.0), padding = Insets.zero() }) {
+                    action = 2i32
+                }
+            }
+            if button(
+                if isOpen { "×" } else { "+" },
+                variant = .solid,
+                tone = .accent,
+                size = .sm,
+                style = .{ width = .px(36.0), height = .px(36.0), padding = Insets.zero(), radius = CornerRadius.all(18.0) },
+                a11y = .{ label = "Toggle Droplets" },
+            ) {
+                expanded.set(!isOpen)
+                action = 1i32
+            }
+            if isOpen {
+                if button(rightLabel, variant = .ghost, tone = .neutral, size = .sm, style = .{ width = .px(48.0), padding = Insets.zero() }) {
+                    action = 3i32
+                }
+            }
+        }
+    }
+    return action
+}
+
+// MARK: 2. Core Controls: Radio Group, Stepper, Picker, Search Bar, DisclosureGroup, Avatar & List Row
+
+/// Material 3 Expressive + SwiftUI radio group with spring-pop inner dot and full-row clickable hitbox.
+radioGroup :: fn(
+    selected: State(usize),
+    options: []str,
+    key: str = "",
+) {
+    th := activeTheme()
+    cur := selected.get()
+    vstack(gap = 4.0, style = .{ width = .percent(1.0) }, key = key) {
+        for i in 0usize..options.len() {
+            isSel := cur == i
+            f := activeFrame()
+            rowId := unsafe { f.*.nextId("") }
+            dotScale := animateForId(rowId, 1u64, if isSel { 1.0f32 } else { 0.0f32 }, Animation.spatialFast())
+            zstack(
+                align = .center,
+                style = .{
+                    width = .percent(1.0),
+                    radius = th.controlRadius,
+                    bg = if isSel { .some(Paint.color(th.accent.withAlpha(0.10))) } else { .none },
+                },
+            ) {
+                // Full-row clickable button (clicking anywhere on the circle, label, or empty row area selects it).
+                if button(
+                    options[i],
+                    variant = .ghost,
+                    tone = if isSel { .accent } else { .neutral },
+                    size = .sm,
+                    style = .{
+                        width = .percent(1.0),
+                        alignItems = .start,
+                        padding = Insets.{ top = 8.0, right = 12.0, bottom = 8.0, left = 38.0 },
+                        radius = th.controlRadius,
+                    },
+                ) {
+                    selected.set(i)
+                }
+                hstack(align = .center, style = .{ padding = Insets.{ top = 0.0, right = 0.0, bottom = 0.0, left = 10.0 } }) {
+                    customCanvas(20.0, 20.0) { |canvas|
+                        rect := Rect.new(0.0, 0.0, 20.0, 20.0)
+                        outerR := 10.0f32
+                        ringCol := th.border.toOklab().lerp(th.accent.toOklab(), dotScale.clamp(0.0, 1.0)).toLinearSrgb()
+                        canvas.strokeRect(rect.inset(Insets.all(1.0)), CornerRadius.all(outerR - 1.0), Stroke.new(2.0), Paint.color(ringCol))
+                        if dotScale > 0.02 {
+                            dotD := 10.0 * dotScale.clamp(0.0, 1.15)
+                            dotR := Rect.new(rect.x + (rect.w - dotD) * 0.5, rect.y + (rect.h - dotD) * 0.5, dotD, dotD)
+                            canvas.fillRoundedRect(dotR, CornerRadius.all(dotD * 0.5), Paint.color(th.accent))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// SwiftUI compact capsule `Stepper` (`- | value | +`) with concentric inner buttons.
+stepper :: fn(
+    label: str,
+    value: State(i64),
+    min: i64 = 0i64,
+    max: i64 = 100i64,
+    step: i64 = 1i64,
+    key: str = "",
+) {
+    th := activeTheme()
+    cur := value.get()
+    valStr := formatI64(cur)
+    hstack(gap = 12.0, align = .center, justify = .spaceBetween, style = .{ width = .percent(1.0) }, key = key) {
+        if label.len() > 0usize {
+            text(label, role = .body)
+        }
+        hstack(
+            gap = 4.0,
+            align = .center,
+            style = .{
+                padding = Insets.all(3.0),
+                bg = .some(Paint.color(th.surfaceHover)),
+                borderColor = .some(th.border),
+                borderWidth = 1.0,
+                radius = CornerRadius.all(999.0),
+            },
+        ) {
+            if button("-", variant = .ghost, tone = .neutral, size = .sm, disabled = cur <= min, style = .{ width = .px(28.0), height = .px(26.0), padding = Insets.zero(), radius = CornerRadius.all(999.0) }) {
+                value.set((cur - step).max(min))
+            }
+            hstack(align = .center, justify = .center, style = .{ minWidth = 28.0 }) {
+                text(valStr.view(), role = .callout, weight = .some(FontWeight.{ value = 600.0 }))
+            }
+            if button("+", variant = .ghost, tone = .neutral, size = .sm, disabled = cur >= max, style = .{ width = .px(28.0), height = .px(26.0), padding = Insets.zero(), radius = CornerRadius.all(999.0) }) {
+                value.set((cur + step).min(max))
+            }
+        }
+    }
+}
+
+/// SwiftUI `Picker` / Material 3 Exposed Dropdown with SwiftUI-style trigger-to-menu Liquid Glass morph.
+picker :: fn(
+    label: str,
+    selected: State(usize),
+    items: []str,
+    elevation: Elevation = .glass,
+    key: str = "",
+) {
+    th := activeTheme()
+    open := useState(false, key = key)
+    isOpen := open.get()
+    cur := selected.get().min(if items.len() > 0usize { items.len() - 1usize } else { 0usize })
+    curLabel := if items.len() > 0usize { items[cur] } else { "Select" }
+
+    vstack(
+        gap = 0.0,
+        style = .{
+            width = .percent(1.0),
+            zIndex = if isOpen { 50 } else { 0 },
+        },
+        key = key,
+    ) {
+        hstack(gap = 10.0, align = .center, justify = .spaceBetween, style = .{ width = .percent(1.0) }) {
+            if label.len() > 0usize {
+                text(label, role = .body)
+            }
+            // SwiftUI-style trigger button with crisp vector up/down double chevron (`⌃⌄`).
+            zstack(align = .center, style = .{ width = .px(146.0), flexShrink = 0.0 }) {
+                if button(
+                    curLabel,
+                    variant = .tonal,
+                    tone = .neutral,
+                    size = .sm,
+                    style = .{
+                        width = .percent(1.0),
+                        alignItems = .start,
+                        padding = Insets.{ top = 6.0, right = 26.0, bottom = 6.0, left = 12.0 },
+                    },
+                ) {
+                    open.set(!isOpen)
+                }
+                hstack(justify = .end, align = .center, style = .{ width = .percent(1.0), padding = Insets.{ top = 0.0, right = 8.0, bottom = 0.0, left = 0.0 } }) {
+                    customCanvas(12.0, 14.0) { |canvas|
+                        up := Path.new()
+                        up.moveTo(f32x2.new(2.5, 5.5))
+                        up.lineTo(f32x2.new(6.0, 2.0))
+                        up.lineTo(f32x2.new(9.5, 5.5))
+                        canvas.strokePath(move up, Stroke.{ width = 1.5, cap = .round, join = .round, miterLimit = 4.0 }, Paint.color(th.textMuted))
+                        dn := Path.new()
+                        dn.moveTo(f32x2.new(2.5, 8.5))
+                        dn.lineTo(f32x2.new(6.0, 12.0))
+                        dn.lineTo(f32x2.new(9.5, 8.5))
+                        canvas.strokePath(move dn, Stroke.{ width = 1.5, cap = .round, join = .round, miterLimit = 4.0 }, Paint.color(th.textMuted))
+                    }
+                }
+            }
+        }
+        // SwiftUI trigger-to-menu morph: expands out of the trigger button with bouncy spring + corner morph + staggered item fade.
+        animatedVisibility(isOpen, anim = Animation.bouncy(), key = key) { |prog|
+            p := prog.clamp(0.0, 1.15)
+            shellOpacity := (prog * 2.4).clamp(0.0, 1.0)
+            itemsOpacity := ((prog - 0.14) * 1.5).clamp(0.0, 1.0)
+            morphScale := 0.42 + 0.58 * p
+            morphRad := 22.0 - 8.0 * prog.clamp(0.0, 1.0)
+            card(
+                elevation = elevation,
+                padding = Insets.all(6.0),
+                gap = 2.0,
+                style = .{
+                    position = .absolute,
+                    inset = Insets.{ top = 36.0, right = 0.0, bottom = 0.0, left = 0.0 },
+                    width = .percent(1.0),
+                    zIndex = 60,
+                    radius = CornerRadius.all(morphRad),
+                    glass = .some(floatingGlassStyle(&th)),
+                    opacity = shellOpacity,
+                    scale = morphScale,
+                    offset = f32x2.new(42.0 * (1.0 - prog), -26.0 * (1.0 - prog)),
+                },
+            ) {
+                vstack(gap = 2.0, style = .{ width = .percent(1.0), opacity = itemsOpacity }) {
+                    for i in 0usize..items.len() {
+                        isSel := i == cur
+                        zstack(
+                            align = .center,
+                            style = .{
+                                width = .percent(1.0),
+                                bg = if isSel { .some(Paint.color(th.accent.withAlpha(0.14))) } else { .none },
+                                radius = th.controlRadius,
+                            },
+                        ) {
+                            if button(
+                                items[i],
+                                variant = .ghost,
+                                tone = if isSel { .accent } else { .neutral },
+                                size = .sm,
+                                style = .{
+                                    width = .percent(1.0),
+                                    alignItems = .start,
+                                    padding = Insets.{ top = 6.0, right = 26.0, bottom = 6.0, left = 10.0 },
+                                    radius = th.controlRadius,
+                                },
+                            ) {
+                                selected.set(i)
+                                open.set(false)
+                            }
+                            if isSel {
+                                hstack(justify = .end, style = .{ width = .percent(1.0), padding = Insets.{ top = 0.0, right = 10.0, bottom = 0.0, left = 0.0 } }) {
+                                    text("✓", role = .caption, color = .some(th.accent))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// SwiftUI `.searchable` / Material 3 pill Search Bar with magnifying glass icon, live clear `×`, and shortcut badge.
+searchBar :: fn(
+    query: State(String),
+    placeholder: str = "Search…",
+    shortcut: str = "⌘K",
+    flex: f32 = 0.0,
+    key: str = "",
+) {
+    th := activeTheme()
+    f := activeFrame()
+    sess := activeSession()
+    pillId := unsafe { f.*.nextId(key) }
+    tfIdState := useState(0u64, key = key)
+    isFocused := unsafe { sess.*.focusedId } is .some(fid) && fid.raw == tfIdState.get()
+    focusT := animateForId(pillId, 1u64, if isFocused { 1.0f32 } else { 0.0f32 }, Animation.effectsFast())
+    bCol := if focusT <= 0.001 {
+        th.border
+    } else {
+        th.border.toOklab().lerp(th.borderFocus.toOklab(), focusT.clamp(0.0, 1.0)).toLinearSrgb()
+    }
+    bW := 1.0 + focusT.clamp(0.0, 1.0)
+    hstack(
+        gap = 8.0,
+        align = .center,
+        style = .{
+            width = if flex > 0.0 { .auto } else { .percent(1.0) },
+            flexGrow = flex,
+            padding = Insets.symmetric(h = 12.0, v = 3.0),
+            bg = .some(Paint.color(th.surface)),
+            borderColor = .some(bCol),
+            borderWidth = bW,
+            radius = CornerRadius.all(999.0),
+        },
+        key = key,
+    ) {
+        customCanvas(16.0, 16.0) { |canvas|
+            lens := Path.new()
+            lens.addCircle(f32x2.new(6.5, 6.5), 4.8)
+            canvas.strokePath(move lens, Stroke.{ width = 1.6, cap = .round, join = .round, miterLimit = 4.0 }, Paint.color(if isFocused { th.accent } else { th.textMuted }))
+            handle := Path.new()
+            handle.moveTo(f32x2.new(10.2, 10.2))
+            handle.lineTo(f32x2.new(14.2, 14.2))
+            canvas.strokePath(move handle, Stroke.{ width = 1.8, cap = .round, join = .round, miterLimit = 4.0 }, Paint.color(if isFocused { th.accent } else { th.textMuted }))
+        }
+        textField(
+            query,
+            placeholder = placeholder,
+            style = .{
+                flexGrow = 1.0,
+                borderColor = .some(Color.transparent()),
+                padding = Insets.symmetric(h = 2.0, v = 4.0),
+            },
+            a11y = .{ label = placeholder },
+        )
+        nLen := unsafe { f.*.nodes.len() }
+        if nLen > 0usize {
+            rawId := unsafe { f.*.nodes[nLen - 1usize].id.raw }
+            if tfIdState.get() != rawId {
+                tfIdState.set(rawId)
+            }
+        }
+        if unsafe { query.ptr.*.value.len() } > 0usize {
+            if button("×", variant = .ghost, tone = .neutral, size = .sm, style = .{ width = .px(24.0), height = .px(24.0), padding = Insets.zero(), radius = CornerRadius.all(12.0) }) {
+                query.set(String.from(""))
+            }
+        } else if shortcut.len() > 0usize {
+            badge(shortcut, tone = .neutral)
+        }
+    }
+}
+
+/// SwiftUI `DisclosureGroup` / Accordion with spring-rotating vector chevron and smooth height reveal.
+disclosureGroup :: fn(
+    title: str,
+    expanded: State(bool),
+    contentHeight: f32 = 46.0,
+    key: str = "",
+    body: inout fn(),
+) {
+    th := activeTheme()
+    f := activeFrame()
+    id := unsafe { f.*.nextId(key) }
+    isOpen := expanded.get()
+    rotT := animateForId(id, 1u64, if isOpen { 1.0f32 } else { 0.0f32 }, Animation.spatialFast())
+
+    vstack(
+        gap = 0.0,
+        style = .{
+            width = .percent(1.0),
+            bg = .some(Paint.color(th.surface)),
+            borderColor = .some(th.border),
+            borderWidth = 1.0,
+            radius = th.controlRadius,
+            overflow = .clip,
+        },
+        key = key,
+    ) {
+        zstack(
+            align = .center,
+            style = .{ width = .percent(1.0) },
+        ) {
+            if button(
+                title,
+                variant = .ghost,
+                tone = .neutral,
+                size = .sm,
+                style = .{
+                    width = .percent(1.0),
+                    alignItems = .start,
+                    padding = Insets.{ top = 8.0, right = 32.0, bottom = 8.0, left = 12.0 },
+                },
+            ) {
+                expanded.set(!isOpen)
+            }
+            hstack(justify = .end, align = .center, style = .{ width = .percent(1.0), padding = Insets.{ top = 0.0, right = 12.0, bottom = 0.0, left = 0.0 } }) {
+                customCanvas(16.0, 16.0) { |canvas|
+                    cx := 8.0f32
+                    cy := 8.0f32
+                    ang := rotT * 1.5707963f32
+                    ca := ang.cos()
+                    sa := ang.sin()
+                    p0 := f32x2.new(-2.5, -4.5)
+                    p1 := f32x2.new(2.5, 0.0)
+                    p2 := f32x2.new(-2.5, 4.5)
+                    r0 := f32x2.new(cx + p0.x * ca - p0.y * sa, cy + p0.x * sa + p0.y * ca)
+                    r1 := f32x2.new(cx + p1.x * ca - p1.y * sa, cy + p1.x * sa + p1.y * ca)
+                    r2 := f32x2.new(cx + p2.x * ca - p2.y * sa, cy + p2.x * sa + p2.y * ca)
+                    ch := Path.new()
+                    ch.moveTo(r0)
+                    ch.lineTo(r1)
+                    ch.lineTo(r2)
+                    canvas.strokePath(move ch, Stroke.{ width = 1.8, cap = .round, join = .round, miterLimit = 4.0 }, Paint.color(th.textMuted))
+                }
+            }
+        }
+        animatedVisibility(isOpen, anim = Animation.spatialDefault(), key = key) { |prog|
+            p := prog.clamp(0.0, 1.0)
+            revealH := if isOpen && p >= 0.995 { Length.auto } else { Length.px((contentHeight * p).max(0.0)) }
+            vstack(
+                gap = 6.0,
+                style = .{
+                    width = .percent(1.0),
+                    height = revealH,
+                    padding = Insets.{ top = 2.0 * p, right = 12.0, bottom = 10.0 * p, left = 12.0 },
+                    opacity = p,
+                    overflow = .clip,
+                },
+            ) {
+                divider()
+                body()
+            }
+        }
+    }
+}
+
+/// Presence dot status for [`avatar`].
+AvatarStatus :: enum {
+    none,
+    online,
+    busy,
+    away,
+}
+
+/// Circular initials avatar with optional presence status indicator.
+avatar :: fn(
+    initials: str,
+    size: f32 = 34.0,
+    tone: Tone = .accent,
+    status: AvatarStatus = .none,
+) {
+    th := activeTheme()
+    col := toneColor(&th, tone)
+    zstack(
+        align = .center,
+        justify = .center,
+        style = .{
+            width = .px(size),
+            height = .px(size),
+            bg = .some(Paint.color(col.withAlpha(0.18))),
+            radius = CornerRadius.all(size * 0.5),
+        },
+    ) {
+        text(initials, role = .caption, weight = .some(FontWeight.{ value = 600.0 }), color = .some(col))
+        if status != .none {
+            stCol := match status {
+                .online => th.success,
+                .busy => th.danger,
+                .away => th.warning,
+                .none => Color.transparent(),
+            }
+            customCanvas(size, size) { |canvas|
+                dotD := (size * 0.28).clamp(8.0, 12.0)
+                dotR := Rect.new(size - dotD, size - dotD, dotD, dotD)
+                canvas.fillRoundedRect(dotR.grow(1.5), CornerRadius.all(dotD * 0.5 + 1.5), Paint.color(th.surface))
+                canvas.fillRoundedRect(dotR, CornerRadius.all(dotD * 0.5), Paint.color(stCol))
+            }
+        }
+    }
+}
+
+/// SwiftUI-style grouped list row with full-row clickable hitbox, optional avatar, subtitle, badge, and chevron.
+listRow :: fn(
+    title: str,
+    subtitle: str = "",
+    initials: str = "",
+    status: AvatarStatus = .none,
+    badgeText: str = "",
+    badgeTone: Tone = .success,
+    showChevron: bool = true,
+    key: str = "",
+) -> bool {
+    th := activeTheme()
+    clicked := false
+    zstack(
+        align = .center,
+        style = .{
+            width = .percent(1.0),
+            bg = .some(Paint.color(th.surface)),
+            borderColor = .some(th.border),
+            borderWidth = 1.0,
+            radius = th.controlRadius,
+        },
+        key = key,
+    ) {
+        if button(
+            "",
+            variant = .ghost,
+            tone = .neutral,
+            size = .sm,
+            style = .{
+                width = .percent(1.0),
+                height = .px(if subtitle.len() > 0usize { 50.0 } else { 38.0 }),
+                padding = Insets.zero(),
+                radius = th.controlRadius,
+            },
+            a11y = .{ label = title },
+        ) {
+            clicked = true
+        }
+        hstack(
+            gap = 12.0,
+            align = .center,
+            justify = .spaceBetween,
+            style = .{
+                width = .percent(1.0),
+                padding = Insets.symmetric(h = 12.0, v = 8.0),
+            },
+        ) {
+            hstack(gap = 10.0, align = .center, style = .{ flexGrow = 1.0 }) {
+                if initials.len() > 0usize {
+                    avatar(initials, size = 32.0, status = status)
+                }
+                vstack(gap = 1.0, align = .start, style = .{ flexGrow = 1.0 }) {
+                    text(title, role = .callout, weight = .some(FontWeight.{ value = 500.0 }))
+                    if subtitle.len() > 0usize {
+                        text(subtitle, role = .caption, muted = true)
+                    }
+                }
+            }
+            hstack(gap = 8.0, align = .center) {
+                if badgeText.len() > 0usize {
+                    badge(badgeText, tone = badgeTone)
+                }
+                if showChevron {
+                    customCanvas(12.0, 12.0) { |canvas|
+                        ch := Path.new()
+                        ch.moveTo(f32x2.new(3.5, 2.0))
+                        ch.lineTo(f32x2.new(8.5, 6.0))
+                        ch.lineTo(f32x2.new(3.5, 10.0))
+                        canvas.strokePath(move ch, Stroke.{ width = 1.6, cap = .round, join = .round, miterLimit = 4.0 }, Paint.color(th.textMuted))
+                    }
+                }
+            }
+        }
+    }
+    return clicked
+}
+
+// MARK: 3. Expressive Actions, Navigation & Cross-Library Overlays
+
+/// Material 3 Expressive Split Button: primary pill action + connected chevron dropdown floating outside layout flow.
+splitButton :: fn(
+    items: []str,
+    selected: State(usize),
+    tone: Tone = .accent,
+    elevation: Elevation = .glass,
+    key: str = "",
+) -> bool {
+    th := activeTheme()
+    open := useState(false, key = key)
+    isOpen := open.get()
+    cur := selected.get().min(if items.len() > 0usize { items.len() - 1usize } else { 0usize })
+    primaryLabel := if items.len() > 0usize { items[cur] } else { "Action" }
+    triggered := false
+
+    vstack(
+        gap = 0.0,
+        align = .start,
+        style = .{ zIndex = if isOpen { 50 } else { 0 } },
+        key = key,
+    ) {
+        hstack(gap = 2.0, align = .center) {
+            if button(
+                primaryLabel,
+                variant = .solid,
+                tone = tone,
+                size = .md,
+                style = .{ radius = CornerRadius.{ tl = 999.0, tr = 6.0, br = 6.0, bl = 999.0 } },
+            ) {
+                triggered = true
+            }
+            if button(
+                if isOpen { "▲" } else { "▼" },
+                variant = .solid,
+                tone = tone,
+                size = .md,
+                style = .{
+                    width = .px(36.0),
+                    padding = Insets.zero(),
+                    radius = CornerRadius.{ tl = 6.0, tr = 999.0, br = 999.0, bl = 6.0 },
+                },
+            ) {
+                open.set(!isOpen)
+            }
+        }
+        // SwiftUI trigger-to-menu morph: emerges out of the split button with bouncy spring + corner morph + staggered content fade.
+        animatedVisibility(isOpen, anim = Animation.bouncy(), key = key) { |prog|
+            p := prog.clamp(0.0, 1.15)
+            shellOpacity := (prog * 2.4).clamp(0.0, 1.0)
+            itemsOpacity := ((prog - 0.14) * 1.5).clamp(0.0, 1.0)
+            morphScale := 0.42 + 0.58 * p
+            morphRad := 22.0 - 8.0 * prog.clamp(0.0, 1.0)
+            card(
+                elevation = elevation,
+                padding = Insets.all(6.0),
+                gap = 2.0,
+                style = .{
+                    position = .absolute,
+                    inset = Insets.{ top = 42.0, right = 0.0, bottom = 0.0, left = 0.0 },
+                    width = .px(200.0),
+                    zIndex = 60,
+                    radius = CornerRadius.all(morphRad),
+                    glass = .some(floatingGlassStyle(&th)),
+                    opacity = shellOpacity,
+                    scale = morphScale,
+                    offset = f32x2.new(-24.0 * (1.0 - prog), -28.0 * (1.0 - prog)),
+                },
+            ) {
+                vstack(gap = 2.0, style = .{ width = .percent(1.0), opacity = itemsOpacity }) {
+                    for i in 0usize..items.len() {
+                        isSel := i == cur
+                        zstack(
+                            align = .center,
+                            style = .{
+                                width = .percent(1.0),
+                                bg = if isSel { .some(Paint.color(th.accent.withAlpha(0.14))) } else { .none },
+                                radius = th.controlRadius,
+                            },
+                        ) {
+                            if button(
+                                items[i],
+                                variant = .ghost,
+                                tone = if isSel { tone } else { .neutral },
+                                size = .sm,
+                                style = .{
+                                    width = .percent(1.0),
+                                    alignItems = .start,
+                                    padding = Insets.{ top = 6.0, right = 26.0, bottom = 6.0, left = 10.0 },
+                                    radius = th.controlRadius,
+                                },
+                            ) {
+                                selected.set(i)
+                                open.set(false)
+                            }
+                            if isSel {
+                                hstack(justify = .end, style = .{ width = .percent(1.0), padding = Insets.{ top = 0.0, right = 10.0, bottom = 0.0, left = 0.0 } }) {
+                                    text("✓", role = .caption, color = .some(th.accent))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return triggered
+}
+
+/// Material 3 Expressive Connected Button Group: active item spring-expands while neighbors smoothly compress.
+buttonGroup :: fn(
+    selected: State(usize),
+    items: []str,
+    tone: Tone = .accent,
+    key: str = "",
+) {
+    cur := selected.get()
+    f := activeFrame()
+    baseId := unsafe { f.*.nextId(key) }
+    hstack(gap = 3.0, align = .center, style = .{ width = .percent(1.0) }, key = key) {
+        for i in 0usize..items.len() {
+            isSel := i == cur
+            flexW := animateForId(baseId, (i + 1usize).to(u64), if isSel { 1.38f32 } else { 1.0f32 }, Animation.spatialFast())
+            isFirst := i == 0usize
+            isLast := i + 1usize == items.len()
+            rad := CornerRadius.{
+                tl = if isFirst { 999.0 } else { 6.0 },
+                tr = if isLast { 999.0 } else { 6.0 },
+                br = if isLast { 999.0 } else { 6.0 },
+                bl = if isFirst { 999.0 } else { 6.0 },
+            }
+            if button(
+                items[i],
+                variant = if isSel { .solid } else { .tonal },
+                tone = if isSel { tone } else { .neutral },
+                size = .sm,
+                style = .{ flexGrow = flexW, radius = rad },
+            ) {
+                selected.set(i)
+            }
+        }
+    }
+}
+
+/// Material 3 Expressive FAB + floating upward Liquid Glass action menu with rotating vector `+ -> ×`.
+fabMenu :: fn(
+    open: State(bool),
+    items: []str,
+    tone: Tone = .accent,
+    elevation: Elevation = .glass,
+    key: str = "",
+) -> Option(usize) {
+    th := activeTheme()
+    f := activeFrame()
+    id := unsafe { f.*.nextId(key) }
+    isOpen := open.get()
+    radVal := animateForId(id, 1u64, if isOpen { 23.0f32 } else { 14.0f32 }, Animation.spatialFast())
+    rotT := animateForId(id, 2u64, if isOpen { 1.0f32 } else { 0.0f32 }, Animation.spatialFast())
+    picked: Option(usize) = .none
+
+    vstack(
+        gap = 0.0,
+        align = .end,
+        style = .{ zIndex = if isOpen { 55 } else { 0 } },
+        key = key,
+    ) {
+        animatedVisibility(isOpen, anim = Animation.bouncy(), key = key) { |prog|
+            p := prog.clamp(0.0, 1.15)
+            menuH := items.len().to(f32) * 38.0 + 10.0
+            vstack(
+                gap = 6.0,
+                align = .end,
+                style = .{
+                    position = .absolute,
+                    inset = Insets.{ top = -menuH, right = 0.0, bottom = 0.0, left = -104.0 },
+                    width = .px(150.0),
+                    zIndex = 65,
+                    opacity = (prog * 2.0).clamp(0.0, 1.0),
+                    scale = 0.72 + 0.28 * p,
+                    offset = f32x2.new(0.0, 18.0 * (1.0 - prog)),
+                },
+            ) {
+                for i in 0usize..items.len() {
+                    card(
+                        elevation = elevation,
+                        padding = Insets.all(2.0),
+                        style = .{
+                            radius = CornerRadius.all(999.0),
+                            glass = .some(floatingGlassStyle(&th)),
+                        },
+                    ) {
+                        if button(items[i], variant = .ghost, tone = .neutral, size = .sm, style = .{ radius = CornerRadius.all(999.0) }) {
+                            picked = .some(i)
+                            open.set(false)
+                        }
+                    }
+                }
+            }
+        }
+        zstack(align = .center, justify = .center, style = .{ width = .px(46.0), height = .px(46.0) }) {
+            if button(
+                "",
+                variant = .solid,
+                tone = tone,
+                size = .lg,
+                style = .{
+                    width = .px(46.0),
+                    height = .px(46.0),
+                    padding = Insets.zero(),
+                    radius = CornerRadius.all(radVal),
+                },
+                a11y = .{ label = "FAB Menu" },
+            ) {
+                open.set(!isOpen)
+            }
+            customCanvas(18.0, 18.0) { |canvas|
+                cx := 9.0f32
+                cy := 9.0f32
+                ang := rotT * 0.7853982f32
+                ca := ang.cos()
+                sa := ang.sin()
+                r := 6.0f32
+                hLine := Path.new()
+                hLine.moveTo(f32x2.new(cx - r * ca, cy - r * sa))
+                hLine.lineTo(f32x2.new(cx + r * ca, cy + r * sa))
+                canvas.strokePath(move hLine, Stroke.{ width = 2.2, cap = .round, join = .round, miterLimit = 4.0 }, Paint.color(Theme.onColor(toneColor(&th, tone))))
+                vLine := Path.new()
+                vLine.moveTo(f32x2.new(cx + r * sa, cy - r * ca))
+                vLine.lineTo(f32x2.new(cx - r * sa, cy + r * ca))
+                canvas.strokePath(move vLine, Stroke.{ width = 2.2, cap = .round, join = .round, miterLimit = 4.0 }, Paint.color(Theme.onColor(toneColor(&th, tone))))
+            }
+        }
+    }
+    return picked
+}
+
+/// SwiftUI iOS 26 Floating Liquid Glass Tab Bar with spring-gliding active glass pill indicator and optional badge.
+floatingTabBar :: fn(
+    selected: State(usize),
+    items: []str,
+    badgeIndex: Option(usize) = .none,
+    badgeText: str = "",
+    elevation: Elevation = .glass,
+    key: str = "",
+) {
+    th := activeTheme()
+    cur := selected.get()
+    pillCol := th.accent.withAlpha(if th.mode == .light { 0.16 } else { 0.24 })
+    pillRad := CornerRadius.all(999.0)
+
+    card(
+        elevation = elevation,
+        padding = Insets.all(5.0),
+        style = .{ radius = CornerRadius.all(999.0) },
+        key = key,
+    ) {
+        f := activeFrame()
+        rowId := unsafe { f.*.nextId(key) }
+        rowNode := makeNode(rowId, .hstack, Style.{ gap = 4.0, alignItems = .center }, .{})
+        if cur < items.len() {
+            rowNode.activeChildIdx = .some(cur)
+            rowNode.indicatorColor = .some(pillCol)
+            rowNode.indicatorRadius = pillRad
+        }
+        rowIdx := unsafe { f.*.pushNode(move rowNode) }
+        unsafe { f.*.pushParent(rowIdx) }
+        for i in 0usize..items.len() {
+            isSel := i == cur
+            hasBadge := badgeIndex is .some(bi) && bi == i && badgeText.len() > 0usize
+            hstack(
+                gap = 4.0,
+                align = .center,
+                style = .{
+                    padding = Insets.symmetric(h = 4.0, v = 0.0),
+                    radius = pillRad,
+                },
+            ) {
+                fg := if isSel {
+                    Option(Color).some(if th.mode == .light { th.accent } else { th.accent.scaleExposure(1.22) })
+                } else {
+                    Option(Color).none
+                }
+                if button(
+                    items[i],
+                    variant = .ghost,
+                    tone = .neutral,
+                    size = .sm,
+                    textColor = fg,
+                    style = .{ radius = pillRad },
+                ) {
+                    selected.set(i)
+                }
+                if hasBadge {
+                    badge(badgeText, tone = .danger)
+                }
+            }
+        }
+        unsafe { f.*.popParent() }
+    }
+}
+
+/// SwiftUI Dynamic Island-style Pill -> Card Liquid Glass morph (animates width, height, and corner radius).
+dynamicPill :: fn(
+    expanded: State(bool),
+    title: str,
+    trailing: str,
+    detail: str,
+    elevation: Elevation = .glass,
+    key: str = "",
+) {
+    th := activeTheme()
+    f := activeFrame()
+    id := unsafe { f.*.nextId(key) }
+    isOpen := expanded.get()
+    w := animateForId(id, 1u64, if isOpen { 286.0f32 } else { 186.0f32 }, Animation.spatialDefault())
+    rad := animateForId(id, 2u64, if isOpen { 20.0f32 } else { 999.0f32 }, Animation.spatialDefault())
+
+    card(
+        elevation = elevation,
+        padding = Insets.symmetric(h = 14.0, v = if isOpen { 10.0 } else { 6.0 }),
+        gap = 6.0,
+        style = .{
+            width = .px(w),
+            radius = CornerRadius.all(rad),
+            overflow = .clip,
+        },
+        key = key,
+    ) {
+        hstack(gap = 8.0, align = .center, justify = .spaceBetween, style = .{ width = .percent(1.0) }) {
+            hstack(gap = 6.0, align = .center) {
+                customCanvas(8.0, 8.0) { |canvas|
+                    canvas.fillRoundedRect(Rect.new(0.0, 0.0, 8.0, 8.0), CornerRadius.all(4.0), Paint.color(th.success))
+                }
+                if button(title, variant = .ghost, tone = .neutral, size = .sm, style = .{ padding = Insets.zero() }) {
+                    expanded.set(!isOpen)
+                }
+            }
+            text(trailing, role = .caption, color = .some(th.accent))
+        }
+        animatedVisibility(isOpen, anim = Animation.spatialDefault(), key = key) { |prog|
+            p := prog.clamp(0.0, 1.0)
+            vstack(
+                gap = 6.0,
+                style = .{
+                    width = .percent(1.0),
+                    height = if isOpen && p >= 0.995 { Length.auto } else { Length.px((42.0 * p).max(0.0)) },
+                    opacity = p,
+                    overflow = .clip,
+                },
+            ) {
+                divider()
+                text(detail, role = .caption, muted = true)
+            }
+        }
+    }
+}
+
+/// Centered Liquid Glass confirmation dialog (`alertDialog`). Returns `true` when confirmed.
+alertDialog :: fn(
+    open: State(bool),
+    title: str,
+    message: str,
+    confirmLabel: str = "Confirm",
+    cancelLabel: str = "Cancel",
+    destructive: bool = true,
+    elevation: Elevation = .glass,
+    key: str = "",
+) -> bool {
+    confirmed := false
+    animatedVisibility(open.get(), anim = Animation.spatialDefault(), key = key) { |prog|
+        scrimAlpha := (0.48 * prog).clamp(0.0, 0.48)
+        cardOpacity := (prog * 1.8).clamp(0.0, 1.0)
+        vstack(
+            align = .center,
+            justify = .center,
+            flex = 1.0,
+            style = .{
+                width = .percent(1.0),
+                height = .percent(1.0),
+                bg = .some(Paint.color(Color.black().withAlpha(scrimAlpha))),
+            },
+            key = key,
+        ) {
+            card(
+                elevation = elevation,
+                padding = Insets.all(20.0),
+                gap = 12.0,
+                style = .{
+                    width = .px(320.0),
+                    radius = CornerRadius.all(20.0),
+                    opacity = cardOpacity,
+                    scale = 0.92 + 0.08 * prog,
+                },
+            ) {
+                heading(title, role = .title3)
+                text(message, role = .callout, muted = true)
+                hstack(gap = 8.0, style = .{ width = .percent(1.0), padding = Insets.{ top = 4.0, right = 0.0, bottom = 0.0, left = 0.0 } }) {
+                    if button(cancelLabel, variant = .tonal, tone = .neutral, style = .{ flexGrow = 1.0, radius = CornerRadius.all(999.0) }) {
+                        open.set(false)
+                    }
+                    if button(confirmLabel, variant = .solid, tone = if destructive { .danger } else { .accent }, style = .{ flexGrow = 1.0, radius = CornerRadius.all(999.0) }) {
+                        confirmed = true
+                        open.set(false)
+                    }
+                }
+            }
+        }
+    }
+    return confirmed
+}
+
+/// Sonner-style 3D stacked Liquid Glass toast deck with smooth spring expand/collapse animation.
+toastStack :: fn(
+    items: []str,
+    expanded: State(bool),
+    elevation: Elevation = .glass,
+    key: str = "",
+) {
+    th := activeTheme()
+    f := activeFrame()
+    id := unsafe { f.*.nextId(key) }
+    isOpen := expanded.get()
+    count := items.len().min(3usize)
+    if count == 0usize { return }
+    t := animateForId(id, 1u64, if isOpen { 1.0f32 } else { 0.0f32 }, Animation.spatialDefault()).clamp(0.0, 1.0)
+
+    vstack(gap = 6.0 * t, align = .center, style = .{ width = .percent(1.0) }, key = key) {
+        if count >= 3usize {
+            w2 := 0.88 + 0.12 * t
+            h2 := 6.0 + 30.0 * t
+            card(
+                elevation = elevation,
+                padding = Insets.symmetric(h = 12.0, v = 8.0 * t),
+                style = .{
+                    width = .percent(w2),
+                    height = if t >= 0.99 { Length.auto } else { Length.px(h2) },
+                    radius = th.controlRadius,
+                    opacity = 0.55 + 0.45 * t,
+                    overflow = .clip,
+                },
+            ) {
+                if t > 0.25 {
+                    text(items[2usize], role = .caption, style = .{ opacity = ((t - 0.25) * 1.4).clamp(0.0, 1.0) })
+                }
+            }
+        }
+        if count >= 2usize {
+            w1 := 0.94 + 0.06 * t
+            h1 := 6.0 + 30.0 * t
+            card(
+                elevation = elevation,
+                padding = Insets.symmetric(h = 12.0, v = 8.0 * t),
+                style = .{
+                    width = .percent(w1),
+                    height = if t >= 0.99 { Length.auto } else { Length.px(h1) },
+                    radius = th.controlRadius,
+                    opacity = 0.78 + 0.22 * t,
+                    overflow = .clip,
+                },
+            ) {
+                if t > 0.20 {
+                    text(items[1usize], role = .caption, style = .{ opacity = ((t - 0.20) * 1.3).clamp(0.0, 1.0) })
+                }
+            }
+        }
+        card(elevation = elevation, padding = Insets.symmetric(h = 12.0, v = 8.0), style = .{ width = .percent(1.0), radius = th.controlRadius }) {
+            hstack(gap = 8.0, align = .center, justify = .spaceBetween, style = .{ width = .percent(1.0) }) {
+                text(items[0usize], role = .caption)
+                if button(if isOpen { "Collapse" } else { "Expand" }, variant = .ghost, tone = .accent, size = .sm, style = .{ padding = Insets.zero() }) {
+                    expanded.set(!isOpen)
+                }
+            }
+        }
+    }
+}
+
+/// Raycast / Shadcn `⌘K` Command Palette with live filtering and Liquid Glass modal surface.
+commandPalette :: fn(
+    open: State(bool),
+    query: State(String),
+    commands: []str,
+    shortcuts: []str,
+    elevation: Elevation = .glass,
+    key: str = "",
+) -> Option(usize) {
+    th := activeTheme()
+    picked: Option(usize) = .none
+    animatedVisibility(open.get(), anim = Animation.spatialFast(), key = key) { |prog|
+        scrimAlpha := (0.42 * prog).clamp(0.0, 0.42)
+        cardOpacity := (prog * 1.8).clamp(0.0, 1.0)
+        vstack(
+            align = .center,
+            justify = .center,
+            flex = 1.0,
+            style = .{
+                width = .percent(1.0),
+                height = .percent(1.0),
+                bg = .some(Paint.color(Color.black().withAlpha(scrimAlpha))),
+            },
+            key = key,
+        ) {
+            card(
+                elevation = elevation,
+                padding = Insets.all(12.0),
+                gap = 8.0,
+                style = .{
+                    width = .px(420.0),
+                    radius = CornerRadius.all(18.0),
+                    opacity = cardOpacity,
+                    scale = 0.94 + 0.06 * prog,
+                },
+            ) {
+                hstack(gap = 8.0, align = .center, style = .{ width = .percent(1.0) }) {
+                    searchBar(query, placeholder = "Type a command…", shortcut = "", flex = 1.0)
+                    if button("Esc", variant = .ghost, tone = .neutral, size = .sm) {
+                        open.set(false)
+                    }
+                }
+                divider()
+                vstack(gap = 2.0, style = .{ width = .percent(1.0) }) {
+                    q := unsafe { query.ptr.*.value.view() }
+                    shown := 0usize
+                    for i in 0usize..commands.len() {
+                        if containsAsciiCI(commands[i], q) {
+                            shown += 1usize
+                            zstack(
+                                align = .center,
+                                style = .{
+                                    width = .percent(1.0),
+                                    radius = th.controlRadius,
+                                },
+                            ) {
+                                if button(
+                                    commands[i],
+                                    variant = .ghost,
+                                    tone = .neutral,
+                                    size = .sm,
+                                    style = .{
+                                        width = .percent(1.0),
+                                        alignItems = .start,
+                                        padding = Insets.{ top = 6.0, right = 54.0, bottom = 6.0, left = 10.0 },
+                                        radius = th.controlRadius,
+                                    },
+                                ) {
+                                    picked = .some(i)
+                                    open.set(false)
+                                }
+                                if i < shortcuts.len() && shortcuts[i].len() > 0usize {
+                                    hstack(justify = .end, align = .center, style = .{ width = .percent(1.0), padding = Insets.{ top = 0.0, right = 8.0, bottom = 0.0, left = 0.0 } }) {
+                                        badge(shortcuts[i], tone = .neutral)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if shown == 0usize {
+                        text("No matching commands", role = .caption, muted = true)
+                    }
+                }
+            }
+        }
+    }
+    return picked
+}
+
+/// Snap detent for [`detentDrawer`].
+DrawerDetent :: enum {
+    peek,
+    half,
+    full,
+}
+
+/// Vaul / SwiftUI-style spring detent drawer with grab handle and `.peek | .half | .full` snap controls.
+detentDrawer :: fn(
+    detent: State(DrawerDetent),
+    title: str,
+    elevation: Elevation = .glass,
+    key: str = "",
+    body: inout fn(),
+) {
+    th := activeTheme()
+    f := activeFrame()
+    id := unsafe { f.*.nextId(key) }
+    cur := detent.get()
+    targetH := match cur {
+        .peek => 64.0f32,
+        .half => 126.0f32,
+        .full => 188.0f32,
+    }
+    h := animateForId(id, 1u64, targetH, Animation.spatialDefault())
+
+    card(
+        elevation = elevation,
+        padding = Insets.symmetric(h = 14.0, v = 8.0),
+        gap = 8.0,
+        style = .{
+            width = .percent(1.0),
+            height = .px(h),
+            radius = CornerRadius.{ tl = 18.0, tr = 18.0, br = 12.0, bl = 12.0 },
+            overflow = .clip,
+        },
+        key = key,
+    ) {
+        hstack(justify = .center, style = .{ width = .percent(1.0) }) {
+            box(style = .{ width = .px(36.0), height = .px(4.0), bg = .some(Paint.color(th.textMuted.withAlpha(0.45))), radius = CornerRadius.all(2.0) }) {}
+        }
+        hstack(gap = 8.0, align = .center, justify = .spaceBetween, style = .{ width = .percent(1.0) }) {
+            text(title, role = .headline)
+            hstack(gap = 4.0) {
+                if button("Peek", variant = if cur == .peek { .solid } else { .tonal }, size = .sm) { detent.set(.peek) }
+                if button("Half", variant = if cur == .half { .solid } else { .tonal }, size = .sm) { detent.set(.half) }
+                if button("Full", variant = if cur == .full { .solid } else { .tonal }, size = .sm) { detent.set(.full) }
+            }
+        }
+        if cur != .peek {
+            body()
+        }
+    }
+}

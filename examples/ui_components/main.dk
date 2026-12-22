@@ -15,47 +15,70 @@ use std.core.geom.vec
 use std.gfx.color.{ Color, CornerRadius, Paint }
 use std.string.{ String }
 use std.ui.{
+    ActionState,
     Align,
     Animation,
+    AvatarStatus,
     BlurDirection,
     BlurMaterial,
     ControlSize,
     Density,
+    DrawerDetent,
     Elevation,
     FontRole,
     GlassStyle,
     GlassVariant,
     Justify,
+    LoadingVariant,
     State,
     Style,
     Theme,
     ThemeMode,
     Tone,
     Variant,
+    actionButton,
     activeTheme,
+    alertDialog,
+    avatar,
     badge,
     blurBox,
     box,
     button,
+    buttonGroup,
     card,
     checkbox,
     chip,
+    commandPalette,
     customCanvas,
+    detentDrawer,
+    disclosureGroup,
     divider,
+    dynamicPill,
+    fabMenu,
+    floatingTabBar,
+    glassMorphDroplets,
     grid,
     heading,
     hstack,
+    listRow,
+    loadingIndicator,
+    picker,
     progressBar,
+    radioGroup,
     runApp,
     scrollView,
+    searchBar,
     segmentedControl,
     sheet,
     slider,
     spacer,
+    splitButton,
+    stepper,
     tabs,
     text,
     textField,
     toast,
+    toastStack,
     toggle,
     toolbar,
     useAnimate,
@@ -63,6 +86,8 @@ use std.ui.{
     useStateWith,
     viewTransition,
     vstack,
+    withAnimations,
+    withGlass,
     withTheme,
     zstack,
 }
@@ -467,6 +492,136 @@ liquidGlassLabPage :: fn(
     _ = th
 }
 
+extendedControlsPage :: fn(lastAction: State(String)) {
+    radioIdx := useState(0usize, key = "ext-radio")
+    stepVal := useState(4i64, key = "ext-step")
+    pickIdx := useState(0usize, key = "ext-pick")
+    searchQ := useStateWith(key = "ext-search") { String.from("") }
+    discOpen := useState(true, key = "ext-disc")
+    splitIdx := useState(0usize, key = "ext-split")
+    grpIdx := useState(0usize, key = "ext-grp")
+    ftabIdx := useState(0usize, key = "ext-ftab")
+    fabOpen := useState(false, key = "ext-fab")
+
+    scrollView(flex = 1.0, style = .{ height = .px(470.0) }, key = "ext-scroll") {
+        grid(columns = 2u32, gap = 14.0, flex = 1.0) {
+            card(gap = 10.0, elevation = .raised) {
+                heading("Inputs, Pickers & Lists", role = .headline)
+                searchBar(searchQ, placeholder = "Search workspace…", shortcut = "⌘K", key = "ext-sb")
+                stepper("Grid Columns", stepVal, min = 1i64, max = 12i64, key = "ext-st")
+                backends := ["Metal GPU", "Vulkan GPU", "SIMD Software"]
+                picker("Renderer", pickIdx, backends.asSlice(), key = "ext-pk")
+                divider()
+                radioOpts := ["Adaptive Glass", "Reduced Transparency", "Clear Crystal"]
+                radioGroup(radioIdx, radioOpts.asSlice(), key = "ext-rg")
+            }
+
+            card(gap = 10.0, elevation = .raised) {
+                heading("Expressive Actions & Navigation", role = .headline)
+                splitItems := ["Deploy Now", "Stage Preview", "Schedule Release"]
+                if splitButton(splitItems.asSlice(), splitIdx, key = "ext-spb") {
+                    lastAction.set(String.from("Triggered Split Button"))
+                }
+                periods := ["Day", "Week", "Month", "Year"]
+                buttonGroup(grpIdx, periods.asSlice(), key = "ext-bg")
+                ftabs := ["Home", "Inbox", "Search", "Profile"]
+                floatingTabBar(ftabIdx, ftabs.asSlice(), badgeIndex = .some(1usize), badgeText = "3", key = "ext-ft")
+                divider()
+                disclosureGroup("Optical Refraction Details", discOpen, key = "ext-dg") {
+                    text("IOR 1.58 · Rim 8px · Outer-only drop shadow active.", role = .caption, muted = true)
+                }
+                if listRow("Amit Singh", subtitle = "Online · Dark UI Workspace", initials = "AS", status = .online, badgeText = "Pro", key = "ext-lr") {
+                    lastAction.set(String.from("Opened Profile Row"))
+                }
+                hstack(justify = .end, style = .{ width = .percent(1.0) }) {
+                    fabOpts := ["New File", "Import Asset"]
+                    if fabMenu(fabOpen, fabOpts.asSlice(), key = "ext-fm") is .some(fi) {
+                        lastAction.set(String.from(fabOpts[fi]))
+                    }
+                }
+            }
+        }
+    }
+}
+
+morphsAndOverlaysPage :: fn(
+    showAlert: State(bool),
+    showCmd: State(bool),
+    lastAction: State(String),
+) {
+    dropletOpen := useState(false, key = "mp-drop")
+    islandOpen := useState(false, key = "mp-isl")
+    btnPhase := useState(0usize, key = "mp-btn")
+    ringPct := useState(0.72f32, key = "mp-ring")
+    stackOpen := useState(false, key = "mp-stk")
+    detent := useState(DrawerDetent.half, key = "mp-det")
+    morphStep := useState(0.35f32, key = "mp-phase")
+
+    grid(columns = 2u32, gap = 14.0, flex = 1.0) {
+        card(gap = 12.0, elevation = .raised) {
+            heading("M3 Expressive & SwiftUI Morphs", role = .headline)
+            hstack(gap = 16.0, align = .center) {
+                loadingIndicator(variant = .morph, phase = morphStep.get(), size = 44.0, key = "mp-l1")
+                loadingIndicator(variant = .spinner, phase = morphStep.get(), size = 40.0, key = "mp-l2")
+                loadingIndicator(variant = .ring, progress = ringPct.get(), size = 40.0, key = "mp-l3")
+                if button("Step Morph", variant = .tonal, size = .sm, key = "mp-step") {
+                    morphStep.set(morphStep.get() + 0.65)
+                    nextP := ringPct.get() + 0.14
+                    ringPct.set(if nextP > 1.0 { 0.18 } else { nextP })
+                }
+            }
+            divider()
+            hstack(gap = 10.0, align = .center) {
+                curSt := match btnPhase.get() {
+                    1usize => ActionState.loading,
+                    2usize => ActionState.done,
+                    _ => ActionState.idle,
+                }
+                if actionButton("Save Changes", curSt, doneLabel = "Saved ✓", phase = morphStep.get(), key = "mp-ab") {
+                    btnPhase.set((btnPhase.get() + 1usize) % 3usize)
+                }
+                if button("Cycle State", variant = .ghost, size = .sm, key = "mp-cy") {
+                    btnPhase.set((btnPhase.get() + 1usize) % 3usize)
+                }
+            }
+            divider()
+            text("SwiftUI GlassEffectContainer Droplet Morph:", role = .caption, muted = true)
+            _ = glassMorphDroplets(dropletOpen, key = "mp-gd")
+            dynamicPill(
+                islandOpen,
+                title = "Dark Build",
+                trailing = "1.4s",
+                detail = "Target: aarch64-apple-darwin · 0 errors · 120 Hz ready",
+                key = "mp-dp",
+            )
+        }
+
+        card(gap = 12.0, elevation = .raised) {
+            heading("Cross-Library Overlays & Drawers", role = .headline)
+            hstack(gap = 8.0, align = .center) {
+                if button("Alert Dialog", variant = .tonal, tone = .danger, size = .sm, key = "mp-al-btn") {
+                    showAlert.set(true)
+                }
+                if button("Command Palette (⌘K)", variant = .solid, tone = .accent, size = .sm, key = "mp-cmd-btn") {
+                    showCmd.set(true)
+                }
+            }
+            divider()
+            text("Sonner Stacked Toast Deck:", role = .caption, muted = true)
+            toasts := [
+                "Committed 06268b06 to master",
+                "Snapshot saved to scratch/",
+                "Build cache warmed (18ms)",
+            ]
+            toastStack(toasts.asSlice(), stackOpen, key = "mp-ts")
+            divider()
+            detentDrawer(detent, "Inspector Drawer", key = "mp-dd") {
+                text("Smoothly snaps between .peek, .half, and .full with spring physics.", role = .caption, muted = true)
+            }
+        }
+    }
+}
+
 main :: fn() {
     runApp(
         title = "Dark std.ui — Complete Component Gallery",
@@ -476,10 +631,15 @@ main :: fn() {
         modeIdx := useState(0usize)
         seedIdx := useState(0usize)
         densityIdx := useState(1usize)
+        animEnabled := useState(true)
+        glassEnabled := useState(true)
         tabIdx := useState(0usize)
         textScalePct := useState(100i64)
         showSheet := useState(false)
         showToast := useState(false)
+        showAlert := useState(false)
+        showCmd := useState(false)
+        cmdQuery := useStateWith { String.from("") }
         toastToneIdx := useState(1usize)
         glassPreset := useState(0usize)
         lastGlassPreset := useState(0usize)
@@ -562,13 +722,14 @@ main :: fn() {
             .withThickness(glassThickness.get())
             .withDispersion(glassDispersion.get())
             .withTint(baseGlass.tint, glassTintOpacity.get())
-        curTheme := baseTheme.withGlass(customGlass)
+        curTheme := baseTheme.withGlass(customGlass).withGlassEnabled(glassEnabled.get())
 
         withTheme(curTheme) {
-            zstack(flex = 1.0, style = .{ bg = .some(Paint.color(activeTheme().bg)) }) {
+            withAnimations(animEnabled.get()) {
+                zstack(flex = 1.0, style = .{ bg = .some(Paint.color(activeTheme().bg)) }) {
                 vstack(gap = 12.0, padding = .all(20.0), flex = 1.0) {
                     // Header
-                    hstack(gap = 10.0, align = .center) {
+                    hstack(gap = 10.0, align = .center, style = .{ flexShrink = 0.0 }) {
                         heading("Dark std.ui Component Gallery", role = .title2, shrinkToFit = true)
                         badge("SwiftUI + M3 Expressive")
                         spacer()
@@ -577,7 +738,7 @@ main :: fn() {
                     }
 
                     // Theme & Dynamic Type Controls
-                    toolbar(gap = 10.0, elevation = .glass, key = "gal-theme-bar") {
+                    toolbar(gap = 10.0, elevation = .glass, style = .{ flexShrink = 0.0 }, key = "gal-theme-bar") {
                         seeds := ["Ocean", "Violet", "Emerald", "Coral"]
                         segmentedControl(seedIdx, seeds.asSlice(), variant = .tonal, key = "gal-seed")
                         densities := ["Compact", "Comfort", "Touch"]
@@ -592,11 +753,29 @@ main :: fn() {
                         if button("+", variant = .ghost, tone = .neutral, size = .sm, key = "ts-inc") {
                             textScalePct.set((textScalePct.get() + 10i64).min(180i64))
                         }
+                        if button(
+                            if animEnabled.get() { "Anim: On" } else { "Anim: Off" },
+                            variant = if animEnabled.get() { .tonal } else { .outline },
+                            tone = if animEnabled.get() { .accent } else { .neutral },
+                            size = .sm,
+                            key = "anim-tog",
+                        ) {
+                            animEnabled.set(!animEnabled.get())
+                        }
+                        if button(
+                            if glassEnabled.get() { "Glass: On" } else { "Glass: Off" },
+                            variant = if glassEnabled.get() { .tonal } else { .outline },
+                            tone = if glassEnabled.get() { .accent } else { .neutral },
+                            size = .sm,
+                            key = "glass-tog",
+                        ) {
+                            glassEnabled.set(!glassEnabled.get())
+                        }
                     }
 
                     // Section Tabs with sliding indicator
-                    hstack(gap = 10.0, align = .center) {
-                        sections := ["Buttons & Chips", "Controls & Canvas", "Typography", "Overlays & Motion", "Liquid Glass"]
+                    hstack(gap = 10.0, align = .center, style = .{ flexShrink = 0.0 }) {
+                        sections := ["Buttons", "Controls", "Typography", "Overlays", "Glass", "Extended", "Morphs"]
                         tabs(tabIdx, sections.asSlice(), tone = .accent, key = "gal-tabs")
                         spacer()
                         statusStr := lastAction.withRef { |s| String.from(s.view()) }
@@ -609,6 +788,8 @@ main :: fn() {
                         2usize => "typography",
                         3usize => "overlays",
                         4usize => "glass",
+                        5usize => "extended",
+                        6usize => "morphs",
                         _ => "buttons",
                     }
                     viewTransition(routeKey, anim = Animation.effectsFast(), key = "gal-route") {
@@ -624,6 +805,8 @@ main :: fn() {
                                 glassDispersion,
                                 glassTintOpacity,
                             ),
+                            5usize => extendedControlsPage(lastAction),
+                            6usize => morphsAndOverlaysPage(showAlert, showCmd, lastAction),
                             _ => buttonsAndChipsPage(lastAction),
                         }
                     }
@@ -654,6 +837,26 @@ main :: fn() {
                         }
                     }
                 }
+
+                // Alert Dialog Overlay
+                if alertDialog(
+                    showAlert,
+                    title = "Reset Workspace Layout?",
+                    message = "All docked panels and custom splits will return to their default positions.",
+                    confirmLabel = "Reset",
+                    destructive = true,
+                    key = "gal-alert",
+                ) {
+                    lastAction.set(String.from("Workspace Reset Confirmed"))
+                }
+
+                // Command Palette Overlay
+                cmdNames := ["Toggle Dark / Light Theme", "Capture Inspector PNG", "Open Detached Dock Panel", "Reset Workspace"]
+                cmdKeys := ["⌘T", "⌘⇧P", "⌘D", "⌘R"]
+                if commandPalette(showCmd, cmdQuery, cmdNames.asSlice(), cmdKeys.asSlice(), key = "gal-cmd") is .some(ci) {
+                    lastAction.set(String.from(cmdNames[ci]))
+                }
+            }
             }
         }
     }

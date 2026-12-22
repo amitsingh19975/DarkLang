@@ -48,6 +48,18 @@ extend Path {
         self.points.clear()
     }
 
+    /// Returns a deep copy of this path.
+    clone :: fn(in self) -> Self {
+        out := Path.new()
+        for i in 0usize..self.verbs.len() {
+            out.verbs.push(self.verbs[i])
+        }
+        for i in 0usize..self.points.len() {
+            out.points.push(self.points[i])
+        }
+        return out
+    }
+
     /// Returns `true` if the path contains no verbs.
     @inline isEmpty :: fn(in self) -> bool = self.verbs.isEmpty()
 
@@ -488,6 +500,73 @@ triangulatePolygon :: fn(
         outIndices.push(unsafe { poly.getUnchecked(0usize) })
         outIndices.push(unsafe { poly.getUnchecked(1usize) })
         outIndices.push(unsafe { poly.getUnchecked(2usize) })
+    }
+}
+
+/// Material 3 Expressive organic geometric shapes for continuous polar-radial morphing.
+MorphShape :: enum {
+    circle,
+    softBurst,
+    clover,
+    squircle,
+    star,
+    pill,
+}
+
+extend MorphShape {
+    /// Evaluates the polar radius of this shape at angle `a` (radians) scaled to `baseR`.
+    radiusAt :: fn(self, a: f32, baseR: f32) -> f32 = match self {
+        .circle => baseR,
+        .softBurst => baseR * (0.88 + 0.16 * (8.0 * a).cos()),
+        .clover => baseR * (0.84 + 0.22 * (4.0 * a).cos()),
+        .squircle => {
+            ca := a.cos().abs()
+            sa := a.sin().abs()
+            ca3 := ca * ca * ca
+            sa3 := sa * sa * sa
+            denom := (ca3 + sa3).max(0.0001)
+            // Approximate 1/3 root via two Newton steps from sqrt for fast cross-platform f32 math.
+            r := denom.sqrt()
+            r = (2.0 * r + denom / (r * r).max(0.0001)) * 0.33333334
+            r = (2.0 * r + denom / (r * r).max(0.0001)) * 0.33333334
+            (baseR * 0.96 / r.max(0.5)).min(baseR * 1.15)
+        },
+        .star => baseR * (0.80 + 0.25 * (5.0 * a).cos()),
+        .pill => baseR * (0.82 + 0.22 * (2.0 * a).cos()),
+    }
+
+    /// Builds a closed vector [`Path`] smoothly morphed between [`from`] and [`to`] at progress `t` (`0..=1`).
+    buildPath :: fn(
+        from: MorphShape,
+        to: MorphShape,
+        t: f32,
+        center: f32x2,
+        radius: f32,
+        rotation: f32 = 0.0,
+        segments: usize = 64usize,
+    ) -> Path {
+        p := Path.new()
+        n := segments.max(12usize)
+        e := t.clamp(0.0, 1.0)
+        // Smoothstep easing for organic shape transition.
+        sm := e * e * (3.0 - 2.0 * e)
+        tau := 6.2831853f32
+        invN := tau / n.to(f32)
+        for i in 0usize..n {
+            a := i.to(f32) * invN
+            ra := from.radiusAt(a, radius)
+            rb := to.radiusAt(a, radius)
+            r := ra + (rb - ra) * sm
+            ang := a + rotation
+            pt := f32x2.new(center.x + ang.cos() * r, center.y + ang.sin() * r)
+            if i == 0usize {
+                p.moveTo(pt)
+            } else {
+                p.lineTo(pt)
+            }
+        }
+        p.close()
+        return p
     }
 }
 

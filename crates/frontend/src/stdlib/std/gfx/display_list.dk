@@ -41,6 +41,8 @@ DrawCmd :: enum {
     backdropBlur(Rect, CornerRadius, f32),
     /// Renders physical Adaptive Liquid Glass (blur + curved-bevel refraction + chromatic dispersion + Fresnel rim).
     liquidGlass(Rect, CornerRadius, GlassStyle),
+    /// Renders two Liquid Glass surfaces blended with a smooth-min (`smin`) liquid droplet bridge (`blendK` logical px).
+    liquidGlassMorph(Rect, CornerRadius, Rect, CornerRadius, f32, GlassStyle),
     /// Renders an iOS-style progressive / variable edge blur smoothly fading from `maxBlur` to sharp.
     progressiveBlur(Rect, CornerRadius, f32, BlurDirection, Color),
 
@@ -179,6 +181,19 @@ extend Canvas {
     /// Renders physical Adaptive Liquid Glass over the already-rendered backdrop behind `(rect, radius)`.
     drawLiquidGlass :: fn(inout self, rect: Rect, radius: CornerRadius, glass: GlassStyle) {
         self.list.cmds.push(.liquidGlass(rect, radius, glass))
+    }
+
+    /// Renders two Liquid Glass droplets that physically merge and split via smooth-min SDF (`blendK` logical px).
+    drawLiquidGlassMorph :: fn(
+        inout self,
+        rectA: Rect,
+        radA: CornerRadius,
+        rectB: Rect,
+        radB: CornerRadius,
+        blendK: f32,
+        glass: GlassStyle,
+    ) {
+        self.list.cmds.push(.liquidGlassMorph(rectA, radA, rectB, radB, blendK, glass))
     }
 
     /// Renders an iOS-style progressive / variable blur fading smoothly from `maxBlur` to sharp along `direction`.

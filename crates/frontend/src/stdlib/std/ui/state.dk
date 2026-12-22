@@ -962,6 +962,36 @@ withTheme :: fn(theme: Theme, body: inout fn()) {
     unsafe { s.*.theme = prev }
 }
 
+/// Temporarily enables or disables all animations (`useAnimate`, component springs, morphs,
+/// `animatedVisibility`, and `viewTransition`) for the scoped component or subtree [`body`].
+withAnimations :: fn(enabled: bool, body: inout fn()) {
+    s := activeSession()
+    prev := unsafe { s.*.reduceMotion }
+    unsafe { s.*.reduceMotion = !enabled }
+    body()
+    unsafe { s.*.reduceMotion = prev }
+}
+
+/// Convenience helper disabling animations for a single component or subtree.
+withAnimationsDisabled :: fn(body: inout fn()) {
+    withAnimations(false, &body)
+}
+
+/// Temporarily enables or disables Liquid Glass materials for a single component or subtree
+/// (when `false`, `.glass` surfaces, buttons, and thumbs render as crisp solid surfaces).
+withGlass :: fn(enabled: bool, body: inout fn()) {
+    s := activeSession()
+    prev := unsafe { s.*.theme.glassEnabled }
+    unsafe { s.*.theme.glassEnabled = enabled }
+    body()
+    unsafe { s.*.theme.glassEnabled = prev }
+}
+
+/// Convenience helper disabling Liquid Glass for a single component or subtree.
+withGlassDisabled :: fn(body: inout fn()) {
+    withGlass(false, &body)
+}
+
 // MARK: Tests
 
 #[test]

@@ -55,6 +55,8 @@ Style :: struct {
     wrap: FlexWrap = .noWrap,
     /// Relative or absolute positioning.
     position: PositionMode = .relative,
+    /// Paint & hit-test stacking layer (`> 0` floats above normal siblings for dropdowns/popovers/overlays).
+    zIndex: i32 = 0,
     /// Content overflow policy.
     overflow: Overflow = .visible,
 

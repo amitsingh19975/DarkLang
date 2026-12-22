@@ -200,6 +200,181 @@ extend SoftwareRenderer {
     /// 4. Backdrop vibrance / saturation boost (`saturation`) + tint compositing (`tint`, `tintOpacity`)
     /// 5. Directional Fresnel specular rim catchlight + interactive pointer light bloom (`specularIntensity`, `lightPos`)
     @private(file)
+    /// Polynomial smooth-minimum (Inigo Quilez `smin`) for liquid droplet SDF merging.
+    @inline smoothMinSdf :: fn(a: f32, b: f32, k: f32) -> f32 {
+        if k <= 0.001 { return a.min(b) }
+        h := (k - (a - b).abs()).max(0.0) / k
+        return a.min(b) - h * h * k * 0.25
+    }
+
+    rasterLiquidGlassMorph :: fn(
+        inout self,
+        rectA: Rect,
+        radA: CornerRadius,
+        rectB: Rect,
+        radB: CornerRadius,
+        blendK: f32,
+        glass: GlassStyle,
+        transform: Affine2,
+        opacity: f32,
+        in clip: ClipState,
+    ) {
+        if opacity <= 0.005 { return }
+        worldA := transform.applyRect(rectA)
+        worldB := transform.applyRect(rectB)
+        scaleX := (transform.a * transform.a + transform.b * transform.b).sqrt().max(1.0)
+        kPx := (blendK * scaleX).max(0.0)
+        uX0 := worldA.x.min(worldB.x) - kPx * 0.5
+        uY0 := worldA.y.min(worldB.y) - kPx * 0.5
+        uX1 := worldA.maxX().max(worldB.maxX()) + kPx * 0.5
+        uY1 := worldA.maxY().max(worldB.maxY()) + kPx * 0.5
+        unionRect := Rect.new(uX0, uY0, (uX1 - uX0).max(0.0), (uY1 - uY0).max(0.0))
+        vis := unionRect.intersect(clip.bounds) ?? Rect.zero()
+        if vis.isEmpty() { return }
+
+        x0 := vis.x.floor().to(i32).max(0)
+        y0 := vis.y.floor().to(i32).max(0)
+        x1 := vis.maxX().ceil().to(i32).min(self.width.to(i32))
+        y1 := vis.maxY().ceil().to(i32).min(self.height.to(i32))
+        bw := x1 - x0
+        bh := y1 - y0
+        if bw <= 1 || bh <= 1 { return }
+
+        sRadA := CornerRadius.{ tl = radA.tl * scaleX, tr = radA.tr * scaleX, br = radA.br * scaleX, bl = radA.bl * scaleX }
+        sRadB := CornerRadius.{ tl = radB.tl * scaleX, tr = radB.tr * scaleX, br = radB.br * scaleX, bl = radB.bl * scaleX }
+
+        wU := bw.to(usize)
+        hU := bh.to(usize)
+        n := wU * hU
+        rawBuf := Vec(f32x4).withCapacity(n)
+        tmpA := Vec(f32x4).withCapacity(n)
+        tmpB := Vec(f32x4).withCapacity(n)
+        fbW := self.width.to(usize)
+        for ry in 0usize..hU {
+            srcRow := (y0.to(usize) + ry) * fbW + x0.to(usize)
+            for rx in 0usize..wU {
+                px := unsafe { self.pixels.getUnchecked(srcRow + rx) }.rgba
+                rawBuf.push(px)
+                tmpA.push(px)
+                tmpB.push(f32x4.zero())
+            }
+        }
+
+        if glass.blurRadius > 0.5 {
+            radPx := (glass.blurRadius * scaleX * 0.5).to(i32).clamp(1, 20)
+            invWin := f32x4.splat(1.0 / (2 * radPx + 1).to(f32))
+            for _ in 0usize..2usize {
+                for ry in 0usize..hU {
+                    rowOff := ry * wU
+                    acc := f32x4.zero()
+                    for k in -radPx..(radPx + 1) {
+                        acc = acc + unsafe { tmpA.getUnchecked(rowOff + k.clamp(0, bw - 1).to(usize)) }
+                    }
+                    for rx in 0..bw {
+                        unsafe { tmpB.getUnchecked(rowOff + rx.to(usize)) = acc * invWin }
+                        remX := (rx - radPx).clamp(0, bw - 1).to(usize)
+                        addX := (rx + radPx + 1).clamp(0, bw - 1).to(usize)
+                        acc = acc - unsafe { tmpA.getUnchecked(rowOff + remX) } + unsafe { tmpA.getUnchecked(rowOff + addX) }
+                    }
+                }
+                for rx in 0usize..wU {
+                    acc := f32x4.zero()
+                    for k in -radPx..(radPx + 1) {
+                        acc = acc + unsafe { tmpB.getUnchecked(k.clamp(0, bh - 1).to(usize) * wU + rx) }
+                    }
+                    for ry in 0..bh {
+                        unsafe { tmpA.getUnchecked(ry.to(usize) * wU + rx) = acc * invWin }
+                        remY := (ry - radPx).clamp(0, bh - 1).to(usize)
+                        addY := (ry + radPx + 1).clamp(0, bh - 1).to(usize)
+                        acc = acc - unsafe { tmpB.getUnchecked(remY * wU + rx) } + unsafe { tmpB.getUnchecked(addY * wU + rx) }
+                    }
+                }
+            }
+        }
+
+        rimPx := (glass.rimWidth * scaleX).max(2.0)
+        invRimPx := 1.0 / rimPx
+        hairlinePx := 1.65 * scaleX
+        invHairlinePx := 1.0 / hairlinePx
+        ior := glass.ior.clamp(1.0, 2.0)
+        thickPx := glass.thickness * scaleX
+        sat := glass.saturation.clamp(0.8, 1.8)
+        specInt := glass.specularIntensity.clamp(0.0, 2.0)
+        tintRgb := glass.tint.rgba
+        tintA := glass.tintOpacity.clamp(0.0, 0.92)
+        lightDx := -0.55f32
+        lightDy := -0.83f32
+
+        for ry in 0..bh {
+            fy := (y0 + ry).to(f32) + 0.5
+            srcRow := ry.to(usize) * wU
+            dstRow := (y0 + ry).to(usize) * fbW + x0.to(usize)
+            for rx in 0..bw {
+                fx := (x0 + rx).to(f32) + 0.5
+                p := f32x2.new(fx, fy)
+                d := Self.smoothMinSdf(roundedRectSdf(p, worldA, sRadA), roundedRectSdf(p, worldB, sRadB), kPx)
+                cov := sdfCoverage(d) * opacity
+                if cov <= 0.001 { continue }
+
+                bg := unsafe { tmpA.getUnchecked(srcRow + rx.to(usize)) }
+                rimGlow := 0.0f32
+
+                if d > -rimPx {
+                    edgeDist := (-d).max(0.0)
+                    xNorm := (edgeDist * invRimPx).clamp(0.0, 1.0)
+                    a := 1.0 - xNorm
+                    a2 := a * a
+                    a4 := a2 * a2
+                    h := (1.0 - a4).max(0.0001).sqrt().sqrt()
+                    slope := (a * a2) / (h * h * h + 0.06)
+
+                    px1 := f32x2.new(fx + 1.0, fy)
+                    py1 := f32x2.new(fx, fy + 1.0)
+                    gx := Self.smoothMinSdf(roundedRectSdf(px1, worldA, sRadA), roundedRectSdf(px1, worldB, sRadB), kPx) - d
+                    gy := Self.smoothMinSdf(roundedRectSdf(py1, worldA, sRadA), roundedRectSdf(py1, worldB, sRadB), kPx) - d
+                    gLen := (gx * gx + gy * gy).sqrt().max(0.0001)
+                    nx2 := gx / gLen
+                    ny2 := gy / gLen
+                    invNLen := 1.0 / (slope * slope + 1.0).sqrt()
+                    nz := invNLen
+                    nxyMag := slope * invNLen
+
+                    if ior > 1.005 && thickPx > 0.2 {
+                        rayDepth := thickPx + h * rimPx
+                        sin2T1 := (1.0 - nz * nz).max(0.0)
+                        eta := 1.0 / ior
+                        cos2 := (1.0 - eta * eta * sin2T1).max(0.04).sqrt()
+                        dispPx := ((cos2 - eta * nz) * nxyMag / cos2) * rayDepth
+                        refrCol := Self.sampleBufBilinear(rawBuf, bw, bh, rx.to(f32) - nx2 * dispPx, ry.to(f32) - ny2 * dispPx)
+                        bg = bg.lerp(refrCol, a * 0.78)
+                    }
+
+                    if specInt > 0.01 && edgeDist < hairlinePx {
+                        hm := (1.0 - edgeDist * invHairlinePx).clamp(0.0, 1.0)
+                        oneMinusNz := (1.0 - nz).clamp(0.0, 1.0)
+                        om2 := oneMinusNz * oneMinusNz
+                        fresnel := 0.04 + 0.96 * om2 * om2 * oneMinusNz
+                        ndotl := nx2 * lightDx + ny2 * lightDy
+                        rimGlow = hm * hm * (0.12 + 0.58 * ndotl.max(0.0) + 0.24 * (-ndotl).max(0.0) * 0.38) * (0.35 + 0.65 * fresnel) * specInt
+                    }
+                }
+
+                luma := bg.x * 0.2126 + bg.y * 0.7152 + bg.z * 0.0722
+                vR := (luma + (bg.x - luma) * sat).max(0.0)
+                vG := (luma + (bg.y - luma) * sat).max(0.0)
+                vB := (luma + (bg.z - luma) * sat).max(0.0)
+                col := f32x4.new(vR, vG, vB, 1.0).lerp(tintRgb, tintA)
+                if rimGlow > 0.001 {
+                    col = f32x4.new(col.x + rimGlow, col.y + rimGlow, col.z + rimGlow, 1.0)
+                }
+                dstIdx := dstRow + rx.to(usize)
+                dst := unsafe { self.pixels.getUnchecked(dstIdx) }
+                srcPremul := PremulRgba.{ rgba = f32x4.new(col.x * cov, col.y * cov, col.z * cov, cov) }
+                unsafe { self.pixels.getUnchecked(dstIdx) = dst.blendOver(srcPremul) }
+            }
+        }
+    }
+
     rasterLiquidGlass :: fn(
         inout self,
         rect: Rect,
@@ -1444,6 +1619,10 @@ extend SoftwareRenderer {
                 .liquidGlass(rect, radius, glass) => {
                     if curAlpha <= 0.0 || curClip.bounds.isEmpty() { continue }
                     self.rasterLiquidGlass(rect, radius, glass, curT, curAlpha, curClip)
+                },
+                .liquidGlassMorph(rectA, radA, rectB, radB, blendK, glass) => {
+                    if curAlpha <= 0.0 || curClip.bounds.isEmpty() { continue }
+                    self.rasterLiquidGlassMorph(rectA, radA, rectB, radB, blendK, glass, curT, curAlpha, curClip)
                 },
                 .progressiveBlur(rect, radius, maxBlur, dir, tint) => {
                     if curAlpha <= 0.0 || curClip.bounds.isEmpty() { continue }

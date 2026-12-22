@@ -204,9 +204,18 @@ Theme :: struct {
     glassBlur: f32 = 14.0,
     /// Full physical Adaptive Liquid Glass configuration (blur, refraction, dispersion, vibrancy, Fresnel rim).
     glass: GlassStyle = GlassStyle.regular(true),
+    /// When `false`, all `.glass` elevations/variants and glass thumbs fall back to crisp solid surfaces.
+    glassEnabled: bool = true,
 }
 
 extend Theme {
+    /// Returns a copy of this theme with [`glassEnabled`] set (`false` switches all glass surfaces to solid).
+    withGlassEnabled :: fn(in self, enabled: bool) -> Self {
+        t := self
+        t.glassEnabled = enabled
+        return t
+    }
+
     /// Computes a guaranteed-contrast foreground color (crisp white or deep ink) for any background
     /// color using perceptual OKLab lightness (`L`).
     @inline onColor :: fn(bg: Color) -> Color {
