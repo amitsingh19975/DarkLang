@@ -801,6 +801,29 @@ extend UiFrame {
         }
     }
 
+    /// Returns `true` if point [`p`] lies outside any clipping ancestor (`scrollView`, `card`, or
+    /// `overflow != .visible`) of [`idx`], stopping at modal layer boundaries.
+    @private(file)
+    isClippedAt :: fn(in self, idx: usize, p: f32x2) -> bool {
+        child := idx
+        while !self.nodes[child].style.modal {
+            if self.nodes[child].parent is .some(pi) {
+                pk := self.nodes[pi].kind
+                pst := self.nodes[pi].style
+                if pk == .scrollView || pk == .card || pst.overflow != .visible {
+                    pr := self.layoutTree.rectOf(NodeId.{ raw = pi.to(u32) })
+                    if !pr.contains(p) {
+                        return true
+                    }
+                }
+                child = pi
+            } else {
+                break
+            }
+        }
+        return false
+    }
+
     /// Reverse paint-order hit-testing returning the topmost interactive node index containing [`p`].
     hitTest :: fn(in self, p: f32x2) -> Option(usize) {
         n := self.nodes.len()
@@ -818,7 +841,7 @@ extend UiFrame {
             }
             if !interactive || self.isInert(i) { continue }
             r := self.layoutTree.rectOf(NodeId.{ raw = i.to(u32) })
-            if !r.contains(p) { continue }
+            if !r.contains(p) || self.isClippedAt(i, p) { continue }
             z := self.effectiveZIndex(i)
             if bestIdx is .none || z > bestZ {
                 bestIdx = .some(i)
