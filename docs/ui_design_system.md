@@ -69,3 +69,20 @@ hstack(gap = 8.0) {
 - `sheet(open, title, elevation = .glass) { ... }` — Adaptive Liquid Glass modal sheet with `animatedVisibility`
 - `toast(open, message, tone)` — floating Liquid Glass notification pill with `animatedVisibility`
 - `badge(label, tone)`, `progressBar(ratio)`, `heading`, `text`, `image`, `customCanvas`
+
+---
+
+## 4. Named Dynamic Type (`FontRole` + `shrinkToFit`)
+
+Instead of hardcoding pixel sizes, pass a semantic `FontRole` (`.largeTitle`, `.title`, `.title2`, `.title3`, `.headline`, `.body`, `.callout`, `.subheadline`, `.footnote`, `.caption`, `.caption2`). Every role automatically scales with `Theme.baseFontSize` (auto-adjusted by `Density`) and `Theme.textScale` (OS / accessibility Dynamic Type):
+
+```dark
+heading("Workspace", role = .largeTitle, shrinkToFit = true)
+text("Section Header", role = .headline)
+text("Supporting note", role = .caption, muted = true)
+
+// Scale the entire app's typography for accessibility:
+withTheme(activeTheme().withTextScale(1.25)) {
+    myView()
+}
+```

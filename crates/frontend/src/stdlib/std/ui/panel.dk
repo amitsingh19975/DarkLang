@@ -443,7 +443,7 @@ panel :: fn(
         floatable := handle.state.withRef { |c| c.floatable }
         vstack(gap = 10.0, padding = .all(14.0), flex = 1.0, style = .{ bg = .some(Paint.color(activeTheme().bg)) }) {
             hstack(gap = 6.0, align = .center) {
-                text(title.view(), size = 14.0, weight = FontWeight.SEMIBOLD)
+                text(title.view(), role = .headline, shrinkToFit = true)
                 spacer()
                 if floatable {
                     if button("Float In-App", variant = .tonal, tone = .neutral, size = .sm, key = "det-float") {
@@ -577,7 +577,7 @@ panel :: fn(
                     key = "p-dock-drag",
                     style = Style.{ gap = 4.0, alignItems = .center, padding = .symmetric(2.0, 2.0) },
                 ) {
-                    text(title.view(), size = 13.5, weight = FontWeight.SEMIBOLD)
+                    text(title.view(), role = .headline, shrinkToFit = true)
                     spacer()
                     if floatable {
                         if button("Float", variant = .ghost, tone = .neutral, size = .sm, key = "p-float") {
@@ -634,7 +634,7 @@ panel :: fn(
                     key = "p-title-drag",
                     style = Style.{ gap = 6.0, alignItems = .center, padding = .symmetric(4.0, 2.0) },
                 ) {
-                    text(title.view(), size = 13.5, weight = FontWeight.SEMIBOLD)
+                    text(title.view(), role = .headline, shrinkToFit = true)
                     spacer()
                     if dockable {
                         if button("Dock", variant = .tonal, tone = .neutral, size = .sm, key = "pf-dock") {

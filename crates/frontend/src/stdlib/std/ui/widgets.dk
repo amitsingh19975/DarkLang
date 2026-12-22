@@ -22,7 +22,7 @@ use std.ui.platform.{ clipboardGet, clipboardSet, isLineJumpMod, isPrimaryShortc
 use std.ui.runtime.{ UiFrame, UiHarness, UiNode, UiNodeKind, activeFrame, animatedVisibility, useAnimate, viewTransition }
 use std.ui.state.{ Signal, State, activeSession, activeTheme, safeAreaInsets }
 use std.ui.style.{ Style }
-use std.ui.theme.{ ControlSize, Elevation, Theme, Tone, Variant }
+use std.ui.theme.{ ControlSize, Elevation, FontRole, Theme, Tone, Variant }
 use std.window.{ Event, Key, Modifiers }
 use.syntax std.core.syntax
 
@@ -285,11 +285,12 @@ divider :: fn(style: Style = .{}) {
 
 // MARK: Display Widgets
 
-/// Static text label (set `shrinkToFit = true` to auto-scale font size down to `minFontSize` to fit width).
+/// Static text label with SwiftUI-style Dynamic Type [`FontRole`] scaling and optional `shrinkToFit`.
 text :: fn(
     content: str,
+    role: FontRole = .body,
     size: f32 = 0.0,
-    weight: FontWeight = FontWeight.REGULAR,
+    weight: Option(FontWeight) = .none,
     color: Option(Color) = .none,
     muted: bool = false,
     shrinkToFit: bool = false,
@@ -298,24 +299,26 @@ text :: fn(
     a11y: A11yProps = .{},
 ) {
     f := activeFrame()
+    th := activeTheme()
     id := unsafe { f.*.nextId("") }
     node := makeNode(id, .text, style, a11y)
     node.label = String.from(content)
-    node.fontSize = size
-    node.fontWeight = weight
+    node.fontSize = if size > 0.0 { size } else { th.fontSize(role) }
+    node.fontWeight = weight ?? role.defaultWeight()
     node.shrinkToFit = shrinkToFit
     node.minFontSize = minFontSize
     node.textColor = match color {
         .some(c) => .some(c),
-        .none => if muted { .some(activeTheme().textMuted) } else { .none },
+        .none => if muted { .some(th.textMuted) } else { .none },
     }
     _ = unsafe { f.*.pushNode(move node) }
 }
 
-/// Semantic heading text (exposed with `A11yRole.heading`).
+/// Semantic heading text (exposed with `A11yRole.heading`), defaulting to [`FontRole.title`].
 heading :: fn(
     content: str,
-    size: f32 = 20.0,
+    role: FontRole = .title,
+    size: f32 = 0.0,
     color: Option(Color) = .none,
     shrinkToFit: bool = false,
     minFontSize: f32 = 10.0,
@@ -323,8 +326,9 @@ heading :: fn(
 ) {
     text(
         content,
+        role = role,
         size = size,
-        weight = FontWeight.BOLD,
+        weight = .some(role.defaultWeight()),
         color = color,
         shrinkToFit = shrinkToFit,
         minFontSize = minFontSize,

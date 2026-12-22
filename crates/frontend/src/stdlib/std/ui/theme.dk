@@ -9,6 +9,7 @@ use std.core.base
 use std.core.compiler.{ target }
 use std.core.test.{ test }
 use std.gfx.color.{ Color, CornerRadius, Oklch }
+use std.gfx.text.{ FontWeight }
 use.syntax std.core.syntax
 
 // MARK: Design System Enums (Mode, Density, Elevation, Variant, Tone, ControlSize)
@@ -81,6 +82,58 @@ ControlSize :: enum {
     lg,
 }
 
+/// Named semantic typography roles (SwiftUI Dynamic Type style) that automatically scale with
+/// [`Theme.baseFontSize`] and [`Theme.textScale`] (OS / user accessibility text size).
+FontRole :: enum {
+    /// Largest display headline (`2.15×` base, Bold).
+    largeTitle,
+    /// Primary page title (`1.65×` base, Bold).
+    title,
+    /// Secondary section title (`1.40×` base, Semibold).
+    title2,
+    /// Tertiary card/panel title (`1.20×` base, Semibold).
+    title3,
+    /// Emphasized lead-in heading (`1.07×` base, Semibold).
+    headline,
+    /// Standard body copy (`1.00×` base, Regular).
+    body,
+    /// Slightly compact callout text (`0.95×` base, Regular).
+    callout,
+    /// Secondary subheading (`0.90×` base, Medium).
+    subheadline,
+    /// Supporting footnote text (`0.85×` base, Regular).
+    footnote,
+    /// Small caption label (`0.80×` base, Regular).
+    caption,
+    /// Micro label / badge caption (`0.72×` base, Regular).
+    caption2,
+}
+
+extend FontRole {
+    /// Multiplier applied to `Theme.baseFontSize * Theme.textScale`.
+    @inline scale :: fn(in self) -> f32 = match self {
+        .largeTitle => 2.15f32,
+        .title => 1.65f32,
+        .title2 => 1.40f32,
+        .title3 => 1.20f32,
+        .headline => 1.07f32,
+        .body => 1.00f32,
+        .callout => 0.95f32,
+        .subheadline => 0.90f32,
+        .footnote => 0.85f32,
+        .caption => 0.80f32,
+        .caption2 => 0.72f32,
+    }
+
+    /// Default OpenType [`FontWeight`] paired with this typographic role.
+    @inline defaultWeight :: fn(in self) -> FontWeight = match self {
+        .largeTitle | .title => FontWeight.BOLD,
+        .title2 | .title3 | .headline => FontWeight.SEMIBOLD,
+        .subheadline => FontWeight.MEDIUM,
+        _ => FontWeight.REGULAR,
+    }
+}
+
 // MARK: Semantic Theme Tokens
 
 /// Semantic design tokens controlling OKLCH surface ladder, glass chrome, typography, radii, and density.
@@ -130,6 +183,10 @@ Theme :: struct {
     danger: Color,
     dangerSubtle: Color,
 
+    /// System base body font size in logical pixels (auto-scaled by [`Density`]: 13 compact / 14 comfortable / 16 touch).
+    baseFontSize: f32 = 14.0,
+    /// Dynamic Type / accessibility text scale multiplier (`1.0` = default, e.g. `0.85..=2.0`).
+    textScale: f32 = 1.0,
     /// Small caption font size in logical pixels.
     fontSizeSm: f32 = 11.5,
     /// Body font size in logical pixels.
@@ -170,6 +227,11 @@ extend Theme {
         seedLch := seed.toOklch()
         hue := seedLch.h()
         chroma := seedLch.c().clamp(0.06, 0.24)
+        baseFont := match density {
+            .compact => 13.0f32,
+            .comfortable => 14.0f32,
+            .touch => 16.0f32,
+        }
 
         return match mode {
             .dark => {
@@ -181,6 +243,11 @@ extend Theme {
                 Theme.{
                     mode = .dark,
                     density = density,
+                    baseFontSize = baseFont,
+                    fontSizeSm = baseFont * 0.82,
+                    fontSizeMd = baseFont,
+                    fontSizeLg = baseFont * 1.15,
+                    fontSizeTitle = baseFont * 1.65,
                     bg = Oklch.new(0.16, 0.018, hue, 1.0).toLinearSrgb(),
                     surface = Oklch.new(0.21, 0.022, hue, 1.0).toLinearSrgb(),
                     surfaceHover = Oklch.new(0.27, 0.026, hue, 1.0).toLinearSrgb(),
@@ -212,6 +279,11 @@ extend Theme {
                 Theme.{
                     mode = .light,
                     density = density,
+                    baseFontSize = baseFont,
+                    fontSizeSm = baseFont * 0.82,
+                    fontSizeMd = baseFont,
+                    fontSizeLg = baseFont * 1.15,
+                    fontSizeTitle = baseFont * 1.65,
                     bg = Oklch.new(0.97, 0.006, hue, 1.0).toLinearSrgb(),
                     surface = Color.white(),
                     surfaceHover = Oklch.new(0.94, 0.010, hue, 1.0).toLinearSrgb(),
@@ -242,6 +314,11 @@ extend Theme {
                 Theme.{
                     mode = .highContrast,
                     density = density,
+                    baseFontSize = baseFont,
+                    fontSizeSm = baseFont * 0.82,
+                    fontSizeMd = baseFont,
+                    fontSizeLg = baseFont * 1.15,
+                    fontSizeTitle = baseFont * 1.65,
                     bg = Color.hex(0x05070Du32),
                     surface = Color.hex(0x0F1422u32),
                     surfaceHover = Color.hex(0x1C253Du32),
@@ -312,6 +389,22 @@ extend Theme {
         }
     }
 
+    /// Returns the resolved logical pixel size for [`role`], scaled by `baseFontSize` and `textScale`.
+    @inline fontSize :: fn(in self, role: FontRole) -> f32 =
+        (self.baseFontSize * role.scale() * self.textScale.clamp(0.6, 2.5)).max(8.0)
+
+    /// Returns a copy of `self` with its Dynamic Type [`textScale`] multiplier updated (e.g. `1.25` for Larger Text).
+    @inline withTextScale :: fn(in self, scale: f32) -> Self {
+        eff := scale.clamp(0.6, 2.5)
+        next := self
+        next.textScale = eff
+        next.fontSizeSm = (self.baseFontSize * 0.82 * eff).max(8.0)
+        next.fontSizeMd = (self.baseFontSize * eff).max(8.0)
+        next.fontSizeLg = (self.baseFontSize * 1.15 * eff).max(8.0)
+        next.fontSizeTitle = (self.baseFontSize * 1.65 * eff).max(8.0)
+        return next
+    }
+
     /// Computes optical concentric corner radius (`(outer - inset).max(4.0)`), matching SwiftUI Liquid Glass.
     @inline concentricRadius :: fn(outer: CornerRadius, inset: f32) -> CornerRadius = .{
         tl = (outer.tl - inset).max(4.0),
@@ -336,4 +429,11 @@ extend Theme {
     // Bright yellow seed gets dark ink foreground automatically!
     assert(hcT.accentText.toOklab().l() < 0.2)
     assert(darkT.controlHeight(.md) >= 28.0)
+
+    // Dynamic Type named FontRole scaling
+    assert(darkT.fontSize(.largeTitle) > darkT.fontSize(.title))
+    assert(darkT.fontSize(.title) > darkT.fontSize(.body))
+    assert(darkT.fontSize(.body) > darkT.fontSize(.caption))
+    scaled := darkT.withTextScale(1.5)
+    assert((scaled.fontSize(.body) - darkT.fontSize(.body) * 1.5).abs() < 0.01)
 }
