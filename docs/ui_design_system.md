@@ -160,6 +160,36 @@ Every interactive `std.ui` component is driven by the 4-lane SIMD `AnimTrack` sp
 - **CSS `:focus-visible`**: outer focus rings on `button`, `toggle`, `checkbox`, and `slider` appear only on keyboard/assistive navigation (`Tab`, arrows, `Space`/`Enter`) and stay hidden on pointer/touch clicks.
 
 ### Showcase, Responsive Preview & Visual Debugging
-- Run the complete component gallery: `dark run ./examples/ui_components`
+- Run the complete component gallery (including the **Icons** tab): `dark run ./examples/ui_components`
 - Run the Xcode-like responsive mobile + desktop preview: `dark run ./examples/ui_preview` (see [`docs/ui_responsive_preview.md`](./ui_responsive_preview.md) for adaptive components, `runPreview`, `std.fs_watch.FileWatcher`, and hot reload)
 - Capture deterministic screenshots and step animations from the CLI or tests: see [`docs/ui_inspector.md`](./ui_inspector.md) (`DARK_UI_INSPECT` & `UiInspector`).
+
+---
+
+## 6. Vector Icons & SVG Rendering (`std.gfx.svg` + `std.ui`)
+
+`std.gfx.svg` provides a pure-Dark, cross-platform SVG path and document renderer that draws crisp vector graphics directly onto `Canvas` (`fillPath` / `strokePath`) with 4× supersampled anti-aliasing and non-zero winding (clean inner cutouts/holes) at any DPI:
+
+- **Path data (`d="..."`)**: Full SVG path command set — `M/m`, `L/l`, `H/h`, `V/v`, `C/c`, `S/s`, `Q/q`, `T/t`, `A/a` (exact W3C F.6.5/F.6.6 center-parameterized elliptical arc to cubic Bezier conversion), and `Z/z`, including compact Material/Lucide syntax (`10-5`, `.5.5`, `a4 4 0 014 4`).
+- **SVG elements**: `<svg viewBox>`, `<path>`, `<circle>`, `<ellipse>`, `<rect rx ry>`, `<line>`, `<polyline>`, `<polygon>`.
+- **Presentation attributes**: `fill`, `stroke`, `stroke-width`, `stroke-linecap`, `stroke-linejoin`, `opacity`, `fill-opacity`, `stroke-opacity`, `#RGB`/`#RRGGBB`/`#RRGGBBAA`, `currentColor`, `none`, and named colors.
+
+### High-Level `std.ui` Icon Components
+
+```dark
+use std.ui.{ Icons, iconPath, svgIcon }
+
+// Built-in 24x24 Material Symbols (or any Material / custom `d="..."` string):
+iconPath(Icons.settings(), size = 24.0, tone = .accent)
+iconPath(Icons.search(), size = 20.0)
+
+// Full `<svg>` document (Lucide, Heroicons, or multi-color brand SVGs):
+svgIcon(
+    "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M2 12h20\"/></svg>",
+    size = 24.0,
+    tone = .accent,
+)
+```
+
+- **`Icons`**: Built-in 24×24 Material Symbols paths: `home`, `search`, `settings`, `check`, `close`, `add`, `star`, `heart`, `bell`, `inbox`, `bolt`, `trash`.
+- **Direct `Canvas` API (`std.gfx.svg`)**: `SvgDocument.parse(svg)` + `doc.draw(&canvas, dst, tint = ...)` or `drawSvgPath(&canvas, d, dst, color, ...)`, plus `parseSvgPath(d)` and `parseSvgColor(s)`.

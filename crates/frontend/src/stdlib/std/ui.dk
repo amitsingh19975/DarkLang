@@ -131,6 +131,7 @@ use.export std.ui.components.{
     ActionState,
     AvatarStatus,
     DrawerDetent,
+    Icons,
     LoadingVariant,
     actionButton,
     alertDialog,
@@ -143,6 +144,7 @@ use.export std.ui.components.{
     fabMenu,
     floatingTabBar,
     glassMorphDroplets,
+    iconPath,
     listRow,
     loadingIndicator,
     picker,
@@ -150,6 +152,7 @@ use.export std.ui.components.{
     searchBar,
     splitButton,
     stepper,
+    svgIcon,
     toastStack,
 }
 use.export std.ui.responsive.{

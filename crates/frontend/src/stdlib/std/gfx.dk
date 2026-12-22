@@ -46,6 +46,7 @@ use.export std.gfx.color.{
     srgbToLinear4,
 }
 use.export std.gfx.path.{ ContourRange, FillRule, MorphShape, Path, PathVerb, expandStroke, triangulatePolygon }
+use.export std.gfx.svg.{ SvgColor, SvgDocument, SvgShape, drawSvgPath, parseSvgColor, parseSvgPath }
 use.export std.gfx.image.{ Image, ImageStore, bytesPerPixel }
 use.export std.gfx.text.{
     AtlasEntry,

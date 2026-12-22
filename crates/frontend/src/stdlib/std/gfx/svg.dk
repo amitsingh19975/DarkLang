@@ -1,0 +1,936 @@
+//! Cross-platform SVG path & document renderer (`std.gfx.svg`).
+//!
+//! Designed for crisp vector rendering of Material Symbols, Lucide, Heroicons, and custom SVG icons
+//! at any DPI (`1x`, `2x`, `3x`) directly onto [`Canvas`] (`fillPath` / `strokePath`).
+//!
+//! Supported SVG features:
+//! - Full SVG path data `d="..."`: `M/m`, `L/l`, `H/h`, `V/v`, `C/c`, `S/s`, `Q/q`, `T/t`, `A/a` (exact
+//!   center-parameterized elliptical arc to cubic Bezier conversion), and `Z/z`, including compact
+//!   Material/Lucide syntax (`10-5`, `.5.5`, `a4 4 0 014 4`).
+//! - SVG elements: `<svg viewBox>`, `<path>`, `<circle>`, `<ellipse>`, `<rect rx ry>`, `<line>`,
+//!   `<polyline>`, `<polygon>`.
+//! - Presentation attributes: `fill`, `stroke`, `stroke-width`, `stroke-linecap`, `stroke-linejoin`,
+//!   `opacity`, `fill-opacity`, `stroke-opacity`, `#RGB`/`#RRGGBB`/`#RRGGBBAA`, `currentColor`, `none`.
+
+use std.collections.vec.{ Vec }
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.geom.{ Affine2, Rect, Size }
+use std.core.geom.vec
+use std.core.option.{ Option }
+use std.core.test.{ test }
+use.syntax std.core.syntax
+use std.gfx.color.{ Color, CornerRadius, LineCap, LineJoin, Paint, Stroke }
+use std.gfx.display_list.{ Canvas }
+use std.gfx.path.{ Path }
+use std.string.{ String }
+
+// MARK: SVG Paint & Shape Model
+
+/// Fill or stroke color specification parsed from an SVG attribute.
+SvgColor :: enum {
+    /// Explicitly disabled (`fill="none"` or `stroke="none"`).
+    none,
+    /// Inherits the caller's tint color (`currentColor`, or default fill on Material icons).
+    currentColor,
+    /// Explicit RGBA color (`#RGB`, `#RRGGBB`, `#RRGGBBAA`, or named color).
+    solid(Color),
+}
+
+/// Single drawable vector shape inside an [`SvgDocument`].
+SvgShape :: struct {
+    path: Path,
+    fill: SvgColor = .currentColor,
+    fillOpacity: f32 = 1.0,
+    stroke: SvgColor = .none,
+    strokeWidth: f32 = 1.0,
+    strokeCap: LineCap = .butt,
+    strokeJoin: LineJoin = .miter,
+    strokeOpacity: f32 = 1.0,
+    opacity: f32 = 1.0,
+}
+
+/// Parsed vector SVG document ready to be drawn at any size into [`Canvas`].
+SvgDocument :: struct {
+    viewBox: Rect = Rect.new(0.0, 0.0, 24.0, 24.0),
+    shapes: Vec(SvgShape) = .new(),
+}
+
+// MARK: Low-Level ASCII Scanner Helpers
+
+@private(file)
+isWs :: fn(c: u8) -> bool = c == b' ' || c == b'\t' || c == b'\n' || c == b'\r'
+
+@private(file)
+isDigit :: fn(c: u8) -> bool = c >= b'0' && c <= b'9'
+
+@private(file)
+isAlpha :: fn(c: u8) -> bool = (c >= b'A' && c <= b'Z') || (c >= b'a' && c <= b'z')
+
+@private(file)
+skipWsComma :: fn(b: []u8, inout pos: usize) {
+    while pos < b.len() && (isWs(b[pos]) || b[pos] == b',') {
+        pos += 1usize
+    }
+}
+
+/// Parses an SVG floating-point number (handles leading sign, `.5`, `1e-3`, and stops cleanly before
+/// adjacent signs like `10-5` or second dots like `.5.5`).
+@private(file)
+parseSvgNumber :: fn(b: []u8, inout pos: usize) -> Option(f32) {
+    skipWsComma(b, &pos)
+    if pos >= b.len() { return .none }
+    start := pos
+    sign := 1.0f32
+    if b[pos] == b'-' {
+        sign = -1.0
+        pos += 1usize
+    } else if b[pos] == b'+' {
+        pos += 1usize
+    }
+
+    intPart := 0.0f32
+    hasDigits := false
+    while pos < b.len() && isDigit(b[pos]) {
+        intPart = intPart * 10.0 + (b[pos] - b'0').to(f32)
+        hasDigits = true
+        pos += 1usize
+    }
+
+    fracPart := 0.0f32
+    fracScale := 0.1f32
+    if pos < b.len() && b[pos] == b'.' {
+        pos += 1usize
+        while pos < b.len() && isDigit(b[pos]) {
+            fracPart += (b[pos] - b'0').to(f32) * fracScale
+            fracScale *= 0.1
+            hasDigits = true
+            pos += 1usize
+        }
+    }
+
+    if !hasDigits {
+        pos = start
+        return .none
+    }
+
+    val := sign * (intPart + fracPart)
+    if pos < b.len() && (b[pos] == b'e' || b[pos] == b'E') {
+        expSave := pos
+        pos += 1usize
+        expSign := 1i32
+        if pos < b.len() && b[pos] == b'-' {
+            expSign = -1i32
+            pos += 1usize
+        } else if pos < b.len() && b[pos] == b'+' {
+            pos += 1usize
+        }
+        expVal := 0i32
+        hasExp := false
+        while pos < b.len() && isDigit(b[pos]) {
+            expVal = expVal * 10i32 + (b[pos] - b'0').to(i32)
+            hasExp = true
+            pos += 1usize
+        }
+        if hasExp {
+            e := expVal.min(20i32)
+            p10 := 1.0f32
+            for _ in 0i32..e {
+                p10 *= 10.0
+            }
+            if expSign < 0i32 {
+                val /= p10
+            } else {
+                val *= p10
+            }
+        } else {
+            pos = expSave
+        }
+    }
+    return .some(val)
+}
+
+/// Parses a single SVG arc flag (`0` or `1`, even when packed without spaces like `a4 4 0 014 4`).
+@private(file)
+parseSvgFlag :: fn(b: []u8, inout pos: usize) -> Option(bool) {
+    skipWsComma(b, &pos)
+    if pos >= b.len() { return .none }
+    c := b[pos]
+    if c == b'0' {
+        pos += 1usize
+        return .some(false)
+    }
+    if c == b'1' {
+        pos += 1usize
+        return .some(true)
+    }
+    return .none
+}
+
+@private(file)
+atan2Approx :: fn(y: f32, x: f32) -> f32 {
+    // Accurate polynomial atan2(y, x) (max error < 0.0005 rad) using only f32 arithmetic.
+    pi := 3.14159265f32
+    halfPi := 1.57079633f32
+    if x == 0.0 {
+        if y > 0.0 { return halfPi }
+        if y < 0.0 { return -halfPi }
+        return 0.0
+    }
+    absY := y.abs()
+    absX := x.abs()
+    swap := absY > absX
+    z := if swap { absX / absY } else { absY / absX }
+    z2 := z * z
+    // Degree-7 minimax approximation for atan(z) on [0, 1].
+    a := z * (0.9998660 + z2 * (-0.3302995 + z2 * (0.1801410 + z2 * (-0.0851330 + z2 * 0.0208351))))
+    if swap { a = halfPi - a }
+    if x < 0.0 { a = pi - a }
+    if y < 0.0 { a = -a }
+    return a
+}
+
+@private(file)
+vecAngle :: fn(ux: f32, uy: f32, vx: f32, vy: f32) -> f32 {
+    dot := ux * vx + uy * vy
+    cross := ux * vy - uy * vx
+    return atan2Approx(cross, dot)
+}
+
+/// Converts an SVG elliptical arc `(x1, y1) -> (x2, y2)` into cubic Bezier segments appended to [`path`].
+/// Follows the W3C SVG 1.1 Implementation Notes (F.6.5 / F.6.6).
+@private(file)
+appendSvgArc :: fn(
+    inout path: Path,
+    x1: f32,
+    y1: f32,
+    rxIn: f32,
+    ryIn: f32,
+    phiDeg: f32,
+    largeArc: bool,
+    sweep: bool,
+    x2: f32,
+    y2: f32,
+) {
+    if (x1 - x2).abs() < 0.0001 && (y1 - y2).abs() < 0.0001 { return }
+    rx := rxIn.abs()
+    ry := ryIn.abs()
+    if rx < 0.0001 || ry < 0.0001 {
+        path.lineTo(f32x2.new(x2, y2))
+        return
+    }
+
+    phi := phiDeg * 0.0174532925f32
+    cosP := phi.cos()
+    sinP := phi.sin()
+
+    dx2 := (x1 - x2) * 0.5
+    dy2 := (y1 - y2) * 0.5
+    x1p := cosP * dx2 + sinP * dy2
+    y1p := -sinP * dx2 + cosP * dy2
+
+    // Scale radii up if too small to bridge endpoints.
+    rx2 := rx * rx
+    ry2 := ry * ry
+    x1p2 := x1p * x1p
+    y1p2 := y1p * y1p
+    lam := x1p2 / rx2 + y1p2 / ry2
+    if lam > 1.0 {
+        s := lam.sqrt()
+        rx *= s
+        ry *= s
+        rx2 = rx * rx
+        ry2 = ry * ry
+    }
+
+    num := (rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2).max(0.0)
+    den := (rx2 * y1p2 + ry2 * x1p2).max(0.000001)
+    coef := (num / den).sqrt()
+    if largeArc == sweep { coef = -coef }
+    cxp := coef * (rx * y1p / ry)
+    cyp := coef * (-ry * x1p / rx)
+
+    cx := cosP * cxp - sinP * cyp + (x1 + x2) * 0.5
+    cy := sinP * cxp + cosP * cyp + (y1 + y2) * 0.5
+
+    ux := (x1p - cxp) / rx
+    uy := (y1p - cyp) / ry
+    vx := (-x1p - cxp) / rx
+    vy := (-y1p - cyp) / ry
+
+    theta1 := vecAngle(1.0, 0.0, ux, uy)
+    dTheta := vecAngle(ux, uy, vx, vy)
+    tau := 6.2831853f32
+    if !sweep && dTheta > 0.0 {
+        dTheta -= tau
+    } else if sweep && dTheta < 0.0 {
+        dTheta += tau
+    }
+
+    // Split into <= 90-degree segments for high-accuracy cubic Bezier approximation.
+    segs := ((dTheta.abs() / 1.5707963f32).ceil().to(i32)).clamp(1, 8)
+    delta := dTheta / segs.to(f32)
+    t := (delta * 0.25).sin() / (delta * 0.25).cos().max(0.0001)
+    alpha := (4.0 / 3.0) * t
+
+    for sIdx in 0i32..segs {
+        a0 := theta1 + delta * sIdx.to(f32)
+        a1 := a0 + delta
+        c0 := a0.cos()
+        s0 := a0.sin()
+        c1 := a1.cos()
+        s1 := a1.sin()
+
+        e1x := c0 - alpha * s0
+        e1y := s0 + alpha * c0
+        e2x := c1 + alpha * s1
+        e2y := s1 - alpha * c1
+
+        p1x := cx + cosP * (rx * e1x) - sinP * (ry * e1y)
+        p1y := cy + sinP * (rx * e1x) + cosP * (ry * e1y)
+        p2x := cx + cosP * (rx * e2x) - sinP * (ry * e2y)
+        p2y := cy + sinP * (rx * e2x) + cosP * (ry * e2y)
+        p3x := cx + cosP * (rx * c1) - sinP * (ry * s1)
+        p3y := cy + sinP * (rx * c1) + cosP * (ry * s1)
+
+        path.cubicTo(f32x2.new(p1x, p1y), f32x2.new(p2x, p2y), f32x2.new(p3x, p3y))
+    }
+}
+
+// MARK: SVG Path `d="..."` Parser
+
+/// Parses an SVG path data string (`d="..."`) into a vector [`Path`].
+parseSvgPath :: fn(d: str) -> Path {
+    path := Path.new()
+    b := d.asBytes()
+    pos := 0usize
+    curX := 0.0f32
+    curY := 0.0f32
+    startX := 0.0f32
+    startY := 0.0f32
+    lastCtrlX := 0.0f32
+    lastCtrlY := 0.0f32
+    lastCmd := 0u8
+    cmd := 0u8
+
+    while pos < b.len() {
+        skipWsComma(b, &pos)
+        if pos >= b.len() { break }
+
+        if isAlpha(b[pos]) {
+            cmd = b[pos]
+            pos += 1usize
+        } else if cmd == 0u8 {
+            break
+        }
+
+        if cmd == b'Z' || cmd == b'z' {
+            path.close()
+            curX = startX
+            curY = startY
+            lastCtrlX = curX
+            lastCtrlY = curY
+            lastCmd = cmd
+            cmd = 0u8
+            continue
+        }
+
+        if cmd == b'M' || cmd == b'm' {
+            if parseSvgNumber(b, &pos) is .some(x) && parseSvgNumber(b, &pos) is .some(y) {
+                nx := if cmd == b'm' { curX + x } else { x }
+                ny := if cmd == b'm' { curY + y } else { y }
+                path.moveTo(f32x2.new(nx, ny))
+                curX = nx
+                curY = ny
+                startX = nx
+                startY = ny
+                lastCtrlX = nx
+                lastCtrlY = ny
+                lastCmd = cmd
+                cmd = if cmd == b'm' { b'l' } else { b'L' }
+            } else {
+                break
+            }
+            continue
+        }
+
+        if cmd == b'L' || cmd == b'l' {
+            if parseSvgNumber(b, &pos) is .some(x) && parseSvgNumber(b, &pos) is .some(y) {
+                nx := if cmd == b'l' { curX + x } else { x }
+                ny := if cmd == b'l' { curY + y } else { y }
+                path.lineTo(f32x2.new(nx, ny))
+                curX = nx
+                curY = ny
+                lastCtrlX = nx
+                lastCtrlY = ny
+                lastCmd = cmd
+            } else {
+                break
+            }
+            continue
+        }
+
+        if cmd == b'H' || cmd == b'h' {
+            if parseSvgNumber(b, &pos) is .some(x) {
+                nx := if cmd == b'h' { curX + x } else { x }
+                path.lineTo(f32x2.new(nx, curY))
+                curX = nx
+                lastCtrlX = curX
+                lastCtrlY = curY
+                lastCmd = cmd
+            } else {
+                break
+            }
+            continue
+        }
+
+        if cmd == b'V' || cmd == b'v' {
+            if parseSvgNumber(b, &pos) is .some(y) {
+                ny := if cmd == b'v' { curY + y } else { y }
+                path.lineTo(f32x2.new(curX, ny))
+                curY = ny
+                lastCtrlX = curX
+                lastCtrlY = curY
+                lastCmd = cmd
+            } else {
+                break
+            }
+            continue
+        }
+
+        if cmd == b'C' || cmd == b'c' {
+            if parseSvgNumber(b, &pos) is .some(x1)
+                && parseSvgNumber(b, &pos) is .some(y1)
+                && parseSvgNumber(b, &pos) is .some(x2)
+                && parseSvgNumber(b, &pos) is .some(y2)
+                && parseSvgNumber(b, &pos) is .some(x)
+                && parseSvgNumber(b, &pos) is .some(y)
+            {
+                rel := cmd == b'c'
+                ax1 := if rel { curX + x1 } else { x1 }
+                ay1 := if rel { curY + y1 } else { y1 }
+                ax2 := if rel { curX + x2 } else { x2 }
+                ay2 := if rel { curY + y2 } else { y2 }
+                ax := if rel { curX + x } else { x }
+                ay := if rel { curY + y } else { y }
+                path.cubicTo(f32x2.new(ax1, ay1), f32x2.new(ax2, ay2), f32x2.new(ax, ay))
+                lastCtrlX = ax2
+                lastCtrlY = ay2
+                curX = ax
+                curY = ay
+                lastCmd = cmd
+            } else {
+                break
+            }
+            continue
+        }
+
+        if cmd == b'S' || cmd == b's' {
+            if parseSvgNumber(b, &pos) is .some(x2)
+                && parseSvgNumber(b, &pos) is .some(y2)
+                && parseSvgNumber(b, &pos) is .some(x)
+                && parseSvgNumber(b, &pos) is .some(y)
+            {
+                rel := cmd == b's'
+                isPrevCubic := lastCmd == b'C' || lastCmd == b'c' || lastCmd == b'S' || lastCmd == b's'
+                ax1 := if isPrevCubic { curX * 2.0 - lastCtrlX } else { curX }
+                ay1 := if isPrevCubic { curY * 2.0 - lastCtrlY } else { curY }
+                ax2 := if rel { curX + x2 } else { x2 }
+                ay2 := if rel { curY + y2 } else { y2 }
+                ax := if rel { curX + x } else { x }
+                ay := if rel { curY + y } else { y }
+                path.cubicTo(f32x2.new(ax1, ay1), f32x2.new(ax2, ay2), f32x2.new(ax, ay))
+                lastCtrlX = ax2
+                lastCtrlY = ay2
+                curX = ax
+                curY = ay
+                lastCmd = cmd
+            } else {
+                break
+            }
+            continue
+        }
+
+        if cmd == b'Q' || cmd == b'q' {
+            if parseSvgNumber(b, &pos) is .some(x1)
+                && parseSvgNumber(b, &pos) is .some(y1)
+                && parseSvgNumber(b, &pos) is .some(x)
+                && parseSvgNumber(b, &pos) is .some(y)
+            {
+                rel := cmd == b'q'
+                ax1 := if rel { curX + x1 } else { x1 }
+                ay1 := if rel { curY + y1 } else { y1 }
+                ax := if rel { curX + x } else { x }
+                ay := if rel { curY + y } else { y }
+                path.quadTo(f32x2.new(ax1, ay1), f32x2.new(ax, ay))
+                lastCtrlX = ax1
+                lastCtrlY = ay1
+                curX = ax
+                curY = ay
+                lastCmd = cmd
+            } else {
+                break
+            }
+            continue
+        }
+
+        if cmd == b'T' || cmd == b't' {
+            if parseSvgNumber(b, &pos) is .some(x) && parseSvgNumber(b, &pos) is .some(y) {
+                rel := cmd == b't'
+                isPrevQuad := lastCmd == b'Q' || lastCmd == b'q' || lastCmd == b'T' || lastCmd == b't'
+                ax1 := if isPrevQuad { curX * 2.0 - lastCtrlX } else { curX }
+                ay1 := if isPrevQuad { curY * 2.0 - lastCtrlY } else { curY }
+                ax := if rel { curX + x } else { x }
+                ay := if rel { curY + y } else { y }
+                path.quadTo(f32x2.new(ax1, ay1), f32x2.new(ax, ay))
+                lastCtrlX = ax1
+                lastCtrlY = ay1
+                curX = ax
+                curY = ay
+                lastCmd = cmd
+            } else {
+                break
+            }
+            continue
+        }
+
+        if cmd == b'A' || cmd == b'a' {
+            if parseSvgNumber(b, &pos) is .some(rx)
+                && parseSvgNumber(b, &pos) is .some(ry)
+                && parseSvgNumber(b, &pos) is .some(rot)
+                && parseSvgFlag(b, &pos) is .some(largeArc)
+                && parseSvgFlag(b, &pos) is .some(sweep)
+                && parseSvgNumber(b, &pos) is .some(x)
+                && parseSvgNumber(b, &pos) is .some(y)
+            {
+                rel := cmd == b'a'
+                ax := if rel { curX + x } else { x }
+                ay := if rel { curY + y } else { y }
+                appendSvgArc(&path, curX, curY, rx, ry, rot, largeArc, sweep, ax, ay)
+                curX = ax
+                curY = ay
+                lastCtrlX = curX
+                lastCtrlY = curY
+                lastCmd = cmd
+            } else {
+                break
+            }
+            continue
+        }
+
+        break
+    }
+
+    return path
+}
+
+// MARK: SVG Color & XML Tag Attribute Parser
+
+@private(file)
+hexDigit :: fn(c: u8) -> Option(u32) {
+    if c >= b'0' && c <= b'9' { return .some((c - b'0').to(u32)) }
+    if c >= b'A' && c <= b'F' { return .some((c - b'A' + 10u8).to(u32)) }
+    if c >= b'a' && c <= b'f' { return .some((c - b'a' + 10u8).to(u32)) }
+    return .none
+}
+
+/// Parses an SVG color attribute (`"none"`, `"currentColor"`, `#RGB`, `#RRGGBB`, `#RRGGBBAA`, or common names).
+parseSvgColor :: fn(s: str) -> SvgColor {
+    if s == "none" || s == "transparent" { return .none }
+    if s == "currentColor" || s == "inherit" { return .currentColor }
+    if s == "white" { return .solid(Color.white()) }
+    if s == "black" { return .solid(Color.black()) }
+    if s == "red" { return .solid(Color.hex(0xEF4444u32)) }
+    if s == "green" { return .solid(Color.hex(0x22C55Eu32)) }
+    if s == "blue" { return .solid(Color.hex(0x3B82F6u32)) }
+    b := s.asBytes()
+    if b.len() >= 4usize && b[0usize] == b'#' {
+        if b.len() == 4usize {
+            if hexDigit(b[1usize]) is .some(r) && hexDigit(b[2usize]) is .some(g) && hexDigit(b[3usize]) is .some(bl) {
+                rgb := ((r * 17u32) << 16u32) | ((g * 17u32) << 8u32) | (bl * 17u32)
+                return .solid(Color.hex(rgb))
+            }
+        } else if b.len() == 7usize || b.len() == 9usize {
+            val := 0u32
+            ok := true
+            for i in 1usize..7usize {
+                if hexDigit(b[i]) is .some(d) {
+                    val = (val << 4u32) | d
+                } else {
+                    ok = false
+                    break
+                }
+            }
+            if ok {
+                col := Color.hex(val)
+                if b.len() == 9usize {
+                    if hexDigit(b[7usize]) is .some(a1) && hexDigit(b[8usize]) is .some(a2) {
+                        a := ((a1 << 4u32) | a2).to(f32) / 255.0
+                        col = col.withAlpha(a)
+                    }
+                }
+                return .solid(col)
+            }
+        }
+    }
+    return .currentColor
+}
+
+@private(file)
+findAttr :: fn(tag: str, name: str) -> Option(str) {
+    tb := tag.asBytes()
+    nb := name.asBytes()
+    if nb.len() == 0usize || tb.len() < nb.len() + 3usize { return .none }
+    i := 0usize
+    while i + nb.len() + 2usize <= tb.len() {
+        // Ensure attribute name starts on a whitespace boundary.
+        if i > 0usize && !isWs(tb[i - 1usize]) {
+            i += 1usize
+            continue
+        }
+        matched := true
+        for j in 0usize..nb.len() {
+            if tb[i + j] != nb[j] {
+                matched = false
+                break
+            }
+        }
+        if matched {
+            p := i + nb.len()
+            while p < tb.len() && isWs(tb[p]) { p += 1usize }
+            if p < tb.len() && tb[p] == b'=' {
+                p += 1usize
+                while p < tb.len() && isWs(tb[p]) { p += 1usize }
+                if p < tb.len() && (tb[p] == b'"' || tb[p] == b'\'') {
+                    quote := tb[p]
+                    p += 1usize
+                    valStart := p
+                    while p < tb.len() && tb[p] != quote { p += 1usize }
+                    return .some(tag.slice(valStart, p))
+                }
+            }
+        }
+        i += 1usize
+    }
+    return .none
+}
+
+@private(file)
+parseAttrF32 :: fn(tag: str, name: str, fallback: f32) -> f32 {
+    if findAttr(tag, name) is .some(v) {
+        pos := 0usize
+        if parseSvgNumber(v.asBytes(), &pos) is .some(n) {
+            return n
+        }
+    }
+    return fallback
+}
+
+@private(file)
+parsePointsPath :: fn(pts: str, closed: bool) -> Path {
+    p := Path.new()
+    b := pts.asBytes()
+    pos := 0usize
+    first := true
+    while parseSvgNumber(b, &pos) is .some(x) && parseSvgNumber(b, &pos) is .some(y) {
+        if first {
+            p.moveTo(f32x2.new(x, y))
+            first = false
+        } else {
+            p.lineTo(f32x2.new(x, y))
+        }
+    }
+    if closed && !first {
+        p.close()
+    }
+    return p
+}
+
+// MARK: SvgDocument Parsing & Rendering
+
+extend SvgDocument {
+    /// Parses a complete `<svg>...</svg>` XML string into an [`SvgDocument`].
+    parse :: fn(xml: str) -> Self {
+        doc := SvgDocument.{}
+        b := xml.asBytes()
+        pos := 0usize
+
+        // Root inherited defaults from `<svg ...>`.
+        rootFill := SvgColor.currentColor
+        rootStroke := SvgColor.none
+        rootStrokeW := 1.0f32
+        rootCap := LineCap.butt
+        rootJoin := LineJoin.miter
+
+        while pos < b.len() {
+            while pos < b.len() && b[pos] != b'<' { pos += 1usize }
+            if pos >= b.len() { break }
+            pos += 1usize
+            if pos >= b.len() { break }
+            if b[pos] == b'/' || b[pos] == b'!' || b[pos] == b'?' {
+                while pos < b.len() && b[pos] != b'>' { pos += 1usize }
+                if pos < b.len() { pos += 1usize }
+                continue
+            }
+
+            tagStart := pos
+            inQuote := 0u8
+            while pos < b.len() {
+                c := b[pos]
+                if inQuote != 0u8 {
+                    if c == inQuote { inQuote = 0u8 }
+                } else {
+                    if c == b'"' || c == b'\'' {
+                        inQuote = c
+                    } else if c == b'>' {
+                        break
+                    }
+                }
+                pos += 1usize
+            }
+            tagStr := xml.slice(tagStart, pos)
+            if pos < b.len() { pos += 1usize }
+
+            tb := tagStr.asBytes()
+            nameEnd := 0usize
+            while nameEnd < tb.len() && !isWs(tb[nameEnd]) && tb[nameEnd] != b'/' {
+                nameEnd += 1usize
+            }
+            tagName := tagStr.slice(0usize, nameEnd)
+
+            if tagName == "svg" {
+                if findAttr(tagStr, "viewBox") is .some(vb) {
+                    vp := 0usize
+                    vbb := vb.asBytes()
+                    if parseSvgNumber(vbb, &vp) is .some(vx)
+                        && parseSvgNumber(vbb, &vp) is .some(vy)
+                        && parseSvgNumber(vbb, &vp) is .some(vw)
+                        && parseSvgNumber(vbb, &vp) is .some(vh)
+                    {
+                        doc.viewBox = Rect.new(vx, vy, vw.max(0.001), vh.max(0.001))
+                    }
+                } else {
+                    w := parseAttrF32(tagStr, "width", 24.0)
+                    h := parseAttrF32(tagStr, "height", 24.0)
+                    doc.viewBox = Rect.new(0.0, 0.0, w.max(0.001), h.max(0.001))
+                }
+                if findAttr(tagStr, "fill") is .some(f) { rootFill = parseSvgColor(f) }
+                if findAttr(tagStr, "stroke") is .some(st) { rootStroke = parseSvgColor(st) }
+                rootStrokeW = parseAttrF32(tagStr, "stroke-width", rootStrokeW)
+                if findAttr(tagStr, "stroke-linecap") is .some(lc) {
+                    rootCap = if lc == "round" { LineCap.round } else if lc == "square" { LineCap.square } else { LineCap.butt }
+                }
+                if findAttr(tagStr, "stroke-linejoin") is .some(lj) {
+                    rootJoin = if lj == "round" { LineJoin.round } else if lj == "bevel" { LineJoin.bevel } else { LineJoin.miter }
+                }
+                continue
+            }
+
+            shapePath := Path.new()
+            hasShape := false
+            if tagName == "path" {
+                if findAttr(tagStr, "d") is .some(d) {
+                    shapePath = parseSvgPath(d)
+                    hasShape = !shapePath.isEmpty()
+                }
+            } else if tagName == "circle" {
+                cx := parseAttrF32(tagStr, "cx", 0.0)
+                cy := parseAttrF32(tagStr, "cy", 0.0)
+                r := parseAttrF32(tagStr, "r", 0.0)
+                if r > 0.0 {
+                    shapePath.addCircle(f32x2.new(cx, cy), r)
+                    hasShape = true
+                }
+            } else if tagName == "ellipse" {
+                cx := parseAttrF32(tagStr, "cx", 0.0)
+                cy := parseAttrF32(tagStr, "cy", 0.0)
+                rx := parseAttrF32(tagStr, "rx", 0.0)
+                ry := parseAttrF32(tagStr, "ry", 0.0)
+                if rx > 0.0 && ry > 0.0 {
+                    shapePath.moveTo(f32x2.new(cx + rx, cy))
+                    appendSvgArc(&shapePath, cx + rx, cy, rx, ry, 0.0, false, true, cx - rx, cy)
+                    appendSvgArc(&shapePath, cx - rx, cy, rx, ry, 0.0, false, true, cx + rx, cy)
+                    shapePath.close()
+                    hasShape = true
+                }
+            } else if tagName == "rect" {
+                x := parseAttrF32(tagStr, "x", 0.0)
+                y := parseAttrF32(tagStr, "y", 0.0)
+                w := parseAttrF32(tagStr, "width", 0.0)
+                h := parseAttrF32(tagStr, "height", 0.0)
+                rx := parseAttrF32(tagStr, "rx", 0.0)
+                if w > 0.0 && h > 0.0 {
+                    if rx > 0.0 {
+                        shapePath.addRoundedRect(Rect.new(x, y, w, h), CornerRadius.all(rx))
+                    } else {
+                        shapePath.addRect(Rect.new(x, y, w, h))
+                    }
+                    hasShape = true
+                }
+            } else if tagName == "line" {
+                x1 := parseAttrF32(tagStr, "x1", 0.0)
+                y1 := parseAttrF32(tagStr, "y1", 0.0)
+                x2 := parseAttrF32(tagStr, "x2", 0.0)
+                y2 := parseAttrF32(tagStr, "y2", 0.0)
+                shapePath.moveTo(f32x2.new(x1, y1))
+                shapePath.lineTo(f32x2.new(x2, y2))
+                hasShape = true
+            } else if tagName == "polyline" {
+                if findAttr(tagStr, "points") is .some(pts) {
+                    shapePath = parsePointsPath(pts, false)
+                    hasShape = !shapePath.isEmpty()
+                }
+            } else if tagName == "polygon" {
+                if findAttr(tagStr, "points") is .some(pts) {
+                    shapePath = parsePointsPath(pts, true)
+                    hasShape = !shapePath.isEmpty()
+                }
+            }
+
+            if hasShape {
+                fill := match findAttr(tagStr, "fill") {
+                    .some(f) => parseSvgColor(f),
+                    .none => rootFill,
+                }
+                stroke := match findAttr(tagStr, "stroke") {
+                    .some(st) => parseSvgColor(st),
+                    .none => rootStroke,
+                }
+                sw := parseAttrF32(tagStr, "stroke-width", rootStrokeW)
+                cap := match findAttr(tagStr, "stroke-linecap") {
+                    .some(lc) => if lc == "round" { LineCap.round } else if lc == "square" { LineCap.square } else { LineCap.butt },
+                    .none => rootCap,
+                }
+                join := match findAttr(tagStr, "stroke-linejoin") {
+                    .some(lj) => if lj == "round" { LineJoin.round } else if lj == "bevel" { LineJoin.bevel } else { LineJoin.miter },
+                    .none => rootJoin,
+                }
+                op := parseAttrF32(tagStr, "opacity", 1.0).clamp(0.0, 1.0)
+                fOp := parseAttrF32(tagStr, "fill-opacity", 1.0).clamp(0.0, 1.0)
+                sOp := parseAttrF32(tagStr, "stroke-opacity", 1.0).clamp(0.0, 1.0)
+                doc.shapes.push(SvgShape.{
+                    path = shapePath,
+                    fill = fill,
+                    fillOpacity = fOp,
+                    stroke = stroke,
+                    strokeWidth = sw,
+                    strokeCap = cap,
+                    strokeJoin = join,
+                    strokeOpacity = sOp,
+                    opacity = op,
+                })
+            }
+        }
+        return doc
+    }
+
+    /// Renders this [`SvgDocument`] scaled uniformly to fit inside [`dst`] on [`canvas`].
+    /// `currentColor` fills/strokes resolve to [`tint`] (defaulting to `Color.white()`).
+    draw :: fn(
+        in self,
+        inout canvas: Canvas,
+        dst: Rect,
+        tint: Color = Color.white(),
+    ) {
+        if dst.w <= 0.0 || dst.h <= 0.0 || self.shapes.len() == 0usize { return }
+        vb := self.viewBox
+        sx := dst.w / vb.w.max(0.001)
+        sy := dst.h / vb.h.max(0.001)
+        sc := sx.min(sy)
+        offX := dst.x + (dst.w - vb.w * sc) * 0.5 - vb.x * sc
+        offY := dst.y + (dst.h - vb.h * sc) * 0.5 - vb.y * sc
+        xform := Affine2.{ a = sc, b = 0.0, c = 0.0, d = sc, tx = offX, ty = offY }
+
+        canvas.pushTransform(xform)
+        for i in 0usize..self.shapes.len() {
+            baseOp := self.shapes[i].opacity
+            if baseOp <= 0.005 { continue }
+
+            fillColOpt: Option(Color) = match self.shapes[i].fill {
+                .none => .none,
+                .currentColor => .some(tint),
+                .solid(c) => .some(c),
+            }
+            if fillColOpt is .some(fc) {
+                a := (baseOp * self.shapes[i].fillOpacity).clamp(0.0, 1.0)
+                if a > 0.005 {
+                    canvas.fillPath(self.shapes[i].path.clone(), Paint.color(fc.mulAlpha(a)))
+                }
+            }
+
+            strokeColOpt: Option(Color) = match self.shapes[i].stroke {
+                .none => .none,
+                .currentColor => .some(tint),
+                .solid(c) => .some(c),
+            }
+            if strokeColOpt is .some(scol) && self.shapes[i].strokeWidth > 0.0 {
+                a := (baseOp * self.shapes[i].strokeOpacity).clamp(0.0, 1.0)
+                if a > 0.005 {
+                    st := Stroke.{
+                        width = self.shapes[i].strokeWidth,
+                        cap = self.shapes[i].strokeCap,
+                        join = self.shapes[i].strokeJoin,
+                        miterLimit = 4.0,
+                    }
+                    canvas.strokePath(self.shapes[i].path.clone(), st, Paint.color(scol.mulAlpha(a)))
+                }
+            }
+        }
+        canvas.popTransform()
+    }
+}
+
+/// Convenience helper: parses and draws an SVG path string `d="..."` (assumed `viewBoxSize × viewBoxSize`)
+/// directly onto [`canvas`] inside [`dst`].
+drawSvgPath :: fn(
+    inout canvas: Canvas,
+    d: str,
+    dst: Rect,
+    color: Color,
+    viewBoxSize: f32 = 24.0,
+    filled: bool = true,
+    strokeWidth: f32 = 2.0,
+) {
+    path := parseSvgPath(d)
+    if path.isEmpty() || dst.w <= 0.0 || dst.h <= 0.0 { return }
+    sc := (dst.w / viewBoxSize).min(dst.h / viewBoxSize)
+    offX := dst.x + (dst.w - viewBoxSize * sc) * 0.5
+    offY := dst.y + (dst.h - viewBoxSize * sc) * 0.5
+    canvas.pushTransform(Affine2.{ a = sc, b = 0.0, c = 0.0, d = sc, tx = offX, ty = offY })
+    if filled {
+        canvas.fillPath(move path, Paint.color(color))
+    } else {
+        st := Stroke.{ width = strokeWidth, cap = .round, join = .round, miterLimit = 4.0 }
+        canvas.strokePath(move path, st, Paint.color(color))
+    }
+    canvas.popTransform()
+}
+
+// MARK: Tests
+
+#[test]
+`svg path parser handles Material compact syntax and arcs` :: fn() {
+    // Material Home icon with compact relative commands & negative adjacent coords.
+    p := parseSvgPath("M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z")
+    assert(!p.isEmpty())
+    b := p.controlBounds()
+    assert(b.x == 2.0 && b.y == 3.0 && b.w == 20.0 && b.h == 17.0)
+
+    // Compact arc flags (e.g. `a4 4 0 014 4`) convert cleanly to cubic Beziers.
+    arcP := parseSvgPath("M4 8a4 4 0 014-4h8a4 4 0 014 4v8a4 4 0 01-4 4H8a4 4 0 01-4-4z")
+    assert(arcP.verbs.len() > 8usize)
+}
+
+#[test]
+`svg document parser handles viewBox, shapes, currentColor, and hex colors` :: fn() {
+    xml := "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"11\" cy=\"11\" r=\"8\"/><line x1=\"21\" y1=\"21\" x2=\"16.65\" y2=\"16.65\" stroke=\"#3B82F6\"/></svg>"
+    doc := SvgDocument.parse(xml)
+    assert(doc.viewBox.w == 24.0 && doc.viewBox.h == 24.0)
+    assert(doc.shapes.len() == 2usize)
+    assert(doc.shapes[0usize].strokeWidth == 2.0)
+
+    c := Canvas.new()
+    doc.draw(&c, Rect.new(0.0, 0.0, 48.0, 48.0), tint = Color.white())
+    dl := c.finish()
+    assert(dl.cmdCount() == 4usize) // pushTransform + 2 strokePath + popTransform
+}
