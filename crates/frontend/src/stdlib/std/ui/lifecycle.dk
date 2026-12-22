@@ -35,7 +35,7 @@ onMount :: fn(
 }
 
 /// Registers [`cleanup`] to run automatically on the UI thread when this view is unmounted
-/// (no longer composed on a frame) or when the [`UiSession`] drops.
+/// (no longer composed on a frame) or when the `UiSession` drops.
 onUnmount :: fn(
     /// Optional stable key for dynamic siblings.
     key: str = "",

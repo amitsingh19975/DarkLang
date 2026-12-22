@@ -57,8 +57,13 @@ fn run_passes(
     manager.set_pipeline(pipeline).keep_going(true);
     manager
         .run(ctx, module, &consumer, &codes)
-        .map(|_| ())
-        .map_err(|_| capture.take())
+        .map_err(|_| capture.take())?;
+    // what a successful run still has to say (a kernel that will not reach the GPU)
+    let warnings = capture.take();
+    if !warnings.is_empty() {
+        eprint!("{warnings}");
+    }
+    Ok(())
 }
 
 impl Compiled {
@@ -374,7 +379,15 @@ fn precompute_aot_msl(ctx: &Arc<Context>, module: &mut dark_lang_dil::parser::ir
             _ => None,
         };
         let Some(id) = aot_id else { continue };
-        if let Some(mut art) = call_msl_emitter(ctx, &gpu_mod, op_id, &metal_target) {
+        let Some(emitted) = call_msl_emitter(ctx, &gpu_mod, op_id, &metal_target) else { continue };
+        let mut art = match emitted {
+            Ok(art) => art,
+            Err(why) => {
+                map.insert(id, Err(why));
+                continue;
+            }
+        };
+        {
             let mut resolved = Vec::with_capacity(art.param_values.len());
             let mut all_ok = true;
             for &pv in &art.param_values {
@@ -397,7 +410,9 @@ fn precompute_aot_msl(ctx: &Arc<Context>, module: &mut dark_lang_dil::parser::ir
             }
             if all_ok {
                 art.param_sources = resolved;
-                map.insert(id, art);
+                map.insert(id, Ok(art));
+            } else {
+                map.insert(id, Err("a value it captures has no source outside the kernel".to_owned()));
             }
         }
     }

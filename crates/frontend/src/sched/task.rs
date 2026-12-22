@@ -398,6 +398,9 @@ impl DeclareTask {
             s.has_any_explicit_drop
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        if !declared.failed_c.is_empty() {
+            s.held_imports.push((self.file, declared.failed_c));
+        }
         if s.sources.get(self.file).scope.set(declared.scope).is_err() {
             unreachable!("{} declared twice", self.file);
         }

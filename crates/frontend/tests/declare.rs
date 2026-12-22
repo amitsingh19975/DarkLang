@@ -405,3 +405,23 @@ fn nested_submodules_resolve_absolute_relative_and_suggestions() {
     assert_eq!(codes(&bad_report), ["E256"], "{bad_report}");
     assert!(bad_report.contains("bas → base"), "{bad_report}");
 }
+
+/// A library's platform module for another target imports headers this machine does not have: that is an error only for a
+/// program that reaches the module.
+#[test]
+fn a_librarys_failed_header_import_is_reported_only_if_reached() {
+    let reached = |program: &str| {
+        let consumer = StringConsumer::new();
+        let mut fe = Frontend::new(consumer.clone());
+        let std = fe.add_package("std");
+        fe.set_workspace(dark_lang_frontend::workspace::Workspace::std(std));
+        let other = fe.add_file(std, "other.dk", "use @c(\"no/such/header.h\")\n");
+        let app = fe.add_package("app");
+        let main = fe.add_file(app, "main.dk", program);
+        let keys = [other, main].map(|f| fe.key(UnitId::File(f), FileStage::Imported));
+        assert!(matches!(fe.run(&keys), Outcome::Done), "every file is declared");
+        consumer.take()
+    };
+    assert_eq!(codes(&reached("x :: 1\n")), [""; 0]);
+    assert_eq!(codes(&reached("use std.other\n")), ["E256"]);
+}

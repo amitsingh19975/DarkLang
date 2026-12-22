@@ -586,6 +586,78 @@ fn precompile_metallib(msl: &str) -> Option<Vec<u8>> {
     bytes
 }
 
+/// The Metal (and, when asked for, PTX, GCN and WGSL) writers every native build of a `gpu.launch` goes through, whether it
+/// is a single file or a package.
+fn install_gpu_emitters() {
+    dark_lang_dil::parser::passes::install_msl_emitter(|ctx, module, op, target| {
+        let s = match dark_lang_gpu_metal::msl::emit_aot(ctx, module, op, target) {
+            Ok(s) => s,
+            Err(e) => {
+                if std::env::var("DARK_GPU_DEBUG").is_ok_and(|lvl| lvl == "2") {
+                    let mut buf = String::new();
+                    let mut w = dark_lang_dil::parser::ir::dumper::Writer::new(&mut buf);
+                    let _ = w.write_op(ctx, module, op);
+                    eprintln!("{buf}");
+                }
+                return Err(e);
+            }
+        };
+        let extra = std::env::var("DARK_GPU_AOT_TARGETS").unwrap_or_default();
+        let want_ptx = extra.contains("ptx") || extra.contains("all") || !cfg!(target_os = "macos");
+        let want_gcn = extra.contains("gcn") || extra.contains("all");
+        let want_wgsl = extra.contains("wgsl") || extra.contains("all");
+        let ptx = if want_ptx {
+            "nvptx64-nvidia-cuda"
+                .parse::<dark_lang_features::target::TargetSpec>()
+                .ok()
+                .and_then(|t| dark_lang_gpu_native::compile_aot(ctx, module, op, &t).ok())
+                .map(|c| c.assembly)
+        } else {
+            None
+        };
+        let gcn = if want_gcn {
+            "amdgcn-amd-amdhsa"
+                .parse::<dark_lang_features::target::TargetSpec>()
+                .ok()
+                .and_then(|t| dark_lang_gpu_native::compile_aot(ctx, module, op, &t).ok())
+                .map(|c| c.assembly)
+        } else {
+            None
+        };
+        let wgsl = if want_wgsl {
+            match dark_lang_webgpu::wgsl::emit_aot(ctx, module, op, target) {
+                Ok(w) => Some(w.source),
+                Err(e) => {
+                    if std::env::var_os("DARK_GPU_DEBUG").is_some() {
+                        eprintln!("[gpu-aot] WGSL emit failed: {e}");
+                    }
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let msl_binary = if cfg!(target_os = "macos")
+            && std::env::var("DARK_GPU_METALLIB").as_deref() == Ok("1")
+        {
+            precompile_metallib(&s.source)
+        } else {
+            None
+        };
+        Ok(dark_lang_dil::parser::passes::AotMslArtifact {
+            source: s.source,
+            msl_binary,
+            ptx,
+            gcn,
+            wgsl,
+            param_values: s.param_values,
+            param_sources: Vec::new(),
+            buffers: s.buffers,
+            written: s.written,
+        })
+    });
+}
+
 fn main() {
     if std::env::args().nth(1).as_deref() == Some(dark_lang_dil::vm::isolate::WORKER_ARG) {
         #[cfg(feature = "run")]
@@ -594,6 +666,7 @@ fn main() {
         dark_lang_dil::vm::isolate::run_worker();
         return;
     }
+    install_gpu_emitters();
     let words: Vec<String> = std::env::args().skip(1).collect();
     if words.is_empty() || matches!(words.first().map(String::as_str), Some("-h" | "--help" | "help")) {
         // When inside (or pointed at) a project with a `build.dk`, delegate to `build.dk` so
@@ -1429,76 +1502,6 @@ fn run_frontend(args: &Args) {
                 link_args: args.link_args.clone(),
                 ..AotOptions::default()
             };
-            dark_lang_dil::parser::passes::install_msl_emitter(|ctx, module, op, target| {
-                let s = match dark_lang_gpu_metal::msl::emit_aot(ctx, module, op, target) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        if let Ok(lvl) = std::env::var("DARK_GPU_DEBUG") {
-                            eprintln!("[gpu-aot] MSL emit failed: {e}");
-                            if lvl == "2" {
-                                let mut buf = String::new();
-                                let mut w = dark_lang_dil::parser::ir::dumper::Writer::new(&mut buf);
-                                let _ = w.write_op(ctx, module, op);
-                                eprintln!("{buf}");
-                            }
-                        }
-                        return None;
-                    }
-                };
-                let extra = std::env::var("DARK_GPU_AOT_TARGETS").unwrap_or_default();
-                let want_ptx = extra.contains("ptx") || extra.contains("all") || !cfg!(target_os = "macos");
-                let want_gcn = extra.contains("gcn") || extra.contains("all");
-                let want_wgsl = extra.contains("wgsl") || extra.contains("all");
-                let ptx = if want_ptx {
-                    "nvptx64-nvidia-cuda"
-                        .parse::<dark_lang_features::target::TargetSpec>()
-                        .ok()
-                        .and_then(|t| dark_lang_gpu_native::compile_aot(ctx, module, op, &t).ok())
-                        .map(|c| c.assembly)
-                } else {
-                    None
-                };
-                let gcn = if want_gcn {
-                    "amdgcn-amd-amdhsa"
-                        .parse::<dark_lang_features::target::TargetSpec>()
-                        .ok()
-                        .and_then(|t| dark_lang_gpu_native::compile_aot(ctx, module, op, &t).ok())
-                        .map(|c| c.assembly)
-                } else {
-                    None
-                };
-                let wgsl = if want_wgsl {
-                    match dark_lang_webgpu::wgsl::emit_aot(ctx, module, op, target) {
-                        Ok(w) => Some(w.source),
-                        Err(e) => {
-                            if std::env::var_os("DARK_GPU_DEBUG").is_some() {
-                                eprintln!("[gpu-aot] WGSL emit failed: {e}");
-                            }
-                            None
-                        }
-                    }
-                } else {
-                    None
-                };
-                let msl_binary = if cfg!(target_os = "macos")
-                    && std::env::var("DARK_GPU_METALLIB").as_deref() == Ok("1")
-                {
-                    precompile_metallib(&s.source)
-                } else {
-                    None
-                };
-                Some(dark_lang_dil::parser::passes::AotMslArtifact {
-                    source: s.source,
-                    msl_binary,
-                    ptx,
-                    gcn,
-                    wgsl,
-                    param_values: s.param_values,
-                    param_sources: Vec::new(),
-                    buffers: s.buffers,
-                    written: s.written,
-                })
-            });
             let program_ir = Program::Built(lowered.built);
             if let Err(e) = compile_aot(&program_ir, &aot_opts) {
                 eprintln!("error: AOT compilation failed:\n{e}");

@@ -743,10 +743,13 @@ extend LayoutTree {
             lineStart = lineEnd
         }
 
+        // Scroll extent includes the container padding, so `scrollSize - rect` is the full range.
+        padW := st.padding.horizontal()
+        padH := st.padding.vertical()
         self.results[idx].scrollSize = if isRow {
-            Size.new(maxScrollMain, cursorCross)
+            Size.new(maxScrollMain + padW, cursorCross + padH)
         } else {
-            Size.new(cursorCross, maxScrollMain)
+            Size.new(cursorCross + padW, maxScrollMain + padH)
         }
     }
 }

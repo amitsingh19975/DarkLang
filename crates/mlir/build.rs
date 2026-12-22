@@ -59,12 +59,14 @@ fn main() {
     tablegen_gen_dialect(&out);
     println!("cargo:rerun-if-changed=shim/lljit.cpp");
     println!("cargo:rerun-if-changed=shim/costs.cpp");
+    println!("cargo:rerun-if-changed=shim/options.cpp");
     println!("cargo:rerun-if-env-changed=LLVM_SYS_221_PREFIX");
     let mut build = cc::Build::new();
     build
         .cpp(true)
         .file("shim/lljit.cpp")
         .file("shim/costs.cpp")
+        .file("shim/options.cpp")
         // the `gen` dialect, from what `mlir-tblgen` made of `shim/gen/Gen.td`
         .file("shim/gen/gen.cpp")
         .file("shim/gen/specialize.cpp")

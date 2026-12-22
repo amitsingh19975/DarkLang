@@ -2611,7 +2611,7 @@ impl<'a> Desugarer<'a> {
                     None
                 };
                 if let (Some(opt_ty), Some(v)) = (opt_ty, value) {
-                    let some_idx = self.variant_index(opt_ty, self.s.common.some).unwrap_or(1);
+                    let some_idx = self.variant_index(opt_ty, self.s.common.some).unwrap_or(0);
                     let payload = self.push_items(&[v]);
                     value = Some(self.node(Kind::Variant { index: some_idx, payload }, opt_ty, n));
                 }

@@ -1952,6 +1952,8 @@ r     := f(t.view((..)))             // a full range as an argument is parenthes
   y := unsafe { zeroed(i32) }               // explicit type argument always works too
   ```
   Without an expected return type, omitting `$T` reports `E278` asking for a type annotation or explicit type argument.
+  A parameter written `@written $T: type` is never inferred: the call must name it. The conversions that can lose a value
+  are written so (`to :: fn(self, @written $U: type) -> U`), which leaves `x.to()` lossless: `i64` to `i32` is `x.to(i32)`.
 - **Overloading on the result (Swift's rule, built).** Overloads that take the same parameters and differ only in what they
   give (`zero :: fn() -> i32`, `zero :: fn() -> i64`) are told apart by the type expected where the call is read: a typed
   local, a parameter, a return. With nothing expected it is E313, listing them. Overloads that differ in their parameters

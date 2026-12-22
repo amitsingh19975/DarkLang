@@ -28,6 +28,19 @@ DisplayBackend :: trait {
     )
 }
 
+/// Draws one whole UI frame of `width × height` physical pixels over `clear`.
+FrameRenderer :: trait {
+    renderFrame :: fn(
+        inout self,
+        in list: DisplayList,
+        width: u32,
+        height: u32,
+        clear: Color,
+        textBackend: inout some TextBackend,
+        atlas: inout GlyphAtlas,
+    )
+}
+
 // MARK: Low-Level GPU / Engine MeshBatch & MeshBackend Trait
 
 /// GPU-ready 2D vertex (32 bytes, C layout).
@@ -318,6 +331,20 @@ lowerToMesh :: fn(
                 sr := rect.offset(shadow.offset).grow(shadow.spread)
                 col := shadow.color.mulAlpha(curAlpha * 0.5)
                 out.pushQuad(sr, f32x4.new(0.0, 0.0, 1.0, 1.0), col, curT, curClip, .solidWhite)
+            },
+            // A mesh cannot read what is behind it: blurs are left out, and glass is its flat tint.
+            .backdropBlur(_, _, _) => {},
+            .progressiveBlur(_, _, _, _, _) => {},
+            .liquidGlass(rect, _radius, glass) => {
+                if curAlpha <= 0.0 || curClip.isEmpty() { continue }
+                col := glass.tint.mulAlpha(curAlpha * glass.tintOpacity)
+                out.pushQuad(rect, f32x4.new(0.0, 0.0, 1.0, 1.0), col, curT, curClip, .solidWhite)
+            },
+            .liquidGlassMorph(rectA, _, rectB, _, _, glass) => {
+                if curAlpha <= 0.0 || curClip.isEmpty() { continue }
+                col := glass.tint.mulAlpha(curAlpha * glass.tintOpacity)
+                out.pushQuad(rectA, f32x4.new(0.0, 0.0, 1.0, 1.0), col, curT, curClip, .solidWhite)
+                out.pushQuad(rectB, f32x4.new(0.0, 0.0, 1.0, 1.0), col, curT, curClip, .solidWhite)
             },
             .fillPath(pathIdx, paint) => {
                 if curAlpha <= 0.0 || curClip.isEmpty() { continue }

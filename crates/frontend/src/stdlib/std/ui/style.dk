@@ -57,6 +57,10 @@ Style :: struct {
     position: PositionMode = .relative,
     /// Paint & hit-test stacking layer (`> 0` floats above normal siblings for dropdowns/popovers/overlays).
     zIndex: i32 = 0,
+    /// Makes this subtree a modal layer, like an HTML `<dialog>` opened with `showModal()`: while it is shown, everything outside it is inert
+    /// (no pointer, scroll, keyboard or assistive-technology input, and Tab stays inside). It is drawn above everything else and sized against the
+    /// window, wherever it is declared. Several stack by `zIndex`, then by the order they opened; only the top one takes input.
+    modal: bool = false,
     /// Content overflow policy.
     overflow: Overflow = .visible,
 

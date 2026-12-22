@@ -1,6 +1,6 @@
 //! OS Platform Shell layer for `std.ui`: owns native windowing, event loop, frame pacing,
 //! platform text backend (`defaultTextBackend()` — native macOS CoreText SF Pro when available),
-//! surface presentation, and OS accessibility synchronization.
+//! GPU or CPU rendering, and OS accessibility synchronization.
 //!
 //! Component libraries (`std.ui.widgets`) and the UI core (`std.ui.runtime`, `std.ui.state`)
 //! never touch OS APIs directly — all platform behavior is encapsulated behind [`AppShell`]
@@ -17,6 +17,8 @@ use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
 use std.core.str.{ str }
 env :: use std.env
+use std.gfx.backend.{ FrameRenderer }
+use std.gfx.color.{ Rgba8 }
 use std.gfx.display_list.{ Canvas }
 use std.gfx.platform.{ DefaultTextBackend, defaultTextBackend }
 use std.gfx.software.{ SoftwareRenderer }
@@ -32,23 +34,36 @@ use std.window.{ Event, RawWindowHandle, Window, WindowConfig }
 use.syntax std.core.syntax
 
 using #if target().isApple() {
-    use std.gfx.platform.apple.metal.{ MetalBackend }
+    use std.gfx.platform.apple.renderer.{ MetalRenderer }
 
-    @private(file)
-    GpuPresenter :: struct {
-        metal: Vec(MetalBackend) = .new(),
+    /// The GPU renderer when there is one. [`NativeShell`] and the inspector draw through it and
+    /// fall back to the [`SoftwareRenderer`] when it is not active.
+    GpuSurface :: struct {
+        @private(file)
+        metal: Vec(MetalRenderer) = .new(),
     }
 
-    extend GpuPresenter {
+    extend GpuSurface {
+        /// No GPU renderer.
+        off :: fn() -> Self = .{}
+
+        /// A renderer without a window, for screenshots.
+        headless :: fn() -> Self {
+            out := Vec(MetalRenderer).new()
+            if MetalRenderer.new() is .ok(m) {
+                out.push(move m)
+            }
+            return .{ metal = out }
+        }
+
         attach :: fn(in win: Window, width: u32, height: u32, scale: f32, mode: RendererMode) -> Self {
-            out := Vec(MetalBackend).new()
+            out := Vec(MetalRenderer).new()
             if mode != .software {
                 if win.rawHandle() is .appKit(_, nsView) {
-                    if MetalBackend.new() is .ok(mb) {
-                        m := mb
-                        if m.attachToAppKitView(nsView, width, height, scale) is .ok(_) {
-                            out.push(move m)
-                        }
+                    if MetalRenderer.new() is .ok(mr) {
+                        m := mr
+                        m.attachToAppKitView(nsView, width, height, scale)
+                        out.push(move m)
                     }
                 }
             }
@@ -65,36 +80,86 @@ using #if target().isApple() {
             }
         }
 
-        present :: fn(inout self, in ren: SoftwareRenderer) -> bool {
+        /// Runs one driver tick on the GPU and presents the frame if one was drawn.
+        tickWithDt :: fn(
+            inout self,
+            driver: inout UiDriver,
+            dt: f32,
+            viewport: Rect,
+            scale: f32,
+            textBackend: inout some TextBackend,
+            atlas: inout GlyphAtlas,
+            a11y: inout some A11yBackend,
+            view: inout fn(),
+        ) -> bool {
             if self.metal.pop() is .some(m) {
                 mm := m
-                ok := mm.presentLinearRgbaToLayer(ren.pixels.asSlice(), ren.width, ren.height)
+                drew := driver.tickWithDt(dt, viewport, scale, &textBackend, &mm, &atlas, &a11y, &view)
+                // Without a window there is nothing to present to, so the frame is finished here.
+                if drew && !mm.present() {
+                    mm.wait()
+                }
                 self.metal.push(move mm)
-                return ok
+                return drew
             }
             return false
         }
+
+        /// The last frame as sRGB pixels.
+        readPixels :: fn(inout self) -> Vec(Rgba8) {
+            if self.metal.pop() is .some(m) {
+                mm := m
+                pixels := mm.readPixels()
+                self.metal.push(move mm)
+                return pixels
+            }
+            return .new()
+        }
     }
 } else {
-    @private(file)
-    GpuPresenter :: struct {}
+    GpuSurface :: struct {}
 
-    extend GpuPresenter {
+    extend GpuSurface {
+        off :: fn() -> Self = .{}
+        headless :: fn() -> Self = .{}
         attach :: fn(in _win: Window, _width: u32, _height: u32, _scale: f32, _mode: RendererMode) -> Self = .{}
         isActive :: fn(in self) -> bool = false
         resize :: fn(inout self, _width: u32, _height: u32, _scale: f32) {}
-        present :: fn(inout self, in _ren: SoftwareRenderer) -> bool = false
+        tickWithDt :: fn(
+            inout self,
+            driver: inout UiDriver,
+            _dt: f32,
+            _viewport: Rect,
+            _scale: f32,
+            textBackend: inout some TextBackend,
+            atlas: inout GlyphAtlas,
+            a11y: inout some A11yBackend,
+            view: inout fn(),
+        ) -> bool = false
+        readPixels :: fn(inout self) -> Vec(Rgba8) = .new()
     }
+}
+
+/// The renderer asked for by `DARK_UI_RENDERER` (`gpu` or `software`), else [`fallback`].
+rendererMode :: fn(fallback: RendererMode) -> RendererMode = match env.var("DARK_UI_RENDERER") {
+    .ok(v) => if v.view() == "software" {
+        RendererMode.software
+    } else if v.view() == "gpu" {
+        RendererMode.gpu
+    } else {
+        fallback
+    },
+    .err(_) => fallback,
 }
 
 // MARK: Shell Configuration & AppShell Trait
 
 /// Rendering backend selection for [`NativeShell`].
 RendererMode :: enum {
-    /// Automatically uses hardware GPU presentation (`MetalBackend` + `CAMetalLayer` on Apple)
-    /// when available, falling back seamlessly to CPU `SoftwareRenderer` presentation.
+    /// Draws on the GPU (`MetalRenderer` on Apple) when available, else with the CPU
+    /// `SoftwareRenderer`.
     auto,
-    /// Prefers hardware GPU presentation with graceful fallback if no GPU device exists.
+    /// Prefers the GPU renderer with graceful fallback if no GPU device exists.
     gpu,
     /// Forces pure CPU `SoftwareRenderer` + OS surface presentation.
     software,
@@ -210,8 +275,8 @@ extend UiDriver {
         scale: f32,
         /// Active platform text backend.
         textBackend: inout some TextBackend,
-        /// Software renderer receiving the rendered physical-pixel frame.
-        renderer: inout SoftwareRenderer,
+        /// Receives the frame in physical pixels.
+        renderer: inout some FrameRenderer,
         /// Glyph atlas shared across frames.
         atlas: inout GlyphAtlas,
         /// Accessibility backend synchronized after layout.
@@ -219,9 +284,15 @@ extend UiDriver {
         /// Declarative UI view function.
         view: inout fn(),
     ) -> bool {
+        dt := self.frameDelta()
+        return self.tickWithDt(dt, viewport, scale, &textBackend, &renderer, &atlas, &a11y, &view)
+    }
+
+    /// Seconds since the last wall-clock tick, and starts the next one.
+    frameDelta :: fn(inout self) -> f32 {
         dt := self.lastTick.elapsed().asMicros().to(f32) * 0.000001
         self.lastTick = Instant.now()
-        return self.tickWithDt(dt, viewport, scale, &textBackend, &renderer, &atlas, &a11y, &view)
+        return dt
     }
 
     /// Advances one deterministic tick by [`dt`] seconds. Returns `true` if a new frame was rendered.
@@ -235,8 +306,8 @@ extend UiDriver {
         scale: f32,
         /// Active platform text backend.
         textBackend: inout some TextBackend,
-        /// Software renderer receiving the rendered physical-pixel frame.
-        renderer: inout SoftwareRenderer,
+        /// Receives the frame in physical pixels.
+        renderer: inout some FrameRenderer,
         /// Glyph atlas shared across frames.
         atlas: inout GlyphAtlas,
         /// Accessibility backend synchronized after layout.
@@ -283,10 +354,6 @@ extend UiDriver {
         effScale := scale.max(1.0)
         physW := (viewport.w * effScale + 0.5).to(u32).max(1u32)
         physH := (viewport.h * effScale + 0.5).to(u32).max(1u32)
-        if renderer.width != physW || renderer.height != physH {
-            renderer.resize(physW, physH)
-        }
-        renderer.clear(self.session.theme.bg)
         canvas := Canvas.new()
         if effScale != 1.0 {
             canvas.pushTransform(Affine2.scale(effScale, effScale))
@@ -296,7 +363,7 @@ extend UiDriver {
             canvas.popTransform()
         }
         dl := canvas.finish()
-        renderer.render(dl, Size.new(physW.to(f32), physH.to(f32)), &textBackend, &atlas)
+        renderer.renderFrame(dl, physW, physH, self.session.theme.bg, &textBackend, &atlas)
         self.session.markRendered()
         self.needRender = false
         unsafe { context.temp.regionEnd(frameMark) }
@@ -304,7 +371,7 @@ extend UiDriver {
     }
 }
 
-/// Secondary native OS window managed by [`NativeShell`] for a `.detached` [`panel`].
+/// Secondary native OS window managed by [`NativeShell`] for a `.detached` `panel`.
 @private(file)
 DetachedWindowHost :: struct {
     id: UiId,
@@ -317,7 +384,7 @@ DetachedWindowHost :: struct {
 // MARK: NativeShell (OS Window + Native OS Font + Software/Metal Presentation)
 
 /// Default desktop shell backed by `std.window`, the active OS font engine ([`DefaultTextBackend`]),
-/// `SoftwareRenderer`, optional hardware GPU presentation (`MetalBackend` on Apple), and the OS
+/// `SoftwareRenderer`, the GPU renderer (`MetalRenderer` on Apple), and the OS
 /// accessibility bridge.
 NativeShell :: struct {
     window: Window,
@@ -328,12 +395,12 @@ NativeShell :: struct {
     theme: Theme,
     gpuActive: bool = false,
     @private(file)
-    gpu: GpuPresenter = .{},
+    gpu: GpuSurface = .{},
 }
 
 extend NativeShell {
     /// Opens a native OS window and initializes the platform text engine (`CoreTextBackend` on macOS)
-    /// and hardware GPU presentation (`MetalBackend` + `CAMetalLayer` on Apple when available).
+    /// and the GPU renderer (`MetalRenderer` on Apple when available).
     open :: fn(
         /// Window and theme configuration.
         config: ShellConfig = .{},
@@ -356,18 +423,7 @@ extend NativeShell {
         tb := defaultTextBackend()
         tb.scale = scale
 
-        effMode := match env.var("DARK_UI_RENDERER") {
-            .ok(v) => if v.view() == "software" {
-                RendererMode.software
-            } else if v.view() == "gpu" {
-                RendererMode.gpu
-            } else {
-                config.renderer
-            },
-            .err(_) => config.renderer,
-        }
-
-        gpu := GpuPresenter.attach(win, w, h, scale, effMode)
+        gpu := GpuSurface.attach(win, w, h, scale, rendererMode(config.renderer))
         gpuOn := gpu.isActive()
         return .some(.{
             window = win,
@@ -418,6 +474,7 @@ extend NativeShell {
                         pw := (self.window.width().to(f32) * eff + 0.5).to(u32).max(1u32)
                         ph := (self.window.height().to(f32) * eff + 0.5).to(u32).max(1u32)
                         self.renderer.resize(pw, ph)
+                        self.gpu.resize(self.window.width(), self.window.height(), eff)
                         driver.needRender = true
                     },
                     _ => driver.dispatchEvent(ev),
@@ -476,12 +533,19 @@ extend NativeShell {
             atlasPtr := Ptr.of(self.atlas)
             a11yPtr := Ptr.of(self.a11y)
             driver.session.renderTarget = .main
-            didRender := unsafe {
-                driver.tick(vp, scale, &tbPtr.*, &renPtr.*, &atlasPtr.*, &a11yPtr.*, &view)
-            }
-            driver.session.closedDetachedPanels.clear()
-            if didRender {
-                if !self.gpu.present(unsafe { renPtr.* }) {
+            didRender := false
+            if self.gpu.isActive() {
+                dt := driver.frameDelta()
+                didRender = unsafe {
+                    self.gpu.tickWithDt(&driver, dt, vp, scale, &tbPtr.*, &atlasPtr.*, &a11yPtr.*, &view)
+                }
+                driver.session.closedDetachedPanels.clear()
+            } else {
+                didRender = unsafe {
+                    driver.tick(vp, scale, &tbPtr.*, &renPtr.*, &atlasPtr.*, &a11yPtr.*, &view)
+                }
+                driver.session.closedDetachedPanels.clear()
+                if didRender {
                     unsafe { winPtr.*.present(renPtr.*) }
                 }
             }
@@ -614,7 +678,7 @@ extend NativeShell {
         detachedHosts.clear()
     }
 
-    /// Runs the interactive shell loop with an externally initialized state value [`S`].
+    /// Runs the interactive shell loop with an externally initialized state value `S`.
     runWithState :: fn(
         inout self,
         /// Initializer invoked once with [`UiSession`] bound in `context.user`.

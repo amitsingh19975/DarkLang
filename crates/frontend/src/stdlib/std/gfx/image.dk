@@ -1,4 +1,4 @@
-//! CPU pixel [`Image`] buffers and [`ImageStore`] texture registry for [`DrawCmd.drawImage`].
+//! CPU pixel [`Image`] buffers and [`ImageStore`] texture registry for `DrawCmd.drawImage`.
 //!
 //! Supports `rgba8Srgb`, `bgra8Srgb`, `rgba16Float` (HDR), and `r8` masks with nearest and
 //! bilinear linear-light sampling returning [`PremulRgba`].

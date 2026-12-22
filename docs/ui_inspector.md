@@ -46,6 +46,7 @@ Commands are separated by `;` or newlines:
 | `click <label>` | Moves, presses, renders, releases, and renders on the center of `<label>`. |
 | `clickAt <x> <y>` | Clicks logical coordinates `(x, y)`. |
 | `key <name>` | Dispatches a keyboard press (`tab`, `shift+tab`, `enter`, `space`, `left`, `right`, `up`, `down`, `backspace`, `esc`). Activates CSS `:focus-visible` outlines. |
+| `scroll <x> <y> <dy>` | Sends a wheel delta of `dy` logical pixels at `(x, y)`; negative scrolls down. Follow with `tick` to let it ease. |
 | `type <text>` | Sends UTF-8 `.textInput` events into the focused `textField`. |
 | `tick [n] [dt_ms]` | Advances `n` deterministic frames (default `1` frame at `16.6667ms` = 60Hz). |
 | `settle` | Advances 60Hz frames until `!session.hasActiveAnimations()` (up to 180 frames). |
@@ -87,3 +88,9 @@ insp.dumpTree()
 - **Inspecting mid-flight animations**: Use `down <label>; shot pressed.png; up <label>; shot start.png; tick 4; shot mid.png; settle; shot end.png` to verify exact spring motion frame-by-frame.
 - **Inspecting keyboard `:focus-visible`**: Use `key tab; key tab; shot focus.png` — pointer clicks keep `focusVisible = false`, while keyboard navigation sets `focusVisible = true`.
 - **Inspecting layout & clipped widgets**: Run `dump` to see exact `(x, y, w, h)` logical rectangles for every node alongside active `AnimTrack` vectors.
+
+## GPU frames
+
+The inspector renders on the CPU unless `DARK_UI_RENDERER=gpu` is set, which draws each frame with the Metal renderer and
+reads it back for `shot`. Use it to check the GPU path and to time it; compare its PNGs with the CPU ones for differences.
+

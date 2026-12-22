@@ -17,7 +17,6 @@ use std.ui.state.{ activeTheme, withAnimations, withTheme, withViewport }
 use std.ui.style.{ Style }
 use std.ui.theme.{ Density, Elevation, FontRole, Theme, ThemeMode, Tone, Variant }
 use std.ui.widgets.{
-    badge,
     box,
     button,
     heading,
@@ -54,10 +53,11 @@ renderPhoneBezel :: fn(
         .withTextScale(baseTheme.textScale)
         .withGlass(baseTheme.glass)
         .withGlassEnabled(baseTheme.glassEnabled)
+        .withLanguage(.mobile)
     phoneSafe := Insets.{ top = 36.0, right = 0.0, bottom = 20.0, left = 0.0 }
 
     vstack(gap = 6.0, align = .center, style = .{ flexShrink = 0.0 }) {
-        text("iPhone · 375px (.compact · .touch)", role = .caption, muted = true)
+        text("Phone · 375px (.compact · .touch)", role = .caption, muted = true)
         zstack(
             style = .{
                 width = .px(width),
@@ -74,11 +74,11 @@ renderPhoneBezel :: fn(
                     view()
                 }
             }
-            // Simulated Dynamic Island pill at top center.
+            // Simulated camera cutout at top center.
             vstack(align = .center, style = .{ width = .percent(1.0), padding = Insets.{ top = 10.0, right = 0.0, bottom = 0.0, left = 0.0 } }) {
                 box(style = .{ width = .px(92.0), height = .px(22.0), bg = .some(Paint.color(Color.hex(0x05070Cu32))), radius = CornerRadius.all(11.0) }) {}
             }
-            // Simulated iOS home indicator pill at bottom center.
+            // Simulated home indicator / gesture pill at bottom center.
             vstack(align = .center, justify = .end, style = .{ width = .percent(1.0), height = .percent(1.0), padding = Insets.{ top = 0.0, right = 0.0, bottom = 6.0, left = 0.0 } }) {
                 box(style = .{ width = .px(110.0), height = .px(4.0), bg = .some(Paint.color(phoneTheme.textMuted.withAlpha(0.45))), radius = CornerRadius.all(2.0) }) {}
             }
@@ -155,8 +155,7 @@ runPreview :: fn(
                     // Xcode-like Preview Canvas Toolbar
                     toolbar(gap = 10.0, elevation = .glass, style = .{ flexShrink = 0.0 }, key = "prv-bar") {
                         heading("Preview", role = .headline)
-                        badge("Live Responsive", tone = .accent)
-                        devices := ["iPhone", "iPad", "Desktop", "Side-by-Side"]
+                        devices := ["Phone", "iPad", "Desktop", "Side-by-Side"]
                         segmentedControl(devIdx, devices.asSlice(), variant = .tonal, key = "prv-devs")
                         spacer()
                         modes := ["Dark", "Light"]
@@ -177,21 +176,22 @@ runPreview :: fn(
                         flex = 1.0,
                         style = .{ width = .percent(1.0) },
                     ) {
+                        desk := activeTheme().withLanguage(.desktop)
                         match devIdx.get() {
                             0usize => {
                                 renderPhoneBezel(activeTheme(), 375.0, 640.0) { view() }
                             },
                             1usize => {
                                 cur := activeTheme()
-                                ipadTheme := Theme.fromSeed(cur.accent, mode, .touch).withGlassEnabled(glassOn.get())
+                                ipadTheme := Theme.fromSeed(cur.accent, mode, .touch).withGlassEnabled(glassOn.get()).withLanguage(.mobile)
                                 renderDeviceFrame("iPad · 740px (.medium · .touch)", ipadTheme, 740.0, 630.0) { view() }
                             },
                             2usize => {
-                                renderDeviceFrame("Desktop · 980px (.expanded · .comfortable)", activeTheme(), 980.0, 630.0) { view() }
+                                renderDeviceFrame("Desktop · 980px (.expanded · .comfortable)", desk, 980.0, 630.0) { view() }
                             },
                             _ => {
                                 renderPhoneBezel(activeTheme(), 375.0, 620.0) { view() }
-                                renderDeviceFrame("Desktop · 660px (.medium · .comfortable)", activeTheme(), 660.0, 620.0) { view() }
+                                renderDeviceFrame("Desktop · 660px (.medium · .comfortable)", desk, 660.0, 620.0) { view() }
                             },
                         }
                     }

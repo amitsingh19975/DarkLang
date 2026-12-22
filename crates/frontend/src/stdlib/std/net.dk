@@ -322,7 +322,7 @@ using #if target().isUnix() && info().linkLibc {
 
     @private(file)
     configureSocket :: fn(fd: i32) {
-        _ = unsafe { raw.fcntl(fd, raw.F_SETFD, raw.FD_CLOEXEC) }
+        _ = unsafe { raw.fcntl(fd, raw.F_SETFD, raw.FD_CLOEXEC.to(isize)) }
         #if target().isApple() || target().isBsd() {
             one: i32 = 1i32
             _ = unsafe { raw.setsockopt(fd, raw.SOL_SOCKET, raw.SO_NOSIGPIPE, Ptr.of(one).cast(u8), 4u32) }

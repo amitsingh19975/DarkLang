@@ -118,9 +118,20 @@ IsPrimitiveTo :: fn($T: type, $U: type) -> bool {
 // ---- Unified blanket `.to()`, `.to(U)`, `.to(.try)`, and `.to(U, .try)` methods ----
 
 extend $T {
-    /// Converts `self` losslessly into target type `U` via [`From`] (`x.to(U)` or `x.to()` when inferred from context).
+    /// Converts `self` losslessly into `U` via [`From`], the target read from where the result goes (`x.to()`).
+    /// A conversion that can lose anything is not this one: its target is written (`x.to(U)`).
     @inline
-    to :: fn(move self, $U: type) -> U where To(T, U) && !IsPrimitiveTo(T, U) {
+    to :: fn(move self) -> $U where To(T, U) {
+        #if T == U {
+            return self
+        } else {
+            return U.from(self)
+        }
+    }
+
+    /// Converts `self` losslessly into explicit target type `U` via [`From`] (`x.to(U)`).
+    @inline
+    to :: fn(move self, @written $U: type) -> U where To(T, U) && !IsPrimitiveTo(T, U) {
         #if T == U {
             return self
         } else {
@@ -601,14 +612,25 @@ extend $Dst: From(_) where Integer(Dst) || Floating(Dst) {
 // ---- Fallible scalar integer & float-to-integer `TryFrom` (all widths `1..=65535`, `within`, `NonZero`, and `isize`/`usize`) ----
 
 @private(file)
-ctPow2f64 :: fn($exp: usize) -> f64 {
-    r: f64 = 1.0
+ctPow2 :: fn($F: type, $exp: usize) -> F {
+    r: F = 1.0
     i: usize = 0
     while i < exp {
         r = r * 2.0
         i = i + 1
     }
     return r
+}
+
+/// Whether the whole number `v` is in the range of an integer of `bits` bits, compared as `F`.
+@private(file)
+@inline
+inIntRange :: fn(v: $F, $bits: usize, $signed: bool) -> bool {
+    #if signed {
+        return v >= -ctPow2(F, bits - 1) && v < ctPow2(F, bits - 1)
+    } else {
+        return v >= 0.0 && v < ctPow2(F, bits)
+    }
 }
 
 @private(file)
@@ -635,13 +657,16 @@ extend $Dst: TryFrom(_) where Integer(Dst) && Dst.Info.lanes == 1 && !Dst.Info.f
         RangeError,
     ) where FallibleInt(Src, Dst) || FallibleFloatToInt(Src, Dst) {
         #if Floating(Src) {
-            vf: f64 = value.trunc().to(f64)
-            lo: f64 = #if Signed(Dst) { -ctPow2f64(Dst.Info.bits - 1) } else { 0.0 }
-            hi: f64 = #if Signed(Dst) {
-                ctPow2f64(Dst.Info.bits - 1)
-            } else { ctPow2f64(Dst.Info.bits) }
-            if !(vf >= lo && vf < hi) {
-                return .err(RangeError.{})
+            // The bounds are powers of two, exact in `f32` up to 2^127: only wider sources or targets need `f64`,
+            // which not every GPU has.
+            #if Src.Info.bits <= 32 && Dst.Info.bits <= 127 {
+                if !inIntRange(value.trunc().to(f32), Dst.Info.bits, Signed(Dst)) {
+                    return .err(RangeError.{})
+                }
+            } else {
+                if !inIntRange(value.trunc().to(f64), Dst.Info.bits, Signed(Dst)) {
+                    return .err(RangeError.{})
+                }
             }
             base: Base(Dst) = #if Signed(Dst) {
                 #ir(!F = Src, !D = Base(Dst)) {

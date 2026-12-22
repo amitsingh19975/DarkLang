@@ -66,10 +66,10 @@ f :: fn.suffix(v: f32) -> f32 = v
 /// Compile-time predicate returning `true` iff [`T`] is a floating-point (scalar or vector) type.
 Floating :: fn(T: type) -> bool = builtin.float.is(T)
 
-/// Compile-time helper: exact IEEE 754 `2^exp` as `f64` (for `exp <= 1023`).
+/// Compile-time helper: exact IEEE 754 `2^exp` as `C` (`f32` for `exp <= 127`, `f64` for `exp <= 1023`).
 @private(file)
-pow2f64 :: fn($exp: usize) -> f64 {
-    r: f64 = 1.0
+pow2 :: fn($C: type, $exp: usize) -> C {
+    r: C = 1.0
     i: usize = 0
     while i < exp {
         r = r * 2.0
@@ -78,23 +78,22 @@ pow2f64 :: fn($exp: usize) -> f64 {
     return r
 }
 
-/// Compile-time helper: exact inclusive lower bound and exclusive upper bound in `f64`
-/// for scalar integer type `U` (`U.Info.bits <= 1023`).
+/// Compile-time helper: exact inclusive lower bound and exclusive upper bound, as `C`, of scalar integer type `U`.
 @private(file)
-floatIntLo :: fn($U: type) -> f64 where Integer(U) {
+floatIntLo :: fn($C: type, $U: type) -> C where Integer(U) {
     #if U.Info.flags.signed {
-        return -pow2f64(U.Info.bits - 1)
+        return -pow2(C, U.Info.bits - 1)
     } else {
         return 0.0
     }
 }
 
 @private(file)
-floatIntHiExcl :: fn($U: type) -> f64 where Integer(U) {
+floatIntHiExcl :: fn($C: type, $U: type) -> C where Integer(U) {
     #if U.Info.flags.signed {
-        return pow2f64(U.Info.bits - 1)
+        return pow2(C, U.Info.bits - 1)
     } else {
-        return pow2f64(U.Info.bits)
+        return pow2(C, U.Info.bits)
     }
 }
 
@@ -141,6 +140,56 @@ floatAsF64 :: fn(v: $F) -> f64 where Floating(F) && F.Info.lanes == 1 && !F.Info
     }
 }
 
+/// Converts scalar float `v` (no wider than 32 bits) to `f32` for range comparison, without loss.
+@private(file)
+@inline(.always)
+floatAsF32 :: fn(v: $F) -> f32 where Floating(F) && F.Info.lanes == 1 && !F.Info.flags.scalable {
+    #if F == f32 {
+        return v
+    } else #if F == f16 && !info().target.hasNativeFloat(f16) {
+        return softfloat.f16ToF32(v)
+    } else #if F == bf16 && !info().target.hasNativeFloat(bf16) {
+        return softfloat.bf16ToF32(v)
+    } else #if F.Info.bits < 32 {
+        return #ir(!Src = F) {
+            %r = arith.extf %v : Src to f32
+            scf.yield %r : f32
+        }
+    } else {
+        return #ir(!Src = F) {
+            %r = arith.truncf %v : Src to f32
+            scf.yield %r : f32
+        }
+    }
+}
+
+/// Whether the whole number `v` is in the range of `U`. A NaN is not.
+@private(file)
+@inline(.always)
+inIntRange :: fn(v: $C, $U: type) -> bool where Floating(C) && Integer(U) {
+    lo := floatIntLo(C, U)
+    hi := floatIntHiExcl(C, U)
+    // (strict: a NaN must fail it under any build)
+    return #ir.strict(!C = C, %v = v, %least = lo, %past = hi) {
+        %above = arith.cmpf oge, %v, %least : C
+        %below = arith.cmpf olt, %v, %past : C
+        %r = arith.andi %above, %below : i1
+        scf.yield %r : i1
+    }
+}
+
+/// `value` as `D`, saturating at `D`'s ends; `whole` is its truncation in the float the bounds are compared in.
+@private(file)
+@inline(.always)
+saturateToInt :: fn(whole: $C, value: $F, $D: type) -> D where Floating(C) && Floating(F) && Integer(D) {
+    if whole < floatIntLo(C, D) {
+        return lowOf(D)
+    } else if whole >= floatIntHiExcl(C, D) {
+        return highOf(D)
+    }
+    return rawFloatToInt(value, D)
+}
+
 /// Compile-time helper: true iff `T` and `U` have the same scalar/SIMD lane shape.
 @private(file)
 sameFloatLaneShape :: fn(
@@ -158,7 +207,7 @@ extend $T where Floating(T) {
     /// assert(2.25.to(f32) == 2.25f)
     /// ```
     @inline
-    to :: fn(self, $U: type) -> U where Floating(U) && sameFloatLaneShape(T, U) {
+    to :: fn(self, @written $U: type) -> U where Floating(U) && sameFloatLaneShape(T, U) {
         #if T == U {
             return self
         } else #if T == f128 && U == f64 && !info().target.hasNativeFloat(f128) {
@@ -221,18 +270,14 @@ extend $T where Floating(T) {
     /// assert((-3.9).to(i32) == -3)
     /// ```
     @inline
-    to :: fn(self, $U: type) -> U where Integer(U) && sameFloatLaneShape(T, U) {
+    to :: fn(self, @written $U: type) -> U where Integer(U) && sameFloatLaneShape(T, U) {
         #if T.Info.lanes == 1 && !T.Info.flags.scalable {
             checked: T = #if (info().isDebug() || info().isTest()) && info().safetyChecks && U.Info.bits <= 1023 {
-                vf := floatAsF64(self.trunc())
-                lo := floatIntLo(Base(U))
-                hi := floatIntHiExcl(Base(U))
-                // (strict: a NaN must fail it under any build)
-                ok: bool = #ir.strict(%v = vf, %least = lo, %past = hi) {
-                    %above = arith.cmpf oge, %v, %least : f64
-                    %below = arith.cmpf olt, %v, %past : f64
-                    %r = arith.andi %above, %below : i1
-                    scf.yield %r : i1
+                // in `f32` where the bounds are exact in it, so this runs on a GPU without `f64`
+                ok: bool = #if T.Info.bits <= 32 && U.Info.bits <= 127 {
+                    inIntRange(floatAsF32(self.trunc()), Base(U))
+                } else {
+                    inIntRange(floatAsF64(self.trunc()), Base(U))
                 }
                 #ir(!F = T, %ok = ok) {
                     cf.assert %ok, "float-to-integer conversion out of range or NaN (use `.to(T, .clamp)` or `.to(T, .try)`)"
@@ -288,15 +333,10 @@ extend $T where Floating(T) {
         base: Base(U) = if nan {
             0
         } else {
-            vf := floatAsF64(self.trunc())
-            lo := floatIntLo(Base(U))
-            hi := floatIntHiExcl(Base(U))
-            if vf < lo {
-                lowOf(Base(U))
-            } else if vf >= hi {
-                highOf(Base(U))
+            #if T.Info.bits <= 32 && U.Info.bits <= 127 {
+                saturateToInt(floatAsF32(self.trunc()), self, Base(U))
             } else {
-                rawFloatToInt(self, Base(U))
+                saturateToInt(floatAsF64(self.trunc()), self, Base(U))
             }
         }
         #if U == Base(U) {

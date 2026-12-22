@@ -140,7 +140,7 @@ extend PanelHandle {
     }
 }
 
-/// Declares a view-local, attachable/detachable [`PanelHandle`] persisted in [`UiSession`].
+/// Declares a view-local, attachable/detachable [`PanelHandle`] persisted in `UiSession`.
 usePanel :: fn(
     /// Title shown in the panel's header bar, tab strip, and detached OS window title bar.
     title: str,

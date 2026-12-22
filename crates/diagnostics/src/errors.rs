@@ -607,6 +607,12 @@ pub mod diganostic_error {
             , help: ["write " code("move { .. }") " or " code("{ [move x] .. }") " so the closure takes what it uses"]
             , class: User
         };
+        KernelRejected("E373", why: &str) {
+            msg: ["Metal cannot take this kernel, so it will not run on the GPU: " val(why)]
+            , help: ["it runs on the CPU instead, many times slower, and a " code("device(\"apple\")") " launch fails"
+                     "\nchange what the message names, or write " code("device(\"cpu\")") " if the CPU is what you want"]
+            , class: User
+        };
         RegionStillOpen("E371") {
             msg: ["this takes from or resets an allocator while a child region of it is open"]
             , help: ["the region's end rewinds the allocator, losing what was taken meanwhile"

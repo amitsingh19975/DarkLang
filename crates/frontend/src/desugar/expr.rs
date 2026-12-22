@@ -5282,7 +5282,7 @@ impl<'a> Desugarer<'a> {
             once: false,
         });
 
-        let some_idx = self.variant_index(opt_usize_ty, self.s.common.some).unwrap_or(1);
+        let some_idx = self.variant_index(opt_usize_ty, self.s.common.some).unwrap_or(0);
         let none_idx = if some_idx == 1 { 0 } else { 1 };
 
         let mut child = Desugarer {

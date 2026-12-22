@@ -29,26 +29,157 @@ use std.ui.{
     adaptiveSheet,
     adaptiveSplitView,
     badge,
+    box,
     button,
     card,
+    chip,
+    contentBottomInset,
     divider,
+    floatingActionButton,
+    Gesture,
+    gestureArea,
     groupedList,
     heading,
     hstack,
     isCompact,
+    largeTitleScrollView,
+    listDivider,
     listRow,
+    NavRoute,
+    NavStack,
+    navigationStack,
+    useNavigationStack,
     navigationBar,
     responsive,
     runPreview,
     scrollView,
     searchBar,
-    spacer,
+    settingsRow,
     text,
     toggle,
     useState,
     useStateWith,
+    viewTransition,
     vstack,
     zstack,
+}
+
+/// Screens that can be pushed from the Settings tab.
+SettingsRoute :: enum {
+    account,
+    device(u32),
+}
+
+extend SettingsRoute: NavRoute {
+    navTitle :: fn(in self) -> str {
+        return match self {
+            .account => "Account",
+            .device(_) => "Device",
+        }
+    }
+}
+
+/// Explore cards, each of which morphs into its own screen.
+Topic :: enum {
+    grid,
+    safeArea,
+    reload,
+}
+
+extend Topic: NavRoute {
+    navTitle :: fn(in self) -> str {
+        return match self {
+            .grid => "Layout",
+            .safeArea => "Devices",
+            .reload => "Tooling",
+        }
+    }
+}
+
+topicName :: fn(topic: Topic) -> str {
+    return match topic {
+        .grid => "Adaptive Grid",
+        .safeArea => "Safe Area",
+        .reload => "Hot Reload",
+    }
+}
+
+topicSummary :: fn(topic: Topic) -> str {
+    return match topic {
+        .grid => "1 col on iPhone, 2 on iPad, 3 on Desktop.",
+        .safeArea => "Respects Dynamic Island & home bar.",
+        .reload => "Powered by std.fs_watch.FileWatcher.",
+    }
+}
+
+/// The same `transitionId` on the card and on its screen is what makes one grow into the other.
+topicId :: fn(topic: Topic) -> str {
+    return match topic {
+        .grid => "topic-grid",
+        .safeArea => "topic-safe-area",
+        .reload => "topic-reload",
+    }
+}
+
+topicCard :: fn(nav: NavStack(Topic), topic: Topic) {
+    card(gap = 6.0, padding = Insets.all(12.0), elevation = .raised, style = .{ transitionId = topicId(topic) }, key = topicId(topic)) {
+        heading(topicName(topic), role = .headline)
+        text(topicSummary(topic), role = .caption, muted = true)
+        if button("Open", variant = .tonal, size = .sm, key = "open", a11y = .{ label = topicName(topic) }) {
+            nav.push(topic)
+        }
+    }
+}
+
+topicScreen :: fn(topic: Topic) {
+    card(gap = 10.0, padding = Insets.all(20.0), elevation = .raised, style = .{ transitionId = topicId(topic), minHeight = 220.0 }) {
+        heading(topicName(topic), role = .title)
+        text(topicSummary(topic), muted = true)
+    }
+}
+
+/// Try a tap, double tap, long press or swipe on it.
+gesturePad :: fn() {
+    last := useState(Gesture.none, key = "pad-last")
+    g := gestureArea(key = "pad", a11y = .{ label = "Gesture pad", role = .button }) {
+        card(gap = 4.0, padding = Insets.all(20.0), elevation = .raised) {
+            heading("Gesture pad", role = .headline)
+            text(last.get().name(), muted = true)
+        }
+    }
+    if g.gesture != .none && g.gesture != .press {
+        last.set(g.gesture)
+    }
+}
+
+deviceName :: fn(id: u32) -> str {
+    return match id {
+        0 => "MacBook Pro",
+        1 => "iPhone",
+        _ => "iPad",
+    }
+}
+
+accountScreen :: fn(nav: NavStack(SettingsRoute)) {
+    groupedList(header = "Devices", key = "gl-dev") {
+        for id in 0u32..3u32 {
+            if id > 0u32 {
+                listDivider()
+            }
+            k := f"dev-{id}"
+            if listRow(deviceName(id), subtitle = "Signed in", grouped = true, key = k.view()) {
+                nav.push(.device(id))
+            }
+        }
+    }
+}
+
+deviceScreen :: fn(nav: NavStack(SettingsRoute), id: u32) {
+    heading(deviceName(id), role = .title3)
+    text("Syncing is up to date on this device.", muted = true)
+    if button("Back to Settings", variant = .tonal, key = "dev-root") {
+        nav.popToRoot()
+    }
 }
 
 responsiveApp :: fn() {
@@ -58,6 +189,11 @@ responsiveApp :: fn() {
     showSheet := useState(false, key = "app-sh")
     showActions := useState(false, key = "app-act")
     syncOn := useState(true, key = "app-sync")
+    alertsOn := useState(false, key = "app-alerts")
+    nightOn := useState(true, key = "app-night")
+    filterIdx := useState(0usize, key = "app-filter")
+    settingsNav := useNavigationStack(SettingsRoute)
+    exploreNav := useNavigationStack(Topic, key = "nav-explore")
     query := useStateWith(key = "app-q") { String.from("") }
     lastMsg := useStateWith(key = "app-msg") { String.from("Tap any item or sheet button") }
 
@@ -68,9 +204,11 @@ responsiveApp :: fn() {
         "Snell refraction & rims",
         "Bottom sheet -> Desktop modal",
         "Cross-platform std.fs_watch",
-        "Zero-CGImage 120Hz CAMetalLayer",
+        "120Hz CAMetalLayer",
     ]
     itemBadges := ["New", "", "", "GPU"]
+
+    itemInitials := ["LG", "AS", "HR", "MT"]
 
     zstack(flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0) }) {
         adaptiveNavigation(
@@ -82,138 +220,177 @@ responsiveApp :: fn() {
             sidebarTitle = "Dark App",
             key = "app-nav-shell",
         ) {
-            match navIdx.get() {
-                0usize => {
-                    vstack(gap = 0.0, flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0) }) {
-                        if !isCompact() || !showDetail.get() {
-                            if navigationBar(
-                                "Inbox",
-                                trailingLabel = "Sheet",
-                                trailingIcon = Icons.add(),
-                                key = "nb-inbox",
-                            ) == 2i32 {
-                                showSheet.set(true)
+            viewTransition(navItems[navIdx.get()], key = "tab-vt") {
+                match navIdx.get() {
+                    0usize => {
+                        zstack(flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0) }) {
+                        vstack(gap = 0.0, flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0) }) {
+                            if !isCompact() {
+                                if navigationBar(
+                                    "Inbox",
+                                    trailingLabel = if isCompact() { "" } else { "Sheet" },
+                                    subtitle = "3 unread messages",
+                                    key = "nb-inbox",
+                                ) == 2i32 {
+                                    showSheet.set(true)
+                                }
                             }
+                            adaptiveSplitView(
+                                showDetail,
+                                backTitle = "Inbox",
+                                detailTitle = itemTitles[selectedItem.get()],
+                                sidebarWidth = 228.0,
+                                sidebarPadding = if isCompact() { 0.0 } else { 12.0 },
+                                key = "app-split",
+                                sidebar = {
+                                    _ = largeTitleScrollView(
+                                        if isCompact() { "Inbox" } else { "" },
+                                        subtitle = "3 unread messages",
+                                        gap = 8.0,
+                                        padding = if isCompact() { 12.0 } else { 0.0 },
+                                        key = "inbox-sc",
+                                    ) {
+                                    if isCompact() {
+                                        searchBar(query, placeholder = "Search inbox...", shortcut = "", key = "mob-search")
+                                    }
+                                    for group in 0usize..2usize {
+                                        groupKey := f"gl-{group}"
+                                        groupedList(header = if group == 0usize { "Priority" } else { "Workspace" }, key = groupKey.view()) {
+                                            for j in 0usize..2usize {
+                                                i := group * 2usize + j
+                                                rowKey := f"row-{i}"
+                                                if listRow(
+                                                    itemTitles[i],
+                                                    subtitle = itemSubs[i],
+                                                    initials = itemInitials[i],
+                                                    status = if i == 0usize { AvatarStatus.online } else { AvatarStatus.none },
+                                                    badgeText = if isCompact() { itemBadges[i] } else { "" },
+                                                    badgeTone = if i == 3usize { Tone.success } else { Tone.accent },
+                                                    showChevron = isCompact(),
+                                                    selected = !isCompact() && selectedItem.get() == i,
+                                                    grouped = true,
+                                                    key = rowKey.view(),
+                                                ) {
+                                                    selectedItem.set(i)
+                                                    showDetail.set(true)
+                                                }
+                                                if j == 0usize {
+                                                    listDivider(inset = if isCompact() { 58.0 } else { 50.0 })
+                                                }
+                                            }
+                                        }
+                                    }
+                                    // Room under the last row so the floating button never covers it.
+                                    if isCompact() {
+                                        box(style = .{ height = .px(72.0), flexShrink = 0.0 }) {}
+                                    }
+                                    }
+                                },
+                                detail = {
+                                    cur := selectedItem.get()
+                                    // On a phone the header already shows the item's title.
+                                    if !isCompact() {
+                                        heading(itemTitles[cur], role = .title3)
+                                    }
+                                    text(itemSubs[cur], role = .callout, muted = true)
+                                    divider()
+                                    modeNote := responsive(
+                                        "Mobile (.compact): sheet slides up from bottom; actions use iOS bottom sheet.",
+                                        "Tablet/Split (.medium): side-by-side master-detail + centered modal sheet.",
+                                        "Desktop (.expanded): full sidebar + centered modal sheet & compact dialog.",
+                                    )
+                                    text(modeNote, role = .caption, muted = true)
+                                    hstack(gap = 8.0, align = .center) {
+                                        if button("Open Sheet", variant = .solid, tone = .accent, size = .sm, key = "open-sh") {
+                                            showSheet.set(true)
+                                        }
+                                        if button("Actions", variant = .tonal, tone = .neutral, size = .sm, key = "open-ac") {
+                                            showActions.set(true)
+                                        }
+                                    }
+                                    msgCopy := lastMsg.withRef { |s| String.from(s.view()) }
+                                    text(msgCopy.view(), role = .caption, muted = true)
+                                },
+                            )
                         }
-                        adaptiveSplitView(
-                            showDetail,
-                            backTitle = "Inbox",
-                            detailTitle = itemTitles[selectedItem.get()],
-                            sidebarWidth = 228.0,
-                            key = "app-split",
-                            sidebar = {
-                                if isCompact() {
-                                    searchBar(query, placeholder = "Search inbox...", shortcut = "", key = "mob-search")
-                                }
-                                groupedList(header = "PRIORITY", key = "gl-prio") {
-                                    for i in 0usize..2usize {
-                                        rowKey := f"row-{i}"
-                                        if listRow(
-                                            itemTitles[i],
-                                            subtitle = itemSubs[i],
-                                            initials = if i == 0usize { "LG" } else { "AS" },
-                                            status = if i == 0usize { AvatarStatus.online } else { AvatarStatus.none },
-                                            badgeText = if isCompact() { itemBadges[i] } else { "" },
-                                            badgeTone = .accent,
-                                            showChevron = isCompact(),
-                                            selected = !isCompact() && selectedItem.get() == i,
-                                            grouped = true,
-                                            key = rowKey.view(),
-                                        ) {
-                                            selectedItem.set(i)
-                                            showDetail.set(true)
-                                        }
-                                        if i == 0usize {
-                                            divider(style = .{ padding = Insets.{ top = 0.0, right = 12.0, bottom = 0.0, left = 60.0 } })
-                                        }
-                                    }
-                                }
-                                groupedList(header = "WORKSPACE", key = "gl-work") {
-                                    for i in 2usize..4usize {
-                                        rowKey := f"row-{i}"
-                                        if listRow(
-                                            itemTitles[i],
-                                            subtitle = itemSubs[i],
-                                            initials = if i == 2usize { "HR" } else { "MT" },
-                                            badgeText = if isCompact() { itemBadges[i] } else { "" },
-                                            badgeTone = .success,
-                                            showChevron = isCompact(),
-                                            selected = !isCompact() && selectedItem.get() == i,
-                                            grouped = true,
-                                            key = rowKey.view(),
-                                        ) {
-                                            selectedItem.set(i)
-                                            showDetail.set(true)
-                                        }
-                                        if i == 2usize {
-                                            divider(style = .{ padding = Insets.{ top = 0.0, right = 12.0, bottom = 0.0, left = 60.0 } })
-                                        }
-                                    }
-                                }
-                            },
-                            detail = {
-                                cur := selectedItem.get()
-                                heading(itemTitles[cur], role = .title3)
-                                text(itemSubs[cur], role = .callout, muted = true)
-                                divider()
-                                modeNote := responsive(
-                                    "Mobile (.compact): sheet slides up from bottom; actions use iOS bottom sheet.",
-                                    "Tablet/Split (.medium): side-by-side master-detail + centered modal sheet.",
-                                    "Desktop (.expanded): full sidebar + centered modal sheet & compact dialog.",
-                                )
-                                text(modeNote, role = .caption, muted = true)
-                                hstack(gap = 8.0, align = .center) {
-                                    if button("Open Sheet", variant = .solid, tone = .accent, size = .sm, key = "open-sh") {
-                                        showSheet.set(true)
-                                    }
-                                    if button("Actions", variant = .tonal, tone = .neutral, size = .sm, key = "open-ac") {
-                                        showActions.set(true)
-                                    }
-                                }
-                                msgCopy := lastMsg.withRef { |s| String.from(s.view()) }
-                                text(msgCopy.view(), role = .caption, muted = true)
-                            },
-                        )
-                    }
-                },
-                1usize => {
-                    vstack(gap = 0.0, flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0) }) {
-                        _ = navigationBar("Explore", key = "nb-exp")
-                        scrollView(gap = 10.0, padding = Insets.all(12.0), flex = 1.0, key = "exp-sc") {
-                            adaptiveGrid(compactCols = 1u32, mediumCols = 2u32, expandedCols = 3u32, gap = 10.0) {
-                                card(gap = 6.0, padding = Insets.all(12.0), elevation = .raised) {
-                                    heading("Adaptive Grid", role = .headline)
-                                    text("1 col on iPhone, 2 on iPad, 3 on Desktop.", role = .caption, muted = true)
-                                }
-                                card(gap = 6.0, padding = Insets.all(12.0), elevation = .raised) {
-                                    heading("Safe Area", role = .headline)
-                                    text("Respects Dynamic Island & home bar.", role = .caption, muted = true)
-                                }
-                                card(gap = 6.0, padding = Insets.all(12.0), elevation = .raised) {
-                                    heading("Hot Reload", role = .headline)
-                                    text("Powered by std.fs_watch.FileWatcher.", role = .caption, muted = true)
+                        if isCompact() && !showDetail.get() {
+                            vstack(align = .end, justify = .end, style = .{ width = .percent(1.0), height = .percent(1.0), padding = Insets.{ top = 16.0, right = 16.0, bottom = 16.0 + contentBottomInset(), left = 16.0 } }) {
+                                if floatingActionButton(Icons.add(), label = "Compose", key = "fab-compose") {
+                                    showSheet.set(true)
                                 }
                             }
                         }
-                    }
-                },
-                _ => {
-                    vstack(gap = 0.0, flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0) }) {
-                        _ = navigationBar("Settings", key = "nb-set")
-                        vstack(gap = 12.0, padding = Insets.all(14.0), flex = 1.0) {
-                            toggle("Live Sync", syncOn, key = "set-sync")
-                            if button("Show Action Sheet", variant = .tonal, tone = .danger, size = .sm, key = "set-act") {
-                                showActions.set(true)
-                            }
                         }
-                    }
-                },
+                    },
+                    1usize => {
+                        vstack(gap = 0.0, flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0) }) {
+                            navigationStack(
+                                exploreNav,
+                                "Explore",
+                                gap = 10.0,
+                                transition = .fade,
+                                key = "explore",
+                                root = {
+                                    filters := ["All", "Design", "Graphics", "Tools"]
+                                    hstack(gap = 8.0, align = .center, style = .{ flexShrink = 0.0 }) {
+                                        for i in 0usize..filters.len() {
+                                            chipKey := f"chip-{i}"
+                                            if chip(filters[i], selected = filterIdx.get() == i, key = chipKey.view()) {
+                                                filterIdx.set(i)
+                                            }
+                                        }
+                                    }
+                                    adaptiveGrid(compactCols = 1u32, mediumCols = 2u32, expandedCols = 3u32, gap = 10.0) {
+                                        topicCard(exploreNav, .grid)
+                                        topicCard(exploreNav, .safeArea)
+                                        topicCard(exploreNav, .reload)
+                                    }
+                                    gesturePad()
+                                },
+                                destination = { |topic| topicScreen(topic) },
+                            )
+                        }
+                    },
+                    _ => {
+                        vstack(gap = 0.0, flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0) }) {
+                            navigationStack(
+                                settingsNav,
+                                "Settings",
+                                root = {
+                                    groupedList(header = "Account", key = "gl-acct") {
+                                        if listRow("Amit's Workspace", subtitle = "Signed in on 3 devices", initials = "AW", grouped = true, key = "set-acct") {
+                                            settingsNav.push(.account)
+                                        }
+                                    }
+                                    groupedList(header = "Preferences", key = "gl-pref") {
+                                        settingsRow("Live Sync", syncOn, subtitle = "Keep every device current", icon = Icons.sync(), key = "set-sync")
+                                        listDivider()
+                                        settingsRow("Notifications", alertsOn, subtitle = "Alerts and badges", icon = Icons.bell(), key = "set-bell")
+                                        listDivider()
+                                        settingsRow("Night Shift", nightOn, subtitle = "Warmer colors after dark", icon = Icons.moon(), key = "set-night")
+                                    }
+                                    groupedList(header = "Danger Zone", key = "gl-danger") {
+                                        if listRow("Manage Data", subtitle = "Share, duplicate or delete", icon = Icons.trash(), grouped = true, key = "set-act") {
+                                            showActions.set(true)
+                                        }
+                                    }
+                                },
+                                destination = { |screen|
+                                    match screen {
+                                        .account => accountScreen(settingsNav),
+                                        .device(id) => deviceScreen(settingsNav, id),
+                                    }
+                                },
+                            )
+                        }
+                    },
+                }
             }
         }
 
         // Adaptive Sheet: bottom sheet on iPhone -> centered modal on Desktop!
         adaptiveSheet(showSheet, title = "Adaptive Sheet", key = "app-ad-sheet") {
-            text("On mobile (< 600px) this slides up as a full-width bottom sheet with a grab handle and safe-area inset.")
+            text("On mobile (< 600px) this slides up as a floating bottom sheet you can drag to expand or dismiss.")
             text("On desktop (>= 600px) the exact same code renders as a centered floating Liquid Glass modal.", role = .caption, muted = true)
             toggle("Enable Cloud Sync", syncOn, key = "sh-sync")
         }

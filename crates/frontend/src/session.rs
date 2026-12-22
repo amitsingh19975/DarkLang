@@ -11,6 +11,7 @@ use dark_lang_common::value_store::SharedValueStores;
 use dark_lang_diagnostics::basic::DiagnosticBuilder;
 use dark_lang_diagnostics::code_registry::DiagnosticCodeRegistry;
 use dark_lang_diagnostics::consumer::Consumer;
+use dark_lang_diagnostics::errors::diganostic_error::UnknownModule;
 use dark_lang_diagnostics::diag_msg;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{ContainsItself, DependsOnItself, TraitCycle};
@@ -495,6 +496,8 @@ pub struct Session {
     /// Pre-interned parser keywords and operator spellings (built once per session).
     pub words: Words,
     pub consumer: Arc<dyn Consumer>,
+    /// Failed header imports of files nothing has reached yet (see [`Session::report_held_imports`]).
+    pub(crate) held_imports: Vec<(FileId, Vec<(TokenIndex, String)>)>,
     pub codes: Arc<DiagnosticCodeRegistry>,
     pub sources: Sources,
     /// The operators the grammar knows: the stdlib's until `@operator` declarations are read.
@@ -603,6 +606,7 @@ impl Session {
             words,
             stores,
             consumer,
+            held_imports: Vec::new(),
             codes: dark_lang_diagnostics::code_registry(),
             sources: Sources::new(),
             workspace: Workspace::default(),
@@ -1644,6 +1648,43 @@ impl Driver for Session {
 }
 
 impl Session {
+    /// Reports the failed header imports of the files the program reaches: its own files and all they import. A library file
+    /// nothing imports was only declared because the library is checked as a whole.
+    fn report_held_imports(&mut self) {
+        if self.held_imports.is_empty() {
+            return;
+        }
+        let mut reached = vec![false; self.sources.len()];
+        let mut next: Vec<FileId> = (0..self.sources.len())
+            .map(|i| FileId::new(i as i32))
+            .filter(|&f| !self.workspace.trusted.contains(&self.sources.get(f).package))
+            .collect();
+        while let Some(file) = next.pop() {
+            if std::mem::replace(&mut reached[file.index()], true) {
+                continue;
+            }
+            if let Some(scope) = self.sources.get(file).lookup_scope() {
+                next.extend(scope.globs().iter().chain(scope.imported_modules()).chain(scope.preludes()).copied());
+            }
+        }
+        for (file, failed) in std::mem::take(&mut self.held_imports) {
+            if !reached[file.index()] {
+                self.held_imports.push((file, failed));
+                continue;
+            }
+            let source = self.sources.get(file);
+            let converter = TokenDiagnosticConverter::new(source.lexed.get().expect("the file is lexed"));
+            let emitter = Emitter::with_registry(&self.consumer, &converter, self.codes.clone());
+            for (at, msg) in failed {
+                emitter
+                    .error(at, UnknownModule::diag(&msg))
+                    .found_at_loc(at, diag_msg!(found(&msg)))
+                    .emit()
+                    .expect("emits");
+            }
+        }
+    }
+
     /// Where `e`'s name is written, and the name: what a report about the declaration points at.
     pub fn name_of(&self, e: EntityId) -> (TokenIndex, String) {
         let entity = self.entities.get(e);
@@ -1956,12 +1997,16 @@ impl Frontend {
     }
 
     pub fn run(&mut self, roots: &[Key]) -> Outcome {
-        self.sched.run_parallel(&mut self.session, roots, self.threads)
+        let outcome = self.sched.run_parallel(&mut self.session, roots, self.threads);
+        self.session.report_held_imports();
+        outcome
     }
 
     /// Runs `roots` with an explicit thread count (`1` = single-threaded, `0` = rayon global pool, `n` = `n` threads).
     pub fn run_parallel(&mut self, roots: &[Key], threads: usize) -> Outcome {
-        self.sched.run_parallel(&mut self.session, roots, threads)
+        let outcome = self.sched.run_parallel(&mut self.session, roots, threads);
+        self.session.report_held_imports();
+        outcome
     }
 
     pub fn key<S: Stage>(&self, unit: UnitId, stage: S) -> Key {

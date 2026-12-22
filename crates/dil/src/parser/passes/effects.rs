@@ -1,8 +1,8 @@
 //! `verify-effects`: the functions written `@semantics(no_unwind)` and `@semantics(no_alloc)` are held to it.
 //!
-//! * **`no_unwind`**: the body has no `cf.assert`, no `cf.panic`, no division (it traps on zero) and no indirect call, and calls only
+//! * **`no_unwind`**: the body has no `cf.assert`, no `cf.panic`, no division (it traps on zero) and no indirect or `dyn` call, and calls only
 //!   functions that cannot unwind.
-//! * **`no_alloc`**: the body has no `memref.alloc` / `memref.realloc`, no indirect call, and calls only functions that do not allocate.
+//! * **`no_alloc`**: the body has no `memref.alloc` / `memref.realloc`, no indirect or `dyn` call, and calls only functions that do not allocate.
 //!
 //! What a function does is found bottom-up, as `purity` does for `pure`: a function with a body is judged by it; a function with none (an
 //! `@extern`) is taken to unwind and to allocate unless it is tagged (`no_unwind`, `no_alloc`; `allocates` says the second outright).
@@ -25,24 +25,45 @@ pub struct VerifyEffectsPass;
 enum Effect2 {
     Unwind,
     Alloc,
+    Free,
 }
 
-/// Whether `op` itself (not what it calls) may unwind or allocate.
+/// Whether `name` calls something that is not known until the program runs.
+fn calls_unknown(name: &str) -> bool {
+    matches!(
+        name,
+        "func.call_indirect" | "dyn.call" | "gen.call" | "coro.resume" | "async.call" | "async.runtime.resume"
+            | "async.runtime.await_and_resume"
+    )
+}
+
+/// Whether `op` itself (not what it calls) may unwind, allocate or free.
 fn local(module: &Module, op: OpId, what: Effect2) -> bool {
-    match (what, module.get_string(module.op(op).name)) {
-        (Effect2::Unwind, "cf.assert" | "cf.panic" | "func.call_indirect") => true,
+    let name = module.get_string(module.op(op).name);
+    if calls_unknown(name) {
+        return true;
+    }
+    match (what, name) {
+        (Effect2::Unwind, "cf.assert" | "cf.panic") => true,
         (Effect2::Unwind, "arith.divsi" | "arith.divui" | "arith.remsi" | "arith.remui") => true,
-        (Effect2::Alloc, "memref.alloc" | "memref.realloc" | "func.call_indirect") => true,
+        (Effect2::Alloc, "memref.alloc" | "memref.realloc") => true,
+        // what LLVM IR or assembly does is not known
+        (
+            Effect2::Free,
+            "memref.dealloc" | "memref.realloc" | "gpu.dealloc" | "gpu.destroy_stream" | "llvm.call" | "llvm.invoke"
+            | "llvm.inline_asm",
+        ) => true,
         _ => false,
     }
 }
 
-/// The functions that may unwind (or may allocate): found by looking at every body and calling what is called.
+/// The functions that may unwind (or allocate, or free): found by looking at every body and calling what is called.
 fn may(module: &Module, ctx: &Context, what: Effect2) -> AHashSet<IdentifierId> {
     let func = module.intern_string("func.func");
     let (no_tag, yes_tag) = match what {
         Effect2::Unwind => ("no_unwind", ""),
-        Effect2::Alloc => ("no_alloc", "allocates"),
+        // a function with no body that promises not to allocate promises not to free either
+        Effect2::Alloc | Effect2::Free => ("no_alloc", "allocates"),
     };
     let mut bodies: Vec<(OpId, IdentifierId)> = Vec::new();
     let mut may: AHashSet<IdentifierId> = AHashSet::new();
@@ -53,7 +74,8 @@ fn may(module: &Module, ctx: &Context, what: Effect2) -> AHashSet<IdentifierId> 
         }
         let tagged_no = has_semantics(module, ctx, o, no_tag);
         let has_body = d.regions.iter().any(|&r| !module.region(r).blocks.is_empty());
-        if tagged_no {
+        // `no_alloc` on a body is checked against allocations only, so it says nothing about what the body frees
+        if tagged_no && !(what == Effect2::Free && has_body) {
             continue;
         }
         if (!yes_tag.is_empty() && has_semantics(module, ctx, o, yes_tag)) || !has_body {
@@ -91,10 +113,10 @@ pub fn may_unwind_functions(module: &Module, ctx: &Context) -> AHashSet<Identifi
     may(module, ctx, Effect2::Unwind)
 }
 
-/// Whole-program set of functions that may allocate/free memory (including bodyless `@extern` functions
-/// not tagged `@semantics(no_alloc)`).
-pub fn may_alloc_functions(module: &Module, ctx: &Context) -> AHashSet<IdentifierId> {
-    may(module, ctx, Effect2::Alloc)
+/// Whole-program set of functions that may free memory (including bodyless `@extern` functions not
+/// tagged `@semantics(no_alloc)`). Freeing is not allocating: a destructor only frees.
+pub fn may_free_functions(module: &Module, ctx: &Context) -> AHashSet<IdentifierId> {
+    may(module, ctx, Effect2::Free)
 }
 
 impl Pass for VerifyEffectsPass {
@@ -154,7 +176,7 @@ impl Pass for VerifyEffectsPass {
             let at = format!("@{f}");
             match what {
                 Effect2::Unwind => cx.diagnostics().error_at(op, NoUnwindBroken::diag(&at, &name)),
-                Effect2::Alloc => cx.diagnostics().error_at(op, NoAllocBroken::diag(&at, &name)),
+                Effect2::Alloc | Effect2::Free => cx.diagnostics().error_at(op, NoAllocBroken::diag(&at, &name)),
             }
         }
         if failed { Err(PassFailure) } else { Ok(()) }

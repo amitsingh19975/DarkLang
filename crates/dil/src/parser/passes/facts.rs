@@ -96,7 +96,7 @@ impl Pass for ExportFactsPass {
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
         let ctx = cx.ctx_shared();
-        let (functions, modes, pure, effects, may_unwind, may_alloc) = {
+        let (functions, modes, pure, effects, may_unwind, may_free) = {
             let module = cx.module();
             let func = module.intern_string("func.func");
             let functions: Vec<OpId> = ops_under(module, target)
@@ -115,7 +115,7 @@ impl Pass for ExportFactsPass {
                 pure_functions(module, ctx, module.root),
                 super::purity::infer_effects(module, ctx, module.root),
                 super::effects::may_unwind_functions(module, ctx),
-                super::effects::may_alloc_functions(module, ctx),
+                super::effects::may_free_functions(module, ctx),
             )
         };
         let mut ed = cx.edit()?;
@@ -195,13 +195,13 @@ impl Pass for ExportFactsPass {
                 hinted += 1;
             }
             // Propagate verified/declared `@semantics(no_unwind)` and `@semantics(no_alloc)` to LLVM
-            // (`nounwind` on `@extern` and bodies; `nofree` on non-allocating functions).
+            // (`nounwind` on `@extern` and bodies; `nofree` on functions that free nothing).
             if sym.is_valid() && !has_attr(ed.module(), ctx, f, "naked") {
                 if !may_unwind.contains(&sym) && !has_attr(ed.module(), ctx, f, "nounwind") {
                     ed.set_attr(ctx, f, "nounwind", unit);
                     hinted += 1;
                 }
-                if !may_alloc.contains(&sym) && !has_attr(ed.module(), ctx, f, "nofree") {
+                if !may_free.contains(&sym) && !has_attr(ed.module(), ctx, f, "nofree") {
                     ed.set_attr(ctx, f, "nofree", unit);
                     hinted += 1;
                 }
@@ -341,5 +341,19 @@ mod tests {
                 && !text.contains("memref.load %d[%i] {readonly}"),
             "{text}"
         );
+    }
+
+    /// A destructor allocates nothing and still frees: told `nofree`, LLVM may assume the memory lives on.
+    #[test]
+    fn what_frees_is_not_marked_nofree() {
+        let text = exported(
+            "func.func @release(%a: memref<?xi32> {own}) {\n memref.dealloc %a : memref<?xi32>\n func.return\n}\n\
+            func.func @through(%a: memref<?xi32> {own}) {\n func.call @release(%a) : (memref<?xi32>) -> ()\n func.return\n}\n\
+            func.func @keeps(%x: i32) -> i32 {\n func.return %x : i32\n}",
+        );
+        let header = |name: &str| text.lines().find(|l| l.contains(&format!("@{name}("))).expect("the function").to_owned();
+        assert!(!header("release").contains("nofree"), "{text}");
+        assert!(!header("through").contains("nofree"), "{text}");
+        assert!(header("keeps").contains("nofree"), "{text}");
     }
 }

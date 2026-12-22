@@ -242,6 +242,10 @@ impl Fingerprint {
         for a in &cfg.link_args {
             self.update_str(a);
         }
+        self.update_u64(cfg.llvm_args.len() as u64);
+        for a in &cfg.llvm_args {
+            self.update_str(a);
+        }
         self.update_u64(cfg.defines.len() as u64);
         for (k, v) in &cfg.defines {
             self.update_str(k);
@@ -493,6 +497,9 @@ pub(crate) fn object_fingerprint(dil_text: &str, cfg: &JobConfig) -> String {
         Some(true) => 2,
     });
     fp.update_opt_str(cfg.sysroot.as_deref());
+    for a in &cfg.llvm_args {
+        fp.update_str(a);
+    }
     fp.finish_hex()
 }
 

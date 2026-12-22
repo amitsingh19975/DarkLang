@@ -243,7 +243,7 @@ extend $T where Integer(T) {
     /// assert(wide == -42)
     /// ```
     @inline
-    to :: fn(self, $U: type) -> U where Integer(U) && sameLaneShape(T, U) {
+    to :: fn(self, @written $U: type) -> U where Integer(U) && sameLaneShape(T, U) {
         v: Base(T) = #if T == Base(T) { self } else { builtin.integer.baseValue(self) }
         base: Base(U) = rawIntCast(v, Base(U))
         #if T.Info.lanes == 1 && !T.Info.flags.scalable {
@@ -397,7 +397,7 @@ extend $T where Integer(T) {
     /// ```
     @pure
     @inline
-    to :: fn(self, $U: type) -> U where Floating(U) && sameLaneShape(T, U) {
+    to :: fn(self, @written $U: type) -> U where Floating(U) && sameLaneShape(T, U) {
         v: Base(T) = #if T == Base(T) { self } else { builtin.integer.baseValue(self) }
         #if T.Info.flags.signed {
             return #ir(!F = Base(T), !D = U, %v = v) {

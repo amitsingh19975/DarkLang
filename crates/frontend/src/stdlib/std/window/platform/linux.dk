@@ -142,7 +142,7 @@ static inline int32_t dark_x11_poll_event(DarkX11Win *w, DarkX11Event *out) {
                 out->x = (float)ev.xbutton.x; out->y = (float)ev.xbutton.y;
                 out->mods = dark_x11_mods(ev.xbutton.state);
                 if (ev.type == ButtonPress && (ev.xbutton.button == 4 || ev.xbutton.button == 5)) {
-                    out->kind = 7; out->x = 0.0f; out->y = (ev.xbutton.button == 4) ? 1.0f : -1.0f; return 1;
+                    out->kind = 7; out->x = 0.0f; out->y = (ev.xbutton.button == 4) ? 40.0f : -40.0f; return 1;
                 }
                 out->kind = (ev.type == ButtonPress) ? 5 : 6;
                 out->a = ev.xbutton.button;

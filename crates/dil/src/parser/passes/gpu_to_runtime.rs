@@ -17,12 +17,13 @@ use smallvec::SmallVec;
 use crate::parser::ir::attr::{AttrValue, DenseData, ElemKind};
 use crate::parser::ir::context::Context;
 use crate::parser::ir::ids::{AttrId, BlockId, OpId, RegionId, TypeId, ValueId};
-use crate::parser::ir::loc::TokenSpanIndex;
+use crate::parser::ir::loc::{LocId, TokenSpanIndex};
 use crate::parser::ir::module::Module;
 use crate::parser::ir::op::RegionKind;
 use crate::parser::ir::types::{Dim, Field, FloatKind, StructLayout, Type, TypeSig};
 use crate::parser::ir::value::ValueDef;
-use crate::parser::pass::{Editor, Pass, PassCx, PassResult, Place};
+use crate::parser::pass::{Editor, Pass, PassCx, PassLoc, PassResult, Place};
+use dark_lang_diagnostics::errors::diganostic_error::KernelRejected;
 
 /// How to materialize a captured Metal `params` slot in the original (pre-VM-lowered) module.
 #[derive(Clone, Debug)]
@@ -62,12 +63,13 @@ pub struct AotMslArtifact {
     pub written: Vec<bool>,
 }
 
-type MslEmitterFn = fn(&Context, &Module, OpId, &TargetSpec) -> Option<AotMslArtifact>;
+/// Why the emitter could not take a kernel, when it could not.
+type MslEmitterFn = fn(&Context, &Module, OpId, &TargetSpec) -> Result<AotMslArtifact, String>;
 
 static MSL_EMITTER: OnceLock<MslEmitterFn> = OnceLock::new();
 
 thread_local! {
-    static PRECOMPUTED_MSL: RefCell<std::collections::HashMap<u64, AotMslArtifact>> =
+    static PRECOMPUTED_MSL: RefCell<std::collections::HashMap<u64, Result<AotMslArtifact, String>>> =
         RefCell::new(std::collections::HashMap::new());
 }
 
@@ -87,16 +89,16 @@ pub fn call_msl_emitter(
     module: &Module,
     op: OpId,
     target: &TargetSpec,
-) -> Option<AotMslArtifact> {
-    MSL_EMITTER.get().and_then(|emit| emit(ctx, module, op, target))
+) -> Option<Result<AotMslArtifact, String>> {
+    MSL_EMITTER.get().map(|emit| emit(ctx, module, op, target))
 }
 
 /// Installs precomputed MSL artifacts keyed by each `gpu.launch`'s `gpu_aot_id` attribute.
-pub fn set_precomputed_msl(map: std::collections::HashMap<u64, AotMslArtifact>) {
+pub fn set_precomputed_msl(map: std::collections::HashMap<u64, Result<AotMslArtifact, String>>) {
     PRECOMPUTED_MSL.with(|cell| *cell.borrow_mut() = map);
 }
 
-fn take_precomputed_msl(id: u64) -> Option<AotMslArtifact> {
+fn take_precomputed_msl(id: u64) -> Option<Result<AotMslArtifact, String>> {
     PRECOMPUTED_MSL.with(|cell| cell.borrow_mut().remove(&id))
 }
 
@@ -258,8 +260,10 @@ impl Pass for GpuToRuntimePass {
             return Ok(());
         }
         let ctx = cx.ctx;
-        let mut ed = cx.edit()?;
-        run_gpu_to_runtime(&mut ed, ctx);
+        let rejected = run_gpu_to_runtime(&mut cx.edit()?, ctx);
+        for (launch, why) in rejected {
+            cx.diagnostics().warning_at(PassLoc::Loc(launch), KernelRejected::diag(&why));
+        }
         Ok(())
     }
 }
@@ -349,6 +353,11 @@ fn device_prop_code(name: &str) -> i32 {
         "has_mma" => 16,
         _ => -1,
     }
+}
+
+fn builds_for_apple(module: &Module) -> bool {
+    use dark_lang_features::os::OperatingSystem as Os;
+    matches!(module.target.triple.os, Os::MacOS | Os::Darwin | Os::IOS | Os::TvOS | Os::WatchOS | Os::VisionOS)
 }
 
 fn target_kind_code(name: Option<&str>) -> i8 {
@@ -1419,7 +1428,10 @@ fn outline_cpu_fallback(
     fn_name
 }
 
-fn run_gpu_to_runtime(ed: &mut Editor<'_>, ctx: &Context) {
+/// Lowers every launch and gives back the ones Metal refused, with the reason. The launch op is gone by then, so each is
+/// named by the location it had.
+fn run_gpu_to_runtime(ed: &mut Editor<'_>, ctx: &Context) -> Vec<(LocId, String)> {
+    let mut rejected: Vec<(LocId, String)> = Vec::new();
     let root_blk = ed.module().region(ed.module().op(ed.module().root).regions[0]).blocks[0];
     let idx_ty = ctx.intern_type(Type::Index);
     let ptr_ty = ctx.intern_type(Type::Ptr);
@@ -1570,12 +1582,21 @@ fn run_gpu_to_runtime(ed: &mut Editor<'_>, ctx: &Context) {
         // Try emitting an AOT Metal Shading Language kernel before outlining/erasing `launch_op`.
         let precomputed = attr_int(ctx, ed.module(), launch_op, "gpu_aot_id")
             .and_then(|id| take_precomputed_msl(id as u64));
-        let msl_art = precomputed.or_else(|| {
-            MSL_EMITTER.get().and_then(|emit| {
-                let target = "air64-apple-macosx".parse::<TargetSpec>().ok()?;
-                emit(ctx, ed.module(), launch_op, &target)
-            })
+        let emitted = precomputed.or_else(|| {
+            let target = "air64-apple-macosx".parse::<TargetSpec>().ok()?;
+            call_msl_emitter(ctx, ed.module(), launch_op, &target)
         });
+        let msl_art = match emitted {
+            Some(Ok(art)) => Some(art),
+            Some(Err(why)) => {
+                // only a launch that could have run on this target's GPU loses anything
+                if builds_for_apple(ed.module()) && matches!(target_kind_code(device_attr.as_deref()), 0 | 2) {
+                    rejected.push((loc, why));
+                }
+                None
+            }
+            None => None,
+        };
 
         // Pack Metal's 8-byte-slot `constant uchar* params` buffer if MSL was emitted.
         let (gpu_params_ptr, gpu_params_len) = match &msl_art {
@@ -2008,4 +2029,5 @@ fn run_gpu_to_runtime(ed: &mut Editor<'_>, ctx: &Context) {
             ed.erase_op(fop);
         }
     }
+    rejected
 }

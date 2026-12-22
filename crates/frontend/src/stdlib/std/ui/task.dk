@@ -30,7 +30,7 @@ use.syntax std.core.syntax
 /// Cooperative, lock-free cancellation token passed to background tasks (`Send + Sync + Clone`).
 ///
 /// Automatically cancelled when a `useTask` dependency changes, the owning view unmounts,
-/// or the [`UiSession`] drops.
+/// or the `UiSession` drops.
 CancelToken :: struct {
     @private(file)
     flag: Arc(Atomic(bool)),
@@ -180,7 +180,7 @@ where Send(T) && Move(T) && Clone(T) {
 /// Runs `work(input)` on a background OS thread (enforced `Send` at compile time), then invokes
 /// `onDone(result)` safely back on the **UI thread** (where capturing `State(T)` is completely safe).
 ///
-/// If the [`UiSession`] drops before `work` finishes, `onDone` is safely discarded without running.
+/// If the `UiSession` drops before `work` finishes, `onDone` is safely discarded without running.
 spawnBg :: fn(
     /// Input value moved into the background worker (`Send + Move`).
     input: move $A,
@@ -236,7 +236,7 @@ TaskSlot :: struct($R: type) {
 /// Declarative background task hook: runs `work(dep, cancel)` on a background thread on mount and
 /// whenever [`dep`] changes, automatically cancelling superseded runs and discarding stale results.
 ///
-/// Also cancels automatically when the owning view unmounts or the [`UiSession`] drops.
+/// Also cancels automatically when the owning view unmounts or the `UiSession` drops.
 useTask :: fn(
     /// Dependency value passed by value into `work` (`Hash + Send + Move`).
     dep: move $D,
@@ -245,7 +245,7 @@ useTask :: fn(
     /// Background worker (`Send` — cannot capture `State` or UI handles).
     work: move some fn(D, CancelToken) -> $R,
 )
-/// Current [`TaskState(R)`] (`.loading` or `.ready(value)`).
+/// Current `TaskState(R)` (`.loading` or `.ready(value)`).
 -> TaskState(R)
 where Hash(D) && Send(D) && Move(D) && Send(work.Type) && Send(R) && Move(R) && Clone(R) {
     f := activeFrame()

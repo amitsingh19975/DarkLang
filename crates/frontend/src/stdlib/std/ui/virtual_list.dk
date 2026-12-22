@@ -291,7 +291,7 @@ ScrollState :: struct {
 extend ScrollState {
     /// Scrolls so that item [`index`] is positioned according to [`align`] plus an optional pixel
     /// [`offset`] (positive shifts further down, negative leaves breathing room above).
-    /// Pass `animated = true` (or call [`animateScrollToItem`]) for smooth eased scrolling.
+    /// Pass `animated = true` (or call `animateScrollToItem`) for smooth eased scrolling.
     scrollToItem :: fn(
         in self,
         index: usize,
@@ -374,7 +374,7 @@ extend ScrollState {
     /// Index of the first item currently visible at the top of the viewport (excluding overscan).
     firstVisibleItemIndex :: fn(in self) -> usize = unsafe { self.cell.ptr.*.value.firstVisibleIndex }
 
-    /// Pixel offset scrolled past the top edge of [`firstVisibleItemIndex`].
+    /// Pixel offset scrolled past the top edge of `firstVisibleItemIndex`.
     firstVisibleItemScrollOffset :: fn(in self) -> f32 = unsafe { self.cell.ptr.*.value.firstVisibleOffset }
 
     /// Inclusive-exclusive `(start, end)` index range rendered in the last frame (including overscan).

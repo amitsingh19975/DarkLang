@@ -32,7 +32,7 @@ len :: fn(x: in E) -> usize {
 
 main :: fn() -> i64 {
     // interpolation: `str` views kept in memory
-    println(f"n={1} s={"hi"} {Color.all():?}")
+    println(f"n={1} s={"hi"} {Color.all()}")
     sq := Sq.{ s = 3 }
     rect := Rect.{ w = 2, h = 5 }
     sum: i64 = 0

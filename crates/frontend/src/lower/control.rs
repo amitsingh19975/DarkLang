@@ -1399,8 +1399,13 @@ impl<'a> FnCx<'a> {
         }
         if let Some(exh) = exhausted {
             b.at(exh);
+            let none = match self.s.types.get(ty) {
+                crate::types::ty::Type::Nominal { entity, .. } => self.s.enum_variant_index(*entity, self.s.common.none),
+                _ => None,
+            };
+            let none = none.ok_or_else(|| self.not_yet(at, "a loop value that is no `Option`"))?;
             let none_val = self
-                .variant(lw, b, source, at, ty, 0, &[])?
+                .variant(lw, b, source, at, ty, none, &[])?
                 .ok_or_else(|| self.not_yet(at, "loop exhaustion `Option.none` value"))?;
             b.br(exit, &[none_val]);
         }

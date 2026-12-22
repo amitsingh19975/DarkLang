@@ -13,6 +13,9 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 
+use dark_lang_dil::parser::ir::ids::TypeId;
+use dark_lang_dil::parser::ir::layout::{field_offsets, layout_of};
+
 use dark_lang_dil::parser::ir::{
     attr::AttrValue,
     context::Context,
@@ -150,6 +153,8 @@ impl Ty {
 enum Space {
     Device,
     Threadgroup,
+    /// A slot of one thread's stack (`llvm.alloca`).
+    Thread,
 }
 
 impl Space {
@@ -157,6 +162,7 @@ impl Space {
         match self {
             Space::Device => "device",
             Space::Threadgroup => "threadgroup",
+            Space::Thread => "thread",
         }
     }
 }
@@ -166,6 +172,8 @@ enum Val {
     Scalar(String, Ty),
     /// A pointer as an expression of type `<space> uchar*`.
     Ptr(String, Space, Option<usize>),
+    /// A struct, held as its fields.
+    Struct(Vec<Val>),
 }
 
 struct Emitter<'a> {
@@ -413,7 +421,11 @@ impl Emitter<'_> {
                 };
                 Ty::Vec(sc, n)
             }
-            _ => return Err("a type Metal has no form for (i8 to i64, index, f16, bf16, f32, i1: Metal has no f64)".into()),
+            _ => {
+                let mut name = String::new();
+                let _ = dark_lang_dil::parser::ir::dumper::Writer::new(&mut name).write_type(self.ctx, self.module, ty);
+                return Err(format!("a type Metal has no form for: {name} (it has i8 to i64, index, f16, bf16, f32, i1 and structs of them, no f64)"));
+            }
         })
     }
 
@@ -510,6 +522,7 @@ impl Emitter<'_> {
         match self.val(v)? {
             Val::Scalar(s, t) => Ok((s, t)),
             Val::Ptr(..) => Err("a pointer where a number is expected".into()),
+            Val::Struct(_) => Err("a struct where a number is expected".into()),
         }
     }
 
@@ -518,6 +531,7 @@ impl Emitter<'_> {
         match self.val(v)? {
             Val::Ptr(p, s, b) => Ok((p, s, b)),
             Val::Scalar(..) => Err("a number where a pointer is expected".into()),
+            Val::Struct(_) => Err("a struct where a pointer is expected".into()),
         }
     }
 
@@ -1121,8 +1135,56 @@ impl Emitter<'_> {
         let Some(AttrValue::Type(elem, _)) = attr_of(self.ctx, self.module, op, "elem_type") else {
             return Err("llvm.getelementptr has no element type".into());
         };
-        let t = self.ty(*elem)?;
-        Ok(u64::from(t.bits() / 8) * u64::from(t.lanes()))
+        // the host's layout: the bytes of a buffer were written by it
+        Ok(layout_of(self.module, self.ctx, *elem).ok_or("llvm.getelementptr over a type with no size")?.size)
+    }
+
+    /// The struct at `p`, each field read where the host put it.
+    fn load_struct(&mut self, p: &str, space: Space, ty: TypeId) -> Result<Val, String> {
+        let mut parts = Vec::new();
+        for (field, offset) in self.struct_fields(ty)? {
+            let at = format!("({p} + {offset}ul)");
+            if matches!(self.ctx.get_type(field.base()), Some(Type::Struct { .. })) {
+                parts.push(self.load_struct(&at, space, field)?);
+                continue;
+            }
+            // read now: the memory may be written before the field is used
+            let ty = self.ty(field)?;
+            let name = self.fresh();
+            let _ = writeln!(self.decls, "    {} {name};", ty.msl());
+            self.line(format!("{name} = {};", load_expr(&at, space, ty, false)));
+            parts.push(Val::Scalar(name, ty));
+        }
+        Ok(Val::Struct(parts))
+    }
+
+    fn store_struct(&mut self, p: &str, space: Space, ty: TypeId, value: &Val) -> Result<(), String> {
+        let Val::Struct(parts) = value else {
+            return Err("a struct value of another shape".into());
+        };
+        for ((field, offset), part) in self.struct_fields(ty)?.into_iter().zip(parts) {
+            let at = format!("({p} + {offset}ul)");
+            match part {
+                Val::Struct(_) => self.store_struct(&at, space, field, part)?,
+                Val::Scalar(v, ty) => self.line(store_line(&at, space, *ty, false, v)),
+                Val::Ptr(..) => return Err("a pointer stored in memory".into()),
+            }
+        }
+        Ok(())
+    }
+
+    /// The type and byte offset of each field of the struct `ty`.
+    fn struct_fields(&self, ty: TypeId) -> Result<Vec<(TypeId, u64)>, String> {
+        let Some(Type::Struct { fields, .. }) = self.ctx.get_type(ty.base()) else {
+            return Err("not a struct".into());
+        };
+        let offsets = field_offsets(self.module, self.ctx, ty).ok_or("a struct whose fields have no byte offsets (packed)")?;
+        Ok(fields.iter().map(|f| f.ty).zip(offsets).collect())
+    }
+
+    /// Whether `op` takes apart a struct that is held as its fields (not the pair `cmpxchg` gives).
+    fn holds_struct(&self, op: OpId) -> bool {
+        self.module.op(op).operands.first().is_some_and(|o| matches!(self.values.get(&o.value), Some(Val::Struct(_))))
     }
 
     /// Single-instruction Metal SIMD reduction across a 32-lane simdgroup when supported.
@@ -1421,35 +1483,46 @@ impl Emitter<'_> {
                 let v = self.module.op(op).results[0].0;
                 self.values.insert(v, Val::Ptr(format!("({p} + {n} * {size}ul)"), space, slot));
             }
+            "llvm.alloca" => {
+                let count = self.constant(self.module.op(op).operands.first().ok_or("a missing operand")?.value).ok_or("an llvm.alloca whose size is not a constant")?;
+                let Some(AttrValue::Type(elem, _)) = attr_of(self.ctx, self.module, op, "elem_type") else {
+                    return Err("llvm.alloca has no element type".into());
+                };
+                let each = layout_of(self.module, self.ctx, *elem).ok_or("an llvm.alloca of a type with no size")?.size;
+                let bytes = count.checked_mul(each).ok_or("an llvm.alloca too large")?.max(1);
+                let n = self.next;
+                self.next += 1;
+                let _ = writeln!(self.decls, "    thread uchar slot{n}[{bytes}] __attribute__((aligned(16)));");
+                let v = self.module.op(op).results[0].0;
+                self.values.insert(v, Val::Ptr(format!("(&slot{n}[0])"), Space::Thread, None));
+            }
             "llvm.load" => {
                 let (p, space, _) = self.ptr(op, 0)?;
-                let ty = self.ty(self.module.value(self.module.op(op).results[0].0).ty)?;
-                let t = if ty == Ty::Bool { "uchar".to_owned() } else { ty.msl() };
-                let aligned = self.vector_aligned(op, ty);
-                let expr = if let Ty::Vec(..) = ty {
-                    if aligned { format!("*(({} {t}*){p})", space.word()) } else { format!("{}(*(({} packed_{t}*){p}))", ty.msl(), space.word()) }
+                let result = self.module.op(op).results[0].0;
+                let ty = self.module.value(result).ty;
+                if matches!(self.ctx.get_type(ty.base()), Some(Type::Struct { .. })) {
+                    let value = self.load_struct(&p, space, ty)?;
+                    self.values.insert(result, value);
                 } else {
-                    let load = format!("*(({} {t}*){p})", space.word());
-                    if ty == Ty::Bool { format!("({load} != 0)") } else { load }
-                };
-                self.result(op, expr, ty);
+                    let ty = self.ty(ty)?;
+                    let aligned = self.vector_aligned(op, ty);
+                    self.result(op, load_expr(&p, space, ty, aligned), ty);
+                }
             }
             "llvm.store" => {
-                let (v, ty) = self.scalar(op, 0)?;
+                let v = self.module.op(op).operands.first().ok_or("a missing operand")?.value;
                 let (p, space, slot) = self.ptr(op, 1)?;
                 self.mark_written(slot);
-                let t = if ty == Ty::Bool { "uchar".to_owned() } else { ty.msl() };
-                let aligned = self.vector_aligned(op, ty);
-                if let Ty::Vec(..) = ty {
-                    // (packed vectors have no alignment beyond their lanes', so they may be anywhere in a buffer; `{align = N}` with N the size of the vector says it is aligned)
-                    if aligned {
-                        self.line(format!("*(({} {t}*){p}) = {v};", space.word()));
-                    } else {
-                        self.line(format!("*(({} packed_{t}*){p}) = packed_{t}({v});", space.word()));
+                match self.val(v)? {
+                    value @ Val::Struct(_) => {
+                        let ty = self.module.value(v).ty;
+                        self.store_struct(&p, space, ty, &value)?;
                     }
-                } else {
-                    let value = if ty == Ty::Bool { format!("(uchar)({v})") } else { v };
-                    self.line(format!("*(({} {t}*){p}) = {value};", space.word()));
+                    Val::Scalar(v, ty) => {
+                        let aligned = self.vector_aligned(op, ty);
+                        self.line(store_line(&p, space, ty, aligned, &v));
+                    }
+                    Val::Ptr(..) => return Err("a pointer stored in memory".into()),
                 }
             }
             "llvm.atomicrmw" => {
@@ -1493,6 +1566,20 @@ impl Emitter<'_> {
                 let r = self.module.op(op).results[0].0;
                 self.values.insert(r, Val::Scalar(t, ty));
                 self.swapped.insert(r, Val::Scalar(flag, Ty::Bool));
+            }
+            "struct.extract" if self.holds_struct(op) => {
+                let held = self.module.op(op).operands[0].value;
+                let field = attr_text(self.ctx, self.module, op, "field").unwrap_or_default();
+                let at = match self.ctx.get_type(self.module.value(held).ty.base()) {
+                    Some(Type::Struct { fields, .. }) => fields.iter().enumerate().position(|(i, f)| self.module.get_string(f.name) == field || i.to_string() == field),
+                    _ => None,
+                };
+                let Val::Struct(parts) = self.val(held)? else {
+                    return Err("a struct value in a kernel".into());
+                };
+                let part = at.and_then(|i| parts.get(i).cloned()).ok_or("a struct.extract of no such field")?;
+                let r = self.module.op(op).results[0].0;
+                self.values.insert(r, part);
             }
             "struct.extract" => {
                 // a part of what `cmpxchg` gives
@@ -1747,6 +1834,7 @@ impl Emitter<'_> {
         match self.val(v)? {
             Val::Scalar(s, t) => Ok((s, t)),
             Val::Ptr(..) => Err("a pointer where a scalar is expected".into()),
+            Val::Struct(_) => Err("a struct where a scalar is expected".into()),
         }
     }
 
@@ -2209,6 +2297,26 @@ fn same_host_ptr(ctx: &Context, module: &Module, a: ValueId, b: ValueId, depth: 
                 && da.operands.iter().zip(&db.operands).all(|(xa, xb)| same_host_ptr(ctx, module, xa.value, xb.value, depth + 1))
         }
         _ => false,
+    }
+}
+
+/// The value of type `ty` (not a struct) at `p`.
+fn load_expr(p: &str, space: Space, ty: Ty, aligned: bool) -> String {
+    let space = space.word();
+    match ty {
+        // (packed vectors have no alignment beyond their lanes', so they may be anywhere in a buffer)
+        Ty::Vec(..) if !aligned => format!("{t}(*(({space} packed_{t}*){p}))", t = ty.msl()),
+        Ty::Bool => format!("(*(({space} uchar*){p}) != 0)"),
+        _ => format!("*(({space} {}*){p})", ty.msl()),
+    }
+}
+
+fn store_line(p: &str, space: Space, ty: Ty, aligned: bool, v: &str) -> String {
+    let space = space.word();
+    match ty {
+        Ty::Vec(..) if !aligned => format!("*(({space} packed_{t}*){p}) = packed_{t}({v});", t = ty.msl()),
+        Ty::Bool => format!("*(({space} uchar*){p}) = (uchar)({v});"),
+        _ => format!("*(({space} {}*){p}) = {v};", ty.msl()),
     }
 }
 

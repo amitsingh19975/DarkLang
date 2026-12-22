@@ -50,6 +50,9 @@ pub struct Declared {
     pub checks: Vec<ImportCheck>,
     pub bindings: Vec<(String, EntityId)>,
     pub pending: Option<Box<PendingCtIfs>>,
+    /// Header imports that failed, not yet reported: a library file's counts only if the program reaches the file (another
+    /// target's platform module imports headers this machine does not have).
+    pub failed_c: Vec<(TokenIndex, String)>,
 }
 
 /// Declares the file `file`; `make` adds an entity and gives its id; `resolve_c` materializes `use @c(...)` modules.
@@ -83,6 +86,7 @@ pub fn declare(
         pending_ct_ifs: VecDeque::new(),
         pending_macros: VecDeque::new(),
         resolve_c,
+        failed_c: Vec::new(),
     };
     for item in tree.nodes(tree.root()) {
         d.item(item, &mut make);
@@ -137,6 +141,7 @@ pub fn declare(
         checks: d.checks,
         bindings: d.bindings,
         pending,
+        failed_c: d.failed_c,
     }
 }
 
@@ -175,6 +180,7 @@ pub fn declare_branch_items(
         pending_ct_ifs: VecDeque::new(),
         pending_macros: VecDeque::new(),
         resolve_c,
+        failed_c: Vec::new(),
     };
     for item in tree.nodes(branch) {
         d.item(item, &mut make);
@@ -183,6 +189,7 @@ pub fn declare_branch_items(
     declared.checks = d.checks;
     declared.bindings = d.bindings;
     pending.first = d.first;
+    declared.failed_c.append(&mut d.failed_c);
     // Prepend nested `using #if` blocks in source order so they expand before subsequent siblings.
     for nested in d.pending_ct_ifs.into_iter().rev() {
         pending.queue.push_front(nested);
@@ -226,6 +233,7 @@ pub fn declare_macro_items(
         pending_ct_ifs: VecDeque::new(),
         pending_macros: VecDeque::new(),
         resolve_c,
+        failed_c: Vec::new(),
     };
     for item in tree.nodes(tree.root()) {
         d.item(item, &mut make);
@@ -235,6 +243,7 @@ pub fn declare_macro_items(
     declared.checks = d.checks;
     declared.bindings = d.bindings;
     pending.first = d.first;
+    declared.failed_c.append(&mut d.failed_c);
     for m in d.pending_macros {
         pending.macros.push_back(m);
     }
@@ -256,6 +265,7 @@ struct Declarer<'a> {
     pending_ct_ifs: VecDeque<NodeId>,
     pending_macros: VecDeque<(EntityId, FileId, NodeId)>,
     resolve_c: &'a mut dyn FnMut(dark_lang_clang_import::CImportSpec) -> Result<FileId, String>,
+    failed_c: Vec<(TokenIndex, String)>,
 }
 
 /// A `use` path: relative (`.m...`) or not, and its segments (name, token).
@@ -585,11 +595,7 @@ impl Declarer<'_> {
                 }
                 Err(msg) => {
                     let at = self.tree.span(path_node).start_index();
-                    self.emitter
-                        .error(at, UnknownModule::diag(&msg))
-                        .found_at_loc(at, diag_msg!(found(&msg)))
-                        .emit()
-                        .expect("emits");
+                    self.failed_c.push((at, msg));
                 }
             }
             return;
@@ -661,11 +667,7 @@ impl Declarer<'_> {
                 Ok(m) => Import::Module(m),
                 Err(msg) => {
                     let at = self.tree.span(target).start_index();
-                    self.emitter
-                        .error(at, UnknownModule::diag(&msg))
-                        .found_at_loc(at, diag_msg!(found(&msg)))
-                        .emit()
-                        .expect("emits");
+                    self.failed_c.push((at, msg));
                     Import::Unresolved
                 }
             };

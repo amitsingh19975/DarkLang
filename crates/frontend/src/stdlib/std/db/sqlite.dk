@@ -514,7 +514,7 @@ DbEvent :: struct {
     rowId: i64,
 }
 
-/// Opaque subscription token returned by [`Database.onChange`] and [`Prefs.onChange`].
+/// Opaque subscription token returned by [`Database.onChange`] and `Prefs.onChange`.
 ListenerId :: struct {
     raw: u64,
 }

@@ -1224,6 +1224,8 @@ impl<'a> Checker<'a> {
                 );
                 Ok(step.target)
             }
+            // a type still to be computed (`builtin.ptr.make(T)` of a generic): each instance checks it
+            None if self.s.types.is_open(ty) => Ok(self.s.types.deferred()),
             None => {
                 let name = self.ty_name(ty);
                 let help = "`.*` requires `Deref`; a plain value is read by its name";

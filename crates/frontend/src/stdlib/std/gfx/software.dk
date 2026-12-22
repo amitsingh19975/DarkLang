@@ -15,7 +15,7 @@ use std.core.geom.vec
 use std.core.option.{ Option }
 use std.core.test.{ test }
 use.syntax std.core.syntax
-use std.gfx.backend.{ DisplayBackend }
+use std.gfx.backend.{ FrameRenderer, DisplayBackend }
 use std.gfx.color.{
     Bgra8,
     BlurDirection,
@@ -94,6 +94,17 @@ ClipState :: struct {
     radius: CornerRadius,
 }
 
+extend ClipState {
+    /// `true` if the pixel at [`p`] is near enough a rounded corner to need its coverage
+    /// computed; everywhere else the rectangular bounds already decide.
+    @inline nearCorner :: fn(in self, p: f32x2) -> bool {
+        r := self.radius.tl.max(self.radius.tr).max(self.radius.br.max(self.radius.bl))
+        if r <= 0.0 { return false }
+        b := self.bounds
+        return (p.x < b.x + r || p.x > b.maxX() - r) && (p.y < b.y + r || p.y > b.maxY() - r)
+    }
+}
+
 // MARK: SoftwareRenderer (Linear Premultiplied HDR Framebuffer)
 
 /// CPU linear premultiplied `f32x4` framebuffer implementing [`DisplayBackend`].
@@ -158,7 +169,7 @@ extend SoftwareRenderer {
             return
         }
         finalSrc := src
-        if !clip.radius.isZero() {
+        if clip.nearCorner(p) {
             clipCov := sdfCoverage(roundedRectSdf(p, clip.bounds, clip.radius))
             if clipCov <= 0.0 {
                 return
@@ -836,6 +847,11 @@ extend SoftwareRenderer {
                     p := f32x2.new((x0 + rx).to(f32) + 0.5, fy)
                     cov *= sdfCoverage(roundedRectSdf(p, world, scaledRadius))
                 }
+                // A rounded ancestor (a sheet, a device screen) also cuts the blur's corners.
+                if !clip.radius.isZero() {
+                    p := f32x2.new((x0 + rx).to(f32) + 0.5, fy)
+                    cov *= sdfCoverage(roundedRectSdf(p, clip.bounds, clip.radius))
+                }
                 if cov <= 0.001 { continue }
                 blurred := unsafe { tmpA.getUnchecked(srcRow + rx.to(usize)) }
                 dstIdx := dstRow + rx.to(usize)
@@ -849,6 +865,8 @@ extend SoftwareRenderer {
         }
     }
 
+    /// A rounded clip only matters in its top and bottom corner bands. The rows between them are
+    /// filled against a square clip, which keeps the fast scanline paths.
     @private(file)
     rasterFillRoundedRect :: fn(
         inout self,
@@ -859,15 +877,45 @@ extend SoftwareRenderer {
         opacity: f32,
         in clip: ClipState,
     ) {
+        if !clip.radius.isZero() {
+            r := clip.radius.tl.max(clip.radius.tr).max(clip.radius.br.max(clip.radius.bl))
+            top := (clip.bounds.y + r).ceil().to(i32)
+            bottom := (clip.bounds.maxY() - r).floor().to(i32)
+            if bottom > top {
+                square := ClipState.{ bounds = clip.bounds, radius = .zero() }
+                self.fillRows(rect, radius, paint, transform, opacity, clip, 0, top)
+                self.fillRows(rect, radius, paint, transform, opacity, square, top, bottom)
+                self.fillRows(rect, radius, paint, transform, opacity, clip, bottom, self.height.to(i32))
+                return
+            }
+        }
+        self.fillRows(rect, radius, paint, transform, opacity, clip, 0, self.height.to(i32))
+    }
+
+    @private(file)
+    fillRows :: fn(
+        inout self,
+        rect: Rect,
+        radius: CornerRadius,
+        paint: Paint,
+        transform: Affine2,
+        opacity: f32,
+        in clip: ClipState,
+        rowMin: i32,
+        rowMax: i32,
+    ) {
         world := transform.applyRect(rect)
         vis := world.intersect(clip.bounds) ?? Rect.zero()
         if vis.isEmpty() {
             return
         }
         x0 := vis.x.floor().to(i32).max(0)
-        y0 := vis.y.floor().to(i32).max(0)
+        y0 := vis.y.floor().to(i32).max(0).max(rowMin)
         x1 := vis.maxX().ceil().to(i32).min(self.width.to(i32))
-        y1 := vis.maxY().ceil().to(i32).min(self.height.to(i32))
+        y1 := vis.maxY().ceil().to(i32).min(self.height.to(i32)).min(rowMax)
+        if y0 >= y1 {
+            return
+        }
 
         // Fast axis-aligned solid-fill scanline paths (rect clip, identity, translation, or uniform HiDPI scale).
         isAxisAligned := transform.b == 0.0 && transform.c == 0.0 && transform.a > 0.0 && transform.d > 0.0
@@ -1680,6 +1728,23 @@ extend SoftwareRenderer {
                 },
             }
         }
+    }
+}
+
+extend SoftwareRenderer: FrameRenderer {
+    renderFrame :: fn(
+        inout self,
+        in list: DisplayList,
+        width: u32,
+        height: u32,
+        clear: Color,
+        textBackend: inout some TextBackend,
+        atlas: inout GlyphAtlas,
+    ) {
+        self.resize(width, height)
+        self.clear(clear)
+        emptyImages := ImageStore.new()
+        self.renderWithImages(list, Size.new(width.to(f32), height.to(f32)), &textBackend, &atlas, emptyImages)
     }
 }
 

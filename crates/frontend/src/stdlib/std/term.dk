@@ -405,7 +405,7 @@ writeBoxRow :: fn(
     w.writeStr("\n")
 }
 
-/// Draws a bordered box around [`lines`] into [`w`], wrapping long lines to fit [`caps.size.cols`].
+/// Draws a bordered box around [`lines`] into [`w`], wrapping long lines to fit `caps.size.cols`.
 drawBox :: fn(
     w: inout Dyn(Writer),
     lines: []str,

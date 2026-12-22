@@ -390,7 +390,7 @@ impl<'a> Checker<'a> {
         let type_ty = self.s.types.type_type();
         let res_has_param = h.result.is_some_and(|r| self.holds_param_of(r, f));
         let can_infer_type = |p: &crate::types::header::Param| {
-            p.kind != ParamKind::Run && p.ty == type_ty && res_has_param
+            p.kind != ParamKind::Run && p.ty == type_ty && res_has_param && !p.written
         };
         if !has_named && !has_spread && !has_arg_splice && !trailing_last_block {
             if vals.len() == h.params.len() {

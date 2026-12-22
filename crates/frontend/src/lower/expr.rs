@@ -2664,7 +2664,13 @@ impl<'a> FnCx<'a> {
             None => SmallVec::new(),
         };
         if !b.is_terminated() {
+            // only control flow can have returned on every path: a plain value that lowers to nothing is one known while
+            // compiling (a `type`), and it is returned
             let diverged = v.is_some_and(|vid| {
+                use crate::desugar::core::Kind;
+                if !matches!(core.node(vid).kind, Kind::Block { .. } | Kind::Scope { .. } | Kind::If { .. }) {
+                    return false;
+                }
                 let v_ty = self.concrete(core.node(vid).ty);
                 matches!(self.s.types.get(v_ty), crate::types::ty::Type::Never)
                     || self.ir(lw, at, v_ty).ok().flatten().is_some()

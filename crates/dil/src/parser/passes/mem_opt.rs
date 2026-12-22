@@ -1266,7 +1266,7 @@ fn block(
                 if let Some(c) = callee.filter(|c| pure.contains(c)) {
                     // the same call again, with nothing written in between, has the same results
                     let results: Vec<ValueId> = data.results.iter().map(|(r, _)| *r).collect();
-                    let call_attrs = data.attrs;
+                    let call_attrs = super::gvn::unlocated(ctx, data.attrs);
                     let same = calls.iter().find(|e| {
                         e.callee == c
                             && e.attrs == call_attrs

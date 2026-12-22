@@ -79,6 +79,8 @@ pub struct AotOptions {
     pub link_libs: Vec<String>,
     /// Raw linker arguments passed to `cc` (`-L...`, `-Wl,...`, extra `.o`/`.c` files, etc.).
     pub link_args: Vec<String>,
+    /// Raw LLVM command line options (`-opt-bisect-limit=100`, `-print-after-all`). LLVM keeps them for the whole process.
+    pub llvm_args: Vec<String>,
     /// Extra LLVM bitcode (`.bc`) files to merge before LLVM optimization for cross-language inlining.
     pub bitcode_files: Vec<String>,
     /// Optional content-addressed object file cache path (`.o`). When present and readable (and
@@ -108,6 +110,7 @@ impl Default for AotOptions {
             entry_return: EntryReturn::I64,
             link_libs: Vec::new(),
             link_args: Vec::new(),
+            llvm_args: Vec::new(),
             bitcode_files: Vec::new(),
             cached_object: None,
             cgu_std_symbols: Vec::new(),
@@ -279,9 +282,39 @@ fn hash_cgu_ops(
     h.0
 }
 
+unsafe extern "C" {
+    fn dark_llvm_parse_options(argc: std::ffi::c_int, argv: *const *const c_char, error: *mut c_char, size: usize) -> bool;
+}
+
+/// Hands `args` to LLVM's option parser. Its options are process-wide and most may be set only once, so a later build of
+/// the same process has to ask for the same ones.
+fn set_llvm_args(args: &[String]) -> Result<(), String> {
+    static APPLIED: std::sync::OnceLock<(Vec<String>, Option<String>)> = std::sync::OnceLock::new();
+    if args.is_empty() {
+        return Ok(());
+    }
+    let (applied, rejected) = APPLIED.get_or_init(|| {
+        let owned: Vec<std::ffi::CString> = std::iter::once("dark")
+            .chain(args.iter().map(String::as_str))
+            .filter_map(|a| std::ffi::CString::new(a).ok())
+            .collect();
+        let argv: Vec<*const c_char> = owned.iter().map(|a| a.as_ptr()).collect();
+        let mut error = [0 as c_char; 512];
+        let ok = unsafe { dark_llvm_parse_options(argv.len() as _, argv.as_ptr(), error.as_mut_ptr(), error.len()) };
+        let message = (!ok).then(|| unsafe { std::ffi::CStr::from_ptr(error.as_ptr()) }.to_string_lossy().trim().to_owned());
+        (args.to_vec(), message)
+    });
+    match rejected {
+        _ if applied != args => Err(format!("LLVM options are process-wide: {applied:?} are set, so {args:?} cannot be")),
+        Some(message) => Err(message.clone()),
+        None => Ok(()),
+    }
+}
+
 /// Compiles `program` ahead of time through DIL → MLIR → LLVM IR → native object code,
 /// writing any requested `.ll` / `.s` / `.o` / linked executable outputs.
 pub fn compile_aot(program: &Program, opts: &AotOptions) -> Result<AotArtifacts, String> {
+    set_llvm_args(&opts.llvm_args)?;
     let mut effective_opts = opts.clone();
 
     // Fast path: when a content-addressed `.o` cache entry and its `.libs` sidecar both exist
@@ -1085,5 +1118,11 @@ mod link_tests {
         assert!(!targets_apple(&built_for("aarch64-unknown-linux-gnu")));
         // no `--target`: the machine the compiler runs on
         assert_eq!(targets_apple(&AotOptions::default()), cfg!(target_os = "macos"));
+    }
+
+    #[test]
+    fn an_unknown_llvm_option_is_an_error() {
+        let error = super::set_llvm_args(&["-definitely-not-an-option".to_owned()]).unwrap_err();
+        assert!(error.contains("definitely-not-an-option"), "{error}");
     }
 }

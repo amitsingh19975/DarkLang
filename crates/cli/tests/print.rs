@@ -12,17 +12,17 @@ Named :: enum { s(str), two(str, i32) }
 Line :: struct { from: P, tags: FixedArray(Color, 2) }
 
 main :: fn() {
-    println(f"{Color:?} {Color=} {i32} {Option(i32)}")
-    println(f"{Named.s("hi"):?} {Named.two("q", 4):?}")
+    println(f"{Color} {Color=} {i32} {Option(i32)}")
+    println(f"{Named.s("hi")} {Named.two("q", 4)}")
     n := 1u8
     println(f"{n.Type}")
-    println(f"{P.{ x = 1, c = .red }:?}")
-    println(f"{Shape.circle(2.0):?} {Shape.empty:?} {Shape.pair(1, true):?}")
+    println(f"{P.{ x = 1, c = .red }}")
+    println(f"{Shape.circle(2.0)} {Shape.empty} {Shape.pair(1, true)}")
     both: FixedArray(Color, 2) = [.red, .black]
-    println(f"{both:?} {(1, both):?}")
-    println(f"{info().fastMath.noNans:?} {info():?}")
-    println(f"{Color.Info:?}")
-    println(f"{Line.{ from = P.{ x = 1, c = .red }, tags = both }:#?}")
+    println(f"{both} {(1, both)}")
+    println(f"{info().fastMath.noNans} {info()}")
+    println(f"{Color.Info}")
+    println(f"{Line.{ from = P.{ x = 1, c = .red }, tags = both }:#}")
 }
 "#;
 
@@ -42,7 +42,7 @@ fn types_nested_values_and_compiler_records_print() {
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     for line in [
-        "Color Color = Color i32 Option(i32)",
+        "Color :: enum { red, black } Color = Color :: enum { red, black } i32 Option(i32) :: enum { some(i32), none }",
         "u8",
         "s(\"hi\") two(\"q\", 4)",
         "P { x: 1, c: red }",

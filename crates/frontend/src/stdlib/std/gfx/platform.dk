@@ -11,15 +11,15 @@ using #if target().isApple() {
     use.export std.gfx.platform.apple.coretext.{ CoreTextBackend }
     use.export std.gfx.platform.apple.metal.{ MetalBackend }
 
-    /// Active platform's default [`TextBackend`] (`CoreTextBackend` with native macOS system UI font).
+    /// Active platform's default `TextBackend` (`CoreTextBackend` with native macOS system UI font).
     DefaultTextBackend :: CoreTextBackend
 
-    /// Creates the active platform's default [`TextBackend`].
+    /// Creates the active platform's default `TextBackend`.
     defaultTextBackend :: fn() -> DefaultTextBackend = CoreTextBackend.new()
 } else {
-    /// Active platform's default [`TextBackend`] (`BitmapTextBackend` fallback).
+    /// Active platform's default `TextBackend` (`BitmapTextBackend` fallback).
     DefaultTextBackend :: BitmapTextBackend
 
-    /// Creates the active platform's default [`TextBackend`].
+    /// Creates the active platform's default `TextBackend`.
     defaultTextBackend :: fn() -> DefaultTextBackend = BitmapTextBackend.new()
 }

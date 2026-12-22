@@ -70,7 +70,7 @@ extend CoreTextBackend {
         fontCache = .new(),
     }
 
-    /// Resolves a macOS CoreText PostScript font name for [`weight`] when using `"HelveticaNeue"`.
+    /// Resolves a macOS CoreText PostScript font name for `weight` when using `"HelveticaNeue"`.
     @private(file)
     resolveFontName :: fn(in self, weightVal: f32) -> str {
         if self.familyName.view() != "HelveticaNeue" {

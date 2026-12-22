@@ -363,3 +363,53 @@ fn an_aligned_vector_is_loaded_whole_through_metal() {
     llvm.store %s, %dest : f32, !llvm.ptr";
     assert_eq!(run(&solo(64, body, 4)), Ok(Value::Int(10.0f32.to_bits() as i64)));
 }
+
+/// An array of structs read a whole element at a time, through stack slots: each field sits where the host put it (0, 16 and 24, 32 bytes each). Element 3 is
+/// filled by the host, read as a struct, copied through `llvm.alloca` and summed: 1 + 2 + 3 + 4 (the vector) + 5 + 6 = 21.
+#[test]
+fn structs_and_stack_slots_run_through_metal() {
+    if !available() {
+        return;
+    }
+    let source = "
+func.func @run() -> i32 {
+  %bytes = arith.constant 160 : index
+  %in = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
+  %outBytes = arith.constant 4 : index
+  %out = llvm.alloca %outBytes x i8 : (index) -> !llvm.ptr
+  %zero = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %three = arith.constant 3 : index
+  %e = llvm.getelementptr %in[%three] : (!llvm.ptr, index) -> !llvm.ptr, !llvm.struct<(vector<4xf32>, i32, f32)>
+  %v = arith.constant dense<[1.0, 2.0, 3.0, 4.0]> : vector<4xf32>
+  llvm.store %v, %e : vector<4xf32>, !llvm.ptr
+  %o16 = arith.constant 16 : index
+  %p16 = llvm.getelementptr %e[%o16] : (!llvm.ptr, index) -> !llvm.ptr, i8
+  %five = arith.constant 5 : i32
+  llvm.store %five, %p16 : i32, !llvm.ptr
+  %o20 = arith.constant 20 : index
+  %p20 = llvm.getelementptr %e[%o20] : (!llvm.ptr, index) -> !llvm.ptr, i8
+  %six = arith.constant 6.0 : f32
+  llvm.store %six, %p20 : f32, !llvm.ptr
+  gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) buffers(%in[%bytes], %out[%outBytes]) {
+    %src = llvm.getelementptr %in[%three] : (!llvm.ptr, index) -> !llvm.ptr, !llvm.struct<(vector<4xf32>, i32, f32)>
+    %s = llvm.load %src : !llvm.ptr -> !llvm.struct<(vector<4xf32>, i32, f32)>
+    %c = arith.constant 1 : i32
+    %slot = llvm.alloca %c x !llvm.struct<(vector<4xf32>, i32, f32)> : (i32) -> !llvm.ptr
+    llvm.store %s, %slot : !llvm.struct<(vector<4xf32>, i32, f32)>, !llvm.ptr
+    %back = llvm.load %slot : !llvm.ptr -> !llvm.struct<(vector<4xf32>, i32, f32)>
+    %a = llvm.extractvalue %back[0] : !llvm.struct<(vector<4xf32>, i32, f32)>
+    %b = llvm.extractvalue %back[1] : !llvm.struct<(vector<4xf32>, i32, f32)>
+    %f = llvm.extractvalue %back[2] : !llvm.struct<(vector<4xf32>, i32, f32)>
+    %sum = vector.reduction <add>, %a : vector<4xf32> into f32
+    %bf = arith.sitofp %b : i32 to f32
+    %t0 = arith.addf %sum, %bf : f32
+    %t1 = arith.addf %t0, %f : f32
+    %r = arith.fptosi %t1 : f32 to i32
+    llvm.store %r, %out : i32, !llvm.ptr
+  } attributes {target = \"air64-apple-macosx\"}
+  %res = llvm.load %out : !llvm.ptr -> i32
+  func.return %res : i32
+}";
+    assert_eq!(run(source), Ok(Value::Int(21)));
+}

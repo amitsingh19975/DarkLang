@@ -69,7 +69,7 @@ impl<'a> Desugarer<'a> {
                     return Ok(this.discard(v, at));
                 }
                 if is_opt_if && this.ty_of(v) != never {
-                    let some_idx = this.variant_index(ty, this.s.common.some).unwrap_or(1);
+                    let some_idx = this.variant_index(ty, this.s.common.some).unwrap_or(0);
                     let payload = this.push_items(&[v]);
                     return Ok(this.node(Kind::Variant { index: some_idx, payload }, ty, at));
                 }
@@ -102,7 +102,8 @@ impl<'a> Desugarer<'a> {
                 let v = self.expr(captures[3])?;
                 otherwise = Some(if ty == unit { self.discard(v, n) } else { v });
             } else if !decided && is_opt_if {
-                otherwise = Some(self.node(Kind::Variant { index: 0, payload: CoreRange::EMPTY }, ty, n));
+                let none = self.variant_index(ty, self.s.common.none).unwrap_or(1);
+                otherwise = Some(self.node(Kind::Variant { index: none, payload: CoreRange::EMPTY }, ty, n));
             }
             if kept.is_empty() {
                 return Ok(otherwise.unwrap_or_else(|| self.node(Kind::Unit, ty, n)));
@@ -332,7 +333,10 @@ impl<'a> Desugarer<'a> {
             let read = self.node(Kind::Local(got_local), option_ty, iterable);
             let is_some = self.node(Kind::Is { value: read, index: some }, bool_ty, iterable);
             let none = self.node(Kind::Not(is_some), bool_ty, iterable);
-            let stop_val = opt_ty.map(|ot| self.node(Kind::Variant { index: 0, payload: CoreRange::EMPTY }, ot, iterable));
+            let stop_val = opt_ty.map(|ot| {
+                let index = self.variant_index(ot, self.s.common.none).unwrap_or(1);
+                self.node(Kind::Variant { index, payload: CoreRange::EMPTY }, ot, iterable)
+            });
             let stop = self.node(Kind::Break { to: id, value: stop_val }, unit, iterable);
             inner.push(self.node(Kind::If { cond: none, then: stop, otherwise: None }, unit, iterable));
             let x = self.node(Kind::Payload { value: read, index: some, field: 0 }, elem, pattern);

@@ -32,7 +32,7 @@ use std.io.{ println }
 use std.string.{ String }
 use std.ui.a11y.{ NoopA11yBackend }
 use std.gfx.platform.{ DefaultTextBackend, defaultTextBackend }
-use std.ui.shell.{ NativeShell, UiDriver }
+use std.ui.shell.{ GpuSurface, RendererMode, rendererMode, NativeShell, UiDriver }
 use std.ui.state.{ withSession }
 use std.ui.theme.{ Theme }
 use std.window.{ Event, Key, Modifiers, MouseButton }
@@ -299,6 +299,8 @@ splitFirstSpace :: fn(s: str) -> (str, str) {
 UiInspector :: struct {
     driver: UiDriver,
     renderer: SoftwareRenderer,
+    /// Used instead of `renderer` when `DARK_UI_RENDERER=gpu`.
+    gpu: GpuSurface,
     textBackend: DefaultTextBackend,
     atlas: GlyphAtlas,
     a11y: NoopA11yBackend,
@@ -323,6 +325,7 @@ extend UiInspector {
         return .{
             driver = UiDriver.new(theme),
             renderer = SoftwareRenderer.new(physW, physH),
+            gpu = if rendererMode(.software) == .gpu { GpuSurface.headless() } else { GpuSurface.off() },
             textBackend = tb,
             atlas = GlyphAtlas.new(2048u32, 2048u32),
             a11y = NoopA11yBackend.{},
@@ -341,8 +344,12 @@ extend UiInspector {
         a11yPtr := Ptr.of(self.a11y)
         vp := self.viewport
         sc := self.scale
-        _ = unsafe {
-            drvPtr.*.tickWithDt(dt, vp, sc, &tbPtr.*, &renPtr.*, &atlasPtr.*, &a11yPtr.*, &view)
+        if self.gpu.isActive() {
+            _ = unsafe { self.gpu.tickWithDt(&drvPtr.*, dt, vp, sc, &tbPtr.*, &atlasPtr.*, &a11yPtr.*, &view) }
+        } else {
+            _ = unsafe {
+                drvPtr.*.tickWithDt(dt, vp, sc, &tbPtr.*, &renPtr.*, &atlasPtr.*, &a11yPtr.*, &view)
+            }
         }
         self.frameNum += 1u64
     }
@@ -476,12 +483,15 @@ extend UiInspector {
     }
 
     /// Saves the current rendered framebuffer as a PNG image at [`path`].
-    savePng :: fn(in self, path: str) -> bool {
-        pixels := self.renderer.toRgba8Pixels()
-        png := encodePng(self.renderer.width, self.renderer.height, pixels)
+    savePng :: fn(inout self, path: str) -> bool {
+        gpuActive := self.gpu.isActive()
+        pixels := if gpuActive { self.gpu.readPixels() } else { self.renderer.toRgba8Pixels() }
+        width := (self.viewport.w * self.scale + 0.5).to(u32).max(1u32)
+        height := (self.viewport.h * self.scale + 0.5).to(u32).max(1u32)
+        png := encodePng(width, height, pixels)
         return match fs.write(path, png.asSlice()) {
             .ok(_) => {
-                println(f"[inspect] saved {path} ({self.renderer.width}x{self.renderer.height}, frame={self.frameNum})")
+                println(f"[inspect] saved {path} ({width}x{height}, frame={self.frameNum})")
                 true
             },
             .err(_) => {
@@ -518,6 +528,7 @@ extend UiInspector {
     /// - `hover <label>` / `move <x> <y>`
     /// - `down <label>` / `up <label>` / `click <label>` / `clickAt <x> <y>`
     /// - `key <tab|shift+tab|enter|space|left|right|up|down|backspace|esc>`
+    /// - `scroll <x> <y> <dy>` (wheel delta in pixels at a point; negative `dy` scrolls down)
     /// - `type <text>`
     /// - `tick [frames] [dt_ms]` (default: 1 frame at 16.667ms)
     /// - `settle` (tick until all animations finish)
@@ -567,6 +578,14 @@ extend UiInspector {
             args := trimAscii(unsafe { str.fromBytesUnchecked(cmd.asBytes()[5usize..cmd.len()]) })
             parts := splitFirstSpace(args)
             self.moveTo(parseF32(parts.0, 0.0), parseF32(parts.1, 0.0), &view)
+        } else if startsWith(cmd, "scroll ") {
+            args := trimAscii(unsafe { str.fromBytesUnchecked(cmd.asBytes()[7usize..cmd.len()]) })
+            parts := splitFirstSpace(args)
+            rest := splitFirstSpace(parts.1)
+            self.moveTo(parseF32(parts.0, 0.0), parseF32(rest.0, 0.0), &view)
+            // Logical pixels: negative `dy` moves further down the content.
+            self.driver.dispatchEvent(.mouseWheel(f32x2.new(0.0, parseF32(rest.1, 0.0)), Modifiers.none()))
+            self.renderFrame(&view)
         } else if startsWith(cmd, "clickAt ") {
             args := trimAscii(unsafe { str.fromBytesUnchecked(cmd.asBytes()[8usize..cmd.len()]) })
             parts := splitFirstSpace(args)
@@ -661,7 +680,7 @@ runApp :: fn(
     height: u32 = 520u32,
     /// Initial theme (defaults to [`Theme.dark`]).
     theme: Theme = Theme.dark(),
-    /// State initializer run with [`UiSession`] bound in `context.user`.
+    /// State initializer run with `UiSession` bound in `context.user`.
     init: inout fn() -> $S,
     /// Declarative UI view builder invoked whenever state or interaction changes.
     view: inout fn(inout S),

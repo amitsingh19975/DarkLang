@@ -299,7 +299,7 @@ blurBox :: fn(
     )
 }
 
-/// Scrollable vertical container persisting its scroll offset across frames in [`UiSession`].
+/// Scrollable vertical container persisting its scroll offset across frames in `UiSession`.
 scrollView :: fn(
     gap: f32 = 8.0,
     padding: Insets = .zero(),
@@ -582,7 +582,7 @@ chip :: fn(
     )
 }
 
-/// Horizontal segmented control bound to [`State(usize)`] with a smooth spring sliding pill indicator.
+/// Horizontal segmented control bound to `State(usize)` with a smooth spring sliding pill indicator.
 segmentedControl :: fn(
     selected: State(usize),
     items: []str,
@@ -651,7 +651,7 @@ segmentedControl :: fn(
     }
 }
 
-/// Horizontal tab bar bound to [`State(usize)`] with a clean M3 Expressive sliding underline bar.
+/// Horizontal tab bar bound to `State(usize)` with a clean M3 Expressive sliding underline bar.
 tabs :: fn(
     selected: State(usize),
     items: []str,
@@ -836,7 +836,7 @@ toggle :: fn(
     _ = unsafe { f.*.pushNode(move node) }
 }
 
-/// Accessible on/off switch bound directly to view-local [`State(bool)`] (from `useState`).
+/// Accessible on/off switch bound directly to view-local `State(bool)` (from `useState`).
 toggle :: fn(
     label: str,
     value: State(bool),
@@ -881,7 +881,7 @@ checkbox :: fn(
     _ = unsafe { f.*.pushNode(move node) }
 }
 
-/// Accessible checkbox bound directly to view-local [`State(bool)`] (from `useState`).
+/// Accessible checkbox bound directly to view-local `State(bool)` (from `useState`).
 checkbox :: fn(
     label: str,
     value: State(bool),
@@ -978,7 +978,7 @@ slider :: fn(
     _ = unsafe { f.*.pushNode(move node) }
 }
 
-/// Continuous range slider bound directly to view-local [`State(f32)`] (from `useState`).
+/// Continuous range slider bound directly to view-local `State(f32)` (from `useState`).
 slider :: fn(
     label: str,
     value: State(f32),
@@ -1355,7 +1355,7 @@ textField :: fn(
     _ = unsafe { f.*.pushNode(move node) }
 }
 
-/// Editable single-line text field bound directly to view-local [`State(String)`] (from `useStateWith`).
+/// Editable single-line text field bound directly to view-local `State(String)` (from `useStateWith`).
 textField :: fn(
     value: State(String),
     placeholder: str = "",

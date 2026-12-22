@@ -1,0 +1,263 @@
+//! Strongly typed navigation stack: screens are values of the app's own route type, so a push
+//! can't name a screen that does not exist and `match` must handle every route.
+//!
+//! ```text
+//! Screen :: enum {
+//!     account,
+//!     device(u32),
+//! }
+//!
+//! extend Screen: NavRoute {
+//!     navTitle :: fn(in self) -> str {
+//!         return match self {
+//!             .account => "Account",
+//!             .device(_) => "Device",
+//!         }
+//!     }
+//! }
+//!
+//! nav := useNavigationStack(Screen)
+//! navigationStack(nav, "Settings",
+//!     root = {
+//!         if listRow("Account") {
+//!             nav.push(.account)
+//!         }
+//!     },
+//!     destination = { |screen|
+//!         match screen {
+//!             .account => accountScreen(nav),
+//!             .device(id) => deviceScreen(id),
+//!         }
+//!     },
+//! )
+//! ```
+
+use std.collections.vec.Vec
+use std.core.geom.Insets
+use std.gfx.color.Paint
+use std.ui.gesture.{ gestureArea }
+use std.ui.responsive.{ activeViewport, isCompact, largeTitleScrollView }
+use std.ui.runtime.{ activeFrame, useAnimatable, useState, viewTransition }
+use std.ui.state.{ State, activeTheme, safeAreaInsets }
+use std.ui.widgets.{ vstack, zstack }
+
+/// A screen value that can live on a [`NavStack`].
+NavRoute :: trait {
+    /// Title shown in the header of this screen and on the back button of the one above it.
+    navTitle :: fn(in self) -> str
+}
+
+/// How a [`navigationStack`] changes screens.
+NavTransition :: enum {
+    /// Phones slide screens in from the right and support swiping back from the left edge.
+    slide,
+    /// Crossfade with [`viewTransition`]: widgets sharing a `Style.transitionId` on both screens
+    /// morph from one to the other.
+    fade,
+}
+
+/// One pushed screen.
+NavEntry :: struct($R: type) {
+    route: R,
+    /// Unique per push, so a newly pushed screen never inherits another's scroll position.
+    serial: u32,
+}
+
+/// Handle to a view-local stack of routes of type `R`. Cheap to copy into closures.
+NavStack :: struct($R: type) {
+    entries: State(Vec(NavEntry(R))),
+    serials: State(u32),
+}
+
+/// Creates the persisted navigation stack for routes of type `R`.
+useNavigationStack :: fn(
+    $R: type,
+    /// Distinguishes several stacks in one view.
+    key: str = "nav",
+) -> NavStack(R) where Copy(R) {
+    empty: Vec(NavEntry(R)) = Vec.new()
+    return .{ entries = useState(move empty, key = key), serials = useState(0u32, key = key) }
+}
+
+extend NavStack($R) where Copy(R) {
+    /// Shows [`route`] on top of the current screen.
+    push :: fn(in self, route: R) {
+        serial := self.serials.get() + 1u32
+        self.serials.set(serial)
+        self.entries.mutate { |v| v.push(.{ route = route, serial = serial }) }
+    }
+
+    /// Goes back one screen; does nothing on the root screen.
+    pop :: fn(in self) {
+        self.entries.mutate { |v| _ = v.pop() }
+    }
+
+    /// Goes back to the root screen.
+    popToRoot :: fn(in self) {
+        self.entries.mutate { |v| v.clear() }
+    }
+
+    /// Swaps the top screen for [`route`], or pushes it on the root screen.
+    replace :: fn(in self, route: R) {
+        self.pop()
+        self.push(route)
+    }
+
+    /// Number of screens above the root.
+    depth :: fn(in self) -> usize = self.entries.withRef { |v| v.len() }
+
+    /// Route of the screen on top, or `.none` on the root screen.
+    top :: fn(in self) -> Option(R) {
+        n := self.depth()
+        if n == 0usize {
+            return .none
+        }
+        return .some(self.entry(n - 1usize).route)
+    }
+
+    entry :: fn(in self, i: usize) -> NavEntry(R) = self.entries.withRef { |v| v[i] }
+}
+
+/// Renders the top screen of [`nav`] with its header: a collapsing large title on the root
+/// screen, and a back button named after the previous screen on pushed ones.
+///
+/// On phones a pushed screen slides in, and leaves by the back button or by a swipe from the
+/// left edge: the screen follows the finger, and goes back past a third of the width.
+navigationStack :: fn(
+    nav: NavStack($R),
+    /// Title of the root screen.
+    title: str,
+    subtitle: str = "",
+    gap: f32 = 14.0,
+    transition: NavTransition = .slide,
+    key: str = "nav-stack",
+    /// Content of the root screen.
+    root: inout fn(),
+    /// Content of a pushed screen.
+    destination: inout fn(R),
+) where NavRoute(R) && Copy(R) {
+    // Desktop windows always crossfade.
+    sliding := isCompact() && transition == .slide
+    width := activeViewport().x
+    zstack(flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0), overflow = .clip }, key = key) {
+        // How far the top screen is slid to the right.
+        slide := useAnimatable(0.0f32, key = "nav-slide")
+        leaving := useState(false, key = "nav-leaving")
+        lastDepth := useState(0usize, key = "nav-depth")
+
+        if leaving.get() && slide.get() >= width - 1.0 {
+            nav.pop()
+            leaving.set(false)
+            slide.snapTo(0.0)
+        }
+        n := nav.depth()
+        if n != lastDepth.get() {
+            if sliding && n > lastDepth.get() {
+                slide.snapTo(width)
+                slide.animateTo(0.0)
+            }
+            lastDepth.set(n)
+        }
+        dx := if sliding && n > 0usize { slide.get().clamp(0.0, width) } else { 0.0f32 }
+
+        f := activeFrame()
+        back := false
+        if sliding {
+            // The screen underneath, drawn only while the top one is away from the edge.
+            unsafe { f.*.restartSiblings() }
+            if dx > 0.5 {
+                navScreen(nav, n - 1usize, title, subtitle, gap, key, (dx - width) * 0.3, &root, &destination)
+            }
+            unsafe { f.*.restartSiblings() }
+            back = navScreen(nav, n, title, subtitle, gap, key, dx, &root, &destination)
+        } else {
+            topSerial := if n == 0usize { 0u32 } else { nav.entry(n - 1usize).serial }
+            routeKey := f"{key}-route-{topSerial}"
+            unsafe { f.*.restartSiblings() }
+            viewTransition(routeKey.view(), key = "nav-vt") {
+                back = navScreen(nav, n, title, subtitle, gap, key, 0.0, &root, &destination)
+            }
+        }
+        if back && !sliding {
+            nav.pop()
+        } else if back {
+            leaving.set(true)
+            slide.animateTo(width)
+        }
+
+        if sliding && n > 0usize {
+            // Starts below the header, so the back button stays tappable.
+            top := safeAreaInsets().top + 64.0
+            vstack(align = .start, padding = Insets.{ top = top, right = 0.0, bottom = 0.0, left = 0.0 }, key = "nav-edge") {
+                edge := gestureArea(
+                    key = "nav-swipe",
+                    style = .{ width = .px(18.0), height = .px((activeViewport().y - top - 90.0).max(0.0)), flexShrink = 0.0 },
+                    a11y = .{ label = "Swipe back", role = .button },
+                ) {}
+                if leaving.get() {
+                    // Already on its way out.
+                } else if edge.gesture == .drag {
+                    slide.snapTo(edge.delta.x.max(0.0))
+                } else if edge.isReleased() || edge.gesture == .cancel {
+                    // A long enough pull or a quick flick goes back; anything else springs shut.
+                    if edge.delta.x > width * 0.33 || (edge.velocity.x > 600.0 && edge.delta.x > 40.0) {
+                        leaving.set(true)
+                        slide.animateTo(width)
+                    } else {
+                        slide.animateTo(0.0)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One screen of the stack at [`level`] (`0` is the root), slid right by [`dx`]. Returns `true`
+/// when its back button is pressed.
+@private(file)
+navScreen :: fn(
+    nav: NavStack($R),
+    level: usize,
+    title: str,
+    subtitle: str,
+    gap: f32,
+    key: str,
+    dx: f32,
+    root: inout fn(),
+    destination: inout fn(R),
+) -> bool where NavRoute(R) && Copy(R) {
+    serial := if level == 0usize { 0u32 } else { nav.entry(level - 1usize).serial }
+    // Two copies: the container borrows one while its body borrows the other.
+    frameKey := f"{key}-frame-{serial}"
+    screenKey := f"{key}-{serial}"
+    back := false
+    th := activeTheme()
+    vstack(
+        gap = 0.0,
+        key = frameKey.view(),
+        style = .{
+            width = .percent(1.0),
+            height = .percent(1.0),
+            offset = f32x2.new(dx, 0.0),
+            bg = .some(Paint.color(th.bg)),
+        },
+    ) {
+        if level == 0usize {
+            _ = largeTitleScrollView(
+                if isCompact() { title } else { "" },
+                subtitle = subtitle,
+                gap = gap,
+                key = screenKey.view(),
+            ) {
+                root()
+            }
+        } else {
+            route := nav.entry(level - 1usize).route
+            below := if level >= 2usize { nav.entry(level - 2usize).route.navTitle() } else { title }
+            back = largeTitleScrollView(route.navTitle(), backLabel = below, largeTitle = false, gap = gap, key = screenKey.view()) {
+                destination(route)
+            } == 1i32
+        }
+    }
+    return back
+}

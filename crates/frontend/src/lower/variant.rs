@@ -696,15 +696,27 @@ impl FnCx<'_> {
         }
     }
 
-    /// Emits `ub.poison : ty` for inactive payload fields of unit enum variants so LLVM leaves dead payload registers untouched.
+    /// The value of an inactive payload field: arbitrary, but never poison where it is a scalar.
+    ///
+    /// LLVM packs neighbouring small fields into one integer store (a `.none`'s payload and its tag become one `i64`). One poison
+    /// field would make the whole word poison, and the store, tag included, would be deleted. `llvm.freeze` keeps the dead bytes
+    /// free to hold anything while staying defined.
     pub(super) fn poison_value(&self, b: &mut Builder, ty: Ty) -> Value {
-        b.op("ub.poison")
-            .result(ty)
-            .build()
-            .iter()
-            .next()
-            .copied()
-            .unwrap_or(Value::POISON)
+        match self.s.vm.context().get_type(ty.ir()).cloned() {
+            Some(Ir::Struct { fields, .. }) => {
+                let vals: SmallVec<[Value; 4]> = fields.iter().map(|f| self.poison_value(b, Ty::from_ir(f.ty))).collect();
+                b.struct_make(ty, &vals)
+            }
+            Some(Ir::Index) => b.const_int(ty, 0),
+            kind => {
+                let poison = b.op("ub.poison").result(ty).build().iter().next().copied().unwrap_or(Value::POISON);
+                if !matches!(kind, Some(Ir::Integer(_) | Ir::Float(_) | Ir::Vector { .. })) {
+                    // pointers, arrays and buffer descriptors are not packed with their neighbours
+                    return poison;
+                }
+                b.op("llvm.freeze").operand(poison).result(ty).build().iter().next().copied().unwrap_or(Value::POISON)
+            }
+        }
     }
 
     /// Walks `path` through nested `Ir::Struct`s, `Ir::Array`s, and `TaggedFlat` tags to recover the leaf IR type.

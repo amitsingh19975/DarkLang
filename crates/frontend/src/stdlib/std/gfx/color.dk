@@ -560,6 +560,14 @@ LinearSrgb :: struct {
     rgba: f32x4,
 }
 
+/// The same colour, channel by channel.
+extend LinearSrgb: PartialEq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool =
+        self.rgba[0] == other.rgba[0] && self.rgba[1] == other.rgba[1] && self.rgba[2] == other.rgba[2]
+            && self.rgba[3] == other.rgba[3]
+}
+
 Color :: LinearSrgb
 
 extend LinearSrgb {

@@ -65,6 +65,24 @@ const PREDICATES: [(&str, usize); 10] = [
     ("uge", 7),
 ];
 
+/// `attrs` with the source locations taken off its symbol references: two calls of one function, written in two places, are one expression.
+pub(super) fn unlocated(ctx: &Context, attrs: AttrId) -> AttrId {
+    let Some(AttrValue::Dict(items, span)) = ctx.get_attr(attrs) else {
+        return attrs;
+    };
+    let mut items = items.clone();
+    let mut changed = false;
+    for (_, value) in &mut items {
+        if let Some(AttrValue::SymbolRef(path, at)) = ctx.get_attr(*value)
+            && *at != TokenSpanIndex::INVALID
+        {
+            *value = ctx.intern_attr(AttrValue::SymbolRef(path.clone(), TokenSpanIndex::INVALID));
+            changed = true;
+        }
+    }
+    if changed { ctx.intern_attr(AttrValue::Dict(items, *span)) } else { attrs }
+}
+
 fn key_of(module: &Module, ctx: &Context, op: OpId) -> Option<Key> {
     let data = module.op(op);
     let flags = data.flags;
@@ -85,7 +103,7 @@ fn key_of(module: &Module, ctx: &Context, op: OpId) -> Option<Key> {
             operands.swap(0, 1);
         }
     }
-    let (mut attrs, mut predicate) = (data.attrs, 0u8);
+    let (mut attrs, mut predicate) = (unlocated(ctx, data.attrs), 0u8);
     if operands.len() == 2 && module.get_string(data.name) == "arith.cmpi" {
         // `slt a, b` is `sgt b, a`: one expression, however it was written
         if let Some(AttrValue::Str(p, _)) = Matchers::new(module, ctx).attr(op, "predicate") {

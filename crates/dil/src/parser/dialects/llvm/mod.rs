@@ -592,7 +592,8 @@ impl IrDialect for LlvmDialect {
             | "llvm.intr.fshr"
             | "llvm.intr.stepvector"
             | "llvm.intr.vscale"
-            | "llvm.bitcast" => OpFlags::PURE,
+            | "llvm.bitcast"
+            | "llvm.freeze" => OpFlags::PURE,
             _ => super::tables::LLVM_TABLE.op_flags(name),
         }
     }

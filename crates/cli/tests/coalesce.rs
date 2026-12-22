@@ -39,7 +39,7 @@ NONE :: Option(i64).none
 FOLDED :: NONE ?? 4
 
 main :: fn() -> i64 {
-    println(f"{port(.some(3))} {port(.none)} {find(.some(4)):?} {find(.none):?}")
+    println(f"{port(.some(3))} {port(.none)} {find(.some(4))} {find(.none)}")
     println(f"{block(.ok(1))} {block(.err("x"))} {named(.err("oops"))} {FOLDED}")
     a: Option(i64) = .some(5)
     println(f"{a ?? noisy()}")
@@ -51,7 +51,7 @@ main :: fn() -> i64 {
     // a `$0` of a closure inside the braces is that closure's
     owned := boxed(0) ?? { |e| Box.new(e.* + 1000) }
     println(f"{total} {owned.*}")
-    println(f"{convert(.err("abc")):?} {nested(.err(1), .err(2))}")
+    println(f"{convert(.err("abc"))} {nested(.err(1), .err(2))}")
     return 0
 }
 "#;

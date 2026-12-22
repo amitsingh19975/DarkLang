@@ -105,8 +105,8 @@ StringAnnotation :: struct {
 
 // MARK: AnnotatedString
 
-/// Immutable-friendly rich text string carrying plain UTF-8 [`text`], inline [`spanStyles`],
-/// and metadata [`annotations`].
+/// Immutable-friendly rich text string carrying plain UTF-8 `text`, inline `spanStyles`,
+/// and metadata `annotations`.
 AnnotatedString :: struct {
     text: String,
     spanStyles: Vec(StyleRange),
@@ -276,7 +276,7 @@ extend AnnotatedStringBuilder {
         }
     }
 
-    /// Pushes [`style`] onto the style stack until the matching [`popStyle`].
+    /// Pushes [`style`] onto the style stack until the matching `popStyle`.
     pushStyle :: fn(inout self, style: SpanStyle) {
         self.styleStack.push(OpenStyle.{ start = self.text.len(), style = style })
     }
@@ -298,7 +298,7 @@ extend AnnotatedStringBuilder {
         self.popStyle()
     }
 
-    /// Pushes a string annotation (`tag`, `item`) until the matching [`popAnnotation`].
+    /// Pushes a string annotation (`tag`, `item`) until the matching `popAnnotation`.
     pushAnnotation :: fn(inout self, tag: str, item: str) {
         self.annotStack.push(OpenAnnotation.{
             start = self.text.len(),
@@ -392,7 +392,7 @@ StyledRun :: struct {
     layout: TextLayout,
 }
 
-/// Complete laid-out rich text block with total [`bounds`] and positioned [`runs`].
+/// Complete laid-out rich text block with total `bounds` and positioned `runs`.
 AnnotatedLayout :: struct {
     runs: Vec(StyledRun),
     bounds: Size,

@@ -17,22 +17,25 @@ use std.gfx.color.{ Color, CornerRadius, Paint, Shadow, Stroke }
 use std.gfx.layout.{ Align, Justify, Length, Overflow }
 use std.gfx.path.{ Path }
 use std.gfx.text.{ FontWeight }
-use std.ui.anim.{ Animation }
+use std.ui.anim.{ Animation, Spring }
 use std.ui.components.{ DrawerDetent, Icons, floatingTabBar, iconPath }
 use std.ui.runtime.{ activeFrame, animateForId, animatedVisibility, useState }
-use std.ui.state.{ State, activeSession, activeTheme, safeAreaInsets }
+use std.ui.state.{ State, activeSession, activeTheme, contentBottomInset, safeAreaInsets, withContentInset }
 use std.ui.style.{ Style }
 use std.ui.theme.{ ControlSize, Elevation, FontRole, Theme, Tone, Variant }
 use std.ui.widgets.{
+    modalLayer,
     badge,
     box,
     button,
     card,
     customCanvas,
     divider,
+    dragHandle,
     grid,
     heading,
     hstack,
+    scrollView,
     spacer,
     text,
     vstack,
@@ -151,6 +154,7 @@ navigationBar :: fn(
     trailingLabel: str = "",
     trailingIcon: str = "",
     largeTitle: bool = true,
+    subtitle: str = "",
     key: str = "",
 ) -> i32 {
     th := activeTheme()
@@ -204,7 +208,12 @@ navigationBar :: fn(
                     heading(title, role = .headline, shrinkToFit = true)
                 }
             } else {
-                heading(title, role = if isLarge { .largeTitle } else { .headline }, shrinkToFit = true)
+                vstack(gap = 2.0, style = .{ flexShrink = 1.0, overflow = .clip }) {
+                    heading(title, role = if isLarge { .largeTitle } else { .headline }, shrinkToFit = true)
+                    if subtitle.len() > 0usize {
+                        text(subtitle, role = .callout, muted = true)
+                    }
+                }
             }
 
             if trailingIcon.len() > 0usize {
@@ -306,6 +315,147 @@ navigationBar :: fn(
     return result
 }
 
+/// iOS-style collapsing header: a large title that scrolls away with the content, replaced by a
+/// compact centered title on a blurred glass bar while content passes behind it.
+///
+/// Only one of the two titles is ever visible: the compact one appears after the large one has
+/// scrolled fully under the bar. A [`backLabel`] adds a back button to the bar, and
+/// `largeTitle = false` gives a pushed screen with just the compact title, always shown.
+///
+/// On `.medium` / `.expanded` this is a plain [`navigationBar`] above a [`scrollView`]; pass an
+/// empty [`title`] there to get only the scroll view. Returns `1` when back is pressed, `2` for
+/// the trailing action, `0` otherwise.
+largeTitleScrollView :: fn(
+    title: str,
+    subtitle: str = "",
+    backLabel: str = "",
+    trailingLabel: str = "",
+    trailingIcon: str = "",
+    gap: f32 = 12.0,
+    padding: f32 = 14.0,
+    largeTitle: bool = true,
+    key: str = "large-title",
+    body: inout fn(),
+) -> i32 {
+    result := 0i32
+    if !isCompact() {
+        vstack(gap = 0.0, flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0) }) {
+            if title.len() > 0usize {
+                result = navigationBar(title, backLabel = backLabel, trailingLabel = trailingLabel, trailingIcon = trailingIcon, largeTitle = largeTitle && backLabel.len() == 0usize)
+            }
+            scrollView(gap = gap, padding = Insets.all(padding), flex = 1.0, key = key) {
+                body()
+            }
+        }
+        return result
+    }
+
+    th := activeTheme()
+    sa := safeAreaInsets()
+    f := activeFrame()
+    s := activeSession()
+    inline := !largeTitle
+    barHeight := sa.top + 48.0
+    viewWidth := activeViewport().x
+    zstack(flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0) }) {
+        // The scroll view is the next node pushed; its id gives this frame's offset.
+        scrollIdx := unsafe { f.*.nodes.len() }
+        scrollView(
+            gap = gap,
+            padding = Insets.{ top = barHeight + if inline { padding } else { 0.0 }, right = padding, bottom = padding, left = padding },
+            flex = 1.0,
+            style = .{ width = .percent(1.0), height = .percent(1.0) },
+            key = key,
+        ) {
+            if !inline {
+                vstack(gap = 2.0, style = .{ width = .percent(1.0), flexShrink = 0.0 }) {
+                    heading(title, role = .largeTitle, shrinkToFit = true)
+                    if subtitle.len() > 0usize {
+                        text(subtitle, role = .callout, muted = true)
+                    }
+                }
+            }
+            body()
+        }
+        scrollId := unsafe { f.*.nodes[scrollIdx].id }
+        offset := unsafe { s.*.scrollOffsetOf(scrollId) }.y
+        // The glass fades in as content slides under the bar.
+        t: f32 = if inline { (offset / 14.0).clamp(0.0, 1.0) } else { ((offset - 30.0) / 14.0).clamp(0.0, 1.0) }
+        // The large title is about 40px tall: stay hidden until it has left the screen.
+        titleAlpha: f32 = if inline { 1.0 } else { ((offset - 42.0) / 10.0).clamp(0.0, 1.0) }
+
+        barIdx := unsafe { f.*.nodes.len() }
+        zstack(align = .start, style = .{ width = .percent(1.0), height = .px(barHeight), alignSelf = .start }) {
+            customCanvas(viewWidth, barHeight) { |c|
+                bounds := Rect.new(0.0, 0.0, viewWidth, barHeight)
+                if t > 0.01 {
+                    if th.glassEnabled && th.mode != .highContrast {
+                        c.backdropBlur(bounds, CornerRadius.zero(), 24.0 * t)
+                        c.fillRoundedRect(bounds, CornerRadius.zero(), Paint.color(th.bg.withAlpha(0.7 * t)))
+                    } else {
+                        c.fillRoundedRect(bounds, CornerRadius.zero(), Paint.color(th.bg.withAlpha(t)))
+                    }
+                    c.fillRoundedRect(Rect.new(0.0, barHeight - 1.0, viewWidth, 1.0), CornerRadius.zero(), Paint.color(th.border.withAlpha(0.6 * t)))
+                }
+            }
+            vstack(gap = 0.0, justify = .end, style = .{ width = .percent(1.0), height = .px(barHeight) }) {
+                zstack(align = .center, justify = .center, style = .{ width = .percent(1.0), height = .px(48.0) }) {
+                    if titleAlpha > 0.01 {
+                        heading(title, role = .headline, style = .{ opacity = titleAlpha })
+                    }
+                    if backLabel.len() > 0usize {
+                        hstack(justify = .start, align = .center, style = .{ width = .percent(1.0), padding = Insets.symmetric(h = 8.0, v = 0.0) }) {
+                            zstack(align = .center) {
+                                if button(
+                                    backLabel,
+                                    variant = .ghost,
+                                    tone = .accent,
+                                    size = .sm,
+                                    style = .{ padding = Insets.{ top = 5.0, right = 10.0, bottom = 5.0, left = 24.0 } },
+                                    key = "nav-back",
+                                ) {
+                                    result = 1i32
+                                }
+                                hstack(justify = .start, align = .center, style = .{ padding = Insets.{ top = 0.0, right = 0.0, bottom = 0.0, left = 4.0 } }) {
+                                    iconPath(Icons.chevronLeft(), size = 18.0, color = .some(th.accent))
+                                }
+                            }
+                        }
+                    }
+                    if trailingIcon.len() > 0usize || trailingLabel.len() > 0usize {
+                        hstack(justify = .end, align = .center, style = .{ width = .percent(1.0), padding = Insets.symmetric(h = 12.0, v = 0.0) }) {
+                            if button(
+                                if trailingIcon.len() > 0usize { "" } else { trailingLabel },
+                                variant = .tonal,
+                                tone = .accent,
+                                size = .sm,
+                                key = "nav-trail",
+                                a11y = .{ label = if trailingLabel.len() > 0usize { trailingLabel } else { "Action" } },
+                            ) {
+                                result = 2i32
+                            }
+                            if trailingIcon.len() > 0usize {
+                                iconPath(trailingIcon, size = 18.0, color = .some(th.accent))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Taps on the bar must not reach rows hidden underneath it.
+        unsafe { f.*.nodes[barIdx].interactive = true }
+    }
+    return result
+}
+
+/// Hairline between grouped rows on desktop, inset by [`inset`] so it starts at the row text.
+/// Mobile segmented lists separate rows with a gap instead, so nothing is drawn there.
+listDivider :: fn(inset: f32 = 58.0) {
+    if activeTheme().language == .desktop {
+        divider(style = .{ padding = Insets.{ top = 0.0, right = 0.0, bottom = 0.0, left = inset } })
+    }
+}
+
 /// iOS 26 Inset Grouped List / Material 3 Expressive Segmented List container.
 ///
 /// Wraps `listRow(..., grouped = true)` items in a clean, borderless rounded surface (`20px` radius
@@ -318,14 +468,15 @@ groupedList :: fn(
 ) {
     th := activeTheme()
     compact := isCompact()
-    rad := if compact { CornerRadius.all(20.0) } else { CornerRadius.all(14.0) }
-    vstack(gap = 6.0, style = .{ width = .percent(1.0) }, key = key) {
+    lang := th.language
+    rad := CornerRadius.all(if lang == .mobile { 22.0 } else { 10.0 })
+    vstack(gap = 6.0, style = .{ width = .percent(1.0), flexShrink = 0.0 }, key = key) {
         if header.len() > 0usize {
             text(
                 header,
-                role = .caption2,
+                role = if lang == .desktop { .caption2 } else { .footnote },
                 weight = .some(FontWeight.{ value = 600.0 }),
-                muted = true,
+                color = .some(if lang == .mobile { th.accent } else { th.textMuted }),
                 style = .{ padding = Insets.{ top = 4.0, right = 14.0, bottom = 0.0, left = 14.0 } },
             )
         }
@@ -333,8 +484,9 @@ groupedList :: fn(
             gap = 2.0,
             style = .{
                 width = .percent(1.0),
-                padding = Insets.all(4.0),
-                bg = .some(Paint.color(th.surface)),
+                flexShrink = 0.0,
+                padding = Insets.all(if lang == .desktop { 4.0 } else { 0.0 }),
+                bg = .some(Paint.color(if lang == .mobile { Color.transparent() } else { th.surface })),
                 radius = rad,
                 overflow = .clip,
             },
@@ -350,6 +502,25 @@ groupedList :: fn(
             )
         }
     }
+}
+
+// MARK: Sheet Dragging
+
+/// Vertical drag offset of a mobile sheet: follows the finger while dragging, springs back
+/// after a release, and is reset each time the sheet opens.
+@private(file)
+sheetDragOffset :: fn(open: State(bool), dragY: State(f32), dragging: State(bool), key: str) -> f32 {
+    wasOpen := useState(false, key = key)
+    isOpen := open.get()
+    if isOpen != wasOpen.get() {
+        wasOpen.set(isOpen)
+        // Keep the offset while closing so a flicked sheet does not jump back up.
+        if isOpen { dragY.set(0.0) }
+    }
+    f := activeFrame()
+    id := unsafe { f.*.nextId(key) }
+    anim := if dragging.get() { Animation.spring(Spring.new(0.06, 1.0)) } else { Animation.spatialDefault() }
+    return animateForId(id, 7u64, dragY.get(), anim)
 }
 
 // MARK: Adaptive Sheet (Bottom Sheet on Mobile -> Centered Modal on Desktop)
@@ -371,6 +542,14 @@ adaptiveSheet :: fn(
     sa := safeAreaInsets()
     vp := activeViewport()
     fullMobile := useState(false, key = key)
+    dragYKey := f"{key}-drag-y"
+    dragY := useState(0.0f32, key = dragYKey.view())
+    draggingKey := f"{key}-dragging"
+    dragging := useState(false, key = draggingKey.view())
+    halfH := (vp.y * 0.48).max(210.0)
+    fullH := (vp.y * 0.84).max(260.0)
+    dragKey := f"{key}-drag"
+    dragOff := sheetDragOffset(open, dragY, dragging, dragKey.view())
 
     animatedVisibility(open.get(), anim = Animation.spatialDefault(), key = key) { |prog|
         p := prog.clamp(0.0, 1.0)
@@ -379,12 +558,17 @@ adaptiveSheet :: fn(
 
         if compact {
             // Mobile: full-width bottom sheet sliding up from bottom edge.
-            targetH := if fullMobile.get() { (vp.y * 0.84).max(260.0) } else { (vp.y * 0.48).max(210.0) }
-            slideY := (1.0 - p) * targetH
-            vstack(
+            f := activeFrame()
+            hKey := f"{key}-h"
+            hId := unsafe { f.*.nextId(hKey.view()) }
+            restH := animateForId(hId, 1u64, if fullMobile.get() { fullH } else { halfH }, Animation.spatialDefault())
+            // Dragging up stretches the sheet; dragging down slides it away.
+            targetH := (restH + (-dragOff).max(0.0)).min(fullH)
+            slideY := (1.0 - p) * targetH + dragOff.max(0.0)
+            modalLayer(
+                open,
                 align = .stretch,
                 justify = .end,
-                flex = 1.0,
                 style = .{
                     width = .percent(1.0),
                     height = .percent(1.0),
@@ -392,21 +576,49 @@ adaptiveSheet :: fn(
                 },
                 key = key,
             ) {
+                // The sheet floats inside the screen edges.
+                floating := th.language == .mobile
                 card(
                     elevation = elevation,
                     gap = 10.0,
-                    padding = Insets.{ top = 10.0, right = 16.0, bottom = 22.0 + sa.bottom, left = 16.0 },
+                    padding = Insets.{ top = 10.0, right = 16.0, bottom = 22.0 + if floating { 0.0 } else { sa.bottom }, left = 16.0 },
                     style = .{
-                        width = .percent(1.0),
+                        // A percentage width would ignore the floating margin and overflow.
+                        width = if floating { .px(vp.x - 16.0) } else { .percent(1.0) },
                         minHeight = targetH,
-                        radius = CornerRadius.{ tl = 24.0, tr = 24.0, br = 0.0, bl = 0.0 },
+                        margin = if floating { Insets.{ top = 0.0, right = 8.0, bottom = 8.0, left = 8.0 } } else { Insets.zero() },
+                        radius = if floating { CornerRadius.all(34.0) } else { CornerRadius.{ tl = 28.0, tr = 28.0, br = 0.0, bl = 0.0 } },
                         opacity = cardOpacity,
                         offset = f32x2.new(0.0, slideY),
                     },
                 ) {
-                    // Grab handle
+                    // Grab handle: drag to resize or dismiss, tap to toggle the detent.
                     hstack(justify = .center, style = .{ width = .percent(1.0) }) {
-                        box(style = .{ width = .px(36.0), height = .px(4.0), bg = .some(Paint.color(th.textMuted.withAlpha(0.42))), radius = CornerRadius.all(2.0) }) {}
+                        gripKey := f"{key}-grip"
+                        drag := dragHandle(key = gripKey.view(), width = 120.0, a11yLabel = "Sheet drag handle")
+                        if drag.dragging {
+                            dragging.set(true)
+                            dragY.set(drag.delta.y)
+                        }
+                        if drag.released {
+                            dragging.set(false)
+                            dy := drag.delta.y
+                            if drag.tapped {
+                                fullMobile.set(!fullMobile.get())
+                                dragY.set(0.0)
+                            } else if dy < -50.0 {
+                                fullMobile.set(true)
+                                dragY.set(0.0)
+                            } else if dy > 100.0 && fullMobile.get() && dy < fullH - halfH + 80.0 {
+                                fullMobile.set(false)
+                                dragY.set(0.0)
+                            } else if dy > 100.0 {
+                                fullMobile.set(false)
+                                open.set(false)
+                            } else {
+                                dragY.set(0.0)
+                            }
+                        }
                     }
                     hstack(gap = 8.0, align = .center, justify = .spaceBetween, style = .{ width = .percent(1.0) }) {
                         if title.len() > 0usize {
@@ -422,16 +634,18 @@ adaptiveSheet :: fn(
                             }
                         }
                     }
-                    divider()
+                    if th.language == .desktop {
+                        divider()
+                    }
                     body()
                 }
             }
         } else {
             // Desktop / Tablet: centered floating modal dialog.
-            vstack(
+            modalLayer(
+                open,
                 align = .center,
                 justify = .center,
-                flex = 1.0,
                 style = .{
                     width = .percent(1.0),
                     height = .percent(1.0),
@@ -470,7 +684,7 @@ adaptiveSheet :: fn(
 // MARK: Adaptive Action Sheet (iOS Bottom Sheet on Mobile -> Compact Dialog on Desktop)
 
 /// Adaptive action sheet:
-/// - **Mobile (`.compact`)**: iOS-style bottom grouped action stack + separated `Cancel` pill.
+/// - **Mobile (`.compact`)**: floating bottom sheet with a segmented action list.
 /// - **Desktop (`.medium` / `.expanded`)**: centered compact confirmation dialog.
 /// Returns `.some(index)` when an action is tapped, `.none` otherwise.
 adaptiveActionSheet :: fn(
@@ -482,9 +696,16 @@ adaptiveActionSheet :: fn(
     elevation: Elevation = .glass,
     key: str = "",
 ) -> Option(usize) {
+    th := activeTheme()
     compact := isCompact()
     sa := safeAreaInsets()
     picked: Option(usize) = .none
+    dragYKey := f"{key}-drag-y"
+    dragY := useState(0.0f32, key = dragYKey.view())
+    draggingKey := f"{key}-dragging"
+    dragging := useState(false, key = draggingKey.view())
+    dragKey := f"{key}-drag"
+    dragOff := sheetDragOffset(open, dragY, dragging, dragKey.view())
 
     animatedVisibility(open.get(), anim = Animation.spatialDefault(), key = key) { |prog|
         p := prog.clamp(0.0, 1.0)
@@ -492,72 +713,75 @@ adaptiveActionSheet :: fn(
         cardOpacity := (prog * 1.8).clamp(0.0, 1.0)
 
         if compact {
-            // Mobile: iOS bottom action sheet with separated Cancel pill.
-            vstack(
+            // Mobile: floating bottom sheet with a drag handle and a segmented action list.
+            modalLayer(
+                open,
                 align = .stretch,
                 justify = .end,
-                gap = 8.0,
-                flex = 1.0,
                 style = .{
                     width = .percent(1.0),
                     height = .percent(1.0),
-                    padding = Insets.{ top = 12.0, right = 12.0, bottom = 12.0 + sa.bottom, left = 12.0 },
                     bg = .some(Paint.color(Color.black().withAlpha(scrimAlpha))),
                 },
                 key = key,
             ) {
-                card(
-                    elevation = elevation,
-                    gap = 4.0,
-                    padding = Insets.all(8.0),
+                vstack(
+                    gap = 2.0,
                     style = .{
-                        width = .percent(1.0),
-                        radius = CornerRadius.all(18.0),
+                        width = .px(activeViewport().x - 16.0),
+                        margin = Insets.{ top = 0.0, right = 8.0, bottom = 8.0 + sa.bottom, left = 8.0 },
+                        padding = Insets.{ top = 10.0, right = 12.0, bottom = 16.0, left = 12.0 },
+                        bg = .some(Paint.color(th.surface)),
+                        radius = CornerRadius.all(34.0),
                         opacity = cardOpacity,
-                        offset = f32x2.new(0.0, 80.0 * (1.0 - p)),
+                        offset = f32x2.new(0.0, 420.0 * (1.0 - p) + dragOff.max(0.0)),
                     },
                 ) {
+                    hstack(justify = .center, style = .{ width = .percent(1.0) }) {
+                        gripKey := f"{key}-grip"
+                        drag := dragHandle(key = gripKey.view(), width = 120.0, a11yLabel = "Sheet drag handle")
+                        if drag.dragging {
+                            dragging.set(true)
+                            dragY.set(drag.delta.y)
+                        }
+                        if drag.released {
+                            dragging.set(false)
+                            if drag.delta.y > 80.0 {
+                                open.set(false)
+                            } else {
+                                dragY.set(0.0)
+                            }
+                        }
+                    }
                     if title.len() > 0usize {
-                        hstack(justify = .center, style = .{ width = .percent(1.0), padding = Insets.symmetric(h = 8.0, v = 6.0) }) {
-                            text(title, role = .caption, muted = true)
-                        }
-                        divider()
+                        heading(title, role = .title3, style = .{ padding = Insets.symmetric(h = 8.0, v = 10.0) })
                     }
-                    for i in 0usize..actions.len() {
-                        isDestr := destructiveIndex is .some(di) && di == i
-                        if button(
-                            actions[i],
-                            variant = .ghost,
-                            tone = if isDestr { .danger } else { .accent },
-                            size = .md,
-                            style = .{ width = .percent(1.0), radius = CornerRadius.all(12.0) },
-                        ) {
-                            picked = .some(i)
-                            open.set(false)
+                    vstack(gap = 2.0, style = .{ width = .percent(1.0), radius = CornerRadius.all(22.0), overflow = .clip }) {
+                        for i in 0usize..actions.len() {
+                            isDestr := destructiveIndex is .some(di) && di == i
+                            if button(
+                                actions[i],
+                                variant = .tonal,
+                                tone = if isDestr { .danger } else { .neutral },
+                                size = .lg,
+                                style = .{ width = .percent(1.0), radius = CornerRadius.all(5.0) },
+                            ) {
+                                picked = .some(i)
+                                open.set(false)
+                            }
                         }
                     }
-                }
-                card(
-                    elevation = elevation,
-                    padding = Insets.all(4.0),
-                    style = .{
-                        width = .percent(1.0),
-                        radius = CornerRadius.all(16.0),
-                        opacity = cardOpacity,
-                        offset = f32x2.new(0.0, 96.0 * (1.0 - p)),
-                    },
-                ) {
-                    if button(cancelLabel, variant = .ghost, tone = .neutral, size = .md, style = .{ width = .percent(1.0), radius = CornerRadius.all(12.0) }) {
+                    if button(cancelLabel, variant = .ghost, tone = .accent, size = .lg, style = .{ width = .percent(1.0) }) {
                         open.set(false)
                     }
                 }
             }
         } else {
             // Desktop: centered compact modal action list.
-            vstack(
+            modalLayer(
+                open,
                 align = .center,
                 justify = .center,
-                flex = 1.0,
                 style = .{
                     width = .percent(1.0),
                     height = .percent(1.0),
@@ -626,7 +850,7 @@ adaptiveNavigation :: fn(
     hasIcons := icons.len() == items.len()
 
     if compact {
-        // Mobile (iOS 26 / M3 Expressive): full-height content with floating Liquid Glass tab capsule
+        // Mobile: full-height content with floating Liquid Glass tab capsule
         // overlaid cleanly above the home indicator so content scrolls seamlessly underneath.
         zstack(flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0) }, key = key) {
             vstack(
@@ -635,11 +859,11 @@ adaptiveNavigation :: fn(
                 style = .{
                     width = .percent(1.0),
                     height = .percent(1.0),
-                    padding = Insets.{ top = 0.0, right = 0.0, bottom = 68.0 + sa.bottom, left = 0.0 },
                     overflow = .clip,
                 },
             ) {
-                body()
+                // Content runs behind the glass capsule; scroll views pad their own end.
+                withContentInset(68.0 + sa.bottom) { body() }
             }
             vstack(
                 align = .center,
@@ -668,13 +892,14 @@ adaptiveNavigation :: fn(
             vstack(
                 gap = 4.0,
                 style = .{
-                    width = .px(184.0),
+                    width = .px(196.0),
                     height = .percent(1.0),
                     flexShrink = 0.0,
                     padding = Insets.all(12.0),
-                    bg = .some(Paint.color(th.surface)),
+                    // The tablet drawer sits on the tonal container; desktop on the surface.
+                    bg = .some(Paint.color(if th.language == .mobile { th.surfaceInset } else { th.surface })),
                     borderColor = .some(th.border),
-                    borderWidth = 1.0,
+                    borderWidth = if th.language == .mobile { 0.0 } else { 1.0 },
                 },
             ) {
                 if sidebarTitle.len() > 0usize {
@@ -741,6 +966,8 @@ adaptiveSplitView :: fn(
     backTitle: str = "< Back",
     detailTitle: str = "Details",
     sidebarWidth: f32 = 240.0,
+    /// Mobile inset around `sidebar`; `0` for a full-bleed list such as [`largeTitleScrollView`].
+    sidebarPadding: f32 = 12.0,
     key: str = "",
     sidebar: inout fn(),
     detail: inout fn(),
@@ -749,14 +976,17 @@ adaptiveSplitView :: fn(
     if isCompact() {
         vstack(gap = 0.0, flex = 1.0, style = .{ width = .percent(1.0), height = .percent(1.0) }, key = key) {
             if showDetail.get() {
-                if navigationBar(detailTitle, backLabel = backTitle) == 1i32 {
-                    showDetail.set(false)
-                }
-                vstack(gap = 10.0, flex = 1.0, style = .{ width = .percent(1.0), padding = Insets.all(14.0) }) {
+                // Per title, so another item does not open at the last one's scroll position.
+                detailKey := f"split-detail-{detailTitle}"
+                back := largeTitleScrollView(detailTitle, backLabel = backTitle, gap = 10.0, key = detailKey.view()) {
                     detail()
                 }
+                if back == 1i32 {
+                    showDetail.set(false)
+                }
             } else {
-                vstack(gap = 8.0, flex = 1.0, style = .{ width = .percent(1.0), padding = Insets.all(12.0) }) {
+                // No bottom padding: a scrolling list reaches the screen edge.
+                vstack(gap = 8.0, flex = 1.0, style = .{ width = .percent(1.0), padding = Insets.{ top = sidebarPadding, right = sidebarPadding, bottom = 0.0, left = sidebarPadding } }) {
                     sidebar()
                 }
             }

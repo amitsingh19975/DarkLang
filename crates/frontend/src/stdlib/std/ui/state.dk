@@ -449,7 +449,7 @@ UiSession :: struct: ~Send, ~Sync {
     scrollMotion: ScrollMotion = .{},
     /// Seconds of frame time seen so far, used to measure flick velocity.
     scrollClock: f32 = 0.0,
-    /// Keep ticking until [`scrollClock`] reaches this, e.g. while a long press is timing.
+    /// Keep ticking until `scrollClock` reaches this, e.g. while a long press is timing.
     holdUntil: f32 = 0.0,
     /// Persistent text-field caret byte offsets keyed by [`UiId`].
     caretOffsets: Dict(UiId, usize) = .new(),

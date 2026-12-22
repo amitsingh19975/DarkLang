@@ -85,7 +85,7 @@ extend Prefs {
     }
 
     /// Opens an encrypted Shared Preferences database using a 32-byte master key
-    /// (obtain one via [`SecureStore.getOrCreateKey`] on iOS/macOS/Android/Windows).
+    /// (obtain one via `SecureStore.getOrCreateKey` on iOS/macOS/Android/Windows).
     openEncrypted :: fn(path: str, key: [32]u8) -> Result(Self, DbError) {
         db := Database.open(path)?
         db.exec("CREATE TABLE IF NOT EXISTS \"_dark_prefs\" (\"k\" TEXT PRIMARY KEY NOT NULL, \"v\" BLOB)")?

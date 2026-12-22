@@ -192,6 +192,8 @@ pub struct Param {
     /// True when marked `@caller` (`@caller ret: Return(R)`): implicitly bound to the caller's return target
     /// and always desugar-inlined at the call site.
     pub caller: bool,
+    /// `@written $U: type`: a call must write it, though the result type would give it (a conversion that can lose).
+    pub written: bool,
     /// `@alias`: may be the same memory as another argument (section 26).
     pub alias: bool,
     /// Compile-time literal or tag pattern matched by this parameter (`3`, `"hello"`, `true`, `'a'`, `.try`).
@@ -907,6 +909,8 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
                     | (CtValue::Record(_), Type::Nominal { .. })
                     | (CtValue::Tuple(_), Type::Tuple { .. } | Type::Unit)
                     | (CtValue::Array(_), Type::Array { .. }) => true,
+                    // `K :: 16usize` is what its suffix says. Other integer constants stay untyped.
+                    (CtValue::Int(_), Type::Int { .. } | Type::Index { .. }) => tree.kind(rhs_node) == K::Suffixed,
                     _ => false,
                 }
             {
@@ -1240,6 +1244,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                             variadic: None,
                             from: SmallVec::new(),
                             caller: false,
+                            written: false,
                             alias: false,
                             value_match: None,
                         });
@@ -1265,6 +1270,8 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                     let is_caller = !is_variadic
                         && tree.kind(param_attrs) != K::None
                         && tree.attr(tokens, param_attrs, c.caller).is_some();
+                    let is_written = tree.kind(param_attrs) != K::None
+                        && tree.attr(tokens, param_attrs, c.written).is_some();
                     let (mode_node, count_node, name_node, mut ty_node, after_ty_idx) = if is_variadic {
                         (tree.child(p, 1), tree.child(p, 2), tree.child(p, 3), tree.child(p, 4), 5)
                     } else {
@@ -1330,6 +1337,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                                 variadic: None,
                                 from: SmallVec::new(),
                                 caller: false,
+                                written: false,
                                 alias: false,
                                 value_match: Some(vm),
                             });
@@ -1561,6 +1569,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         variadic,
                         from: SmallVec::new(),
                         caller: is_caller,
+                        written: is_written,
                         alias: false,
                         value_match: None,
                     });
@@ -1589,6 +1598,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         variadic: None,
                         from: SmallVec::new(),
                         caller: false,
+                        written: false,
                         alias: false,
                         value_match: None,
                     });
@@ -4276,6 +4286,7 @@ fn record_with_params(
     env.bind(f.s.common.self_type, CtValue::Type(self_ty));
     let repr = repr_attrs(f, env.file, decl);
     let is_generic = !params.is_empty();
+    let value_params = params.iter().any(|p| p.ty != type_ty);
     let (struct_align, struct_align_expr, struct_align_node) =
         parse_align_attr(f, &env, f.tree(env.file).child(decl, 0), is_generic)?;
     if struct_align_node.is_some()
@@ -4420,7 +4431,11 @@ fn record_with_params(
         let field_mode = mode(f, env.file, ty_node);
         let ty = if is_generic {
             let saved_generic = f.generic;
-            f.generic = true;
+            // a field's type may depend on a value parameter (`[Cap]Slot(T)`), which only an instance can compute; one of
+            // type parameters alone is kept as a type, so what it is (a pointer, a view that holds a loan) stays known
+            if value_params || f.s.entities.is_anon_record(e) {
+                f.generic = true;
+            }
             let res = f.ty(&env, ty_node);
             f.generic = saved_generic;
             match res {
@@ -6995,6 +7010,7 @@ fn instance_inner(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             variadic,
             from: p.from.clone(),
             caller: p.caller,
+            written: p.written,
             alias: false,
             value_match: p.value_match.clone(),
         });

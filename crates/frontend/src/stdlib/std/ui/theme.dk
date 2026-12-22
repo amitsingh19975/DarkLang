@@ -40,6 +40,22 @@ extend Density {
         #if target().os == .ios || target().os == .android { .touch } else { .comfortable }
 }
 
+/// Design language components render with: one touch design for every phone and tablet, and a
+/// denser pointer design for desktop.
+DesignLanguage :: enum {
+    /// iOS and Android alike: floating glass chrome and large titles (SwiftUI) with tonal
+    /// surfaces, segmented lists and expressive controls (Material 3 Expressive).
+    mobile,
+    /// macOS / Windows / Linux: dense sidebar, hairline panels, small radii.
+    desktop,
+}
+
+extend DesignLanguage {
+    /// `.mobile` on iOS and Android, `.desktop` everywhere else.
+    @inline platformDefault :: fn() -> Self =
+        #if target().os == .ios || target().os == .android { .mobile } else { .desktop }
+}
+
 /// Surface depth / material layer for containers (`card`, `toolbar`, `sheet`).
 Elevation :: enum {
     /// Recessed/flat surface with hairline border and no shadow.
@@ -142,6 +158,8 @@ Theme :: struct {
     mode: ThemeMode = .dark,
     /// Active cross-platform density scale.
     density: Density = .comfortable,
+    /// Native design language components render with.
+    language: DesignLanguage = .desktop,
 
     /// Root window background color.
     bg: Color,
@@ -209,7 +227,7 @@ Theme :: struct {
 }
 
 extend Theme {
-    /// Returns a copy of this theme with [`glassEnabled`] set (`false` switches all glass surfaces to solid).
+    /// Returns a copy of this theme with `glassEnabled` set (`false` switches all glass surfaces to solid).
     withGlassEnabled :: fn(in self, enabled: bool) -> Self {
         t := self
         t.glassEnabled = enabled
@@ -244,7 +262,7 @@ extend Theme {
             .touch => 16.0f32,
         }
 
-        return match mode {
+        base := match mode {
             .dark => {
                 accent := Oklch.new(0.66, chroma.max(0.14), hue, 1.0).toLinearSrgb()
                 accentSubtle := Oklch.new(0.30, (chroma * 0.45).min(0.09), hue, 1.0).toLinearSrgb()
@@ -357,6 +375,49 @@ extend Theme {
                 }
             },
         }
+        return base.withLanguage(DesignLanguage.platformDefault())
+    }
+
+    /// Returns a copy of this theme restyled for [`language`]: radii, surface ladder and glass.
+    /// High-contrast themes keep their surfaces and only change shape.
+    withLanguage :: fn(in self, language: DesignLanguage) -> Self {
+        t := self
+        t.language = language
+        hue := self.accent.toOklch().h()
+        isDark := self.mode == .dark
+        isLight := self.mode == .light
+        match language {
+            .desktop => {
+                t.controlRadius = CornerRadius.all(8.0)
+                t.cardRadius = CornerRadius.all(12.0)
+            },
+            .mobile => {
+                t.controlRadius = CornerRadius.all(999.0)
+                t.cardRadius = CornerRadius.all(24.0)
+                // Tonal surfaces tinted by the accent hue; glass is kept for floating chrome.
+                if isDark {
+                    t.bg = Oklch.new(0.165, 0.022, hue, 1.0).toLinearSrgb()
+                    t.surface = Oklch.new(0.232, 0.030, hue, 1.0).toLinearSrgb()
+                    t.surfaceHover = Oklch.new(0.290, 0.036, hue, 1.0).toLinearSrgb()
+                    t.surfaceActive = Oklch.new(0.340, 0.042, hue, 1.0).toLinearSrgb()
+                    t.surfaceInset = Oklch.new(0.205, 0.028, hue, 1.0).toLinearSrgb()
+                    t.accent = Oklch.new(0.80, 0.105, hue, 1.0).toLinearSrgb()
+                    t.accentSubtle = Oklch.new(0.37, 0.090, hue, 1.0).toLinearSrgb()
+                    t.accentText = Oklch.new(0.22, 0.070, hue, 1.0).toLinearSrgb()
+                    t.borderFocus = t.accent
+                }
+                if isLight {
+                    t.bg = Oklch.new(0.955, 0.016, hue, 1.0).toLinearSrgb()
+                    t.surface = Oklch.new(0.995, 0.004, hue, 1.0).toLinearSrgb()
+                    t.surfaceHover = Oklch.new(0.925, 0.028, hue, 1.0).toLinearSrgb()
+                    t.surfaceActive = Oklch.new(0.885, 0.038, hue, 1.0).toLinearSrgb()
+                    t.surfaceInset = Oklch.new(0.915, 0.026, hue, 1.0).toLinearSrgb()
+                    t.accentSubtle = Oklch.new(0.885, 0.075, hue, 1.0).toLinearSrgb()
+                    t.borderFocus = t.accent
+                }
+            },
+        }
+        return t
     }
 
     /// High-contrast modern dark theme generated from Ocean Blue seed.
@@ -407,7 +468,7 @@ extend Theme {
     @inline fontSize :: fn(in self, role: FontRole) -> f32 =
         (self.baseFontSize * role.scale() * self.textScale.clamp(0.6, 2.5)).max(8.0)
 
-    /// Returns a copy of `self` with its Dynamic Type [`textScale`] multiplier updated (e.g. `1.25` for Larger Text).
+    /// Returns a copy of `self` with its Dynamic Type `textScale` multiplier updated (e.g. `1.25` for Larger Text).
     @inline withTextScale :: fn(in self, scale: f32) -> Self {
         eff := scale.clamp(0.6, 2.5)
         next := self
@@ -441,6 +502,15 @@ extend Theme {
 }
 
 // MARK: Tests
+
+#[test]
+`Theme.withLanguage keeps text contrast in the mobile design` :: fn() {
+    dark := Theme.fromSeed(Color.hex(0x3B82F6u32), .dark).withLanguage(.mobile)
+    light := Theme.fromSeed(Color.hex(0x3B82F6u32), .light).withLanguage(.mobile)
+    assert(dark.text.toOklab().l() - dark.surface.toOklab().l() > 0.5)
+    assert(dark.accent.toOklab().l() - dark.accentText.toOklab().l() > 0.4)
+    assert(light.surface.toOklab().l() - light.text.toOklab().l() > 0.6)
+}
 
 #[test]
 `OKLCH Theme.fromSeed produces readable contrast in dark, light, and highContrast` :: fn() {

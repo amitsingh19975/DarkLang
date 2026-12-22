@@ -9230,3 +9230,53 @@ main :: fn() -> i64 {
 "#;
     assert_eq!(run(src, &[]).unwrap(), Value::Int(80));
 }
+
+/// The dead payload of a `.none` is frozen, not left `poison`: LLVM packs it with the tag into one integer store, which `poison`
+/// would turn into nothing, leaving whatever the memory held before (an `Option` then reads back as `.some`).
+#[test]
+fn a_dead_variant_payload_is_never_poison() {
+    let src = "
+main :: fn() -> i32 {
+    n: Option(u32) = .none
+    return match n {
+        .some(_) => 1,
+        .none => 0,
+    }
+}
+";
+    let (built, _) = lowered(&format!("use std.core.option.{{ Option }}\n{src}")).expect("lowers");
+    let mut text = String::new();
+    dark_lang_dil::parser::ir::dumper::Writer::new(&mut text).write_module(&built.ctx, &built.module).expect("prints");
+    assert!(text.contains("llvm.freeze"), "{text}");
+    assert_eq!(run(&format!("use std.core.option.{{ Option }}\n{src}"), &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn a_constant_written_with_a_suffix_has_that_type() {
+    let src = "H :: 1520usize
+B :: 7u8
+takes :: fn(n: usize) -> usize = n
+byte :: fn(n: u8) -> u8 = n
+main :: fn() -> i64 {
+    t := H
+    b := B
+    return takes(t).to(i64) + byte(b).to(i64)
+}
+";
+    assert_eq!(run_with(src, |_| {}), Ok(Value::Int(1520 + 7)));
+}
+
+
+/// The range check of a float-to-integer conversion is made in `f32` when that is exact, so a kernel on a GPU without `f64` can convert.
+#[test]
+fn an_f32_to_integer_conversion_needs_no_f64() {
+    let src = "
+convert :: fn(v: f32) -> u32 = v.to(u32) + v.to(u32, .clamp)
+main :: fn() -> i64 = convert(3.9).to(i64)
+";
+    let (built, _) = lowered(src).expect("lowers");
+    let mut text = String::new();
+    dark_lang_dil::parser::ir::dumper::Writer::new(&mut text).write_module(&built.ctx, &built.module).expect("prints");
+    assert!(!text.contains("f64"), "{text}");
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(6));
+}
