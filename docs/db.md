@@ -116,3 +116,33 @@ toggle("Dark Mode", darkMode)
 // Recompose automatically whenever the `note` table changes:
 _ := useDbWatch(&conn, tableName = "note", key = "watch-notes")
 ```
+
+---
+
+## 5. Encrypted Shared Preferences & OS `SecureStore` (Keychain / CredMan / Keystore / Vault)
+
+| Target | `SecureStore` Backend |
+| :--- | :--- |
+| **macOS / iOS** | Apple Keychain Services (`Security.framework`, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`) |
+| **Windows** | Windows Credential Manager (`advapi32.dll`: `CredWriteW` / `CredReadW` / `CredDeleteW`, OS DPAPI encrypted) |
+| **Linux / BSD** | User-private (`0700`/`0600`) ChaCha20-Poly1305 AEAD vault under `$XDG_DATA_HOME/dark_secure/` keyed via HKDF-SHA256 from `/etc/machine-id` + `getuid()` |
+| **Android** | `@extern("dark_android_keystore_*", lib = "env")` JNI host bridge (Android Keystore / StrongBox) |
+| **WASM / Web** | `@extern("dark_web_secure_*", lib = "env")` JS host bridge (WebCrypto `SubtleCrypto` + IndexedDB) |
+
+Combine `SecureStore` with `Prefs.openEncrypted` (**ChaCha20-Poly1305 AEAD** with fresh 12-byte nonces and key-bound AAD):
+
+```dark
+db :: use std.db
+
+vault := db.SecureStore.new("com.myapp")
+masterKey := vault.getOrCreateKey("prefs_master_key")?
+
+prefs := db.Prefs.openEncrypted("app_prefs.db", masterKey)?
+prefs.setSecretString("auth_token", "eyJhbGciOi...")?
+token := prefs.getSecretString("auth_token")?
+```
+
+Or derive an encryption key from a user passphrase via PBKDF2-HMAC-SHA256:
+```dark
+prefs := db.Prefs.openWithPassphrase("vault.db", "my-passphrase", saltBytes)?
+```

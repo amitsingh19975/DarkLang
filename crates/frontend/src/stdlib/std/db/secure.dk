@@ -1,0 +1,521 @@
+//! Cross-platform OS-backed secret storage (`std.db.secure`).
+//!
+//! Stores master encryption keys, OAuth tokens, and credentials in each platform's native vault:
+//! - **macOS / iOS**: Apple Keychain Services (`Security.framework`: `SecItemAdd` / `SecItemCopyMatching` / `SecItemUpdate` / `SecItemDelete`).
+//! - **Windows**: Windows Credential Manager (`advapi32.dll`: `CredWriteW` / `CredReadW` / `CredDeleteW`, OS DPAPI-protected per user).
+//! - **Linux / BSD**: User-private (`0700` dir / `0600` file) ChaCha20-Poly1305 AEAD vault under
+//!   `$XDG_DATA_HOME/dark_secure/` (or `$HOME/.local/share/dark_secure/`), keyed via HKDF-SHA256
+//!   from `/etc/machine-id` + `getuid()` + service + account (zero external `-dev` dependencies).
+//! - **Android**: JNI/NDK host bridge (`dark_android_keystore_*`) for Android Keystore / StrongBox.
+//! - **WASM / Web**: JS host bridge (`dark_web_secure_*`) for WebCrypto `SubtleCrypto` + IndexedDB.
+
+use std.collections.vec.{ Vec }
+use std.core.base
+use std.core.compiler.{ info, target }
+use std.core.mem.{ zeroed }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+use std.core.str.{ str }
+use std.crypto.{ chacha20Poly1305Decrypt, chacha20Poly1305Encrypt, hkdfSha256, randomBytes, toHex }
+use std.db.sqlite.{ DbError }
+use std.string.{ String }
+use.syntax std.core.syntax
+
+// MARK: Platform Secure Vault Bridges
+
+using #if target().isApple() {
+    os_sec :: use @objc(
+        "<Foundation/Foundation.h>",
+        "<Security/Security.h>",
+        framework = ["Security", "Foundation"],
+        code = "
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+static inline int32_t dark_sec_set(
+    const uint8_t *svc, size_t svcLen,
+    const uint8_t *acct, size_t acctLen,
+    const uint8_t *val, size_t valLen
+) {
+    @autoreleasepool {
+        NSString *nsSvc = [[NSString alloc] initWithBytes:svc length:svcLen encoding:NSUTF8StringEncoding];
+        NSString *nsAcct = [[NSString alloc] initWithBytes:acct length:acctLen encoding:NSUTF8StringEncoding];
+        NSData *nsVal = [NSData dataWithBytes:val length:valLen];
+        if (!nsSvc || !nsAcct || !nsVal) return -1;
+
+        NSDictionary *query = @{
+            (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+            (__bridge id)kSecAttrService: nsSvc,
+            (__bridge id)kSecAttrAccount: nsAcct,
+        };
+        NSDictionary *update = @{ (__bridge id)kSecValueData: nsVal };
+        OSStatus st = SecItemUpdate((__bridge CFDictionaryRef)query, (__bridge CFDictionaryRef)update);
+        if (st == errSecItemNotFound) {
+            NSDictionary *add = @{
+                (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+                (__bridge id)kSecAttrService: nsSvc,
+                (__bridge id)kSecAttrAccount: nsAcct,
+                (__bridge id)kSecValueData: nsVal,
+                (__bridge id)kSecAttrAccessible: (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            };
+            st = SecItemAdd((__bridge CFDictionaryRef)add, NULL);
+        }
+        return (st == errSecSuccess) ? 0 : (int32_t)st;
+    }
+}
+
+static inline int32_t dark_sec_get(
+    const uint8_t *svc, size_t svcLen,
+    const uint8_t *acct, size_t acctLen,
+    uint8_t **outBuf, size_t *outLen
+) {
+    @autoreleasepool {
+        *outBuf = NULL;
+        *outLen = 0;
+        NSString *nsSvc = [[NSString alloc] initWithBytes:svc length:svcLen encoding:NSUTF8StringEncoding];
+        NSString *nsAcct = [[NSString alloc] initWithBytes:acct length:acctLen encoding:NSUTF8StringEncoding];
+        if (!nsSvc || !nsAcct) return -1;
+
+        NSDictionary *query = @{
+            (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+            (__bridge id)kSecAttrService: nsSvc,
+            (__bridge id)kSecAttrAccount: nsAcct,
+            (__bridge id)kSecReturnData: @YES,
+            (__bridge id)kSecMatchLimit: (__bridge id)kSecMatchLimitOne,
+        };
+        CFTypeRef result = NULL;
+        OSStatus st = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
+        if (st == errSecItemNotFound) return 1;
+        if (st != errSecSuccess || !result) return -1;
+
+        NSData *data = (__bridge_transfer NSData *)result;
+        size_t n = (size_t)[data length];
+        uint8_t *copy = (uint8_t *)malloc(n > 0 ? n : 1);
+        if (!copy) return -1;
+        if (n > 0) memcpy(copy, [data bytes], n);
+        *outBuf = copy;
+        *outLen = n;
+        return 0;
+    }
+}
+
+static inline int32_t dark_sec_delete(
+    const uint8_t *svc, size_t svcLen,
+    const uint8_t *acct, size_t acctLen
+) {
+    @autoreleasepool {
+        NSString *nsSvc = [[NSString alloc] initWithBytes:svc length:svcLen encoding:NSUTF8StringEncoding];
+        NSString *nsAcct = [[NSString alloc] initWithBytes:acct length:acctLen encoding:NSUTF8StringEncoding];
+        if (!nsSvc || !nsAcct) return -1;
+        NSDictionary *query = @{
+            (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+            (__bridge id)kSecAttrService: nsSvc,
+            (__bridge id)kSecAttrAccount: nsAcct,
+        };
+        OSStatus st = SecItemDelete((__bridge CFDictionaryRef)query);
+        return (st == errSecSuccess || st == errSecItemNotFound) ? 0 : (int32_t)st;
+    }
+}
+
+static inline void dark_sec_free(uint8_t *p) { if (p) free(p); }
+",
+    )
+} else #if target().isWindows() {
+    // Windows Credential Manager (CredWriteW / CredReadW / CredDeleteW in advapi32.dll, OS DPAPI encrypted).
+    os_sec :: use @c(
+        "<windows.h>",
+        "<wincred.h>",
+        lib = "advapi32",
+        code = "
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+static inline wchar_t *dark_win_target_name(const uint8_t *svc, size_t svcLen, const uint8_t *acct, size_t acctLen) {
+    size_t utf8Len = svcLen + 1 + acctLen;
+    char *utf8 = (char *)malloc(utf8Len + 1);
+    if (!utf8) return NULL;
+    if (svcLen > 0) memcpy(utf8, svc, svcLen);
+    utf8[svcLen] = ':';
+    if (acctLen > 0) memcpy(utf8 + svcLen + 1, acct, acctLen);
+    utf8[utf8Len] = '\\0';
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8, (int)utf8Len, NULL, 0);
+    wchar_t *wbuf = (wchar_t *)calloc((size_t)wlen + 1, sizeof(wchar_t));
+    if (wbuf) MultiByteToWideChar(CP_UTF8, 0, utf8, (int)utf8Len, wbuf, wlen);
+    free(utf8);
+    return wbuf;
+}
+
+static inline int32_t dark_sec_set(const uint8_t *svc, size_t svcLen, const uint8_t *acct, size_t acctLen, const uint8_t *val, size_t valLen) {
+    wchar_t *target = dark_win_target_name(svc, svcLen, acct, acctLen);
+    if (!target) return -1;
+    CREDENTIALW cred;
+    memset(&cred, 0, sizeof(cred));
+    cred.Type = CRED_TYPE_GENERIC;
+    cred.TargetName = target;
+    cred.CredentialBlobSize = (DWORD)valLen;
+    cred.CredentialBlob = (LPBYTE)val;
+    cred.Persist = CRED_PERSIST_LOCAL_MACHINE;
+    BOOL ok = CredWriteW(&cred, 0);
+    free(target);
+    return ok ? 0 : -1;
+}
+
+static inline int32_t dark_sec_get(const uint8_t *svc, size_t svcLen, const uint8_t *acct, size_t acctLen, uint8_t **outBuf, size_t *outLen) {
+    *outBuf = NULL; *outLen = 0;
+    wchar_t *target = dark_win_target_name(svc, svcLen, acct, acctLen);
+    if (!target) return -1;
+    PCREDENTIALW pcred = NULL;
+    BOOL ok = CredReadW(target, CRED_TYPE_GENERIC, 0, &pcred);
+    free(target);
+    if (!ok) return (GetLastError() == ERROR_NOT_FOUND) ? 1 : -1;
+    size_t n = (size_t)pcred->CredentialBlobSize;
+    uint8_t *copy = (uint8_t *)malloc(n > 0 ? n : 1);
+    if (!copy) { CredFree(pcred); return -1; }
+    if (n > 0 && pcred->CredentialBlob) memcpy(copy, pcred->CredentialBlob, n);
+    CredFree(pcred);
+    *outBuf = copy; *outLen = n;
+    return 0;
+}
+
+static inline int32_t dark_sec_delete(const uint8_t *svc, size_t svcLen, const uint8_t *acct, size_t acctLen) {
+    wchar_t *target = dark_win_target_name(svc, svcLen, acct, acctLen);
+    if (!target) return -1;
+    BOOL ok = CredDeleteW(target, CRED_TYPE_GENERIC, 0);
+    free(target);
+    return (ok || GetLastError() == ERROR_NOT_FOUND) ? 0 : -1;
+}
+
+static inline void dark_sec_free(uint8_t *p) { if (p) free(p); }
+",
+    )
+} else #if target().os == .android {
+    // Android Keystore / StrongBox host bridge (implemented via JNI in Android app shell).
+    @extern("dark_android_keystore_set", lib = "env")
+    and_sec_set :: fn(svc: Ptr(u8), svcLen: u64, acct: Ptr(u8), acctLen: u64, val: Ptr(u8), valLen: u64) -> i32
+    @extern("dark_android_keystore_get", lib = "env")
+    and_sec_get :: fn(svc: Ptr(u8), svcLen: u64, acct: Ptr(u8), acctLen: u64, outBuf: Ptr(Ptr(u8)), outLen: Ptr(u64)) -> i32
+    @extern("dark_android_keystore_delete", lib = "env")
+    and_sec_delete :: fn(svc: Ptr(u8), svcLen: u64, acct: Ptr(u8), acctLen: u64) -> i32
+    @extern("dark_android_keystore_free", lib = "env")
+    and_sec_free :: fn(p: Ptr(u8))
+
+    @private(file)
+    os_sec :: struct {}
+    extend os_sec {
+        @inline dark_sec_set :: fn(s: Ptr(u8), sl: u64, a: Ptr(u8), al: u64, v: Ptr(u8), vl: u64) -> i32 = unsafe { and_sec_set(s, sl, a, al, v, vl) }
+        @inline dark_sec_get :: fn(s: Ptr(u8), sl: u64, a: Ptr(u8), al: u64, ob: Ptr(Ptr(u8)), ol: Ptr(u64)) -> i32 = unsafe { and_sec_get(s, sl, a, al, ob, ol) }
+        @inline dark_sec_delete :: fn(s: Ptr(u8), sl: u64, a: Ptr(u8), al: u64) -> i32 = unsafe { and_sec_delete(s, sl, a, al) }
+        @inline dark_sec_free :: fn(p: Ptr(u8)) { unsafe { and_sec_free(p) } }
+    }
+} else #if target().isWasm() {
+    // WebAssembly browser host bridge (implemented in JS via WebCrypto SubtleCrypto + IndexedDB).
+    @extern("dark_web_secure_set", lib = "env")
+    web_sec_set :: fn(svc: Ptr(u8), svcLen: u64, acct: Ptr(u8), acctLen: u64, val: Ptr(u8), valLen: u64) -> i32
+    @extern("dark_web_secure_get", lib = "env")
+    web_sec_get :: fn(svc: Ptr(u8), svcLen: u64, acct: Ptr(u8), acctLen: u64, outBuf: Ptr(Ptr(u8)), outLen: Ptr(u64)) -> i32
+    @extern("dark_web_secure_delete", lib = "env")
+    web_sec_delete :: fn(svc: Ptr(u8), svcLen: u64, acct: Ptr(u8), acctLen: u64) -> i32
+    @extern("dark_web_secure_free", lib = "env")
+    web_sec_free :: fn(p: Ptr(u8))
+
+    @private(file)
+    os_sec :: struct {}
+    extend os_sec {
+        @inline dark_sec_set :: fn(s: Ptr(u8), sl: u64, a: Ptr(u8), al: u64, v: Ptr(u8), vl: u64) -> i32 = unsafe { web_sec_set(s, sl, a, al, v, vl) }
+        @inline dark_sec_get :: fn(s: Ptr(u8), sl: u64, a: Ptr(u8), al: u64, ob: Ptr(Ptr(u8)), ol: Ptr(u64)) -> i32 = unsafe { web_sec_get(s, sl, a, al, ob, ol) }
+        @inline dark_sec_delete :: fn(s: Ptr(u8), sl: u64, a: Ptr(u8), al: u64) -> i32 = unsafe { web_sec_delete(s, sl, a, al) }
+        @inline dark_sec_free :: fn(p: Ptr(u8)) { unsafe { web_sec_free(p) } }
+    }
+} else {
+    // Linux / BSD: user-private (0700 dir / 0600 file) ChaCha20-Poly1305 AEAD vault under XDG data dir.
+    posix_sec :: use @c(
+        "<fcntl.h>",
+        "<sys/stat.h>",
+        "<unistd.h>",
+        code = "
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+
+static inline uint32_t dark_posix_uid(void) { return (uint32_t)getuid(); }
+
+static inline int32_t dark_posix_read_file(const uint8_t *path, size_t pathLen, uint8_t **outBuf, size_t *outLen) {
+    *outBuf = NULL; *outLen = 0;
+    char *p = (char *)malloc(pathLen + 1); if (!p) return -1;
+    memcpy(p, path, pathLen); p[pathLen] = '\\0';
+    int fd = open(p, O_RDONLY);
+    free(p);
+    if (fd < 0) return 1;
+    struct stat st;
+    if (fstat(fd, &st) != 0) { close(fd); return -1; }
+    size_t n = (size_t)st.st_size;
+    uint8_t *buf = (uint8_t *)malloc(n > 0 ? n : 1);
+    if (!buf) { close(fd); return -1; }
+    size_t got = 0;
+    while (got < n) {
+        ssize_t r = read(fd, buf + got, n - got);
+        if (r <= 0) break;
+        got += (size_t)r;
+    }
+    close(fd);
+    *outBuf = buf; *outLen = got;
+    return 0;
+}
+
+static inline int32_t dark_posix_write_0600(const uint8_t *dir, size_t dirLen, const uint8_t *path, size_t pathLen, const uint8_t *data, size_t len) {
+    char *d = (char *)malloc(dirLen + 1); if (!d) return -1;
+    memcpy(d, dir, dirLen); d[dirLen] = '\\0';
+    mkdir(d, 0700);
+    free(d);
+    char *p = (char *)malloc(pathLen + 1); if (!p) return -1;
+    memcpy(p, path, pathLen); p[pathLen] = '\\0';
+    int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    free(p);
+    if (fd < 0) return -1;
+    size_t written = 0;
+    while (written < len) {
+        ssize_t w = write(fd, data + written, len - written);
+        if (w <= 0) { close(fd); return -1; }
+        written += (size_t)w;
+    }
+    close(fd);
+    return 0;
+}
+
+static inline int32_t dark_posix_unlink(const uint8_t *path, size_t pathLen) {
+    char *p = (char *)malloc(pathLen + 1); if (!p) return -1;
+    memcpy(p, path, pathLen); p[pathLen] = '\\0';
+    int rc = unlink(p);
+    free(p);
+    return rc == 0 ? 0 : 0;
+}
+
+static inline void dark_posix_free(uint8_t *p) { if (p) free(p); }
+",
+    )
+}
+
+// MARK: SecureStore API
+
+/// Handle to the OS secure credential vault scoped to a `service` identifier (e.g. `"com.myapp"`).
+SecureStore :: struct {
+    service: String,
+}
+
+extend SecureStore {
+    /// Creates a [`SecureStore`] scoped to `service`.
+    new :: fn(service: str) -> Self = .{ service = String.from(service) }
+
+    /// Stores raw secret bytes under `account` in the OS secure vault.
+    set :: fn(in self, account: str, secret: []u8) -> Result((), DbError) {
+        #if target().isApple() || target().isWindows() || target().os == .android || target().isWasm() {
+            sb := self.service.view().asBytes()
+            ab := account.asBytes()
+            rc := unsafe {
+                os_sec.dark_sec_set(
+                    sb.asPtr(), sb.len().to(u64),
+                    ab.asPtr(), ab.len().to(u64),
+                    secret.asPtr(), secret.len().to(u64),
+                )
+            }
+            if rc != 0i32 {
+                return .err(.sql(String.from("SecureStore.set failed")))
+            }
+            return .ok(())
+        } else {
+            return self.posixSet(account, secret)
+        }
+    }
+
+    /// Stores a UTF-8 secret string under `account`.
+    @inline setString :: fn(in self, account: str, secret: str) -> Result((), DbError) =
+        self.set(account, secret.asBytes())
+
+    /// Retrieves secret bytes stored under `account`, or `.none` if not found.
+    get :: fn(in self, account: str) -> Result(Option(Vec(u8)), DbError) {
+        #if target().isApple() || target().isWindows() || target().os == .android || target().isWasm() {
+            sb := self.service.view().asBytes()
+            ab := account.asBytes()
+            outPtr := unsafe { zeroed(Ptr(u8)) }
+            outLen := 0u64
+            rc := unsafe {
+                os_sec.dark_sec_get(
+                    sb.asPtr(), sb.len().to(u64),
+                    ab.asPtr(), ab.len().to(u64),
+                    Ptr.of(outPtr), Ptr.of(outLen),
+                )
+            }
+            if rc == 1i32 { return .ok(.none) }
+            if rc != 0i32 { return .err(.sql(String.from("SecureStore.get failed"))) }
+            n := outLen.to(usize)
+            out := Vec(u8).withCapacity(n)
+            for i in 0usize..n { out.push(unsafe { outPtr.add(i).read() }) }
+            unsafe { os_sec.dark_sec_free(outPtr) }
+            return .ok(.some(out))
+        } else {
+            return self.posixGet(account)
+        }
+    }
+
+    /// Retrieves a UTF-8 secret string stored under `account`, or `.none` if not found.
+    getString :: fn(in self, account: str) -> Result(Option(String), DbError) {
+        rawOpt := self.get(account)?
+        return match rawOpt {
+            .some(bytes) => match String.fromUtf8(bytes.asSlice()) {
+                .ok(s) => .ok(.some(s)),
+                .err(_) => .err(.typeMismatch(String.from("invalid UTF-8 in SecureStore"))),
+            },
+            .none => .ok(.none),
+        }
+    }
+
+    /// Deletes the secret stored under `account` if present.
+    delete :: fn(in self, account: str) -> Result((), DbError) {
+        #if target().isApple() || target().isWindows() || target().os == .android || target().isWasm() {
+            sb := self.service.view().asBytes()
+            ab := account.asBytes()
+            rc := unsafe {
+                os_sec.dark_sec_delete(
+                    sb.asPtr(), sb.len().to(u64),
+                    ab.asPtr(), ab.len().to(u64),
+                )
+            }
+            if rc != 0i32 { return .err(.sql(String.from("SecureStore.delete failed"))) }
+            return .ok(())
+        } else {
+            return self.posixDelete(account)
+        }
+    }
+
+    /// Loads an existing 32-byte master key from the OS vault, or generates a fresh CSPRNG key,
+    /// stores it in the vault, and returns it (ready to pass to `Prefs.openEncrypted`).
+    getOrCreateKey :: fn(in self, account: str) -> Result([32]u8, DbError) {
+        if self.get(account)? is .some(bytes) && bytes.len() == 32usize {
+            k := unsafe { zeroed([32]u8) }
+            for i in 0usize..32usize { k[i] = bytes[i] }
+            return .ok(k)
+        }
+        k := unsafe { zeroed([32]u8) }
+        ks := k.asSlice()
+        _ = randomBytes(out ks)
+        self.set(account, k.asSlice())?
+        return .ok(k)
+    }
+}
+
+using #if !(target().isApple() || target().isWindows() || target().os == .android || target().isWasm()) {
+    env :: use std.env
+
+    extend SecureStore {
+        @private(file)
+        posixVaultDir :: fn(in self) -> String {
+            if env.var("XDG_DATA_HOME") is .ok(xdg) && xdg.len() > 0usize {
+                d := String.from(xdg.view())
+                d.pushStr("/dark_secure")
+                return d
+            }
+            if env.var("HOME") is .ok(home) && home.len() > 0usize {
+                d := String.from(home.view())
+                d.pushStr("/.local/share/dark_secure")
+                return d
+            }
+            return String.from("/tmp/dark_secure")
+        }
+
+        @private(file)
+        posixKeyAndPath :: fn(in self, account: str) -> ([32]u8, String, String) {
+            dir := self.posixVaultDir()
+            idStr := String.from(self.service.view())
+            idStr.pushChar(':')
+            idStr.pushStr(account)
+            tagHex := toHex(std.crypto.sha256Str(idStr.view()).asSlice())
+            path := String.from(dir.view())
+            path.pushChar('/')
+            path.pushStr(tagHex.view())
+            path.pushStr(".vault")
+
+            // Derive machine+user+entry key via HKDF-SHA256 from /etc/machine-id + uid
+            ikm := Vec(u8).new()
+            midPath := "/etc/machine-id".asBytes()
+            midPtr := unsafe { zeroed(Ptr(u8)) }
+            midLen := 0u64
+            if unsafe { posix_sec.dark_posix_read_file(midPath.asPtr(), midPath.len().to(u64), Ptr.of(midPtr), Ptr.of(midLen)) } == 0i32 {
+                for i in 0usize..midLen.to(usize) { ikm.push(unsafe { midPtr.add(i).read() }) }
+                unsafe { posix_sec.dark_posix_free(midPtr) }
+            }
+            uid := unsafe { posix_sec.dark_posix_uid() }
+            ikm.push((uid & 0xFFu32).to(u8))
+            ikm.push(((uid >> 8u32) & 0xFFu32).to(u8))
+            ikm.push(((uid >> 16u32) & 0xFFu32).to(u8))
+            ikm.push(((uid >> 24u32) & 0xFFu32).to(u8))
+
+            key := unsafe { zeroed([32]u8) }
+            ks := key.asSlice()
+            _ = hkdfSha256("dark-secure-v1".asBytes(), ikm.asSlice(), idStr.view().asBytes(), &ks)
+            return (key, dir, path)
+        }
+
+        @private(file)
+        posixSet :: fn(in self, account: str, secret: []u8) -> Result((), DbError) {
+            kp := self.posixKeyAndPath(account)
+            key := kp.0
+            dir := kp.1
+            path := kp.2
+            nonce := unsafe { zeroed([12]u8) }
+            ns := nonce.asSlice()
+            _ = randomBytes(out ns)
+            sealed := chacha20Poly1305Encrypt(key, nonce, account.asBytes(), secret)
+            blob := Vec(u8).withCapacity(28usize + sealed.ciphertext.len())
+            for i in 0usize..12usize { blob.push(nonce[i]) }
+            for i in 0usize..16usize { blob.push(sealed.tag[i]) }
+            for i in 0usize..sealed.ciphertext.len() { blob.push(sealed.ciphertext[i]) }
+            db := dir.view().asBytes()
+            pb := path.view().asBytes()
+            if unsafe { posix_sec.dark_posix_write_0600(db.asPtr(), db.len().to(u64), pb.asPtr(), pb.len().to(u64), blob.asSlice().asPtr(), blob.len().to(u64)) } != 0i32 {
+                return .err(.sql(String.from("SecureStore.set failed")))
+            }
+            return .ok(())
+        }
+
+        @private(file)
+        posixGet :: fn(in self, account: str) -> Result(Option(Vec(u8)), DbError) {
+            kp := self.posixKeyAndPath(account)
+            key := kp.0
+            path := kp.2
+            pb := path.view().asBytes()
+            outPtr := unsafe { zeroed(Ptr(u8)) }
+            outLen := 0u64
+            rc := unsafe { posix_sec.dark_posix_read_file(pb.asPtr(), pb.len().to(u64), Ptr.of(outPtr), Ptr.of(outLen)) }
+            if rc == 1i32 { return .ok(.none) }
+            if rc != 0i32 { return .err(.sql(String.from("SecureStore.get failed"))) }
+            n := outLen.to(usize)
+            if n < 28usize {
+                unsafe { posix_sec.dark_posix_free(outPtr) }
+                return .err(.typeMismatch(String.from("corrupted SecureStore vault file")))
+            }
+            nonce := unsafe { zeroed([12]u8) }
+            tag := unsafe { zeroed([16]u8) }
+            for i in 0usize..12usize { nonce[i] = unsafe { outPtr.add(i).read() } }
+            for i in 0usize..16usize { tag[i] = unsafe { outPtr.add(12usize + i).read() } }
+            ct := Vec(u8).withCapacity(n - 28usize)
+            for i in 28usize..n { ct.push(unsafe { outPtr.add(i).read() }) }
+            unsafe { posix_sec.dark_posix_free(outPtr) }
+            return match chacha20Poly1305Decrypt(key, nonce, account.asBytes(), ct.asSlice(), tag) {
+                .ok(pt) => .ok(.some(pt)),
+                .err(_) => .err(.typeMismatch(String.from("SecureStore vault authentication failed"))),
+            }
+        }
+
+        @private(file)
+        posixDelete :: fn(in self, account: str) -> Result((), DbError) {
+            kp := self.posixKeyAndPath(account)
+            pb := kp.2.view().asBytes()
+            _ = unsafe { posix_sec.dark_posix_unlink(pb.asPtr(), pb.len().to(u64)) }
+            return .ok(())
+        }
+    }
+}

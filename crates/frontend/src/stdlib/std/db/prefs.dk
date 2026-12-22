@@ -24,9 +24,11 @@
 use std.collections.vec.{ Vec }
 use std.core.base
 use std.core.cmp.{ Eq, PartialEq }
+use std.core.mem.{ zeroed }
 use std.core.option.{ Option }
 use std.core.result.{ Result }
 use std.core.str.{ str }
+use std.crypto.{ chacha20Poly1305Decrypt, chacha20Poly1305Encrypt, pbkdf2Sha256, randomBytes }
 use std.db.orm.{ SqlField, col, ignore, initModel, snakeName, tableNameOf }
 use std.db.sqlite.{ Database, DbError, ListenerId, StepResult }
 use std.string.{ String }
@@ -62,9 +64,12 @@ PrefsListener :: struct {
     callback: fn(in PrefsEvent),
 }
 
-/// Transactional, crash-safe Shared Preferences store backed by SQLite with change notifications.
+/// Transactional, crash-safe Shared Preferences store backed by SQLite with optional
+/// **ChaCha20-Poly1305 AEAD encryption** and reactive change notifications.
 Prefs :: struct {
     db: Database,
+    @private(file)
+    encKey: Option([32]u8) = .none,
     @private(file)
     listeners: Vec(PrefsListener) = .new(),
     @private(file)
@@ -79,6 +84,25 @@ extend Prefs {
         return .ok(.{ db = db })
     }
 
+    /// Opens an encrypted Shared Preferences database using a 32-byte master key
+    /// (obtain one via [`SecureStore.getOrCreateKey`] on iOS/macOS/Android/Windows).
+    openEncrypted :: fn(path: str, key: [32]u8) -> Result(Self, DbError) {
+        db := Database.open(path)?
+        db.exec("CREATE TABLE IF NOT EXISTS \"_dark_prefs\" (\"k\" TEXT PRIMARY KEY NOT NULL, \"v\" BLOB)")?
+        return .ok(.{ db = db, encKey = .some(key) })
+    }
+
+    /// Opens an encrypted Shared Preferences database deriving a 32-byte key from `passphrase` + `salt`
+    /// via PBKDF2-HMAC-SHA256 (`100_000` iterations).
+    openWithPassphrase :: fn(path: str, passphrase: str, salt: []u8, iterations: u32 = 100_000u32) -> Result(Self, DbError) {
+        key := unsafe { zeroed([32]u8) }
+        ks := key.asSlice()
+        if pbkdf2Sha256(passphrase.asBytes(), salt, iterations, &ks) is .err(_) {
+            return .err(.sql(String.from("PBKDF2 key derivation failed")))
+        }
+        return Self.openEncrypted(path, key)
+    }
+
     /// Opens an ephemeral in-memory Shared Preferences store (ideal for tests).
     openInMemory :: fn() -> Result(Self, DbError) {
         db := Database.openInMemory()?
@@ -86,8 +110,83 @@ extend Prefs {
         return .ok(.{ db = db })
     }
 
+    /// Opens an ephemeral in-memory encrypted Shared Preferences store (ideal for tests).
+    openInMemoryEncrypted :: fn(key: [32]u8) -> Result(Self, DbError) {
+        db := Database.openInMemory()?
+        db.exec("CREATE TABLE IF NOT EXISTS \"_dark_prefs\" (\"k\" TEXT PRIMARY KEY NOT NULL, \"v\" BLOB)")?
+        return .ok(.{ db = db, encKey = .some(key) })
+    }
+
+    /// Encrypts raw bytes with **ChaCha20-Poly1305** (fresh random 12-byte nonce + `key` as AAD)
+    /// and stores `[nonce(12) || tag(16) || ciphertext]` under `key`.
+    setSecret :: fn(inout self, key: str, plaintext: []u8) -> Result((), DbError) {
+        k := match self.encKey {
+            .some(v) => v,
+            .none => return .err(.sql(String.from("Prefs not opened with encryption key"))),
+        }
+        nonce := unsafe { zeroed([12]u8) }
+        ns := nonce.asSlice()
+        _ = randomBytes(out ns)
+        sealed := chacha20Poly1305Encrypt(k, nonce, key.asBytes(), plaintext)
+        blob := Vec(u8).withCapacity(28usize + sealed.ciphertext.len())
+        for i in 0usize..12usize { blob.push(nonce[i]) }
+        for i in 0usize..16usize { blob.push(sealed.tag[i]) }
+        for i in 0usize..sealed.ciphertext.len() { blob.push(sealed.ciphertext[i]) }
+        return self.set(key, blob)
+    }
+
+    /// Encrypts a UTF-8 string secret under `key`.
+    @inline setSecretString :: fn(inout self, key: str, plaintext: str) -> Result((), DbError) =
+        self.setSecret(key, plaintext.asBytes())
+
+    /// Decrypts and authenticates raw secret bytes stored under `key`.
+    /// Returns `.ok(.none)` if missing, or `.err(.typeMismatch(...))` if tampered / wrong key.
+    getSecret :: fn(in self, key: str) -> Result(Option(Vec(u8)), DbError) {
+        k := match self.encKey {
+            .some(v) => v,
+            .none => return .err(.sql(String.from("Prefs not opened with encryption key"))),
+        }
+        st := self.db.prepare("SELECT \"v\" FROM \"_dark_prefs\" WHERE \"k\" = ? LIMIT 1")?
+        if st.bindText(1i32, key) is .err(e) { st.finalize(); return .err(e) }
+        stepRes := st.step()
+        match stepRes {
+            .ok(.done) => { st.finalize(); return .ok(.none) },
+            .err(e) => { st.finalize(); return .err(e) },
+            .ok(.row) => {
+                rw := st.row()?
+                blob := rw.blob(0i32)
+                st.finalize()
+                if blob.len() < 28usize {
+                    return .err(.typeMismatch(String.from("corrupted encrypted preference")))
+                }
+                nonce := unsafe { zeroed([12]u8) }
+                tag := unsafe { zeroed([16]u8) }
+                for i in 0usize..12usize { nonce[i] = blob[i] }
+                for i in 0usize..16usize { tag[i] = blob[12usize + i] }
+                ct := Vec(u8).withCapacity(blob.len() - 28usize)
+                for i in 28usize..blob.len() { ct.push(blob[i]) }
+                return match chacha20Poly1305Decrypt(k, nonce, key.asBytes(), ct.asSlice(), tag) {
+                    .ok(pt) => .ok(.some(pt)),
+                    .err(_) => .err(.typeMismatch(String.from("encrypted preference authentication failed"))),
+                }
+            },
+        }
+    }
+
+    /// Decrypts a UTF-8 secret string stored under `key`.
+    getSecretString :: fn(in self, key: str) -> Result(Option(String), DbError) {
+        opt := self.getSecret(key)?
+        return match opt {
+            .some(bytes) => match String.fromUtf8(bytes.asSlice()) {
+                .ok(s) => .ok(.some(s)),
+                .err(_) => .err(.typeMismatch(String.from("invalid UTF-8 in decrypted secret"))),
+            },
+            .none => .ok(.none),
+        }
+    }
+
     /// Reads an ad-hoc preference key as type `V`, returning `defaultVal` if missing.
-    get :: fn(in self, key: str, defaultVal: $V) -> V where SqlField(V) {
+    get :: fn(in self, key: str, move defaultVal: $V) -> V where SqlField(V) {
         st := match self.db.prepare("SELECT \"v\" FROM \"_dark_prefs\" WHERE \"k\" = ? LIMIT 1") {
             .ok(s) => s,
             .err(_) => return defaultVal,

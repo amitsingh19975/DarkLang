@@ -40,12 +40,16 @@ use.export std.db.prefs.{
     PrefsEvent,
     PrefsOp,
 }
+use.export std.db.secure.{
+    SecureStore,
+}
 
 use std.collections.vec.{ Vec }
 use std.core.assert.{ assert }
 use std.core.base
 use std.core.option.{ Option }
 use std.core.test.{ test }
+use std.crypto.{ sha256Str }
 use std.string.{ String }
 use std.uuid.{ Uuid }
 use.syntax std.core.syntax
@@ -207,5 +211,25 @@ testSharedPreferencesAndEvents :: fn() {
     assert(gKeyEventCount == 1i64) // unsubscribed
     assert(p.get("launch_count", 0i64) == 0i64)
     p.unsubscribe(anySub)
+    p.close()
+}
+
+#[test]
+testEncryptedPrefsAeadAndTamperDetection :: fn() {
+    key := sha256Str("master-device-key")
+    p := match Prefs.openInMemoryEncrypted(key) { .ok(s) => s, .err(_) => { assert(false); return } }
+
+    assert(p.setSecretString("api_token", "sk-live-987654321") is .ok(_))
+    got := match p.getSecretString("api_token") { .ok(.some(v)) => v, _ => { assert(false); return } }
+    assert(got.view() == "sk-live-987654321")
+    assert(p.getSecretString("missing_key") is .ok(.none))
+
+    // Raw stored blob must NOT equal plaintext, and tampering/key-swapping must fail authentication
+    raw := p.get("api_token", Vec(u8).new())
+    assert(raw.len() == 28usize + 17usize)
+    assert(p.set("other_key", raw) is .ok(_))
+    // AAD binds ciphertext to "api_token", so decrypting under "other_key" fails!
+    assert(p.getSecretString("other_key") is .err(_))
+
     p.close()
 }
