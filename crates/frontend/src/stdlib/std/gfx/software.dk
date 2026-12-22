@@ -985,7 +985,7 @@ extend SoftwareRenderer {
 
         isAxisAligned := transform.b == 0.0 && transform.c == 0.0 && transform.a > 0.0 && transform.d > 0.0
         uniformScale := (transform.a - transform.d).abs() < 0.0001
-        if isAxisAligned && uniformScale && clip.radius.isZero() {
+        if isAxisAligned && uniformScale && clip.radius.isZero() && !shadow.outerOnly {
             // Fast path: interior flat band where `d <= -tHalfBlur` has constant weight 1.0 (skip SDF + sqrt!).
             sc := transform.a
             tShifted := Rect.new(
@@ -1055,11 +1055,17 @@ extend SoftwareRenderer {
             for px in x0..x1 {
                 sp := f32x2.new(px.to(f32) + 0.5, fy)
                 localP := if isId { sp } else { inv.apply(sp) }
+                outerCov := 1.0f32
+                if shadow.outerOnly {
+                    dOrig := roundedRectSdf(localP, rect, radius)
+                    if dOrig <= -0.5 { continue }
+                    outerCov = (dOrig + 0.5).clamp(0.0, 1.0)
+                }
                 d := roundedRectSdf(localP, shifted, radius)
                 t := 1.0 - (d + halfBlur) * invBlur
                 if t > 0.0 {
                     clamped := if t > 1.0 { 1.0 } else { t }
-                    self.blendPixel(px, py, shadowPremul.scale(clamped * clamped), clip)
+                    self.blendPixel(px, py, shadowPremul.scale(clamped * clamped * outerCov), clip)
                 }
             }
         }

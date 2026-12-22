@@ -843,6 +843,8 @@ Shadow :: struct {
     blur: f32,
     spread: f32,
     color: Color,
+    /// When `true`, suppresses shadow fill inside the caster rect (essential for transparent Liquid Glass surfaces).
+    outerOnly: bool = false,
 }
 
 /// Porter-Duff / compositing blend mode.

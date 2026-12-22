@@ -381,6 +381,8 @@ UiSession :: struct: ~Send, ~Sync {
     pointerPos: f32x2 = [0.0, 0.0],
     /// `true` while the primary mouse button or primary touch is pressed.
     pointerDown: bool = false,
+    /// Horizontal pointer-to-thumb-center offset captured when pressing directly on a slider thumb.
+    sliderGrabOffset: f32 = 0.0,
     /// Current logical viewport size of the active window being rendered.
     viewportSize: f32x2 = [800.0, 520.0],
     /// Which OS window is currently being composed (`.main` or `.detached(panelId)`).

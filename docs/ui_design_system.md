@@ -127,9 +127,9 @@ withTheme(activeTheme().withTextScale(1.25)) {
 Every interactive `std.ui` component is driven by the 4-lane SIMD `AnimTrack` spring engine (respecting `UiSession.reduceMotion` and idling at 0% CPU once settled):
 
 - **`button` / `chip`**: tactile press scale (`1.0 → 0.96`), continuous M3 Expressive corner-radius morph (`+4px`), and smooth OKLab hover/press color crossfade.
-- **`toggle`**: bouncy spring thumb glide + squishy pill stretch (`+5px` width) while pressed.
-- **`checkbox`**: bouncy spring check-pop + press scale + OKLab fill/border crossfade.
-- **`slider` / `progressBar`**: spring-interpolated track fill, thumb swell (`1.0 → 1.12 → 1.28`), and translucent state-layer halo.
+- **`toggle`**: macOS 27 / iOS 26 capsule knob (`1.42×` aspect at rest, stretching when pressed) with bouncy spring glide, morphing into a crystal-clear refractive Liquid Glass lens (`blur = 0`, `Shadow.outerOnly = true` elevation shadow, and directional specular rim) while pressed.
+- **`checkbox`**: bouncy spring check-pop with crisp vector checkmark (`✓`) + press scale + OKLab fill/border crossfade.
+- **`slider` / `progressBar`**: spring-interpolated track fill, density-adaptive capsule thumb (`34×22px` on `.touch`, `22×16px` desktop), in-place thumb grab (`sliderGrabOffset` so clicking the thumb never jumps the value), and an iOS 26 / macOS 26 crystal-clear Liquid Glass droplet with Snell rim refraction and two-layer `outerOnly` drop shadow while dragged.
 - **`segmentedControl` / `tabs`**: dedicated spring-animated sliding indicator (elevated pill for `segmentedControl`, 3px M3 accent underline bar for `tabs`) behind stationary labels.
 - **`sheet` / `toast`**: spring scale + slide-up entrance/exit (`Style.scale` + `Style.offset`) with centered modal scrim and floating pill layout.
 - **Shared-element `transitionId`**: morphs container bounds and clamped corner radius directly at crisp 1x resolution while translating children cleanly inside the morphing rounded clip.

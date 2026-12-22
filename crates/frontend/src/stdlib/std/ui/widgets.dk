@@ -1277,6 +1277,17 @@ renderTestUi :: fn(inout s: TestUiState) {
     harness.sendEvent(.keyDown(.right, Modifiers.none())) { renderTestUi(&st) }
     assert((st.gain.get() - 0.6f32).abs() < 0.01)
 
+    // 3b. Clicking directly on the slider thumb (even slightly off-center) and releasing does not shift its value.
+    slIdx := harness.session.a11yTree.findByRoleAndLabel(.slider, "Gain") ?? panic("missing slider")
+    slRect := harness.session.a11yTree.nodes[slIdx].bounds
+    valBeforeClick := st.gain.get()
+    thumbBaseW := 22.0f32
+    thumbCx := (slRect.x + thumbBaseW * 0.5) + (slRect.w - thumbBaseW).max(0.0) * valBeforeClick
+    offCenterThumbPt := f32x2.new(thumbCx + 4.0, slRect.y + slRect.h - 10.0)
+    harness.sendEvent(.mouseDown(.left, offCenterThumbPt, Modifiers.none())) { renderTestUi(&st) }
+    harness.sendEvent(.mouseUp(.left, offCenterThumbPt, Modifiers.none())) { renderTestUi(&st) }
+    assert((st.gain.get() - valBeforeClick).abs() < 0.0001)
+
     // 4. Assistive setValue updates textField.
     tfIdx := harness.session.a11yTree.findByRoleAndLabel(.textField, "User Name") ?? panic("missing textField")
     tfId := harness.session.a11yTree.nodes[tfIdx].id

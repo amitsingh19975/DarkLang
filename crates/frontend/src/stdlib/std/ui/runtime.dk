@@ -962,25 +962,46 @@ extend UiFrame {
                 if isFocusVisible {
                     canvas.strokeRect(track.grow(2.0), CornerRadius.all(trackR + 2.0), Stroke.new(2.0), Paint.color(th.borderFocus))
                 }
-                // SwiftUI iOS 26 squishy capsule knob + clear refractive Liquid Glass lens while pressed.
+                // SwiftUI iOS 26 / macOS 27 capsule knob + crystal-clear refractive Liquid Glass lens while pressed.
                 knobH := trackH - 6.0
-                stretch := if isTouch { 8.0f32 } else { 5.0f32 }
-                knobW := knobH + stretch * pressT
+                baseKnobW := (knobH * 1.42).min(track.w * 0.58)
+                stretch := if isTouch { 5.0f32 } else { 3.5f32 }
+                knobW := baseKnobW + stretch * pressT
                 travel := (track.w - 6.0 - knobW).max(0.0)
                 knobX := (track.x + 3.0) + travel * tRaw.clamp(-0.06, 1.06)
                 knob := Rect.new(knobX, track.y + 3.0, knobW, knobH)
                 knobRad := CornerRadius.all(knobH * 0.5)
+                isLight := th.mode == .light
                 canvas.drawShadow(knob, knobRad, Shadow.{
-                    offset = f32x2.new(0.0, 1.5),
-                    blur = 4.0,
-                    spread = 0.0,
-                    color = Color.black().withAlpha(0.28),
+                    offset = f32x2.new(0.0, if pressT > 0.25 { 3.5 } else { 1.5 }),
+                    blur = if pressT > 0.25 { 10.0 } else { 4.0 },
+                    spread = if pressT > 0.25 { 0.5 } else { 0.0 },
+                    color = Color.black().withAlpha(if pressT > 0.25 { if isLight { 0.26 } else { 0.55 } } else { if isLight { 0.18 } else { 0.30 } }),
+                    outerOnly = pressT > 0.25 && th.mode != .highContrast,
                 })
                 if pressT > 0.25 && th.mode != .highContrast {
-                    lens := GlassStyle.clear(th.mode != .light).withBlur(1.5).withIor(1.52).withThickness(14.0).withRimWidth(5.0)
+                    lens := GlassStyle.clear(!isLight)
+                        .withBlur(0.0)
+                        .withIor(1.56)
+                        .withThickness(18.0)
+                        .withRimWidth(7.0)
+                        .withSpecular(1.15)
+                        .withTint(Color.white(), if isLight { 0.06 } else { 0.10 })
+                    lens.adaptiveLuminance = false
                     canvas.drawLiquidGlass(knob, knobRad, lens)
+                    rimGrad := LinearGradient.new(
+                        knob.origin(),
+                        f32x2.new(knob.x, knob.maxY()),
+                        Color.white().withAlpha(if isLight { 0.92 } else { 0.78 }),
+                        if isLight { Color.black().withAlpha(0.14) } else { Color.white().withAlpha(0.24) },
+                        .linearSrgb,
+                    )
+                    canvas.strokeRect(knob, knobRad, Stroke.new(1.0), .linearGradient(rimGrad))
                 } else {
                     canvas.fillRoundedRect(knob, knobRad, Paint.color(Color.white()))
+                    if isLight {
+                        canvas.strokeRect(knob, knobRad, Stroke.new(0.75), Paint.color(Color.black().withAlpha(0.08)))
+                    }
                 }
 
                 if self.nodes[idx].label.len() > 0usize {
@@ -1057,35 +1078,74 @@ extend UiFrame {
                 trackY := r.maxY() - (thumbBaseH * 0.5 + 3.0) - trackH * 0.5
                 track := Rect.new(r.x, trackY, r.w, trackH)
                 trackRad := CornerRadius.all(trackH * 0.5)
+                baseHalfW := thumbBaseW * 0.5
+                travelW := (track.w - thumbBaseW).max(0.0)
+                thumbCx := (track.x + baseHalfW) + travelW * ratio
+                thumbCy := trackY + trackH * 0.5
                 canvas.fillRoundedRect(track, trackRad, Paint.color(th.surfaceHover))
                 if ratio > 0.0 {
-                    fill := Rect.new(track.x, track.y, (track.w * ratio).max(trackH), trackH)
+                    fillW := (thumbCx - track.x).clamp(trackH, track.w)
+                    fill := Rect.new(track.x, track.y, fillW, trackH)
                     canvas.fillRoundedRect(fill, trackRad, Paint.color(th.accent))
                 }
                 thumbW := thumbBaseW * thumbScale
                 thumbH := thumbBaseH * thumbScale
                 halfTw := thumbW * 0.5
-                thumbCx := (track.x + halfTw) + (track.w - thumbW).max(0.0) * ratio
-                thumbCy := trackY + trackH * 0.5
                 thumb := Rect.new(thumbCx - halfTw, thumbCy - thumbH * 0.5, thumbW, thumbH)
                 thumbRad := CornerRadius.all(thumbH * 0.5)
                 if haloT > 0.01 && !isActive {
                     canvas.fillRoundedRect(thumb.grow(4.0), CornerRadius.all(thumbH * 0.5 + 4.0), Paint.color(th.accent.mulAlpha(0.16 * haloT)))
                 }
-                canvas.drawShadow(thumb, thumbRad, Shadow.{
-                    offset = f32x2.new(0.0, if isActive { 4.0 } else { 2.0 }),
-                    blur = if isActive { 10.0 } else { 5.0 },
-                    spread = 0.0,
-                    color = Color.black().withAlpha(if th.mode == .light { 0.18 } else { 0.38 }),
-                })
-                // iOS 26 / macOS 26 signature behavior: thumb morphs into a clear refractive Liquid Glass lens while dragging!
+                isLight := th.mode == .light
+                if isActive {
+                    // Two-layer outer-only elevation shadow matching macOS 26 / iOS 26 Liquid Glass
+                    // (`outerOnly = true` keeps the refracted interior crystal-clear instead of muddying it with its own shadow).
+                    canvas.drawShadow(thumb, thumbRad, Shadow.{
+                        offset = f32x2.new(0.0, 5.0),
+                        blur = 14.0,
+                        spread = 0.5,
+                        color = Color.black().withAlpha(if isLight { 0.26 } else { 0.62 }),
+                        outerOnly = true,
+                    })
+                    canvas.drawShadow(thumb, thumbRad, Shadow.{
+                        offset = f32x2.new(0.0, 1.5),
+                        blur = 3.5,
+                        spread = 0.0,
+                        color = Color.black().withAlpha(if isLight { 0.16 } else { 0.38 }),
+                        outerOnly = true,
+                    })
+                } else {
+                    canvas.drawShadow(thumb, thumbRad, Shadow.{
+                        offset = f32x2.new(0.0, 2.0),
+                        blur = 6.0,
+                        spread = 0.0,
+                        color = Color.black().withAlpha(if isLight { 0.20 } else { 0.42 }),
+                    })
+                }
+                // iOS 26 / macOS 26 signature behavior: thumb morphs into a crystal-clear Liquid Glass droplet
+                // (zero milky blur, strong Snell rim refraction, prominent drop shadow, crisp specular rim).
                 if isActive && th.mode != .highContrast {
-                    lens := GlassStyle.clear(th.mode != .light).withBlur(1.5).withIor(1.54).withThickness(18.0).withRimWidth(6.0).withSpecular(1.0)
+                    lens := GlassStyle.clear(!isLight)
+                        .withBlur(0.0)
+                        .withIor(1.58)
+                        .withThickness(22.0)
+                        .withRimWidth(8.0)
+                        .withSpecular(1.15)
+                        .withTint(Color.white(), if isLight { 0.06 } else { 0.08 })
+                    lens.adaptiveLuminance = false
                     canvas.drawLiquidGlass(thumb, thumbRad, lens)
+                    rimGrad := LinearGradient.new(
+                        thumb.origin(),
+                        f32x2.new(thumb.x, thumb.maxY()),
+                        Color.white().withAlpha(if isLight { 0.95 } else { 0.78 }),
+                        if isLight { Color.black().withAlpha(0.15) } else { Color.white().withAlpha(0.24) },
+                        .linearSrgb,
+                    )
+                    canvas.strokeRect(thumb, thumbRad, Stroke.new(1.0), .linearGradient(rimGrad))
                 } else {
                     canvas.fillRoundedRect(thumb, thumbRad, Paint.color(Color.white()))
-                    if th.mode == .light {
-                        canvas.strokeRect(thumb, thumbRad, Stroke.new(1.0), Paint.color(th.border.withAlpha(0.6)))
+                    if isLight {
+                        canvas.strokeRect(thumb, thumbRad, Stroke.new(0.75), Paint.color(Color.black().withAlpha(0.10)))
                     }
                 }
                 if isFocusVisible {
@@ -1250,7 +1310,14 @@ extend UiFrame {
                         if self.nodes[idx].kind == .slider {
                             r := self.layoutTree.rectOf(NodeId.{ raw = idx.to(u32) })
                             if r.w > 0.0 {
-                                ratio := ((p.x - r.x) / r.w).clamp(0.0, 1.0)
+                                thumbBaseW := if session.theme.density == .touch { 34.0f32 } else { 22.0f32 }
+                                baseHalfW := thumbBaseW * 0.5
+                                travelW := (r.w - thumbBaseW).max(0.0)
+                                ratio := if travelW > 0.0 {
+                                    (((p.x - session.sliderGrabOffset) - (r.x + baseHalfW)) / travelW).clamp(0.0, 1.0)
+                                } else {
+                                    ((p.x - r.x) / r.w).clamp(0.0, 1.0)
+                                }
                                 self.pending.dragRatio = .some((aid, ratio))
                                 session.markDirty()
                             }
@@ -1275,8 +1342,24 @@ extend UiFrame {
                         if self.nodes[idx].kind == .slider {
                             r := self.layoutTree.rectOf(NodeId.{ raw = idx.to(u32) })
                             if r.w > 0.0 {
-                                ratio := ((p.x - r.x) / r.w).clamp(0.0, 1.0)
-                                self.pending.dragRatio = .some((id, ratio))
+                                thumbBaseW := if session.theme.density == .touch { 34.0f32 } else { 22.0f32 }
+                                baseHalfW := thumbBaseW * 0.5
+                                travelW := (r.w - thumbBaseW).max(0.0)
+                                span := (self.nodes[idx].maxVal - self.nodes[idx].minVal).max(0.0001)
+                                curRatio := ((self.nodes[idx].numVal - self.nodes[idx].minVal) / span).clamp(0.0, 1.0)
+                                thumbCx := (r.x + baseHalfW) + travelW * curRatio
+                                // Pressing directly on the thumb grabs it in-place without shifting the value.
+                                if (p.x - thumbCx).abs() <= baseHalfW + 4.0 {
+                                    session.sliderGrabOffset = p.x - thumbCx
+                                } else {
+                                    session.sliderGrabOffset = 0.0
+                                    ratio := if travelW > 0.0 {
+                                        ((p.x - (r.x + baseHalfW)) / travelW).clamp(0.0, 1.0)
+                                    } else {
+                                        ((p.x - r.x) / r.w).clamp(0.0, 1.0)
+                                    }
+                                    self.pending.dragRatio = .some((id, ratio))
+                                }
                             }
                         } else if self.nodes[idx].kind == .textField {
                             session.setCaret(id, self.nodes[idx].label.len())
@@ -1302,6 +1385,7 @@ extend UiFrame {
                         }
                     }
                     session.activeId = .none
+                    session.sliderGrabOffset = 0.0
                     session.markDirty()
                 }
             },
