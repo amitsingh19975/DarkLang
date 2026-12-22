@@ -212,14 +212,16 @@ Event :: enum {
     safeAreaChanged(Insets),
     /// The window gained (`true`) or lost (`false`) keyboard focus.
     focusChanged(bool),
-    /// The pointer moved to [`f32x2`] in top-left y-down content coordinates.
+    /// The pointer moved to `f32x2` in top-left y-down content coordinates.
     mouseMoved(f32x2),
     /// A mouse button was pressed at the given content coordinates.
     mouseDown(MouseButton, f32x2, Modifiers),
     /// A mouse button was released at the given content coordinates.
     mouseUp(MouseButton, f32x2, Modifiers),
-    /// Mouse wheel or trackpad scroll delta `(dx, dy)`.
+    /// Mouse wheel or trackpad scroll delta `(dx, dy)` in logical pixels.
     mouseWheel(f32x2, Modifiers),
+    /// Trackpad or touch pinch magnification (`delta` where `+0.1` = +10% zoom in, `-0.1` = -10% zoom out; `center` in logical content coordinates).
+    pinch(f32, f32x2, Modifiers),
     /// A finger touched down (`touchId`, logical content position).
     touchBegan(u64, f32x2),
     /// A finger moved (`touchId`, logical content position).

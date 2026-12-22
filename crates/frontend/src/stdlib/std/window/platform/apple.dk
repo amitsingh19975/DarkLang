@@ -304,8 +304,15 @@ static inline int32_t dark_mac_win_poll_event(DarkMacWin *w, DarkMacEvent *out) 
                 case NSEventTypeScrollWheel:
                     [app sendEvent:ev];
                     de.kind = 7;
+                    // Logical pixels: a trackpad already reports them, a notched mouse reports lines.
                     de.x = (float)[ev scrollingDeltaX];
                     de.y = (float)[ev scrollingDeltaY];
+                    if (![ev hasPreciseScrollingDeltas]) { de.x *= 40.0f; de.y *= 40.0f; }
+                    dark_mac_q_push(dst, de); break;
+                case NSEventTypeMagnify:
+                    [app sendEvent:ev];
+                    de.kind = 11;
+                    de.a = (uint32_t)(int32_t)([ev magnification] * 10000.0);
                     dark_mac_q_push(dst, de); break;
                 case NSEventTypeKeyDown:
                     de.kind = 8;
@@ -522,6 +529,7 @@ extend MacWindow {
                 .some(ch) => .some(.textInput(ch)),
                 .none => .none,
             },
+            11i32 => .some(.pinch(ev.a.to(i32, .wrap).to(f32) * 0.0001, pos, mods)),
             _ => .none,
         }
     }

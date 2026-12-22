@@ -249,7 +249,11 @@ infiniteCanvasView :: fn(app: State(CockpitState), showToast: State(bool)) {
                         connectCards(&canvas, r2, r3, zoom, colS)
                     }
                 }
-                if bgPan.gesture == .press && dragActive.get() < 0i64 {
+                if bgPan.gesture == .pinch {
+                    app.mutate { |inout s|
+                        s.canvasZoom = (s.canvasZoom * bgPan.scale).clamp(0.4, 2.5)
+                    }
+                } else if bgPan.gesture == .press && dragActive.get() < 0i64 {
                     panning.set(true)
                     panOriginX.set(curPanX)
                     panOriginY.set(curPanY)
@@ -303,7 +307,11 @@ infiniteCanvasView :: fn(app: State(CockpitState), showToast: State(bool)) {
                                 text(nDet.view(), role = .caption2, muted = true)
                             }
                         }
-                        if g.gesture == .press {
+                        if g.gesture == .pinch {
+                            app.mutate { |inout s|
+                                s.canvasZoom = (s.canvasZoom * g.scale).clamp(0.4, 2.5)
+                            }
+                        } else if g.gesture == .press {
                             panning.set(false)
                             dragActive.set(ni.to(i64))
                             dragOriginX.set(app.withRef { |s| s.canvasNodes[ni].x })

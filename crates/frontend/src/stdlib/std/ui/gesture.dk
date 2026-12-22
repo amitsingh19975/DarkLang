@@ -1,0 +1,267 @@
+//! Gesture recognition: one place that turns a press into a tap, double tap, long press, drag
+//! or swipe, so components ask what happened instead of tracking the pointer themselves.
+//!
+//! ```text
+//! g := gestureArea(key = "row") {
+//!     listRow("Inbox")
+//! }
+//! match g.gesture {
+//!     .swipe(.left) => archive(),
+//!     .longPress => showMenu(),
+//!     _ => {},
+//! }
+//! if g.gesture == .drag { offset.set(g.delta.x) }
+//! ```
+//!
+//! Buttons inside an area keep their own taps. Vertical drags still scroll a list under it.
+
+use std.string.{ String }
+use std.core.geom.{ Rect }
+use std.ui.a11y.{ A11yProps, UiId }
+use std.ui.runtime.{ UiNode, activeFrame, useState }
+use std.ui.state.{ activeSession, activeTheme }
+use std.ui.style.Style
+
+/// Movement below this is still a tap or a long press, not a drag.
+@private(file)
+SLOP :: 8.0f32
+/// Seconds a still finger takes to become a long press.
+@private(file)
+LONG_PRESS :: 0.5f32
+/// Longest pause between the two taps of a double tap.
+@private(file)
+DOUBLE_TAP :: 0.3f32
+/// A release moving this far, or this fast (px/s), is a swipe.
+@private(file)
+SWIPE_DISTANCE :: 60.0f32
+@private(file)
+SWIPE_SPEED :: 500.0f32
+
+SwipeDirection :: enum {
+    left,
+    right,
+    up,
+    down,
+}
+
+/// What the pointer or finger is doing this frame.
+Gesture :: enum {
+    none,
+    /// Held down without moving yet.
+    press,
+    /// Held down and moving; follow [`GestureInfo.delta`].
+    drag,
+    /// Reported once, while still held.
+    longPress,
+    /// Released in place.
+    tap,
+    /// The second of two quick taps (the first is reported as `.tap`).
+    doubleTap,
+    /// Released after a long or fast movement.
+    swipe(SwipeDirection),
+    /// Released after a movement too small and slow to be a swipe, or after a long press.
+    drop,
+    /// Two-finger trackpad or touch pinch magnification; follow [`GestureInfo.scale`] and [`GestureInfo.center`].
+    pinch,
+    /// A scroll view took the touch over.
+    cancel,
+}
+
+extend Gesture {
+    /// Short name, for debugging and demos.
+    name :: fn(in self) -> str {
+        return match self {
+            .none => "none",
+            .press => "press",
+            .drag => "drag",
+            .longPress => "long press",
+            .tap => "tap",
+            .doubleTap => "double tap",
+            .swipe(.left) => "swipe left",
+            .swipe(.right) => "swipe right",
+            .swipe(.up) => "swipe up",
+            .swipe(.down) => "swipe down",
+            .drop => "drop",
+            .pinch => "pinch",
+            .cancel => "cancel",
+        }
+    }
+}
+
+GestureInfo :: struct {
+    gesture: Gesture = .none,
+    /// Movement since the press, in logical window pixels (`+y` is down).
+    delta: f32x2 = [0.0, 0.0],
+    /// Recent speed in pixels per second.
+    velocity: f32x2 = [0.0, 0.0],
+    /// Multiplicative zoom factor for `.pinch` (`> 1.0` zooms in, `< 1.0` zooms out).
+    scale: f32 = 1.0,
+    /// Focal point of a `.pinch` gesture in logical window pixels.
+    center: f32x2 = [0.0, 0.0],
+}
+
+extend GestureInfo {
+    /// `true` while the pointer / finger is down.
+    isHeld :: fn(in self) -> bool {
+        return match self.gesture {
+            .press | .drag | .longPress => true,
+            _ => false,
+        }
+    }
+
+    /// `true` for the single frame in which the pointer was lifted.
+    isReleased :: fn(in self) -> bool {
+        return match self.gesture {
+            .tap | .doubleTap | .swipe(_) | .drop => true,
+            _ => false,
+        }
+    }
+}
+
+@private(file)
+GestureTrack :: struct {
+    active: bool = false,
+    moved: bool = false,
+    longFired: bool = false,
+    origin: f32x2 = [0.0, 0.0],
+    last: f32x2 = [0.0, 0.0],
+    velocity: f32x2 = [0.0, 0.0],
+    since: f32 = 0.0,
+    lastMove: f32 = 0.0,
+    /// When the previous tap ended; negative if there was none.
+    lastTap: f32 = -1.0,
+}
+
+/// Recognizes the gesture on the interactive node [`id`]. Use it to give a custom node gestures;
+/// most code wants [`gestureArea`].
+trackGesture :: fn(
+    id: UiId,
+    key: str = "",
+    /// `false` when holding still must stay a tap.
+    longPress: bool = true,
+) -> GestureInfo {
+    s := activeSession()
+    state := useState(GestureTrack.{}, key = key)
+    t := state.get()
+    pos := unsafe { s.*.pointerPos }
+    now := unsafe { s.*.scrollClock }
+    held := match unsafe { s.*.activeId } {
+        .some(a) => a == id,
+        .none => false,
+    }
+    info := GestureInfo.{}
+
+    if unsafe { activeFrame().*.pending.pinch } is .some(pi) && pi.0 == id {
+        info.gesture = .pinch
+        info.scale = (1.0 + pi.1).clamp(0.2, 4.0)
+        info.center = pi.2
+        return info
+    }
+
+    if held && !t.active {
+        state.set(GestureTrack.{ active = true, origin = pos, last = pos, since = now, lastMove = now, lastTap = t.lastTap })
+        info.gesture = .press
+        if longPress {
+            unsafe { s.*.requestTicks(0.1) }
+        }
+        return info
+    }
+    if !held && !t.active {
+        return info
+    }
+
+    info.delta = pos - t.origin
+    moving := pos.x != t.last.x || pos.y != t.last.y
+    if moving {
+        dt := (now - t.lastMove).max(1.0 / 120.0)
+        t.velocity = (pos - t.last) * f32x2.splat(1.0 / dt) * f32x2.splat(0.6) + t.velocity * f32x2.splat(0.4)
+        t.last = pos
+        t.lastMove = now
+    }
+    // A finger that rested before lifting has no speed left.
+    if now - t.lastMove > 0.1 {
+        t.velocity = f32x2.zero()
+    }
+    info.velocity = t.velocity
+    if info.delta.x.abs() > SLOP || info.delta.y.abs() > SLOP {
+        t.moved = true
+    }
+
+    if held {
+        if t.moved {
+            info.gesture = .drag
+        } else if longPress && !t.longFired && now - t.since >= LONG_PRESS {
+            t.longFired = true
+            info.gesture = .longPress
+        } else {
+            info.gesture = .press
+            if longPress && !t.longFired {
+                unsafe { s.*.requestTicks(0.1) }
+            }
+        }
+        state.set(t)
+        return info
+    }
+
+    lastTap := -1.0f32
+    if unsafe { s.*.pointerDown } {
+        info.gesture = .cancel
+    } else if t.moved {
+        ax := info.delta.x.abs()
+        ay := info.delta.y.abs()
+        horizontal := ax >= ay
+        dist := if horizontal { ax } else { ay }
+        speed := if horizontal { t.velocity.x.abs() } else { t.velocity.y.abs() }
+        if dist >= SWIPE_DISTANCE || (speed >= SWIPE_SPEED && dist >= SWIPE_DISTANCE * 0.4) {
+            dir: SwipeDirection = if horizontal {
+                if info.delta.x < 0.0 { .left } else { .right }
+            } else {
+                if info.delta.y < 0.0 { .up } else { .down }
+            }
+            info.gesture = .swipe(dir)
+        } else {
+            info.gesture = .drop
+        }
+    } else if t.longFired {
+        info.gesture = .drop
+    } else if t.lastTap >= 0.0 && now - t.lastTap <= DOUBLE_TAP {
+        info.gesture = .doubleTap
+    } else {
+        info.gesture = .tap
+        lastTap = now
+    }
+    state.set(GestureTrack.{ lastTap = lastTap })
+    return info
+}
+
+/// Wraps [`body`] in an area that recognizes gestures and returns what happened this frame.
+gestureArea :: fn(
+    key: str = "",
+    style: Style = .{},
+    a11y: A11yProps = .{},
+    body: inout fn(),
+) -> GestureInfo {
+    f := activeFrame()
+    st := style
+    st.display = .stack
+    // The area takes the size of what it wraps; a full scroll view must not squash it.
+    st.flexShrink = 0.0
+    id := unsafe { f.*.nextId(key) }
+    info := trackGesture(id, key = key)
+    node := UiNode.{
+        id = id,
+        kind = .zstack,
+        style = st,
+        theme = activeTheme(),
+        label = String.new(),
+        secondary = String.new(),
+        a11y = a11y,
+    }
+    node.interactive = true
+    node.passesScroll = true
+    idx := unsafe { f.*.pushNode(move node) }
+    unsafe { f.*.pushParent(idx) }
+    body()
+    unsafe { f.*.popParent() }
+    return info
+}

@@ -1,6 +1,6 @@
 //! Core `std.ui` frame runtime: flat [`UiFrame`] builder, `std.gfx.layout.LayoutTree` integration,
 //! [`A11yTree`] synchronization, reverse-order hit-testing, pointer/keyboard/a11y event dispatch,
-//! `std.gfx.Canvas` painting, [`UiHarness`] headless test driver, and native [`runApp`] loop.
+//! `std.gfx.Canvas` painting, [`UiHarness`] headless test driver, and native `runApp` loop.
 
 use std.any.{ AnyView }
 use std.collections.vec.{ Vec }
@@ -175,6 +175,8 @@ PendingInput :: struct {
     /// Assistive `A11yAction.setValue` replacement for a text field.
     a11ySetValueId: Option(UiId) = .none,
     a11ySetValue: String,
+    /// Pinch-to-zoom magnification gesture delivered to the hit-tested interactive widget `(id, magDelta, center)`.
+    pinch: Option((UiId, f32, f32x2)) = .none,
 }
 
 extend PendingInput {
@@ -192,6 +194,7 @@ extend PendingInput {
         self.textInsert.clear()
         self.a11ySetValueId = .none
         self.a11ySetValue.clear()
+        self.pinch = .none
     }
 }
 
@@ -1857,7 +1860,14 @@ extend UiFrame {
                     session.markDirty()
                 }
             },
-            .mouseWheel(delta, _) => {
+            .mouseWheel(delta, mods) => {
+                if mods.ctrl || mods.meta {
+                    mag := (delta.y * 0.004).clamp(-0.25, 0.25)
+                    if mag != 0.0 {
+                        self.dispatchWindowEvent(.pinch(mag, session.pointerPos, mods), &session)
+                    }
+                    return
+                }
                 if self.hitTest(session.pointerPos) is .some(idx) {
                     // Walk up to nearest scrollView ancestor.
                     cur: Option(usize) = .some(idx)
@@ -1878,6 +1888,26 @@ extend UiFrame {
                             if delta.y != 0.0 {
                                 session.scrollWheel(sid, delta.y, maxY)
                             }
+                            break
+                        }
+                        cur = self.nodes[ci].parent
+                    }
+                }
+            },
+            .pinch(mag, center, _) => {
+                session.pointerPos = center
+                if self.hitTest(center) is .some(idx) {
+                    cur: Option(usize) = .some(idx)
+                    while cur is .some(ci) {
+                        if self.isInert(ci) { break }
+                        if self.nodes[ci].interactive {
+                            tid := self.nodes[ci].id
+                            prevMag := match self.pending.pinch {
+                                .some(p) => if p.0 == tid { p.1 } else { 0.0f32 },
+                                .none => 0.0f32,
+                            }
+                            self.pending.pinch = .some((tid, prevMag + mag, center))
+                            session.markDirty()
                             break
                         }
                         cur = self.nodes[ci].parent
@@ -2316,7 +2346,7 @@ extend UiHarness {
         return stillActive
     }
 
-    /// Drains any background completions/wakeups posted to [`UiDispatcher`] and recomposes if dirty.
+    /// Drains any background completions/wakeups posted to `UiDispatcher` and recomposes if dirty.
     drainBackground :: fn(inout self, view: inout fn()) -> bool {
         hadWork := self.session.drainDispatcher()
         if hadWork || self.session.isDirty() {
