@@ -72,7 +72,13 @@ pub(crate) fn load_std_pkg_setup(cfg: &JobConfig, lib_dir: &str) -> Result<PkgSe
 }
 
 fn pkg_cache_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".dark").join("cache").join("pkg"))
+    if let Some(h) = std::env::var_os("HOME") {
+        let dir = PathBuf::from(h).join(".dark").join("cache").join("pkg");
+        if dir.is_dir() || std::fs::create_dir_all(&dir).is_ok() {
+            return Some(dir);
+        }
+    }
+    Some(std::env::temp_dir().join("dark_pkg_cache"))
 }
 
 fn join_escaped_list(items: &[String]) -> String {

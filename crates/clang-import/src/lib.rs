@@ -736,16 +736,134 @@ pub fn emit_bitcode_in_process(
     Ok(())
 }
 
+fn fnv1a_update(h: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *h ^= b as u64;
+        *h = h.wrapping_mul(0x100000001b3);
+    }
+    *h ^= 0xff;
+    *h = h.wrapping_mul(0x100000001b3);
+}
+
+fn fnv1a_str_slice(h: &mut u64, items: &[String]) {
+    fnv1a_update(h, &(items.len() as u64).to_le_bytes());
+    for s in items {
+        fnv1a_update(h, s.as_bytes());
+    }
+}
+
+fn fnv1a_opt_str(h: &mut u64, s: Option<&str>) {
+    match s {
+        Some(v) => {
+            fnv1a_update(h, &[1]);
+            fnv1a_update(h, v.as_bytes());
+        }
+        None => fnv1a_update(h, &[0]),
+    }
+}
+
+fn c_import_disk_cache_path(spec: &CImportSpec) -> Option<PathBuf> {
+    if std::env::var_os("DARK_NO_CACHE").is_some() || spec.lang == ClangLang::Swift {
+        return None;
+    }
+    let mut h: u64 = 0xcbf29ce484222325;
+    fnv1a_update(&mut h, b"dark-c-import-disk-v1");
+    fnv1a_update(&mut h, env!("DARK_CLANG_RESOURCE_DIR").as_bytes());
+    fnv1a_opt_str(&mut h, detect_sysroot());
+    fnv1a_update(&mut h, &[spec.lang as u8]);
+    fnv1a_str_slice(&mut h, &spec.headers);
+    fnv1a_opt_str(&mut h, spec.inline_header.as_deref());
+    fnv1a_str_slice(&mut h, &spec.include_dirs);
+    fnv1a_str_slice(&mut h, &spec.defines);
+    fnv1a_opt_str(&mut h, spec.library.as_deref());
+    fnv1a_update(&mut h, &[spec.safe_all as u8, spec.nullable_ptrs as u8, spec.catch_exceptions as u8]);
+    fnv1a_str_slice(&mut h, &spec.safe_fns);
+    fnv1a_str_slice(&mut h, &spec.strip_prefixes);
+    fnv1a_str_slice(&mut h, &spec.namespaces);
+    fnv1a_str_slice(&mut h, &spec.instantiations);
+    fnv1a_opt_str(&mut h, spec.std.as_deref());
+    fnv1a_str_slice(&mut h, &spec.frameworks);
+    fnv1a_str_slice(&mut h, &spec.objc_classes);
+    fnv1a_opt_str(&mut h, spec.target.as_deref());
+
+    // Hash size + mtime of any local headers resolved from include/default/cwd directories so edits invalidate.
+    let mut search_dirs: Vec<PathBuf> = spec.include_dirs.iter().map(PathBuf::from).collect();
+    search_dirs.extend(default_search_dirs());
+    if let Ok(cwd) = std::env::current_dir() {
+        search_dirs.push(cwd);
+    }
+    for header in &spec.headers {
+        let trimmed = header.trim().trim_matches(|c| c == '"' || c == '<' || c == '>');
+        let direct = Path::new(trimmed);
+        let found = if direct.is_absolute() && direct.is_file() {
+            Some(direct.to_path_buf())
+        } else {
+            search_dirs.iter().map(|d| d.join(trimmed)).find(|p| p.is_file())
+        };
+        if let Some(p) = found
+            && let Ok(meta) = std::fs::metadata(&p)
+        {
+            fnv1a_update(&mut h, p.to_string_lossy().as_bytes());
+            fnv1a_update(&mut h, &meta.len().to_le_bytes());
+            if let Ok(mtime) = meta.modified()
+                && let Ok(dur) = mtime.duration_since(std::time::UNIX_EPOCH)
+            {
+                fnv1a_update(&mut h, &dur.as_nanos().to_le_bytes());
+            }
+        }
+    }
+
+    let base = std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join(".dark").join("cache").join("c_import"))
+        .filter(|dir| dir.is_dir() || std::fs::create_dir_all(dir).is_ok())
+        .unwrap_or_else(|| std::env::temp_dir().join("dark_c_import_cache"));
+    Some(base.join(format!("{h:016x}.dk")))
+}
+
+/// Verifies that any cached `.bc` bitcode sidecar paths embedded in an emitted Dark module still exist on disk.
+fn cached_dark_module_artifacts_exist(src: &str) -> bool {
+    let mut rest = src;
+    while let Some(pos) = rest.find("lib = \"") {
+        let after = &rest[pos + 7..];
+        let Some(end) = after.find('"') else { break };
+        let lib = &after[..end];
+        if (lib.ends_with(".bc") || lib.ends_with(".dylib") || lib.ends_with(".so"))
+            && !Path::new(lib).is_file()
+        {
+            return false;
+        }
+        rest = &after[end + 1..];
+    }
+    true
+}
+
 /// Imports a C/C++/ObjC/Swift/Python/Rust specification and emits a ready-to-compile Dark module.
 pub fn import_c_to_dark(spec: &CImportSpec) -> Result<String, String> {
-    // One import at a time (the clang shim is not re-entrant); successful results are memoized so
-    // concurrent or repeated requests for the same spec (editors re-analyze on every keystroke) are free.
+    // One import at a time (the clang shim is not re-entrant); successful results are memoized in-memory
+    // and persisted to `~/.dark/cache/c_import/` so fresh CLI invocations skip re-parsing SDK headers.
     let cache = IMPORT_CACHE.get_or_init(Default::default);
     let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(hit) = guard.get(spec) {
         return Ok(hit.clone());
     }
+    let disk_path = c_import_disk_cache_path(spec);
+    if let Some(ref p) = disk_path
+        && let Ok(cached) = std::fs::read_to_string(p)
+        && cached_dark_module_artifacts_exist(&cached)
+    {
+        guard.insert(spec.clone(), cached.clone());
+        return Ok(cached);
+    }
     let src = import_c_to_dark_uncached(spec)?;
+    if let Some(ref p) = disk_path {
+        if let Some(parent) = p.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp = p.with_extension(format!("dk.tmp.{}", std::process::id()));
+        if std::fs::write(&tmp, &src).is_ok() {
+            let _ = std::fs::rename(&tmp, p);
+        }
+    }
     guard.insert(spec.clone(), src.clone());
     Ok(src)
 }

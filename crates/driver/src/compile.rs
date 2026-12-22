@@ -465,7 +465,7 @@ impl JobConfig {
             0 => 0,
             1 => 2,
             2 => 3,
-            _ => if self.mode == 1 { 3 } else { 2 },
+            _ => if self.mode == 1 { 3 } else { 0 },
         }
     }
 }

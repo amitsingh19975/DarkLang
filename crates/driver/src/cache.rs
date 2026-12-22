@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 
+use wide::u64x4;
+
 use crate::TestEntry;
 use crate::compile::JobConfig;
 
@@ -35,11 +37,13 @@ pub(crate) fn is_disabled() -> bool {
         .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "yes" | "YES"))
 }
 
-/// 128-bit streaming content/metadata fingerprint (two independent FNV-1a 64-bit lanes).
+/// SIMD-accelerated 256-bit streaming content/metadata fingerprint (`wide::u64x4`, reduces to 128-bit hex).
+///
+/// Processes 32 bytes per iteration in safe portable SIMD (`u64x4`).
 #[derive(Clone, Debug)]
 pub(crate) struct Fingerprint {
-    h1: u64,
-    h2: u64,
+    lanes: u64x4,
+    total_len: u64,
 }
 
 impl Default for Fingerprint {
@@ -48,22 +52,72 @@ impl Default for Fingerprint {
     }
 }
 
+#[inline(always)]
+fn mix64(mut x: u64) -> u64 {
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x ^= x >> 27;
+    x = x.wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+#[inline(always)]
+fn mix_block(lanes: u64x4, block: [u64; 4]) -> u64x4 {
+    const P0: u64x4 = u64x4::new([
+        0x9e37_79b1_85eb_ca87,
+        0xc2b2_ae3d_27d4_eb4f,
+        0x1656_67b1_9e37_79f9,
+        0x85eb_ca77_c2b2_ae63,
+    ]);
+    let v = u64x4::new(block);
+    let mut x = lanes ^ v;
+    x = (x + P0) ^ (x >> 27);
+    // Cross-lane diffusion via 1-lane rotation + shift-xor.
+    let arr = x.to_array();
+    let rot = u64x4::new([arr[1], arr[2], arr[3], arr[0]]);
+    (x ^ (rot >> 13)) + (v ^ P0)
+}
+
 impl Fingerprint {
     pub fn new() -> Self {
         Self {
-            h1: 0xcbf29ce484222325,
-            h2: 0x84222325cbf29ce4,
+            lanes: u64x4::new([
+                0xcbf2_9ce4_8422_2325,
+                0x8422_2325_cbf2_9ce4,
+                0x9e37_79b9_7f4a_7c15,
+                0x517c_c1b7_2722_0a95,
+            ]),
+            total_len: 0,
         }
     }
 
     pub fn update_bytes(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.h1 ^= u64::from(b);
-            self.h1 = self.h1.wrapping_mul(0x100000001b3);
-            self.h2 ^= u64::from(b).wrapping_add(0x9e);
-            self.h2 = self.h2.wrapping_mul(0x100000001b3);
-            self.h2 = self.h2.rotate_left(7);
+        self.total_len = self.total_len.wrapping_add(bytes.len() as u64);
+        let mut chunks = bytes.chunks_exact(32);
+        let mut acc = self.lanes;
+        for chunk in &mut chunks {
+            let block = [
+                u64::from_le_bytes(chunk[0..8].try_into().unwrap()),
+                u64::from_le_bytes(chunk[8..16].try_into().unwrap()),
+                u64::from_le_bytes(chunk[16..24].try_into().unwrap()),
+                u64::from_le_bytes(chunk[24..32].try_into().unwrap()),
+            ];
+            acc = mix_block(acc, block);
         }
+        let tail = chunks.remainder();
+        if !tail.is_empty() {
+            let mut pad = [0u8; 32];
+            pad[..tail.len()].copy_from_slice(tail);
+            pad[31] = tail.len() as u8;
+            let block = [
+                u64::from_le_bytes(pad[0..8].try_into().unwrap()),
+                u64::from_le_bytes(pad[8..16].try_into().unwrap()),
+                u64::from_le_bytes(pad[16..24].try_into().unwrap()),
+                u64::from_le_bytes(pad[24..32].try_into().unwrap()),
+            ];
+            acc = mix_block(acc, block);
+        }
+        self.lanes = acc;
     }
 
     pub fn update_u64(&mut self, v: u64) {
@@ -228,7 +282,10 @@ impl Fingerprint {
     }
 
     pub fn finish_hex(&self) -> String {
-        format!("{:016x}{:016x}", self.h1, self.h2)
+        let arr = self.lanes.to_array();
+        let h1 = mix64(arr[0] ^ arr[2].rotate_left(29) ^ self.total_len);
+        let h2 = mix64(arr[1] ^ arr[3].rotate_left(37) ^ h1.rotate_left(17));
+        format!("{h1:016x}{h2:016x}")
     }
 }
 

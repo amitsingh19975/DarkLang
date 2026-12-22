@@ -7,8 +7,9 @@ use std::process::Command;
 use llvm_sys::core::{
     LLVMAddGlobal, LLVMArrayType2, LLVMConstInt, LLVMConstStringInContext2, LLVMConstStructInContext,
     LLVMContextDispose, LLVMDeleteGlobal, LLVMDisposeMemoryBuffer, LLVMDisposeMessage,
-    LLVMDisposeModule, LLVMGetBufferSize, LLVMGetBufferStart, LLVMGetNamedFunction,
-    LLVMGetNamedGlobal, LLVMInt8TypeInContext, LLVMInt64TypeInContext, LLVMPointerTypeInContext,
+    LLVMDisposeModule, LLVMGetBufferSize, LLVMGetBufferStart, LLVMGetFirstUse, LLVMGetNamedFunction,
+    LLVMGetNamedGlobal, LLVMGetNextUse, LLVMGetUser, LLVMInstructionEraseFromParent,
+    LLVMInt8TypeInContext, LLVMInt64TypeInContext, LLVMIsACallInst, LLVMPointerTypeInContext,
     LLVMPrintModuleToString, LLVMReplaceAllUsesWith, LLVMSetAlignment, LLVMSetDataLayout,
     LLVMSetGlobalConstant, LLVMSetInitializer, LLVMSetLinkage, LLVMSetTarget, LLVMSetValueName2,
 };
@@ -163,35 +164,73 @@ pub struct AotArtifacts {
     pub asm: Option<String>,
 }
 
+/// Erases `llvm.objc.clang.arc.noop.use(...)` intrinsic calls at `-O0` where LLVM's
+/// `ObjCARCContract` pass does not run, preventing SelectionDAG `Cannot select` aborts.
+unsafe fn strip_objc_arc_noop_uses(module: LLVMModuleRef) {
+    unsafe {
+        let func = LLVMGetNamedFunction(module, c"llvm.objc.clang.arc.noop.use".as_ptr());
+        if func.is_null() {
+            return;
+        }
+        let mut u = LLVMGetFirstUse(func);
+        let mut to_erase = Vec::new();
+        while !u.is_null() {
+            let user = LLVMGetUser(u);
+            u = LLVMGetNextUse(u);
+            if !user.is_null() && !LLVMIsACallInst(user).is_null() {
+                to_erase.push(user);
+            }
+        }
+        for inst in to_erase {
+            LLVMInstructionEraseFromParent(inst);
+        }
+    }
+}
+
 /// Compiles `program` ahead of time through DIL → MLIR → LLVM IR → native object code,
 /// writing any requested `.ll` / `.s` / `.o` / linked executable outputs.
 pub fn compile_aot(program: &Program, opts: &AotOptions) -> Result<AotArtifacts, String> {
-    let compiled = program.compile_for_target(opts.target.as_ref(), false)?;
-    let (mut auto_bc, auto_libs) = collect_external_libs(&compiled);
-    for bc in &opts.bitcode_files {
-        if !auto_bc.contains(bc) {
-            auto_bc.push(bc.clone());
-        }
-    }
     let mut effective_opts = opts.clone();
-    effective_opts.bitcode_files = auto_bc;
-    for lib in auto_libs {
-        if !effective_opts.link_libs.contains(&lib) {
-            effective_opts.link_libs.push(lib);
-        }
-    }
 
-    let artifacts = if opts.emit_llvm.is_none()
+    // Fast path: when a content-addressed `.o` cache entry and its `.libs` sidecar both exist
+    // (and neither `.ll` nor `.s` is requested), skip the entire DIL + MLIR + LLVM pipeline!
+    let cached_hit = if opts.emit_llvm.is_none()
         && opts.emit_asm.is_none()
         && let Some(cache_path) = &opts.cached_object
         && let Ok(object_bytes) = std::fs::read(cache_path)
+        && let Ok(libs_text) = std::fs::read_to_string(cache_path.with_extension("o.libs"))
     {
-        AotArtifacts {
+        for line in libs_text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            if !effective_opts.link_libs.iter().any(|l| l == line) {
+                effective_opts.link_libs.push(line.to_owned());
+            }
+        }
+        Some(AotArtifacts {
             object_bytes,
             llvm_ir: None,
             asm: None,
-        }
+        })
     } else {
+        None
+    };
+
+    let artifacts = if let Some(hit) = cached_hit {
+        hit
+    } else {
+        let compiled = program.compile_for_target(opts.target.as_ref(), false)?;
+        let (mut auto_bc, auto_libs) = collect_external_libs(&compiled);
+        for bc in &opts.bitcode_files {
+            if !auto_bc.contains(bc) {
+                auto_bc.push(bc.clone());
+            }
+        }
+        effective_opts.bitcode_files = auto_bc;
+        for lib in &auto_libs {
+            if !effective_opts.link_libs.contains(lib) {
+                effective_opts.link_libs.push(lib.clone());
+            }
+        }
+
         let mlir_ctx = crate::jit::context();
         let mut mlir_mod = crate::build::build(&mlir_ctx, &compiled)?;
         let globals = crate::build::static_data(&mlir_ctx, &compiled)?;
@@ -203,6 +242,7 @@ pub fn compile_aot(program: &Program, opts: &AotOptions) -> Result<AotArtifacts,
                 let _ = std::fs::create_dir_all(parent);
             }
             let _ = std::fs::write(cache_path, &artifacts.object_bytes);
+            let _ = std::fs::write(cache_path.with_extension("o.libs"), auto_libs.join("\n"));
         }
         artifacts
     };
@@ -367,6 +407,9 @@ pub fn emit_native_from_llvm_dialect(
                 LLVMDisposeModule(ir);
                 LLVMContextDispose(context);
                 return Err(e);
+            }
+            if opts.opt_level == 0 {
+                strip_objc_arc_noop_uses(ir);
             }
         }
         LLVMDisposeMessage(layout_str);

@@ -11,6 +11,7 @@ dark-lang-dil = { path = "../dil/" }
 dark-lang-frontend = { path = "../frontend/" }
 dark-lang-clang-import = { path = "../clang-import/" }
 dark-lang-mlir = { path = "../mlir/", optional = true }
+wide.workspace = true
 
 [features]
 default = ["run"]
