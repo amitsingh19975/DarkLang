@@ -18,6 +18,7 @@ use std.ui.{
     AvatarStatus,
     Elevation,
     FontRole,
+    Icons,
     Justify,
     PreviewDevice,
     Tone,
@@ -58,6 +59,7 @@ responsiveApp :: fn() {
     lastMsg := useStateWith(key = "app-msg") { String.from("Tap any item or sheet button") }
 
     navItems := ["Inbox", "Explore", "Settings"]
+    navIcons := [Icons.inbox(), Icons.compass(), Icons.settings()]
     itemTitles := ["Liquid Glass Specs", "Mobile Adaptive Sheets", "Hot Reload Watcher"]
     itemSubs := ["Snell refraction & rims", "Bottom sheet -> Desktop modal", "Cross-platform std.fs_watch"]
 
@@ -65,6 +67,7 @@ responsiveApp :: fn() {
         adaptiveNavigation(
             navIdx,
             navItems.asSlice(),
+            icons = navIcons.asSlice(),
             badgeIndex = .some(0usize),
             badgeText = "3",
             sidebarTitle = "Dark App",
@@ -80,9 +83,9 @@ responsiveApp :: fn() {
                         }
                         adaptiveSplitView(
                             showDetail,
-                            backTitle = "< Inbox",
+                            backTitle = "Inbox",
                             detailTitle = itemTitles[selectedItem.get()],
-                            sidebarWidth = 210.0,
+                            sidebarWidth = 224.0,
                             key = "app-split",
                             sidebar = {
                                 for i in 0usize..3usize {
@@ -92,6 +95,8 @@ responsiveApp :: fn() {
                                         subtitle = itemSubs[i],
                                         initials = if i == 0usize { "LG" } else if i == 1usize { "AS" } else { "HR" },
                                         status = if i == 0usize { AvatarStatus.online } else { AvatarStatus.none },
+                                        showChevron = isCompact(),
+                                        selected = !isCompact() && selectedItem.get() == i,
                                         key = rowKey.view(),
                                     ) {
                                         selectedItem.set(i)

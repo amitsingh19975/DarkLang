@@ -780,6 +780,7 @@ avatar :: fn(
         style = .{
             width = .px(size),
             height = .px(size),
+            flexShrink = 0.0,
             bg = .some(Paint.color(col.withAlpha(0.18))),
             radius = CornerRadius.all(size * 0.5),
         },
@@ -802,7 +803,7 @@ avatar :: fn(
     }
 }
 
-/// SwiftUI-style grouped list row with full-row clickable hitbox, optional avatar, subtitle, badge, and chevron.
+/// SwiftUI-style grouped list row with full-row clickable hitbox, optional selection highlight, avatar, subtitle, badge, and vector chevron.
 listRow :: fn(
     title: str,
     subtitle: str = "",
@@ -811,18 +812,26 @@ listRow :: fn(
     badgeText: str = "",
     badgeTone: Tone = .success,
     showChevron: bool = true,
+    selected: bool = false,
     key: str = "",
 ) -> bool {
     th := activeTheme()
     clicked := false
+    rowBg := if selected {
+        th.accent.withAlpha(if th.mode == .light { 0.12 } else { 0.20 })
+    } else {
+        th.surface
+    }
+    rowBorder := if selected { th.accent.withAlpha(0.55) } else { th.border }
     zstack(
         align = .center,
         style = .{
             width = .percent(1.0),
-            bg = .some(Paint.color(th.surface)),
-            borderColor = .some(th.border),
+            bg = .some(Paint.color(rowBg)),
+            borderColor = .some(rowBorder),
             borderWidth = 1.0,
             radius = th.controlRadius,
+            overflow = .clip,
         },
         key = key,
     ) {
@@ -833,7 +842,7 @@ listRow :: fn(
             size = .sm,
             style = .{
                 width = .percent(1.0),
-                height = .px(if subtitle.len() > 0usize { 50.0 } else { 38.0 }),
+                height = .px(if subtitle.len() > 0usize { 52.0 } else { 40.0 }),
                 padding = Insets.zero(),
                 radius = th.controlRadius,
             },
@@ -842,36 +851,49 @@ listRow :: fn(
             clicked = true
         }
         hstack(
-            gap = 12.0,
+            gap = 10.0,
             align = .center,
             justify = .spaceBetween,
             style = .{
                 width = .percent(1.0),
-                padding = Insets.symmetric(h = 12.0, v = 8.0),
+                padding = Insets.symmetric(h = 10.0, v = 8.0),
+                overflow = .clip,
             },
         ) {
-            hstack(gap = 10.0, align = .center, style = .{ flexGrow = 1.0 }) {
+            hstack(gap = 10.0, align = .center, style = .{ flexGrow = 1.0, flexShrink = 1.0, overflow = .clip }) {
                 if initials.len() > 0usize {
                     avatar(initials, size = 32.0, status = status)
                 }
-                vstack(gap = 1.0, align = .start, style = .{ flexGrow = 1.0 }) {
-                    text(title, role = .callout, weight = .some(FontWeight.{ value = 500.0 }))
+                vstack(gap = 2.0, align = .start, style = .{ flexGrow = 1.0, flexShrink = 1.0, overflow = .clip }) {
+                    text(
+                        title,
+                        role = .callout,
+                        weight = .some(FontWeight.{ value = 600.0 }),
+                        shrinkToFit = true,
+                        minFontSize = 10.5,
+                    )
                     if subtitle.len() > 0usize {
-                        text(subtitle, role = .caption, muted = true)
+                        text(
+                            subtitle,
+                            role = .caption,
+                            muted = true,
+                            shrinkToFit = true,
+                            minFontSize = 9.5,
+                        )
                     }
                 }
             }
-            hstack(gap = 8.0, align = .center) {
-                if badgeText.len() > 0usize {
-                    badge(badgeText, tone = badgeTone)
-                }
-                if showChevron {
-                    customCanvas(12.0, 12.0) { |canvas|
-                        ch := Path.new()
-                        ch.moveTo(f32x2.new(3.5, 2.0))
-                        ch.lineTo(f32x2.new(8.5, 6.0))
-                        ch.lineTo(f32x2.new(3.5, 10.0))
-                        canvas.strokePath(move ch, Stroke.{ width = 1.6, cap = .round, join = .round, miterLimit = 4.0 }, Paint.color(th.textMuted))
+            if badgeText.len() > 0usize || showChevron {
+                hstack(gap = 6.0, align = .center, style = .{ flexShrink = 0.0 }) {
+                    if badgeText.len() > 0usize {
+                        badge(badgeText, tone = badgeTone)
+                    }
+                    if showChevron {
+                        iconPath(
+                            Icons.chevronRight(),
+                            size = 16.0,
+                            color = .some(if selected { th.accent } else { th.textMuted }),
+                        )
                     }
                 }
             }
@@ -913,18 +935,26 @@ splitButton :: fn(
             ) {
                 triggered = true
             }
-            if button(
-                if isOpen { "▲" } else { "▼" },
-                variant = .solid,
-                tone = tone,
-                size = .md,
-                style = .{
-                    width = .px(36.0),
-                    padding = Insets.zero(),
-                    radius = CornerRadius.{ tl = 6.0, tr = 999.0, br = 999.0, bl = 6.0 },
-                },
-            ) {
-                open.set(!isOpen)
+            zstack(align = .center, justify = .center) {
+                if button(
+                    "",
+                    variant = .solid,
+                    tone = tone,
+                    size = .md,
+                    style = .{
+                        width = .px(36.0),
+                        padding = Insets.zero(),
+                        radius = CornerRadius.{ tl = 6.0, tr = 999.0, br = 999.0, bl = 6.0 },
+                    },
+                    a11y = .{ label = "Toggle Split Menu" },
+                ) {
+                    open.set(!isOpen)
+                }
+                iconPath(
+                    if isOpen { Icons.chevronUp() } else { Icons.chevronDown() },
+                    size = 18.0,
+                    color = .some(Theme.onColor(toneColor(&th, tone))),
+                )
             }
         }
         // SwiftUI trigger-to-menu morph: emerges out of the split button with bouncy spring + corner morph + staggered content fade.
@@ -1122,6 +1152,7 @@ fabMenu :: fn(
 floatingTabBar :: fn(
     selected: State(usize),
     items: []str,
+    icons: []str = [],
     badgeIndex: Option(usize) = .none,
     badgeText: str = "",
     elevation: Elevation = .glass,
@@ -1131,6 +1162,7 @@ floatingTabBar :: fn(
     cur := selected.get()
     pillCol := th.accent.withAlpha(if th.mode == .light { 0.16 } else { 0.24 })
     pillRad := CornerRadius.all(999.0)
+    hasIcons := icons.len() == items.len()
 
     card(
         elevation = elevation,
@@ -1151,14 +1183,18 @@ floatingTabBar :: fn(
         for i in 0usize..items.len() {
             isSel := i == cur
             hasBadge := badgeIndex is .some(bi) && bi == i && badgeText.len() > 0usize
+            fgCol := if isSel { selectedRowTextColor(&th) } else { th.textMuted }
             hstack(
                 gap = 4.0,
                 align = .center,
                 style = .{
-                    padding = Insets.symmetric(h = 4.0, v = 0.0),
+                    padding = Insets.symmetric(h = if hasIcons { 8.0 } else { 4.0 }, v = 0.0),
                     radius = pillRad,
                 },
             ) {
+                if hasIcons {
+                    iconPath(icons[i], size = 16.0, color = .some(fgCol))
+                }
                 fg := if isSel {
                     Option(Color).some(selectedRowTextColor(&th))
                 } else {
@@ -1170,7 +1206,10 @@ floatingTabBar :: fn(
                     tone = .neutral,
                     size = .sm,
                     textColor = fg,
-                    style = .{ radius = pillRad },
+                    style = .{
+                        padding = if hasIcons { Insets.symmetric(h = 4.0, v = 6.0) } else { Insets.symmetric(h = 10.0, v = 6.0) },
+                        radius = pillRad,
+                    },
                 ) {
                     selected.set(i)
                 }
@@ -1561,4 +1600,11 @@ extend Icons {
     inbox :: fn() -> str = "M19 3H4.99c-1.11 0-1.98.89-1.98 2L3 19c0 1.1.88 2 1.99 2H19c1.1 0 2-.9 2-2V5c0-1.11-.9-2-2-2zm0 12h-4c0 1.66-1.35 3-3 3s-3-1.34-3-3H4.99V5H19v10z"
     bolt :: fn() -> str = "M11 21h-1l1-7H7.5c-.58 0-.57-.32-.38-.66l.1-.16L12.5 3h1l-1 7h3.51c.49 0 .56.33.47.51l-.07.15L11 21z"
     trash :: fn() -> str = "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"
+    chevronRight :: fn() -> str = "M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"
+    chevronLeft :: fn() -> str = "M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"
+    chevronDown :: fn() -> str = "M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z"
+    chevronUp :: fn() -> str = "M7.41 15.41 12 10.83l4.59 4.58L18 14l-6-6-6 6z"
+    unfoldMore :: fn() -> str = "M12 5.83 15.17 9l1.41-1.41L12 3 7.41 7.59 8.83 9 12 5.83zm0 12.34L8.83 15l-1.41 1.41L12 21l4.59-4.59L15.17 15 12 18.17z"
+    compass :: fn() -> str = "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm2.19 12.19L6 18l3.81-8.19L18 6l-3.81 8.19zM12 10.9c-.61 0-1.1.49-1.1 1.1s.49 1.1 1.1 1.1 1.1-.49 1.1-1.1-.49-1.1-1.1-1.1z"
+    sparkles :: fn() -> str = "M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z"
 }

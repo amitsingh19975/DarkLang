@@ -16,7 +16,7 @@ use std.core.ptr.{ Ptr }
 use std.core.str.{ str }
 use.syntax std.core.syntax
 use std.gfx.backend.{ BatchTexture, MeshBackend, MeshBatch, Vertex2D }
-use std.gfx.color.{ PixelFormat, SurfaceFormat }
+use std.gfx.color.{ Bgra8, PixelFormat, PremulRgba, SurfaceFormat }
 use std.gfx.text.{ GlyphAtlas }
 
 mtl :: use @objc(
@@ -55,7 +55,7 @@ mtl :: use @objc(
 // MARK: Embedded MSL Shader Source
 
 @private(file)
-MSL_SOURCE :: "#include <metal_stdlib>\nusing namespace metal;\nstruct VertexIn { float2 pos; float2 uv; float4 color; };\nstruct Uniforms { float2 invViewport; uint mode; uint _pad; };\nstruct VertexOut { float4 position [[position]]; float2 uv; float4 color; };\nvertex VertexOut gfx_vertex(const device VertexIn* verts [[buffer(0)]], constant Uniforms& u [[buffer(1)]], uint vid [[vertex_id]]) {\n  VertexIn v = verts[vid];\n  float2 ndc = float2(v.pos.x * u.invViewport.x * 2.0 - 1.0, 1.0 - v.pos.y * u.invViewport.y * 2.0);\n  VertexOut out; out.position = float4(ndc, 0.0, 1.0); out.uv = v.uv; out.color = v.color; return out;\n}\nfragment float4 gfx_fragment(VertexOut in [[stage_in]], constant Uniforms& u [[buffer(1)]], texture2d<float> atlasTex [[texture(0)]]) {\n  if (u.mode == 1u) { constexpr sampler s(mag_filter::linear, min_filter::linear); return in.color * atlasTex.sample(s, in.uv).r; }\n  return in.color;\n}\n"
+MSL_SOURCE :: "#include <metal_stdlib>\nusing namespace metal;\nstruct VertexIn { float2 pos; float2 uv; float4 color; };\nstruct Uniforms { float2 invViewport; uint mode; uint _pad; };\nstruct VertexOut { float4 position [[position]]; float2 uv; float4 color; };\nvertex VertexOut gfx_vertex(const device VertexIn* verts [[buffer(0)]], constant Uniforms& u [[buffer(1)]], uint vid [[vertex_id]]) {\n  VertexIn v = verts[vid];\n  float2 ndc = float2(v.pos.x * u.invViewport.x * 2.0 - 1.0, 1.0 - v.pos.y * u.invViewport.y * 2.0);\n  VertexOut out; out.position = float4(ndc, 0.0, 1.0); out.uv = v.uv; out.color = v.color; return out;\n}\nfragment float4 gfx_fragment(VertexOut in [[stage_in]], constant Uniforms& u [[buffer(1)]], texture2d<float> atlasTex [[texture(0)]]) {\n  if (u.mode == 1u) { constexpr sampler s(mag_filter::linear, min_filter::linear); return in.color * atlasTex.sample(s, in.uv).r; }\n  if (u.mode == 2u) { constexpr sampler s(mag_filter::nearest, min_filter::nearest); return atlasTex.sample(s, in.uv); }\n  return in.color;\n}\n"
 
 @repr(c)
 @private(file)
@@ -89,6 +89,8 @@ MetalBackend :: struct {
     format: SurfaceFormat,
     /// Cached GPU R8 texture holding [`GlyphAtlas`] masks.
     atlasTexture: Option(mtl.MTLTexture),
+    /// Persistent shared GPU texture for zero-CGImage BGRA8 framebuffer presentation.
+    frameTexture: Option(mtl.MTLTexture),
     /// Current offscreen render target texture.
     targetTexture: Option(mtl.MTLTexture),
     /// Optional `CAMetalLayer` attached to a native AppKit `NSView` for direct GPU presentation.
@@ -170,6 +172,7 @@ extend MetalBackend {
             pipeline = pipeline,
             format = format,
             atlasTexture = .none,
+            frameTexture = .none,
             targetTexture = .none,
             metalLayer = .none,
         })
@@ -219,6 +222,115 @@ extend MetalBackend {
                 })
             }
         }
+    }
+
+    /// Uploads a linear-light `PremulRgba` (`f32x4`) framebuffer directly into a persistent
+    /// unified-memory `MTLTexture` (`MTLPixelFormatRGBA32Float`) and presents it asynchronously to
+    /// the attached `CAMetalLayer` (`MTLPixelFormatBGRA8Unorm_sRGB`), offloading linear→sRGB
+    /// conversion and compositing to the Apple Silicon GPU with zero CPU byte-packing or `CGImage`.
+    presentLinearRgbaToLayer :: fn(
+        inout self,
+        pixels: []PremulRgba,
+        width: u32,
+        height: u32,
+    ) -> bool {
+        if width == 0u32 || height == 0u32 || pixels.len() < (width.to(usize) * height.to(usize)) {
+            return false
+        }
+        layer := match self.metalLayer {
+            .some(l) => unsafe { l.retain() },
+            .none => return false,
+        }
+        drawable := match unsafe { layer.nextDrawable() } {
+            .some(d) => d,
+            .none => return false,
+        }
+
+        // Reuse a single persistent unified-memory RGBA32Float MTLTexture across frames.
+        needCreate := match self.frameTexture {
+            .some(tex) => unsafe { tex.width() != width.to(u64) || tex.height() != height.to(u64) },
+            .none => true,
+        }
+        if needCreate {
+            desc := unsafe {
+                mtl.MTLTextureDescriptor.texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                    125u64, // MTLPixelFormatRGBA32Float (matches PremulRgba = f32x4 linear light)
+                    width.to(u64),
+                    height.to(u64),
+                    false,
+                )
+            }
+            unsafe {
+                desc.setUsage(1u64) // MTLTextureUsageShaderRead
+                desc.setStorageMode(0u64) // MTLStorageModeShared (Apple Silicon unified memory)
+            }
+            self.frameTexture = unsafe { self.device.newTextureWithDescriptor(desc) }
+        }
+        srcTex := match self.frameTexture {
+            .some(t) => unsafe { t.retain() },
+            .none => return false,
+        }
+
+        region := mtl.MTLRegion.{
+            origin = mtl.MTLOrigin.{ x = 0u64, y = 0u64, z = 0u64 },
+            size = mtl.MTLSize.{ width = width.to(u64), height = height.to(u64), depth = 1u64 },
+        }
+        unsafe {
+            srcTex.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
+                region,
+                0u64,
+                pixels.asPtr().cast(u8),
+                (width.to(u64) * 16u64),
+            )
+        }
+
+        wF := width.to(f32)
+        hF := height.to(f32)
+        white := f32x4.new(1.0, 1.0, 1.0, 1.0)
+        quadVerts := [
+            Vertex2D.{ pos = f32x2.new(0.0, 0.0), uv = f32x2.new(0.0, 0.0), color = white },
+            Vertex2D.{ pos = f32x2.new(wF, 0.0), uv = f32x2.new(1.0, 0.0), color = white },
+            Vertex2D.{ pos = f32x2.new(wF, hF), uv = f32x2.new(1.0, 1.0), color = white },
+            Vertex2D.{ pos = f32x2.new(0.0, 0.0), uv = f32x2.new(0.0, 0.0), color = white },
+            Vertex2D.{ pos = f32x2.new(wF, hF), uv = f32x2.new(1.0, 1.0), color = white },
+            Vertex2D.{ pos = f32x2.new(0.0, hF), uv = f32x2.new(0.0, 1.0), color = white },
+        ]
+        uniforms := MetalUniforms.{
+            invViewport = f32x2.new(1.0 / wF, 1.0 / hF),
+            mode = 2u32,
+            _pad = 0u32,
+        }
+
+        cmdBuf := match unsafe { self.queue.commandBuffer() } {
+            .some(cb) => cb,
+            .none => return false,
+        }
+        rpd := unsafe { mtl.MTLRenderPassDescriptor.renderPassDescriptor() }
+        atts := unsafe { rpd.colorAttachments() }
+        att0 := unsafe { atts.objectAtIndexedSubscript(0u64) }
+        target := unsafe { drawable.texture() }
+        unsafe {
+            att0.setTexture(target)
+            att0.setLoadAction(0u64)  // MTLLoadActionDontCare (fullscreen quad covers 100%)
+            att0.setStoreAction(1u64) // MTLStoreActionStore
+        }
+        enc := match unsafe { cmdBuf.renderCommandEncoderWithDescriptor(rpd) } {
+            .some(e) => e,
+            .none => return false,
+        }
+        unsafe {
+            enc.setRenderPipelineState(self.pipeline)
+            enc.setVertexBytes_length_atIndex(quadVerts.asSlice().asPtr().cast(u8), (6usize * sizeOf(Vertex2D)).to(u64), 0u64)
+            enc.setVertexBytes_length_atIndex(Ptr.of(uniforms).cast(u8), sizeOf(MetalUniforms).to(u64), 1u64)
+            enc.setFragmentBytes_length_atIndex(Ptr.of(uniforms).cast(u8), sizeOf(MetalUniforms).to(u64), 1u64)
+            enc.setFragmentTexture_atIndex(srcTex, 0u64)
+            enc.drawPrimitives_vertexStart_vertexCount(3u64, 0u64, 6u64)
+            enc.endEncoding()
+            mtlDrw := mtl.MTLDrawable.fromId(drawable.asId())
+            cmdBuf.presentDrawable(mtlDrw)
+            cmdBuf.commit()
+        }
+        return true
     }
 
     /// Acquires the next `CAMetalDrawable`, renders [`mesh`] on the GPU, and presents it to the window.

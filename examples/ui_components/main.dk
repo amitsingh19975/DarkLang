@@ -888,9 +888,6 @@ main :: fn() {
                     hstack(gap = 10.0, align = .center, style = .{ flexShrink = 0.0 }) {
                         sections := ["Buttons", "Controls", "Typography", "Overlays", "Glass", "Extended", "Morphs", "Icons"]
                         tabs(tabIdx, sections.asSlice(), tone = .accent, key = "gal-tabs")
-                        spacer()
-                        statusStr := lastAction.withRef { |s| String.from(s.view()) }
-                        text(statusStr.view(), role = .caption, muted = true, shrinkToFit = true)
                     }
 
                     // Route-transitioned page content
@@ -922,6 +919,14 @@ main :: fn() {
                             7usize => svgIconsPage(lastAction),
                             _ => buttonsAndChipsPage(lastAction),
                         }
+                    }
+
+                    // Subtle footer status bar
+                    hstack(gap = 8.0, align = .center, style = .{ flexShrink = 0.0 }) {
+                        statusStr := lastAction.withRef { |s| String.from(s.view()) }
+                        text(statusStr.view(), role = .caption, muted = true)
+                        spacer()
+                        text("std.ui · 120Hz SIMD Springs + Metal GPU", role = .caption2, muted = true)
                     }
 
                     // Floating Toast

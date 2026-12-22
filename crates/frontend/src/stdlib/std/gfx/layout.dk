@@ -298,7 +298,7 @@ extend LayoutTree {
     /// Runs the two-pass layout solver (intrinsic measure -> flex placement) rooted at [`root`].
     compute :: fn(inout self, root: NodeId, viewport: Rect, measurer: inout some Measurer) {
         _ = self.measurePass(root, viewport.size(), &measurer)
-        self.placePass(root, viewport)
+        self.placePass(root, viewport, &measurer)
     }
 
     @private(file)
@@ -381,7 +381,7 @@ extend LayoutTree {
                 contentH = totalH
             } else {
                 isRow := st.direction == .row
-            wrap := st.wrap == .wrap
+                wrap := st.wrap == .wrap
             mainLimit := if isRow { innerAvail.w } else { innerAvail.h }
             lineGap := if st.crossGap > 0.0 { st.crossGap } else { st.gap }
 
@@ -463,7 +463,7 @@ extend LayoutTree {
     }
 
     @private(file)
-    placePass :: fn(inout self, id: NodeId, bounds: Rect) {
+    placePass :: fn(inout self, id: NodeId, bounds: Rect, measurer: inout some Measurer) {
         idx := id.index()
         st := self.nodes[idx].style
         content := bounds.inset(st.padding)
@@ -494,7 +494,7 @@ extend LayoutTree {
                 ah = clampSize(ah, cst.minHeight, cst.maxHeight)
                 ax := content.x + cst.inset.left - scrollDx
                 ay := content.y + cst.inset.top - scrollDy
-                self.placePass(c, Rect.new(ax, ay, aw, ah))
+                self.placePass(c, Rect.new(ax, ay, aw, ah), &measurer)
             } else {
                 relChildren.push(c)
             }
@@ -528,7 +528,7 @@ extend LayoutTree {
                     .end => (content.h - cst.margin.vertical() - ch).max(0.0),
                     _ => 0.0f32,
                 }
-                self.placePass(c, Rect.new(content.x + ox + cst.margin.left - scrollDx, content.y + oy + cst.margin.top - scrollDy, cw, ch))
+                self.placePass(c, Rect.new(content.x + ox + cst.margin.left - scrollDx, content.y + oy + cst.margin.top - scrollDy, cw, ch), &measurer)
                 maxW = maxW.max(cw + cst.margin.horizontal())
                 maxH = maxH.max(ch + cst.margin.vertical())
             }
@@ -563,13 +563,38 @@ extend LayoutTree {
                     cy := content.y + y + cst.margin.top - scrollDy
                     cw := (cellW - cst.margin.horizontal()).max(0.0)
                     ch := (rowH - cst.margin.vertical()).max(0.0)
-                    self.placePass(c, Rect.new(cx, cy, cw, ch))
+                    self.placePass(c, Rect.new(cx, cy, cw, ch), &measurer)
                 }
                 y += rowH + (if rowEnd < nRel { rowGap } else { 0.0 })
                 rowStart = rowEnd
             }
             self.results[idx].scrollSize = Size.new(content.w, y)
             return
+        }
+
+        // Re-measure leaf nodes (e.g. wrapped text) in column containers when resolved width differs
+        // from the speculative width used during `measurePass` (e.g. inside flex split-views).
+        if !isRow {
+            for k in 0usize..nRel {
+                c := unsafe { relChildren.getUnchecked(k) }
+                ci := c.index()
+                if self.nodes[ci].firstChild is .none && self.nodes[ci].hasMeasure {
+                    cst := self.nodes[ci].style
+                    if cst.height == .auto {
+                        availW := (cst.width.resolve(content.w) ?? (content.w - cst.margin.horizontal())).max(0.0)
+                        innerW := (availW - cst.padding.horizontal()).max(0.0)
+                        if !self.nodes[ci].hasCachedMeasure || (self.nodes[ci].cachedAvail.w - innerW).abs() > 0.5 {
+                            innerAvail := Size.new(innerW, (content.h - cst.padding.vertical()).max(0.0))
+                            m := measurer.measure(c, innerAvail)
+                            mw := clampSize(m.w + cst.padding.horizontal(), cst.minWidth, cst.maxWidth)
+                            mh := clampSize(m.h + cst.padding.vertical(), cst.minHeight, cst.maxHeight)
+                            self.nodes[ci].measuredSize = Size.new(mw, mh)
+                            self.nodes[ci].cachedAvail = innerAvail
+                            self.nodes[ci].hasCachedMeasure = true
+                        }
+                    }
+                }
+            }
         }
 
         wrap := st.wrap == .wrap
@@ -707,7 +732,7 @@ extend LayoutTree {
                     )
                 }
 
-                self.placePass(c, childRect)
+                self.placePass(c, childRect, &measurer)
 
                 mainMargin := if isRow { cst.margin.horizontal() } else { cst.margin.vertical() }
                 cursorMain += ownMain + mainMargin + (if k + 1usize < lineEnd { st.gap + extraGap } else { 0.0 })

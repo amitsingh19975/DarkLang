@@ -191,5 +191,15 @@ svgIcon(
 )
 ```
 
-- **`Icons`**: Built-in 24×24 Material Symbols paths: `home`, `search`, `settings`, `check`, `close`, `add`, `star`, `heart`, `bell`, `inbox`, `bolt`, `trash`.
+- **`Icons`**: Built-in 24×24 Material Symbols paths: `home`, `search`, `settings`, `check`, `close`, `add`, `star`, `heart`, `bell`, `inbox`, `bolt`, `trash`, `chevronRight`, `chevronLeft`, `chevronDown`, `chevronUp`, `unfoldMore`, `compass`, `sparkles`.
 - **Direct `Canvas` API (`std.gfx.svg`)**: `SvgDocument.parse(svg)` + `doc.draw(&canvas, dst, tint = ...)` or `drawSvgPath(&canvas, d, dst, color, ...)`, plus `parseSvgPath(d)` and `parseSvgColor(s)`.
+
+---
+
+## 7. Hardware-Accelerated GPU Presentation (`MetalBackend` + `RendererMode`)
+
+`NativeShell` automatically attaches an Apple Metal `CAMetalLayer` on macOS/iOS (`ShellConfig.renderer = .auto`) and presents the linear-light `PremulRgba` (`f32x4`) framebuffer directly through a persistent Apple Silicon unified-memory `MTLTexture` (`MTLPixelFormatRGBA32Float`) into `MTLPixelFormatBGRA8Unorm_sRGB`:
+
+- **Zero CPU linear→sRGB conversion** and **zero per-frame `CGImage` allocation** (offloaded to Metal GPU hardware at up to 120Hz ProMotion).
+- **Graceful fallback**: automatically falls back to CPU `SoftwareRenderer` + OS surface presentation on non-Metal platforms, headless CI, or when `DARK_UI_RENDERER=software` / `ShellConfig.{ renderer = .software }` is selected.
+- **Direct GPU `MeshBackend`**: `std.gfx.platform.apple.metal.MetalBackend` also implements `MeshBackend` (`lowerToMesh` + `submitMesh` / `presentToLayer`) for direct GPU triangle & glyph-atlas rendering.

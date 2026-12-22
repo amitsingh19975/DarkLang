@@ -10,11 +10,13 @@ use std.any.{ AnyView }
 use std.collections.vec.{ Vec }
 use std.context.{ context }
 use std.core.base
+use std.core.compiler.{ target }
 use std.core.geom.{ Affine2, Rect, Size }
 use std.core.geom.vec
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
 use std.core.str.{ str }
+env :: use std.env
 use std.gfx.display_list.{ Canvas }
 use std.gfx.platform.{ DefaultTextBackend, defaultTextBackend }
 use std.gfx.software.{ SoftwareRenderer }
@@ -26,10 +28,77 @@ use std.ui.a11y.{ A11yAction, A11yBackend, A11yTree, NoopA11yBackend, UiId }
 use std.ui.runtime.{ UiFrame }
 use std.ui.state.{ UiSession, withSession }
 use std.ui.theme.{ Theme }
-use std.window.{ Event, Window, WindowConfig }
+use std.window.{ Event, RawWindowHandle, Window, WindowConfig }
 use.syntax std.core.syntax
 
+using #if target().isApple() {
+    use std.gfx.platform.apple.metal.{ MetalBackend }
+
+    @private(file)
+    GpuPresenter :: struct {
+        metal: Vec(MetalBackend) = .new(),
+    }
+
+    extend GpuPresenter {
+        attach :: fn(in win: Window, width: u32, height: u32, scale: f32, mode: RendererMode) -> Self {
+            out := Vec(MetalBackend).new()
+            if mode != .software {
+                if win.rawHandle() is .appKit(_, nsView) {
+                    if MetalBackend.new() is .ok(mb) {
+                        m := mb
+                        if m.attachToAppKitView(nsView, width, height, scale) is .ok(_) {
+                            out.push(move m)
+                        }
+                    }
+                }
+            }
+            return .{ metal = out }
+        }
+
+        isActive :: fn(in self) -> bool = self.metal.len() > 0usize
+
+        resize :: fn(inout self, width: u32, height: u32, scale: f32) {
+            if self.metal.pop() is .some(m) {
+                mm := m
+                mm.resizeLayer(width, height, scale)
+                self.metal.push(move mm)
+            }
+        }
+
+        present :: fn(inout self, in ren: SoftwareRenderer) -> bool {
+            if self.metal.pop() is .some(m) {
+                mm := m
+                ok := mm.presentLinearRgbaToLayer(ren.pixels.asSlice(), ren.width, ren.height)
+                self.metal.push(move mm)
+                return ok
+            }
+            return false
+        }
+    }
+} else {
+    @private(file)
+    GpuPresenter :: struct {}
+
+    extend GpuPresenter {
+        attach :: fn(in _win: Window, _width: u32, _height: u32, _scale: f32, _mode: RendererMode) -> Self = .{}
+        isActive :: fn(in self) -> bool = false
+        resize :: fn(inout self, _width: u32, _height: u32, _scale: f32) {}
+        present :: fn(inout self, in _ren: SoftwareRenderer) -> bool = false
+    }
+}
+
 // MARK: Shell Configuration & AppShell Trait
+
+/// Rendering backend selection for [`NativeShell`].
+RendererMode :: enum {
+    /// Automatically uses hardware GPU presentation (`MetalBackend` + `CAMetalLayer` on Apple)
+    /// when available, falling back seamlessly to CPU `SoftwareRenderer` presentation.
+    auto,
+    /// Prefers hardware GPU presentation with graceful fallback if no GPU device exists.
+    gpu,
+    /// Forces pure CPU `SoftwareRenderer` + OS surface presentation.
+    software,
+}
 
 /// Configuration passed to [`NativeShell.open`] and [`runApp`].
 ShellConfig :: struct {
@@ -41,6 +110,8 @@ ShellConfig :: struct {
     height: u32 = 520u32,
     /// Initial [`Theme`] (defaults to [`Theme.dark`]).
     theme: Theme = Theme.dark(),
+    /// Rendering backend mode (defaults to `.auto` — Metal GPU on Apple with software fallback).
+    renderer: RendererMode = .auto,
 }
 
 /// Pluggable OS host shell contract decoupling OS windowing, fonts, and presentation from UI components.
@@ -246,7 +317,8 @@ DetachedWindowHost :: struct {
 // MARK: NativeShell (OS Window + Native OS Font + Software/Metal Presentation)
 
 /// Default desktop shell backed by `std.window`, the active OS font engine ([`DefaultTextBackend`]),
-/// `SoftwareRenderer`, and the OS accessibility bridge.
+/// `SoftwareRenderer`, optional hardware GPU presentation (`MetalBackend` on Apple), and the OS
+/// accessibility bridge.
 NativeShell :: struct {
     window: Window,
     renderer: SoftwareRenderer,
@@ -254,10 +326,14 @@ NativeShell :: struct {
     atlas: GlyphAtlas,
     a11y: NoopA11yBackend,
     theme: Theme,
+    gpuActive: bool = false,
+    @private(file)
+    gpu: GpuPresenter = .{},
 }
 
 extend NativeShell {
-    /// Opens a native OS window and initializes the platform text engine (`CoreTextBackend` on macOS).
+    /// Opens a native OS window and initializes the platform text engine (`CoreTextBackend` on macOS)
+    /// and hardware GPU presentation (`MetalBackend` + `CAMetalLayer` on Apple when available).
     open :: fn(
         /// Window and theme configuration.
         config: ShellConfig = .{},
@@ -279,6 +355,20 @@ extend NativeShell {
         physH := (h.to(f32) * scale + 0.5).to(u32).max(1u32)
         tb := defaultTextBackend()
         tb.scale = scale
+
+        effMode := match env.var("DARK_UI_RENDERER") {
+            .ok(v) => if v.view() == "software" {
+                RendererMode.software
+            } else if v.view() == "gpu" {
+                RendererMode.gpu
+            } else {
+                config.renderer
+            },
+            .err(_) => config.renderer,
+        }
+
+        gpu := GpuPresenter.attach(win, w, h, scale, effMode)
+        gpuOn := gpu.isActive()
         return .some(.{
             window = win,
             renderer = SoftwareRenderer.new(physW, physH),
@@ -286,6 +376,8 @@ extend NativeShell {
             atlas = GlyphAtlas.new(2048u32, 2048u32),
             a11y = NoopA11yBackend.{},
             theme = config.theme,
+            gpuActive = gpuOn,
+            gpu = gpu,
         })
     }
 
@@ -315,6 +407,7 @@ extend NativeShell {
                             pw := (w.to(f32) * sc + 0.5).to(u32).max(1u32)
                             ph := (h.to(f32) * sc + 0.5).to(u32).max(1u32)
                             self.renderer.resize(pw, ph)
+                            self.gpu.resize(w, h, sc)
                             driver.needRender = true
                         }
                     },
@@ -388,7 +481,9 @@ extend NativeShell {
             }
             driver.session.closedDetachedPanels.clear()
             if didRender {
-                unsafe { winPtr.*.present(renPtr.*) }
+                if !self.gpu.present(unsafe { renPtr.* }) {
+                    unsafe { winPtr.*.present(renPtr.*) }
+                }
             }
 
             // Reconcile detached native OS windows with `driver.session.detachedPanels`.

@@ -17,7 +17,7 @@ use.export std.gfx.layout.{ Align, AlignSelf, DisplayMode, FlexWrap, Justify, Le
 use.export std.gfx.text.{ FontWeight }
 
 // MARK: Layer 1 — Platform Shell & Inspector
-use.export std.ui.shell.{ AppShell, NativeShell, ShellConfig, UiDriver }
+use.export std.ui.shell.{ AppShell, NativeShell, RendererMode, ShellConfig, UiDriver }
 use.export std.ui.inspector.{ UiInspector, encodePng, runApp }
 use.export std.window.{ KeyboardKind }
 
