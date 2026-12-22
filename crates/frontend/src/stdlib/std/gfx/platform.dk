@@ -1,12 +1,25 @@
 //! Platform-specific native text and GPU backends for `std.gfx`.
 //!
-//! Re-exports the active target's native backends:
-//! - Apple (`macOS` / `iOS`): [`CoreTextBackend`] (`std.gfx.platform.apple.coretext`) and
-//!   [`MetalBackend`] (`std.gfx.platform.apple.metal`).
+//! Re-exports the active target's native backends and provides [`DefaultTextBackend`] /
+//! [`defaultTextBackend`], automatically selecting the OS native font engine when available
+//! (`CoreTextBackend` on macOS/iOS, falling back to `BitmapTextBackend` elsewhere).
 
 use std.core.compiler.{ target }
+use std.gfx.text.{ BitmapTextBackend }
 
 using #if target().isApple() {
     use.export std.gfx.platform.apple.coretext.{ CoreTextBackend }
     use.export std.gfx.platform.apple.metal.{ MetalBackend }
+
+    /// Active platform's default [`TextBackend`] (`CoreTextBackend` with native macOS system UI font).
+    DefaultTextBackend :: CoreTextBackend
+
+    /// Creates the active platform's default [`TextBackend`].
+    defaultTextBackend :: fn() -> DefaultTextBackend = CoreTextBackend.new()
+} else {
+    /// Active platform's default [`TextBackend`] (`BitmapTextBackend` fallback).
+    DefaultTextBackend :: BitmapTextBackend
+
+    /// Creates the active platform's default [`TextBackend`].
+    defaultTextBackend :: fn() -> DefaultTextBackend = BitmapTextBackend.new()
 }

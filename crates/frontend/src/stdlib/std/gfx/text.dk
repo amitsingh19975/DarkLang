@@ -738,7 +738,10 @@ TextBackend :: trait {
 /// Minimal built-in [`TextBackend`] using a 5×7 ASCII pixel font scaled to `style.size`.
 ///
 /// Useful for unit tests, headless rendering, and bootstrapping before plugging in CoreText / HarfBuzz.
-BitmapTextBackend :: struct {}
+BitmapTextBackend :: struct {
+    /// Logical-to-physical scale factor (defaults to `1.0`).
+    scale: f32 = 1.0,
+}
 
 extend BitmapTextBackend {
     new :: fn() -> Self = .{}

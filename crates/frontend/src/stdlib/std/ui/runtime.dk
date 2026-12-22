@@ -23,7 +23,7 @@ use std.string.{ String }
 use std.thread.{ sleep }
 use std.time.{ Duration, Instant }
 use std.ui.a11y.{ A11yAction, A11yBackend, A11yNode, A11yProps, A11yRole, A11yState, A11yTree, NoopA11yBackend, UiId }
-use std.ui.state.{ UiSession, activeSession, activeTheme, withSession }
+use std.ui.state.{ Signal, State, UiSession, activeSession, activeTheme, withSession }
 use std.ui.style.{ Style }
 use std.ui.theme.{ Theme }
 use std.window.{ Event, Key, Modifiers, MouseButton, Window, WindowConfig }
@@ -144,12 +144,12 @@ extend PendingInput {
 // MARK: Real Pixel Text Measurer
 
 @private(file)
-FrameMeasurer :: struct {
+FrameMeasurer :: struct($TB: type where TextBackend) {
     nodesPtr: Ptr(Vec(UiNode)),
-    tb: BitmapTextBackend,
+    tbPtr: Ptr(TB),
 }
 
-extend FrameMeasurer: Measurer {
+extend FrameMeasurer($TB): Measurer {
     measure :: fn(inout self, node: NodeId, available: Size) -> Size {
         idx := node.index()
         kind := unsafe { self.nodesPtr.*[idx].kind }
@@ -158,43 +158,53 @@ extend FrameMeasurer: Measurer {
             .text => {
                 sz := unsafe { self.nodesPtr.*[idx].fontSize }
                 effSz := if sz > 0.0 { sz } else { th.fontSizeMd }
-                st := TextStyle.{ size = effSz, color = th.text }
+                st := TextStyle.{
+                    size = effSz,
+                    weight = unsafe { self.nodesPtr.*[idx].fontWeight },
+                    color = th.text,
+                }
                 opts := if available.w > 0.0 {
                     TextLayoutOptions.wrapped(available.w)
                 } else {
                     TextLayoutOptions.singleLine()
                 }
-                layout := self.tb.layoutText(unsafe { self.nodesPtr.*[idx].label.view() }, st, opts)
+                layout := unsafe { self.tbPtr.*.layoutText(self.nodesPtr.*[idx].label.view(), st, opts) }
                 Size.new(layout.bounds.w.ceil(), layout.bounds.h.ceil().max(effSz * 1.3))
             },
             .button => {
                 sz := unsafe { self.nodesPtr.*[idx].fontSize }
                 effSz := if sz > 0.0 { sz } else { th.fontSizeMd }
                 st := TextStyle.{ size = effSz, color = th.accentText }
-                layout := self.tb.layoutText(
-                    unsafe { self.nodesPtr.*[idx].label.view() },
-                    st,
-                    TextLayoutOptions.singleLine(),
-                )
+                layout := unsafe {
+                    self.tbPtr.*.layoutText(
+                        self.nodesPtr.*[idx].label.view(),
+                        st,
+                        TextLayoutOptions.singleLine(),
+                    )
+                }
                 Size.new(layout.bounds.w.ceil() + 28.0, (layout.bounds.h.ceil() + 14.0).max(32.0))
             },
             .toggle | .checkbox => {
                 st := TextStyle.{ size = th.fontSizeMd, color = th.text }
-                layout := self.tb.layoutText(
-                    unsafe { self.nodesPtr.*[idx].label.view() },
-                    st,
-                    TextLayoutOptions.singleLine(),
-                )
+                layout := unsafe {
+                    self.tbPtr.*.layoutText(
+                        self.nodesPtr.*[idx].label.view(),
+                        st,
+                        TextLayoutOptions.singleLine(),
+                    )
+                }
                 lead := if kind == .toggle { 54.0f32 } else { 30.0f32 }
                 Size.new(lead + layout.bounds.w.ceil(), 26.0)
             },
             .badge => {
                 st := TextStyle.{ size = th.fontSizeSm, color = th.accentText }
-                layout := self.tb.layoutText(
-                    unsafe { self.nodesPtr.*[idx].label.view() },
-                    st,
-                    TextLayoutOptions.singleLine(),
-                )
+                layout := unsafe {
+                    self.tbPtr.*.layoutText(
+                        self.nodesPtr.*[idx].label.view(),
+                        st,
+                        TextLayoutOptions.singleLine(),
+                    )
+                }
                 Size.new(layout.bounds.w.ceil() + 16.0, 22.0)
             },
             .slider => Size.new(available.w.min(260.0).max(120.0), 34.0),
@@ -310,8 +320,13 @@ extend UiFrame {
         }
     }
 
-    /// Runs `std.gfx.layout.LayoutTree` and rebuilds `session.a11yTree` with exact screen bounds.
-    computeLayoutAndA11y :: fn(inout self, viewport: Rect, inout session: UiSession) {
+    /// Runs `std.gfx.layout.LayoutTree` using [`textBackend`] and rebuilds `session.a11yTree` with exact screen bounds.
+    computeLayoutAndA11yWith :: fn(
+        inout self,
+        viewport: Rect,
+        inout session: UiSession,
+        textBackend: inout some TextBackend,
+    ) {
         self.layoutTree.clear()
         if self.root is .none {
             session.a11yTree.clear()
@@ -347,9 +362,9 @@ extend UiFrame {
         }
 
         if self.root is .some(r) {
-            measurer := FrameMeasurer.{
+            measurer := FrameMeasurer(_).{
                 nodesPtr = Ptr.of(self.nodes),
-                tb = BitmapTextBackend.new(),
+                tbPtr = Ptr.of(textBackend),
             }
             self.layoutTree.compute(NodeId.{ raw = r.to(u32) }, viewport, &measurer)
         }
@@ -445,6 +460,12 @@ extend UiFrame {
                 parent = .none,
             })
         }
+    }
+
+    /// Convenience wrapper running [`UiFrame.computeLayoutAndA11yWith`] using [`BitmapTextBackend`].
+    computeLayoutAndA11y :: fn(inout self, viewport: Rect, inout session: UiSession) {
+        tb := BitmapTextBackend.new()
+        self.computeLayoutAndA11yWith(viewport, &session, &tb)
     }
 
     /// Reverse paint-order hit-testing returning the topmost interactive node index containing [`p`].
@@ -906,6 +927,37 @@ activeFrame :: fn() -> Ptr(UiFrame) {
     }
 }
 
+/// Declares view-local reactive [`State`] right inside a UI view function, persisted across frames
+/// by deterministic node identity (optional [`key`] disambiguates dynamic siblings).
+useState :: fn(
+    /// Initial value used on the first frame.
+    initial: move $T,
+    /// Optional stable key for dynamic lists or conditional branches.
+    key: str = "",
+)
+/// Persisted [`State`] handle (`.get()`, `.set(...)`, `.update(...)`, or pass directly to widgets).
+-> State(T) {
+    f := activeFrame()
+    s := activeSession()
+    id := unsafe { f.*.nextId(key) }
+    return unsafe { s.*.getOrInitStateValue(id, move initial) }
+}
+
+/// Declares view-local reactive [`State`] with a lazy initializer closure that runs only on the first frame.
+useStateWith :: fn(
+    /// Optional stable key for dynamic lists or conditional branches.
+    key: str = "",
+    /// Lazy initializer invoked only on the first frame.
+    init: inout fn() -> $T,
+)
+/// Persisted [`State`] handle.
+-> State(T) {
+    f := activeFrame()
+    s := activeSession()
+    id := unsafe { f.*.nextId(key) }
+    return unsafe { s.*.getOrInitState(id, &init) }
+}
+
 // MARK: Headless Test Harness & Native Window App Runner
 
 /// Headless UI driver for deterministic testing of layout, events, rendering, and accessibility.
@@ -947,7 +999,7 @@ extend UiHarness {
             context.user = prev
 
             framePtr.*.pending.clear()
-            framePtr.*.computeLayoutAndA11y(vp, &sessionPtr.*)
+            framePtr.*.computeLayoutAndA11yWith(vp, &sessionPtr.*, &tbPtr.*)
 
             rendererPtr.*.clear(sessionPtr.*.theme.bg)
             canvas := Canvas.new()
@@ -974,105 +1026,5 @@ extend UiHarness {
         framePtr := Ptr.of(self.frame)
         unsafe { framePtr.*.dispatchA11yAction(target, action, &sessionPtr.*) }
         self.step(&view)
-    }
-}
-
-/// Runs a reactive `std.ui` application inside a native OS window (`std.window` + `std.gfx`).
-runApp :: fn(
-    /// Window title bar text.
-    title: str = "Dark UI",
-    /// Initial window width in logical pixels.
-    width: u32 = 800u32,
-    /// Initial window height in logical pixels.
-    height: u32 = 520u32,
-    /// Initial theme (defaults to [`Theme.dark`]).
-    theme: Theme = Theme.dark(),
-    /// State initializer run with [`UiSession`] bound in `context.user`.
-    init: inout fn() -> $S,
-    /// Declarative UI view builder invoked whenever state or interaction changes.
-    view: inout fn(inout S),
-) {
-    win := match Window.open(WindowConfig.{ title = title, width = width, height = height }) {
-        .ok(w) => w,
-        .err(_) => {
-            println("error: failed to open native window")
-            return
-        },
-    }
-
-    session := UiSession.new(theme)
-    state := withSession(&session) { init() }
-
-    frame := UiFrame.new()
-    sw := SoftwareRenderer.new(win.width(), win.height())
-    tb := BitmapTextBackend.new()
-    atlas := GlyphAtlas.new(512u32, 512u32)
-    a11y := NoopA11yBackend.{}
-    needRender := true
-
-    while win.isOpen() {
-        frameStart := Instant.now()
-        lastMouseMove: Option(f32x2) = .none
-        while win.pollEvent() is .some(ev) {
-            match ev {
-                .closeRequested => win.close(),
-                .resized(w, h) => {
-                    if w > 0u32 && h > 0u32 {
-                        sw.resize(w, h)
-                        needRender = true
-                    }
-                },
-                .mouseMoved(p) => {
-                    lastMouseMove = .some(p)
-                },
-                _ => {
-                    if lastMouseMove is .some(mp) {
-                        frame.dispatchWindowEvent(.mouseMoved(mp), &session)
-                        lastMouseMove = .none
-                    }
-                    frame.dispatchWindowEvent(ev, &session)
-                },
-            }
-        }
-        if lastMouseMove is .some(mp) {
-            frame.dispatchWindowEvent(.mouseMoved(mp), &session)
-        }
-
-        while a11y.pollAction() is .some(act) {
-            frame.dispatchA11yAction(act.0, act.1, &session)
-        }
-
-        if !win.isOpen() { break }
-
-        didRender := false
-        if needRender || session.isDirty() {
-            vp := Rect.new(0.0, 0.0, win.width().to(f32), win.height().to(f32))
-            withSession(&session) {
-                frame.clear()
-                framePtr := Ptr.of(frame)
-                prev := context.user
-                context.user = prev.with(AnyView.of(framePtr))
-                view(&state)
-                context.user = prev
-            }
-            frame.pending.clear()
-            frame.computeLayoutAndA11y(vp, &session)
-            a11y.updateTree(session.a11yTree)
-
-            sw.clear(session.theme.bg)
-            canvas := Canvas.new()
-            frame.paint(&canvas, &tb, session)
-            dl := canvas.finish()
-            win.renderAndPresent(&sw, dl, &tb, &atlas)
-            session.markRendered()
-            needRender = false
-            didRender = true
-        }
-
-        budgetUs := if didRender || session.activeId is .some(_) { 8000u128 } else { 16000u128 }
-        elapsedUs := frameStart.elapsed().asMicros()
-        if elapsedUs < budgetUs {
-            sleep(Duration.fromMicros((budgetUs - elapsedUs).to(u64)))
-        }
     }
 }

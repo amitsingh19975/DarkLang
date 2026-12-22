@@ -1,20 +1,25 @@
-//! Declarative reactive UI framework (`std.ui`) inspired by SwiftUI and Jetpack Compose,
-//! built natively on `std.gfx` (`LayoutTree`, `Canvas`/`DisplayList`, `TextBackend`, `SoftwareRenderer`)
-//! and `std.window`, with first-class accessibility (`A11yTree`, `A11yBackend`, keyboard focus traversal).
+//! Declarative reactive UI framework (`std.ui`) organized into three cleanly decoupled layers:
 //!
-//! Modules:
-//! - `std.ui.a11y`: `UiId`, `A11yRole`, `A11yState`, `A11yAction`, `A11yProps`, `A11yTree`, `A11yBackend`.
-//! - `std.ui.theme`: `Theme` (`Theme.dark()`, `Theme.light()`).
-//! - `std.ui.style`: unified layout + visual `Style` descriptor.
-//! - `std.ui.state`: reactive `Signal(T)`, `UiSession`, `withSession`, `withTheme`, `announce`.
-//! - `std.ui.runtime`: `UiFrame`, `UiHarness` (headless testing), and `runApp` (native OS window loop).
-//! - `std.ui.widgets`: `vstack`, `hstack`, `box`, `card`, `scrollView`, `spacer`, `divider`, `text`,
-//!   `heading`, `badge`, `progressBar`, `image`, `button`, `toggle`, `slider`, `textField`.
+//! 1. **Platform Shell** (`std.ui.shell`, `std.ui.platform`): OS windowing, native event loop,
+//!    default native OS font engine (`CoreTextBackend` SF Pro on macOS), presentation, and native
+//!    accessibility bridge (`AppShell`, `NativeShell`, `ShellConfig`, `runApp`).
+//! 2. **Core UI Engine** (`std.ui.state`, `std.ui.runtime`, `std.ui.a11y`, `std.ui.style`):
+//!    OS-agnostic reactive state (`Signal`, `State`, `useState`, `useStateWith`), `UiSession`,
+//!    `UiFrame`, Flex/Grid/Stack layout, focus & input routing, `A11yTree`, and `UiHarness`.
+//! 3. **Component Library** (`std.ui.widgets`, `std.ui.theme`): swappable visual widgets
+//!    (`vstack`, `hstack`, `zstack`, `grid`, `card`, `button`, `toggle`, `checkbox`, `slider`,
+//!    `textField`, `progressBar`, `customCanvas`, ...) and `Theme` tokens.
 
+// MARK: Shared Geometry, Color, Layout & Typography
 use.export std.core.geom.{ Insets, Rect, Size }
 use.export std.gfx.color.{ Color, CornerRadius, Paint, Shadow }
-use.export std.gfx.layout.{ Align, AlignSelf, FlexWrap, Justify, Length, Overflow }
+use.export std.gfx.layout.{ Align, AlignSelf, DisplayMode, FlexWrap, Justify, Length, Overflow }
 use.export std.gfx.text.{ FontWeight }
+
+// MARK: Layer 1 — Platform Shell
+use.export std.ui.shell.{ AppShell, NativeShell, ShellConfig, runApp }
+
+// MARK: Layer 2 — Core UI Engine
 use.export std.ui.a11y.{
     A11yAction,
     A11yAnnouncement,
@@ -28,10 +33,22 @@ use.export std.ui.a11y.{
     NoopA11yBackend,
     UiId,
 }
-use.export std.ui.theme.{ Theme }
 use.export std.ui.style.{ Style }
-use.export std.ui.state.{ Signal, UiSession, activeSession, activeTheme, announce, markDirty, withSession, withTheme }
-use.export std.ui.runtime.{ UiFrame, UiHarness, UiNode, UiNodeKind, runApp }
+use.export std.ui.state.{
+    Signal,
+    State,
+    UiSession,
+    activeSession,
+    activeTheme,
+    announce,
+    markDirty,
+    withSession,
+    withTheme,
+}
+use.export std.ui.runtime.{ UiFrame, UiHarness, UiNode, UiNodeKind, activeFrame, useState, useStateWith }
+
+// MARK: Layer 3 — Component Library & Theme
+use.export std.ui.theme.{ Theme }
 use.export std.ui.widgets.{
     badge,
     box,

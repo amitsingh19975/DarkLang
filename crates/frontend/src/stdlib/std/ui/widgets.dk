@@ -17,7 +17,7 @@ use std.gfx.text.{ FontWeight }
 use std.string.{ String }
 use std.ui.a11y.{ A11yAction, A11yProps, A11yRole, UiId }
 use std.ui.runtime.{ UiFrame, UiHarness, UiNode, UiNodeKind, activeFrame }
-use std.ui.state.{ Signal, activeSession, activeTheme }
+use std.ui.state.{ Signal, State, activeSession, activeTheme }
 use std.ui.style.{ Style }
 use std.ui.theme.{ Theme }
 use std.window.{ Event, Key, Modifiers }
@@ -359,6 +359,18 @@ toggle :: fn(
     _ = unsafe { f.*.pushNode(move node) }
 }
 
+/// Accessible on/off switch bound directly to view-local [`State(bool)`] (from `useState`).
+toggle :: fn(
+    label: str,
+    value: State(bool),
+    disabled: bool = false,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+) {
+    unsafe { toggle(label, &value.ptr.*, disabled = disabled, style = style, key = key, a11y = a11y) }
+}
+
 /// Accessible checkbox bound directly to a reactive `Signal(bool)`.
 checkbox :: fn(
     label: str,
@@ -381,6 +393,18 @@ checkbox :: fn(
     node.disabled = disabled
     node.focusable = !disabled
     _ = unsafe { f.*.pushNode(move node) }
+}
+
+/// Accessible checkbox bound directly to view-local [`State(bool)`] (from `useState`).
+checkbox :: fn(
+    label: str,
+    value: State(bool),
+    disabled: bool = false,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+) {
+    unsafe { checkbox(label, &value.ptr.*, disabled = disabled, style = style, key = key, a11y = a11y) }
 }
 
 /// Escape hatch for drawing arbitrary `std.gfx.Canvas` vector graphics inside any `std.ui` layout.
@@ -442,6 +466,33 @@ slider :: fn(
     node.disabled = disabled
     node.focusable = !disabled
     _ = unsafe { f.*.pushNode(move node) }
+}
+
+/// Continuous range slider bound directly to view-local [`State(f32)`] (from `useState`).
+slider :: fn(
+    label: str,
+    value: State(f32),
+    min: f32 = 0.0,
+    max: f32 = 1.0,
+    step: f32 = 0.05,
+    disabled: bool = false,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+) {
+    unsafe {
+        slider(
+            label,
+            &value.ptr.*,
+            min = min,
+            max = max,
+            step = step,
+            disabled = disabled,
+            style = style,
+            key = key,
+            a11y = a11y,
+        )
+    }
 }
 
 /// Editable single-line text field bound directly to a reactive `Signal(String)`.
@@ -506,6 +557,27 @@ textField :: fn(
     node.disabled = disabled
     node.focusable = !disabled
     _ = unsafe { f.*.pushNode(move node) }
+}
+
+/// Editable single-line text field bound directly to view-local [`State(String)`] (from `useStateWith`).
+textField :: fn(
+    value: State(String),
+    placeholder: str = "",
+    disabled: bool = false,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+) {
+    unsafe {
+        textField(
+            &value.ptr.*,
+            placeholder = placeholder,
+            disabled = disabled,
+            style = style,
+            key = key,
+            a11y = a11y,
+        )
+    }
 }
 
 // MARK: End-to-End Headless & A11y Tests

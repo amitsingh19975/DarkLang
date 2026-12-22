@@ -4,12 +4,14 @@
 //! while giving every declarative widget direct access to the active [`Theme`], focus/hover/scroll
 //! state, dirty tracking, and accessibility announcements.
 
+use std.allocator.{ Align }
 use std.any.{ AnyView }
 use std.collections.dict.{ Dict }
 use std.context.{ context }
 use std.core.assert.{ assert }
 use std.core.base
 use std.core.geom.vec
+use std.core.mem.{ alignOf, sizeOf }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
 use std.core.str.{ str }
@@ -63,6 +65,47 @@ extend Signal($T) {
     }
 }
 
+/// Lightweight handle to view-local state persisted in [`UiSession`] across frames (created via `useState`).
+State :: struct($T: type) {
+    /// Pointer to the session-owned [`Signal`] backing this state cell.
+    ptr: Ptr(Signal(T)),
+}
+
+extend State($T) {
+    /// Reads the current value of this state cell.
+    @inline get :: fn(in self) -> T = unsafe { self.ptr.*.value }
+
+    /// Replaces the stored value with [`next`] and marks the active [`UiSession`] dirty.
+    set :: fn(
+        in self,
+        /// Replacement value.
+        next: move T,
+    ) {
+        unsafe { self.ptr.*.set(move next) }
+    }
+
+    /// Transforms the stored value via [`f`] and marks the active [`UiSession`] dirty.
+    update :: fn(
+        in self,
+        /// Pure update function receiving the current value and returning the next value.
+        f: inout fn(T) -> T,
+    ) {
+        cur := unsafe { self.ptr.*.value }
+        unsafe { self.ptr.*.set(f(cur)) }
+    }
+
+    /// Returns the raw [`Ptr`] to the underlying [`Signal`].
+    @inline signalPtr :: fn(in self) -> Ptr(Signal(T)) = self.ptr
+}
+
+/// Type-erased heap slot owned by [`UiSession`] for view-local `useState` cells.
+@private(file)
+StateSlot :: struct {
+    ptr: Ptr(u8),
+    size: usize,
+    align: usize,
+}
+
 // MARK: UiSession (Long-Lived Interaction, Theme & A11y State)
 
 /// Long-lived UI session stored in `context.user` (`Ptr(UiSession)`).
@@ -95,6 +138,8 @@ UiSession :: struct {
     scrollOffsets: Dict(UiId, f32x2) = .new(),
     /// Persistent text-field caret byte offsets keyed by [`UiId`].
     caretOffsets: Dict(UiId, usize) = .new(),
+    /// View-local `useState` cells keyed by [`UiId`], persisted across frames.
+    localState: Dict(UiId, StateSlot) = .new(),
 
     /// Latest accessibility tree snapshot built during layout.
     a11yTree: A11yTree = .new(),
@@ -147,6 +192,64 @@ extend UiSession {
     announce :: fn(inout self, live: A11yLive, message: str) {
         self.a11yTree.announce(live, message)
         self.markDirty()
+    }
+
+    /// Returns the persisted view-local [`State`] cell for [`id`], storing [`initial`] on first access.
+    getOrInitStateValue :: fn(
+        inout self,
+        /// Deterministic node/hook identity.
+        id: UiId,
+        /// Initial value used only on the first frame this [`id`] is seen.
+        initial: move $T,
+    )
+    /// Handle to the session-owned [`State`] cell.
+    -> State(T) {
+        if self.localState.get(id) is .some(slot) {
+            return .{ ptr = slot.ptr.cast(Signal(T)) }
+        }
+        sz := sizeOf(Signal(T)).max(1usize)
+        al := Align.of(Signal(T))
+        bufOpt: Option([]u8) = context.allocator.alloc(sz, al, #loc)
+        buf := match bufOpt {
+            .some(b) => b,
+            .none => panic("out of memory allocating std.ui.State"),
+        }
+        raw := buf.asPtr()
+        sigPtr := raw.cast(Signal(T))
+        slotIdx := self.nextSignalSlot
+        self.nextSignalSlot = slotIdx + 1usize
+        unsafe { sigPtr.write(Signal(T).{ slot = slotIdx, value = initial }) }
+        _ = self.localState.insert(id, .{ ptr = raw, size = sz, align = alignOf(Signal(T)).max(1usize) })
+        return .{ ptr = sigPtr }
+    }
+
+    /// Returns the persisted view-local [`State`] cell for [`id`], initializing it via [`init`] on first access.
+    getOrInitState :: fn(
+        inout self,
+        /// Deterministic node/hook identity.
+        id: UiId,
+        /// Initializer invoked only on the first frame this [`id`] is seen.
+        init: inout fn() -> $T,
+    )
+    /// Handle to the session-owned [`State`] cell.
+    -> State(T) {
+        if self.localState.get(id) is .some(slot) {
+            return .{ ptr = slot.ptr.cast(Signal(T)) }
+        }
+        sz := sizeOf(Signal(T)).max(1usize)
+        al := Align.of(Signal(T))
+        bufOpt: Option([]u8) = context.allocator.alloc(sz, al, #loc)
+        buf := match bufOpt {
+            .some(b) => b,
+            .none => panic("out of memory allocating std.ui.State"),
+        }
+        raw := buf.asPtr()
+        sigPtr := raw.cast(Signal(T))
+        slotIdx := self.nextSignalSlot
+        self.nextSignalSlot = slotIdx + 1usize
+        unsafe { sigPtr.write(Signal(T).{ slot = slotIdx, value = init() }) }
+        _ = self.localState.insert(id, .{ ptr = raw, size = sz, align = alignOf(Signal(T)).max(1usize) })
+        return .{ ptr = sigPtr }
     }
 }
 

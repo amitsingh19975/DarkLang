@@ -1,23 +1,23 @@
-//! Interactive `std.ui` Showcase App (SwiftUI / Jetpack Compose-style declarative UI + `std.gfx` + `std.window` + a11y).
+//! Interactive `std.ui` Showcase App (Shell + Core + Components + Native OS Font + View-Local `useState`).
 //!
 //! Run with:
 //!   dark run ./examples/ui_app
 //!
 //! Features demonstrated:
+//! - Native OS font by default (`CoreTextBackend` SF Pro on macOS, `BitmapTextBackend` fallback)
+//! - View-local state right next to the UI via `useState(...)` / `useStateWith(...)` (no top-level AppState struct)
 //! - Live Dark / Light `Theme` switching (`withTheme`)
 //! - 2-column CSS `grid` + Flexbox `vstack`/`hstack` + `zstack` modal overlay
-//! - Interactive `button`, `toggle`, `checkbox`, draggable `slider`, `textField`, `progressBar`
-//! - `customCanvas` drawing live Oklab-gradient vector bars driven by reactive `Signal`s
+//! - Interactive `button`, `toggle`, `checkbox`, draggable `slider`, `textField`, `progressBar`, `customCanvas`
 //! - Full keyboard accessibility (`Tab` / `Shift+Tab` focus rings, `Space` / `Enter` activation, arrow keys on sliders)
 
 use std.core.geom.{ Insets, Rect }
 use std.core.geom.vec
-use std.gfx.color.{ Color, CornerRadius, LinearGradient, Paint }
+use std.gfx.color.{ Color, CornerRadius, Paint }
 use std.string.{ String }
 use std.ui.{
     Align,
     Justify,
-    Signal,
     Style,
     Theme,
     activeTheme,
@@ -38,135 +38,76 @@ use std.ui.{
     text,
     textField,
     toggle,
+    useState,
+    useStateWith,
     vstack,
     withTheme,
     zstack,
 }
 
-AppState :: struct {
-    count: Signal(i64),
-    gain: Signal(f32),
-    darkMode: Signal(bool),
-    notifications: Signal(bool),
-    name: Signal(String),
-    showModal: Signal(bool),
+controlsCard :: fn() {
+    count := useState(42i64)
+    notifications := useState(true)
+    name := useStateWith { String.from("Dark Lang") }
+
+    card(gap = 12.0) {
+        heading("Reactive Controls", size = 15.0)
+        hstack(gap = 10.0, align = .center) {
+            if button("-", key = "dec") {
+                count.set(count.get() - 1i64)
+            }
+            cntStr := f"Count: {count.get()}"
+            text(cntStr.view(), size = 16.0)
+            if button("+", key = "inc") {
+                count.set(count.get() + 1i64)
+            }
+            spacer()
+            if button("Reset") {
+                count.set(0i64)
+            }
+        }
+        divider()
+        checkbox("Enable live alerts", notifications)
+        textField(
+            name,
+            placeholder = "Enter your name...",
+            a11y = .{ label = "Name" },
+        )
+    }
 }
 
-renderApp :: fn(inout s: AppState) {
-    withTheme(if s.darkMode.get() { Theme.dark() } else { Theme.light() }) {
-        zstack(flex = 1.0) {
-            // Main content layer
-            vstack(gap = 16.0, padding = .all(24.0), flex = 1.0) {
-                hstack(align = .center) {
-                    heading("Dark std.ui Showcase", size = 22.0)
-                    badge("std.gfx + a11y")
-                    spacer()
-                    toggle("Dark Mode", &s.darkMode)
+audioCard :: fn() {
+    gain := useState(0.68f32)
+
+    card(gap = 12.0) {
+        heading("Audio & Custom Canvas", size = 15.0)
+        slider("Master Gain", gain, min = 0.0, max = 1.0, step = 0.05)
+        progressBar(gain.get(), label = "Output Level")
+
+        gVal := gain.get()
+        curTheme := activeTheme()
+        customCanvas(width = 340.0, height = 76.0) { |c|
+            c.fillRoundedRect(
+                Rect.new(0.0, 0.0, 340.0, 76.0),
+                CornerRadius.all(8.0),
+                Paint.color(curTheme.bg),
+            )
+            for i in 0usize..12usize {
+                t := (i.to(f32) + 1.0) / 12.0
+                active := t <= gVal + 0.04
+                barH := (18.0 + t * 44.0) * (if active { 1.0 } else { 0.35 })
+                bx := 12.0 + i.to(f32) * 26.5
+                by := 66.0 - barH
+                col := if active {
+                    Color.oklch(0.72, 0.16, 220.0 - t * 140.0)
+                } else {
+                    curTheme.surfaceHover
                 }
-                text(
-                    "Use mouse or Tab / Shift+Tab + Space / Arrows to navigate every control.",
-                    muted = true,
+                c.fillRoundedRect(
+                    Rect.new(bx, by, 18.0, barH),
+                    CornerRadius.all(4.0),
+                    Paint.color(col),
                 )
-
-                grid(columns = 2u32, gap = 16.0) {
-                    card(gap = 12.0) {
-                        heading("Reactive Controls", size = 15.0)
-                        hstack(gap = 10.0, align = .center) {
-                            if button("-", key = "dec") {
-                                s.count.set(s.count.get() - 1i64)
-                            }
-                            cntStr := f"Count: {s.count.get()}"
-                            text(cntStr.view(), size = 16.0)
-                            if button("+", key = "inc") {
-                                s.count.set(s.count.get() + 1i64)
-                            }
-                            spacer()
-                            if button("Reset") {
-                                s.count.set(0i64)
-                            }
-                        }
-                        divider()
-                        checkbox("Enable live alerts", &s.notifications)
-                        textField(
-                            &s.name,
-                            placeholder = "Enter your name...",
-                            a11y = .{ label = "Name" },
-                        )
-                    }
-
-                    card(gap = 12.0) {
-                        heading("Audio & Custom Canvas", size = 15.0)
-                        slider("Master Gain", &s.gain, min = 0.0, max = 1.0, step = 0.05)
-                        progressBar(s.gain.get(), label = "Output Level")
-
-                        gVal := s.gain.get()
-                        curTheme := activeTheme()
-                        customCanvas(width = 340.0, height = 76.0) { |c|
-                            c.fillRoundedRect(
-                                Rect.new(0.0, 0.0, 340.0, 76.0),
-                                CornerRadius.all(8.0),
-                                Paint.color(curTheme.bg),
-                            )
-                            for i in 0usize..12usize {
-                                t := (i.to(f32) + 1.0) / 12.0
-                                active := t <= gVal + 0.04
-                                barH := (18.0 + t * 44.0) * (if active { 1.0 } else { 0.35 })
-                                bx := 12.0 + i.to(f32) * 26.5
-                                by := 66.0 - barH
-                                col := if active {
-                                    Color.oklch(0.72, 0.16, 220.0 - t * 140.0)
-                                } else {
-                                    curTheme.surfaceHover
-                                }
-                                c.fillRoundedRect(
-                                    Rect.new(bx, by, 18.0, barH),
-                                    CornerRadius.all(4.0),
-                                    Paint.color(col),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                spacer()
-                hstack(align = .center) {
-                    who := f"Signed in as: {s.name.value.view()}"
-                    text(who.view(), muted = true)
-                    spacer()
-                    if button("Show Overlay") {
-                        s.showModal.set(true)
-                    }
-                }
-            }
-
-            // Optional zstack modal overlay
-            if s.showModal.get() {
-                box(
-                    style = Style.{
-                        bg = .some(Paint.color(Color.black().withAlpha(0.55))),
-                        alignItems = .center,
-                        justifyContent = .center,
-                        flexGrow = 1.0,
-                    },
-                ) {
-                    card(
-                        gap = 12.0,
-                        padding = .all(24.0),
-                        style = Style.{ width = .px(360.0) },
-                    ) {
-                        heading("ZStack Modal Overlay", size = 18.0)
-                        text(
-                            "Layered cleanly over the main UI tree via `zstack` + `DisplayMode.stack`.",
-                            muted = true,
-                        )
-                        hstack() {
-                            spacer()
-                            if button("Close") {
-                                s.showModal.set(false)
-                            }
-                        }
-                    }
-                }
             }
         }
     }
@@ -174,19 +115,70 @@ renderApp :: fn(inout s: AppState) {
 
 main :: fn() {
     runApp(
-        title = "Dark std.ui — Interactive Showcase",
+        title = "Dark std.ui — Native Font + View-Local State",
         width = 860u32,
         height = 560u32,
-        init = {
-            AppState.{
-                count = Signal(i64).new(42i64),
-                gain = Signal(f32).new(0.68f32),
-                darkMode = Signal(bool).new(true),
-                notifications = Signal(bool).new(true),
-                name = Signal(String).new(String.from("Dark Lang")),
-                showModal = Signal(bool).new(false),
+    ) {
+        darkMode := useState(true)
+        showModal := useState(false)
+
+        withTheme(if darkMode.get() { Theme.dark() } else { Theme.light() }) {
+            zstack(flex = 1.0) {
+                vstack(gap = 16.0, padding = .all(24.0), flex = 1.0) {
+                    hstack(align = .center) {
+                        heading("Dark std.ui Showcase", size = 22.0)
+                        badge("Native Font + a11y")
+                        spacer()
+                        toggle("Dark Mode", darkMode)
+                    }
+                    text(
+                        "Use mouse or Tab / Shift+Tab + Space / Arrows to navigate every control.",
+                        muted = true,
+                    )
+
+                    grid(columns = 2u32, gap = 16.0) {
+                        controlsCard()
+                        audioCard()
+                    }
+
+                    hstack(align = .center) {
+                        text("State lives right inside each component via `useState`.", muted = true)
+                        spacer()
+                        if button("Open Modal") {
+                            showModal.set(true)
+                        }
+                    }
+                }
+
+                if showModal.get() {
+                    box(
+                        flex = 1.0,
+                        style = Style.{
+                            bg = .some(Paint.color(Color.black().withAlpha(0.55))),
+                            alignItems = .center,
+                            justifyContent = .center,
+                        },
+                    ) {
+                        card(
+                            gap = 14.0,
+                            padding = .all(22.0),
+                            style = Style.{ width = .px(360.0) },
+                        ) {
+                            heading("ZStack Modal Overlay", size = 18.0)
+                            text(
+                                "Layered cleanly over the main UI tree via `zstack` + `DisplayMode.stack`.",
+                                muted = true,
+                            )
+                            hstack() {
+                                spacer()
+                                if button("Close") {
+                                    showModal.set(false)
+                                }
+                            }
+                        }
+                    }
+                }
             }
-        },
-        view = { |inout s| renderApp(&s) },
-    )
+        }
+    }
 }

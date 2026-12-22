@@ -172,25 +172,27 @@ pub struct AotArtifacts {
     pub asm: Option<String>,
 }
 
-/// Erases `llvm.objc.clang.arc.noop.use(...)` intrinsic calls at `-O0` where LLVM's
-/// `ObjCARCContract` pass does not run, preventing SelectionDAG `Cannot select` aborts.
+/// Erases `llvm.objc.clang.arc.noop.use(...)` and `llvm.objc.clang.arc.use(...)` intrinsic calls
+/// at `-O0` where LLVM's `ObjCARCContract` pass does not run, preventing SelectionDAG aborts.
 unsafe fn strip_objc_arc_noop_uses(module: LLVMModuleRef) {
     unsafe {
-        let func = LLVMGetNamedFunction(module, c"llvm.objc.clang.arc.noop.use".as_ptr());
-        if func.is_null() {
-            return;
-        }
-        let mut u = LLVMGetFirstUse(func);
-        let mut to_erase = Vec::new();
-        while !u.is_null() {
-            let user = LLVMGetUser(u);
-            u = LLVMGetNextUse(u);
-            if !user.is_null() && !LLVMIsACallInst(user).is_null() {
-                to_erase.push(user);
+        for name in [c"llvm.objc.clang.arc.noop.use", c"llvm.objc.clang.arc.use"] {
+            let func = LLVMGetNamedFunction(module, name.as_ptr());
+            if func.is_null() {
+                continue;
             }
-        }
-        for inst in to_erase {
-            LLVMInstructionEraseFromParent(inst);
+            let mut u = LLVMGetFirstUse(func);
+            let mut to_erase = Vec::new();
+            while !u.is_null() {
+                let user = LLVMGetUser(u);
+                u = LLVMGetNextUse(u);
+                if !user.is_null() && !LLVMIsACallInst(user).is_null() {
+                    to_erase.push(user);
+                }
+            }
+            for inst in to_erase {
+                LLVMInstructionEraseFromParent(inst);
+            }
         }
     }
 }

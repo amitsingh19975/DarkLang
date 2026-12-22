@@ -13,6 +13,7 @@ use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
 use std.core.str.{ str }
 use std.core.test.{ test }
+use std.string.{ String }
 use.syntax std.core.syntax
 use std.gfx.color.{ Color }
 use std.gfx.text.{
@@ -49,29 +50,29 @@ CachedFont :: struct {
 
 /// Native macOS [`TextBackend`] powered by CoreText and CoreGraphics.
 CoreTextBackend :: struct {
-    /// Default font PostScript/family name (e.g. `"HelveticaNeue"`, `"Menlo-Regular"`).
-    familyName: str = "HelveticaNeue",
+    /// Default font PostScript/family name (`"system"` uses the native macOS UI font, e.g. SF Pro).
+    familyName: String = String.from("system"),
     /// Cache mapping `(fontInstanceId << 16 | sizeQuarterPx)` -> retained `CTFontRef`.
     fontCache: Dict(u64, CachedFont) = .new(),
 }
 
 extend CoreTextBackend {
-    /// Creates a [`CoreTextBackend`] using [`familyName`] (defaults to `"HelveticaNeue"`).
+    /// Creates a [`CoreTextBackend`] using [`familyName`] (defaults to `"system"` for the native macOS UI font).
     new :: fn(
-        /// macOS CoreText font name.
-        familyName: str = "HelveticaNeue",
+        /// macOS CoreText font name (`"system"` for SF Pro UI font, or e.g. `"HelveticaNeue"`, `"Menlo-Regular"`).
+        familyName: str = "system",
     )
     /// Initialized [`CoreTextBackend`].
     -> Self = .{
-        familyName = familyName,
+        familyName = String.from(familyName),
         fontCache = .new(),
     }
 
-    /// Resolves a macOS CoreText PostScript font name for [`weight`] when using the default family.
+    /// Resolves a macOS CoreText PostScript font name for [`weight`] when using `"HelveticaNeue"`.
     @private(file)
     resolveFontName :: fn(in self, weightVal: f32) -> str {
-        if self.familyName != "HelveticaNeue" {
-            return self.familyName
+        if self.familyName.view() != "HelveticaNeue" {
+            return self.familyName.view()
         }
         if weightVal <= 320.0 {
             return "HelveticaNeue-Light"
@@ -94,15 +95,27 @@ extend CoreTextBackend {
             return entry.raw
         }
 
-        psName := self.resolveFontName(weightVal)
-        nsName := unsafe { ct.NSString.fromStr(psName) }
-        cfName := unsafe { nsName.asId() }
-        fontRef := unsafe {
-            ct.CTFontCreateWithName(
-                cfName.ptr,
-                sizePx.to(f64),
-                Ptr(u8).fromAddr(0u64),
-            )
+        fontRef := if self.familyName.view() == "system" {
+            // `kCTFontUIFontSystem` (2) for regular, `kCTFontUIFontEmphasizedSystem` (3) for semibold/bold.
+            uiType := if weightVal >= 550.0 { 3u32 } else { 2u32 }
+            unsafe {
+                ct.CTFontCreateUIFontForLanguage(
+                    uiType,
+                    sizePx.to(f64),
+                    Ptr(u8).fromAddr(0u64),
+                )
+            }
+        } else {
+            psName := self.resolveFontName(weightVal)
+            nsName := unsafe { ct.NSString.fromStr(psName) }
+            cfName := unsafe { nsName.asId() }
+            unsafe {
+                ct.CTFontCreateWithName(
+                    cfName.ptr,
+                    sizePx.to(f64),
+                    Ptr(u8).fromAddr(0u64),
+                )
+            }
         }
         raw := fontRef.cast(u8)
         _ = self.fontCache.insert(cacheKey, .{ raw = raw, size = sizePx })
@@ -218,7 +231,7 @@ extend CoreTextBackend: TextBackend {
                 }
                 gid := unsafe { glyphs.getUnchecked(i) }
                 if cu != 32u16 && gid != 0u16 {
-                    gw := adv.ceil().max(style.size * 0.6)
+                    gw := adv.ceil().max(style.size * 0.6) + 2.0
                     gh := (ascent + descent).ceil().max(style.size)
                     layout.glyphs.push(.{
                         key = .{
@@ -229,7 +242,7 @@ extend CoreTextBackend: TextBackend {
                             _pad = 0u8,
                         },
                         cluster = cl.to(u32),
-                        pos = f32x2.new(x, y),
+                        pos = f32x2.new(x - 1.0, y),
                         size = Size.new(gw, gh),
                         advance = adv,
                         color = style.color,
@@ -298,7 +311,7 @@ extend CoreTextBackend: TextBackend {
             ct.CTFontGetAdvancesForGlyphs(fontRef, 0u32, Ptr.of(gid), Ptr.of(adv), 1i64)
         }
 
-        w := adv.width.to(f32).ceil().max(sizePx * 0.6).to(u32).max(2u32)
+        w := adv.width.to(f32).ceil().max(sizePx * 0.6).to(u32).max(2u32) + 2u32
         h := (ascent + descent).ceil().max(sizePx).to(u32).max(2u32)
 
         buf := Vec(u8).withCapacity((w * h).to(usize))
@@ -321,7 +334,7 @@ extend CoreTextBackend: TextBackend {
         unsafe {
             ct.CGContextSetGrayFillColor(ctx, 1.0, 1.0)
             ct.CGContextSetShouldAntialias(ctx, true)
-            pos := ct.CGPoint.{ x = 0.0, y = descent.to(f64) }
+            pos := ct.CGPoint.{ x = 1.0, y = descent.to(f64) }
             ct.CTFontDrawGlyphs(fontRef, Ptr.of(gid), Ptr.of(pos), 1u64, ctx)
             ct.CGContextRelease(ctx)
             ct.CGColorSpaceRelease(cs)
