@@ -11,7 +11,7 @@ use std.core.geom.vec
 use std.core.option.{ Option }
 use std.core.str.{ str }
 use std.core.test.{ test }
-use std.gfx.color.{ Color }
+use std.gfx.color.{ Color, CornerRadius, Paint }
 use std.gfx.display_list.{ Canvas, ImageId }
 use std.gfx.layout.{ Align, DisplayMode, Justify, Length, Overflow }
 use std.gfx.text.{ FontWeight }
@@ -22,7 +22,7 @@ use std.ui.platform.{ clipboardGet, clipboardSet, isLineJumpMod, isPrimaryShortc
 use std.ui.runtime.{ UiFrame, UiHarness, UiNode, UiNodeKind, activeFrame, animatedVisibility, useAnimate, viewTransition }
 use std.ui.state.{ Signal, State, activeSession, activeTheme, safeAreaInsets }
 use std.ui.style.{ Style }
-use std.ui.theme.{ Theme }
+use std.ui.theme.{ ControlSize, Elevation, Theme, Tone, Variant }
 use std.window.{ Event, Key, Modifiers }
 use.syntax std.core.syntax
 
@@ -199,11 +199,12 @@ box :: fn(
     unsafe { f.*.popParent() }
 }
 
-/// Elevated themed card container with rounded corners, hairline border, and soft shadow.
+/// Elevated themed card container (`flat`, `raised`, `overlay`, or Adaptive Liquid `glass`).
 card :: fn(
     gap: f32 = 10.0,
     padding: Insets = .all(16.0),
     flex: f32 = 0.0,
+    elevation: Elevation = .raised,
     style: Style = .{},
     key: str = "",
     a11y: A11yProps = .{},
@@ -216,10 +217,31 @@ card :: fn(
     if st.flexGrow == 0.0 { st.flexGrow = flex }
 
     id := unsafe { f.*.nextId(key) }
-    idx := unsafe { f.*.pushNode(makeNode(id, .card, st, a11y)) }
+    node := makeNode(id, .card, st, a11y)
+    node.elevation = elevation
+    idx := unsafe { f.*.pushNode(move node) }
     unsafe { f.*.pushParent(idx) }
     body()
     unsafe { f.*.popParent() }
+}
+
+/// Floating Adaptive Liquid Glass toolbar container with optical concentric corner radii.
+toolbar :: fn(
+    gap: f32 = 8.0,
+    padding: Insets = .symmetric(12.0, 8.0),
+    elevation: Elevation = .glass,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+    body: inout fn(),
+) {
+    st := style
+    if st.radius.isZero() { st.radius = CornerRadius.all(16.0) }
+    card(gap = 0.0, padding = padding, elevation = elevation, style = st, key = key, a11y = a11y) {
+        hstack(gap = gap, align = .center) {
+            body()
+        }
+    }
 }
 
 /// Scrollable vertical container persisting its scroll offset across frames in [`UiSession`].
@@ -296,9 +318,10 @@ heading :: fn(
     text(content, size = size, weight = FontWeight.BOLD, color = color, style = style, a11y = .{ role = .heading })
 }
 
-/// Compact pill badge.
+/// Compact semantic pill badge.
 badge :: fn(
     label: str,
+    tone: Tone = .accent,
     color: Option(Color) = .none,
     style: Style = .{},
     a11y: A11yProps = .{},
@@ -307,6 +330,7 @@ badge :: fn(
     id := unsafe { f.*.nextId("") }
     node := makeNode(id, .badge, style, a11y)
     node.label = String.from(label)
+    node.tone = tone
     node.textColor = color
     _ = unsafe { f.*.pushNode(move node) }
 }
@@ -347,10 +371,14 @@ image :: fn(
 
 // MARK: Interactive Controls (Built-In Focus, Keyboard & A11y)
 
-/// Pressable button (responds to click, `Enter`/`Space` when focused, and `A11yAction.click`).
+/// Pressable button supporting all 5 design-system [`Variant`]s, [`Tone`]s, and [`ControlSize`]s,
+/// with M3 Expressive press shape-morphing and automatic WCAG contrast.
 /// Returns `true` on the frame it was activated.
 button :: fn(
     label: str,
+    variant: Variant = .solid,
+    tone: Tone = .accent,
+    size: ControlSize = .md,
     disabled: bool = false,
     style: Style = .{},
     key: str = "",
@@ -360,6 +388,9 @@ button :: fn(
     id := unsafe { f.*.nextId(key) }
     node := makeNode(id, .button, style, a11y)
     node.label = String.from(label)
+    node.variant = variant
+    node.tone = tone
+    node.controlSize = size
     node.disabled = disabled
     node.focusable = !disabled
     _ = unsafe { f.*.pushNode(move node) }
@@ -371,7 +402,166 @@ button :: fn(
     return false
 }
 
-/// Accessible on/off switch bound directly to a reactive `Signal(bool)`.
+/// Compact M3 Expressive filter / selection chip (pill-shaped `.tonal` when selected, `.outline` when unselected).
+chip :: fn(
+    label: str,
+    selected: bool = false,
+    tone: Tone = .accent,
+    disabled: bool = false,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+) -> bool {
+    st := style
+    if st.radius.isZero() { st.radius = CornerRadius.all(999.0) }
+    return button(
+        label,
+        variant = if selected { .tonal } else { .outline },
+        tone = if selected { tone } else { .neutral },
+        size = .sm,
+        disabled = disabled,
+        style = st,
+        key = key,
+        a11y = a11y,
+    )
+}
+
+/// Horizontal segmented control bound to [`State(usize)`] with a smooth spring indicator.
+segmentedControl :: fn(
+    selected: State(usize),
+    items: []str,
+    variant: Variant = .tonal,
+    tone: Tone = .accent,
+    key: str = "",
+) {
+    th := activeTheme()
+    cur := selected.get()
+    box(
+        padding = .all(4.0),
+        style = .{
+            bg = .some(Paint.color(th.surfaceInset)),
+            borderColor = .some(th.border),
+            borderWidth = 1.0,
+            radius = CornerRadius.all(12.0),
+        },
+        key = key,
+    ) {
+        hstack(gap = 4.0, align = .center) {
+            for i in 0usize..items.len() {
+                isSel := i == cur
+                segVar := if isSel { variant } else { Variant.ghost }
+                segTone := if isSel { tone } else { Tone.neutral }
+                segKey := f"{key}-seg-{i}"
+                segStyle := Style.{
+                    radius = Theme.concentricRadius(CornerRadius.all(12.0), 4.0),
+                }
+                if button(items[i], variant = segVar, tone = segTone, size = .sm, style = segStyle, key = segKey.view()) {
+                    selected.set(i)
+                }
+            }
+        }
+    }
+}
+
+/// Horizontal tab bar bound to [`State(usize)`] with active tonal highlight.
+tabs :: fn(
+    selected: State(usize),
+    items: []str,
+    tone: Tone = .accent,
+    key: str = "",
+) {
+    cur := selected.get()
+    hstack(gap = 6.0, align = .center, key = key) {
+        for i in 0usize..items.len() {
+            isSel := i == cur
+            tabKey := f"{key}-tab-{i}"
+            if button(
+                items[i],
+                variant = if isSel { .tonal } else { .ghost },
+                tone = if isSel { tone } else { .neutral },
+                size = .md,
+                key = tabKey.view(),
+            ) {
+                selected.set(i)
+            }
+        }
+    }
+}
+
+/// Adaptive Liquid Glass modal sheet powered by `animatedVisibility` (smooth enter/exit).
+sheet :: fn(
+    open: State(bool),
+    title: str = "",
+    width: f32 = 420.0,
+    elevation: Elevation = .glass,
+    key: str = "",
+    body: inout fn(),
+) {
+    animatedVisibility(open.get(), anim = Animation.spatialFast(), key = key) { |prog|
+        zstack(
+            align = .center,
+            justify = .center,
+            style = .{
+                position = .absolute,
+                inset = .zero(),
+                opacity = prog,
+                bg = .some(Paint.color(Color.black().withAlpha(0.45 * prog))),
+            },
+        ) {
+            card(
+                gap = 12.0,
+                padding = .all(20.0),
+                elevation = elevation,
+                style = .{ width = .px(width), radius = .all(18.0) },
+            ) {
+                if title.len() > 0usize {
+                    hstack(align = .center) {
+                        heading(title, size = 17.0)
+                        spacer()
+                        if button("Close", variant = .ghost, tone = .neutral, size = .sm, key = "sheet-close") {
+                            open.set(false)
+                        }
+                    }
+                    divider()
+                }
+                body()
+            }
+        }
+    }
+}
+
+/// Floating Adaptive Liquid Glass notification toast powered by `animatedVisibility`.
+toast :: fn(
+    open: State(bool),
+    message: str,
+    tone: Tone = .neutral,
+    key: str = "",
+) {
+    th := activeTheme()
+    animatedVisibility(open.get(), anim = Animation.spatialFast(), key = key) { |prog|
+        accentCol := th.toneColor(tone)
+        card(
+            gap = 0.0,
+            padding = .symmetric(14.0, 10.0),
+            elevation = .glass,
+            style = .{
+                opacity = prog,
+                radius = .all(999.0),
+                borderColor = .some(if tone == .neutral { th.glassRim } else { accentCol }),
+                borderWidth = 1.0,
+            },
+        ) {
+            hstack(gap = 10.0, align = .center) {
+                text(message, color = .some(if tone == .neutral { th.text } else { accentCol }))
+                if button("Dismiss", variant = .ghost, tone = .neutral, size = .sm, key = "toast-dismiss") {
+                    open.set(false)
+                }
+            }
+        }
+    }
+}
+
+/// Accessible on/off switch bound directly to a reactive `Signal(bool)` with smooth spring knob motion.
 toggle :: fn(
     label: str,
     value: inout Signal(bool),
@@ -387,9 +577,12 @@ toggle :: fn(
             value.set(!value.get())
         }
     }
+    on := value.get()
+    knobT := useAnimate(if on { 1.0f32 } else { 0.0f32 }, Animation.spatialFast(), key = key)
     node := makeNode(id, .toggle, style, a11y)
     node.label = String.from(label)
-    node.boolVal = value.get()
+    node.boolVal = on
+    node.numVal = knobT
     node.disabled = disabled
     node.focusable = !disabled
     _ = unsafe { f.*.pushNode(move node) }

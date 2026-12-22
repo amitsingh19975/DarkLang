@@ -1,15 +1,14 @@
-//! Interactive `std.ui` Showcase App (Shell + Core + Components + Native OS Font + View-Local `useState`).
+//! Interactive `std.ui` Design System Showcase App.
 //!
 //! Run with:
 //!   dark run ./examples/ui_app
 //!
 //! Features demonstrated:
-//! - Native OS font by default (`CoreTextBackend` SF Pro on macOS, `BitmapTextBackend` fallback)
-//! - View-local state right next to the UI via `useState(...)` / `useStateWith(...)` (no top-level AppState struct)
-//! - Live Dark / Light `Theme` switching (`withTheme`)
-//! - 2-column CSS `grid` + Flexbox `vstack`/`hstack` + `zstack` modal overlay
-//! - Interactive `button`, `toggle`, `checkbox`, draggable `slider`, `textField`, `progressBar`, `customCanvas`
-//! - Full keyboard accessibility (`Tab` / `Shift+Tab` focus rings, `Space` / `Enter` activation, arrow keys on sliders)
+//! - OKLCH Seed-Generated `Theme.fromSeed` (Ocean, Violet, Emerald, Coral) + Dark / Light / High-Contrast modes
+//! - Adaptive Liquid Glass (`Elevation.glass` frosted backdrop blur + specular rim) on `toolbar`, `sheet`, and `toast`
+//! - Orthogonal `Variant` (`.solid`, `.tonal`, `.outline`, `.ghost`, `.glass`), `Tone`, and `ControlSize`
+//! - Spring-animated `toggle`, `segmentedControl`, `chip` filters, `checkbox`, `slider`, `textField`, `customCanvas`
+//! - View-local reactive state (`useState` / `useStateWith`) and full keyboard accessibility
 
 use std.core.geom.{ Insets, Rect }
 use std.core.geom.vec
@@ -17,15 +16,21 @@ use std.gfx.color.{ Color, CornerRadius, Paint }
 use std.string.{ String }
 use std.ui.{
     Align,
+    ControlSize,
+    Elevation,
     Justify,
     Style,
     Theme,
+    ThemeMode,
+    Tone,
+    Variant,
     activeTheme,
     badge,
     box,
     button,
     card,
     checkbox,
+    chip,
     customCanvas,
     divider,
     grid,
@@ -33,11 +38,15 @@ use std.ui.{
     hstack,
     progressBar,
     runApp,
+    segmentedControl,
+    sheet,
     slider,
     spacer,
     text,
     textField,
+    toast,
     toggle,
+    toolbar,
     useState,
     useStateWith,
     vstack,
@@ -49,65 +58,75 @@ controlsCard :: fn() {
     count := useState(42i64)
     notifications := useState(true)
     name := useStateWith { String.from("Dark Lang") }
+    filterDesign := useState(true)
+    filterPerf := useState(false)
 
-    card(gap = 12.0) {
-        heading("Reactive Controls", size = 15.0)
-        hstack(gap = 10.0, align = .center) {
-            if button("-", key = "dec") {
+    card(gap = 12.0, elevation = .raised) {
+        heading("Expressive Controls", size = 15.0)
+        hstack(gap = 8.0, align = .center) {
+            if button("-", variant = .tonal, size = .sm, key = "dec") {
                 count.set(count.get() - 1i64)
             }
             cntStr := f"Count: {count.get()}"
-            text(cntStr.view(), size = 16.0)
-            if button("+", key = "inc") {
+            text(cntStr.view(), size = 15.0)
+            if button("+", variant = .solid, size = .sm, key = "inc") {
                 count.set(count.get() + 1i64)
             }
             spacer()
-            if button("Reset") {
+            if button("Reset", variant = .outline, tone = .neutral, size = .sm, key = "reset") {
                 count.set(0i64)
             }
         }
+
+        hstack(gap = 6.0, align = .center) {
+            if chip("Liquid Glass", selected = filterDesign.get(), tone = .accent, key = "ch-glass") {
+                filterDesign.update { |v| !v }
+            }
+            if chip("120Hz SIMD", selected = filterPerf.get(), tone = .success, key = "ch-perf") {
+                filterPerf.update { |v| !v }
+            }
+            badge("WCAG OKLab", tone = .success)
+        }
+
         divider()
         checkbox("Enable live alerts", notifications)
-        textField(
-            name,
-            placeholder = "Enter your name...",
-            a11y = .{ label = "Name" },
-        )
+        textField(name, placeholder = "Workspace name...", a11y = .{ label = "Workspace Name" })
     }
 }
 
 audioCard :: fn() {
     gain := useState(0.68f32)
 
-    card(gap = 12.0) {
+    card(gap = 12.0, elevation = .raised) {
         heading("Audio & Custom Canvas", size = 15.0)
         slider("Master Gain", gain, min = 0.0, max = 1.0, step = 0.05)
         progressBar(gain.get(), label = "Output Level")
 
-        gVal := gain.get()
-        curTheme := activeTheme()
-        customCanvas(width = 340.0, height = 76.0) { |c|
-            c.fillRoundedRect(
-                Rect.new(0.0, 0.0, 340.0, 76.0),
-                CornerRadius.all(8.0),
-                Paint.color(curTheme.bg),
-            )
-            for i in 0usize..12usize {
-                t := (i.to(f32) + 1.0) / 12.0
-                active := t <= gVal + 0.04
-                barH := (18.0 + t * 44.0) * (if active { 1.0 } else { 0.35 })
-                bx := 12.0 + i.to(f32) * 26.5
-                by := 66.0 - barH
+        level := gain.get()
+        bgCol := activeTheme().surfaceInset
+        barOff := activeTheme().surfaceHover
+        barAccent := activeTheme().accent
+        barSuccess := activeTheme().success
+        customCanvas(
+            width = 360.0,
+            height = 76.0,
+            style = .{ bg = .some(Paint.color(bgCol)), radius = .all(10.0) },
+        ) { |canvas|
+            bars := 12usize
+            gap := 6.0f32
+            bw := (340.0 - gap * 11.0) / 12.0
+            for i in 0usize..bars {
+                frac := (i + 1usize).to(f32) / bars.to(f32)
+                active := frac <= level + 0.02
+                h := if active { (16.0 + frac * 46.0) } else { 14.0 }
+                x := 10.0 + i.to(f32) * (bw + gap)
+                y := 66.0 - h
                 col := if active {
-                    Color.oklch(0.72, 0.16, 220.0 - t * 140.0)
+                    barAccent.toOklab().lerp(barSuccess.toOklab(), frac).toLinearSrgb()
                 } else {
-                    curTheme.surfaceHover
+                    barOff
                 }
-                c.fillRoundedRect(
-                    Rect.new(bx, by, 18.0, barH),
-                    CornerRadius.all(4.0),
-                    Paint.color(col),
-                )
+                canvas.fillRoundedRect(Rect.new(x, y, bw, h), CornerRadius.all(4.0), Paint.color(col))
             }
         }
     }
@@ -115,66 +134,88 @@ audioCard :: fn() {
 
 main :: fn() {
     runApp(
-        title = "Dark std.ui — Native Font + View-Local State",
-        width = 860u32,
-        height = 560u32,
+        title = "Dark std.ui — Unified Design System Showcase",
+        width = 880u32,
+        height = 580u32,
     ) {
-        darkMode := useState(true)
-        showModal := useState(false)
+        modeIdx := useState(0usize) // 0 = Dark, 1 = Light, 2 = High Contrast
+        seedIdx := useState(0usize) // 0 = Ocean, 1 = Violet, 2 = Emerald, 3 = Coral
+        showSheet := useState(false)
+        showToast := useState(false)
+        liveToggle := useState(true)
 
-        withTheme(if darkMode.get() { Theme.dark() } else { Theme.light() }) {
-            zstack(flex = 1.0) {
-                vstack(gap = 16.0, padding = .all(24.0), flex = 1.0) {
-                    hstack(align = .center) {
-                        heading("Dark std.ui Showcase", size = 22.0)
-                        badge("Native Font + a11y")
+        seed := match seedIdx.get() {
+            1usize => Color.hex(0x8B5CF6u32),
+            2usize => Color.hex(0x10B981u32),
+            3usize => Color.hex(0xF97316u32),
+            _ => Color.hex(0x3B82F6u32),
+        }
+        mode := match modeIdx.get() {
+            1usize => ThemeMode.light,
+            2usize => ThemeMode.highContrast,
+            _ => ThemeMode.dark,
+        }
+        curTheme := Theme.fromSeed(seed, mode)
+
+        withTheme(curTheme) {
+            zstack(flex = 1.0, style = .{ bg = .some(Paint.color(activeTheme().bg)) }) {
+                vstack(gap = 14.0, padding = .all(22.0), flex = 1.0) {
+                    // Header with OKLCH mode switcher
+                    hstack(gap = 12.0, align = .center) {
+                        heading("Dark std.ui")
+                        badge("OKLCH + Liquid Glass")
                         spacer()
-                        toggle("Dark Mode", darkMode)
+                        modes := ["Dark", "Light", "Contrast"]
+                        segmentedControl(modeIdx, modes.asSlice(), variant = .solid, key = "mode-seg")
                     }
-                    text(
-                        "Use mouse or Tab / Shift+Tab + Space / Arrows to navigate every control.",
-                        muted = true,
-                    )
 
-                    grid(columns = 2u32, gap = 16.0) {
+                    // OKLCH seed color picker + spring toggle
+                    hstack(gap = 8.0, align = .center) {
+                        text("Seed:", muted = true, size = 12.5)
+                        seeds := ["Ocean", "Violet", "Emerald", "Coral"]
+                        segmentedControl(seedIdx, seeds.asSlice(), variant = .tonal, key = "seed-seg")
+                        spacer()
+                        toggle("Spring Switch", liveToggle)
+                    }
+
+                    // Two-column responsive Grid
+                    grid(columns = 2u32, gap = 14.0, flex = 1.0) {
                         controlsCard()
                         audioCard()
                     }
 
-                    hstack(align = .center) {
-                        text("State lives right inside each component via `useState`.", muted = true)
+                    // Floating Adaptive Liquid Glass toolbar showcasing all 5 button variants
+                    toolbar(elevation = .glass, key = "bottom-bar") {
+                        if button("Solid", variant = .solid, tone = .accent, size = .sm, key = "v-solid") {
+                            showToast.set(true)
+                        }
+                        if button("Tonal", variant = .tonal, tone = .accent, size = .sm, key = "v-tonal") {
+                            showToast.set(true)
+                        }
+                        if button("Outline", variant = .outline, tone = .neutral, size = .sm, key = "v-outline") {
+                            showToast.set(true)
+                        }
+                        if button("Ghost", variant = .ghost, tone = .neutral, size = .sm, key = "v-ghost") {
+                            showToast.set(true)
+                        }
+                        if button("Danger", variant = .tonal, tone = .danger, size = .sm, key = "v-danger") {
+                            showToast.set(true)
+                        }
                         spacer()
-                        if button("Open Modal") {
-                            showModal.set(true)
+                        if button("Open Glass Sheet", variant = .glass, tone = .accent, size = .sm, key = "open-sheet") {
+                            showSheet.set(true)
                         }
                     }
+
+                    toast(showToast, "Liquid Glass toast — OKLCH contrast guaranteed!", tone = .success, key = "main-toast")
                 }
 
-                if showModal.get() {
-                    box(
-                        flex = 1.0,
-                        style = Style.{
-                            bg = .some(Paint.color(Color.black().withAlpha(0.55))),
-                            alignItems = .center,
-                            justifyContent = .center,
-                        },
-                    ) {
-                        card(
-                            gap = 14.0,
-                            padding = .all(22.0),
-                            style = Style.{ width = .px(360.0) },
-                        ) {
-                            heading("ZStack Modal Overlay", size = 18.0)
-                            text(
-                                "Layered cleanly over the main UI tree via `zstack` + `DisplayMode.stack`.",
-                                muted = true,
-                            )
-                            hstack() {
-                                spacer()
-                                if button("Close") {
-                                    showModal.set(false)
-                                }
-                            }
+                sheet(showSheet, title = "Adaptive Liquid Glass Sheet", key = "demo-sheet") {
+                    text("This sheet uses real separable SIMD backdrop blur + top-edge specular rim + animatedVisibility.")
+                    text("Switch to 'Contrast' mode above to see glass automatically become high-contrast opaque!", muted = true, size = 12.0)
+                    hstack(justify = .end, gap = 8.0) {
+                        if button("Got It", variant = .solid, tone = .accent, key = "sheet-ok") {
+                            showSheet.set(false)
                         }
                     }
                 }

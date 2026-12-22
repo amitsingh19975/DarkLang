@@ -106,7 +106,7 @@ linearToSrgb4 :: fn(v: f32x4) -> f32x4 {
 @private(file)
 fastCbrt4 :: fn(v: f32x4) -> f32x4 {
     ax := v.abs()
-    y := ((ax.sqrt() + ax) * f32x4.splat(0.5)).max(f32x4.splat(0.0001))
+    y := ax.sqrt().sqrt().max(f32x4.splat(0.001))
     third := f32x4.splat(1.0 / 3.0)
     two := f32x4.splat(2.0)
     y = (two * y + ax / (y * y)) * third

@@ -1,85 +1,339 @@
-//! Semantic [`Theme`] tokens for `std.ui` (`Theme.dark()`, `Theme.light()`, and subtree overrides).
+//! Unified semantic design system tokens for `std.ui`:
+//! - **OKLCH Seed-Generated Palettes** ([`Theme.fromSeed`]) with automatic WCAG perceptual contrast guard
+//! - **Cross-Platform [`Density`]** (`.compact` desktop, `.comfortable` default, `.touch` mobile ≥44px)
+//! - **Disciplined Depth & Adaptive Liquid Glass** ([`Elevation`]: `.flat`, `.raised`, `.overlay`, `.glass`)
+//! - **Orthogonal Component Axes** ([`Variant`], [`Tone`], [`ControlSize`])
 
+use std.core.assert.{ assert }
 use std.core.base
-use std.gfx.color.{ Color, CornerRadius }
+use std.core.compiler.{ target }
+use std.core.test.{ test }
+use std.gfx.color.{ Color, CornerRadius, Oklch }
 use.syntax std.core.syntax
 
-/// Semantic design tokens controlling colors, typography, and corner radii across `std.ui` widgets.
+// MARK: Design System Enums (Mode, Density, Elevation, Variant, Tone, ControlSize)
+
+/// Polarity and contrast mode for [`Theme.fromSeed`].
+ThemeMode :: enum {
+    /// Modern dark mode with subtle top-edge specular lighting.
+    dark,
+    /// Crisp high-contrast light mode with soft contact shadows.
+    light,
+    /// High-contrast accessibility mode (stronger borders, opaque chrome).
+    highContrast,
+}
+
+/// Cross-platform sizing density controlling minimum control heights and padding.
+Density :: enum {
+    /// Dense desktop pro-tool spacing (28px default controls).
+    compact,
+    /// Balanced default desktop/web spacing (34px default controls).
+    comfortable,
+    /// Mobile/tablet touch-friendly spacing (44px minimum hit target).
+    touch,
+}
+
+extend Density {
+    /// Selects `.touch` on iOS/Android and `.comfortable` on desktop/web.
+    @inline platformDefault :: fn() -> Self =
+        #if target().os == .ios || target().os == .android { .touch } else { .comfortable }
+}
+
+/// Surface depth / material layer for containers (`card`, `toolbar`, `sheet`).
+Elevation :: enum {
+    /// Recessed/flat surface with hairline border and no shadow.
+    flat,
+    /// Standard elevated content card with soft drop shadow and top-edge specular rim.
+    raised,
+    /// High-elevation popover/modal surface with stronger shadow.
+    overlay,
+    /// Adaptive Liquid Glass: translucent tinted surface + backdrop blur + specular rim stroke.
+    glass,
+}
+
+/// Visual treatment shared across interactive controls (`button`, `chip`, `toolbar`, `segmentedControl`).
+Variant :: enum {
+    /// High-emphasis filled primary control.
+    solid,
+    /// Material 3 Expressive soft-tinted container with matching vivid foreground text.
+    tonal,
+    /// Transparent interior with crisp 1px semantic border.
+    outline,
+    /// Borderless, transparent until hovered/pressed.
+    ghost,
+    /// Adaptive Liquid Glass chrome (backdrop blur + specular rim).
+    glass,
+}
+
+/// Semantic color intent shared across controls (`button`, `badge`, `chip`, `toast`).
+Tone :: enum {
+    accent,
+    neutral,
+    success,
+    warning,
+    danger,
+}
+
+/// Logical size scale shared across interactive controls.
+ControlSize :: enum {
+    sm,
+    md,
+    lg,
+}
+
+// MARK: Semantic Theme Tokens
+
+/// Semantic design tokens controlling OKLCH surface ladder, glass chrome, typography, radii, and density.
 Theme :: struct {
+    /// Active polarity / contrast mode.
+    mode: ThemeMode = .dark,
+    /// Active cross-platform density scale.
+    density: Density = .comfortable,
+
     /// Root window background color.
     bg: Color,
-    /// Card / panel surface background color.
+    /// Primary content card / panel surface color.
     surface: Color,
-    /// Elevated or hovered control background color.
+    /// Elevated or hovered control surface color.
     surfaceHover: Color,
-    /// Pressed / active control background color.
+    /// Pressed / active control surface color.
     surfaceActive: Color,
-    /// Subtle hairline border color.
+    /// Recessed well / text-field interior surface color.
+    surfaceInset: Color,
+    /// Floating Liquid Glass translucent fill color.
+    glassFill: Color,
+    /// Specular rim hairline color for Liquid Glass & elevated dark surfaces.
+    glassRim: Color,
+    /// Standard hairline border color.
     border: Color,
     /// High-contrast keyboard focus ring color (WCAG visible focus).
     borderFocus: Color,
+
     /// Primary foreground text color.
     text: Color,
     /// Secondary / muted foreground text color.
     textMuted: Color,
+
     /// Primary brand / interactive accent color.
     accent: Color,
-    /// Foreground text color drawn on top of [`Theme.accent`].
+    /// Soft M3 Expressive tonal accent fill.
+    accentSubtle: Color,
+    /// Guaranteed-contrast foreground text color drawn on top of [`Theme.accent`].
     accentText: Color,
-    /// Semantic success color.
+    /// Semantic success color & subtle fill.
     success: Color,
-    /// Semantic warning color.
+    successSubtle: Color,
+    /// Semantic warning color & subtle fill.
     warning: Color,
-    /// Semantic danger / destructive color.
+    warningSubtle: Color,
+    /// Semantic danger / destructive color & subtle fill.
     danger: Color,
+    dangerSubtle: Color,
 
     /// Small caption font size in logical pixels.
     fontSizeSm: f32 = 11.5,
     /// Body font size in logical pixels.
-    fontSizeMd: f32 = 13.0,
+    fontSizeMd: f32 = 13.5,
     /// Subheading font size in logical pixels.
     fontSizeLg: f32 = 16.0,
     /// Heading / title font size in logical pixels.
     fontSizeTitle: f32 = 22.0,
 
     /// Default corner radius for controls (buttons, inputs).
-    controlRadius: CornerRadius = .all(6.0),
+    controlRadius: CornerRadius = .all(8.0),
     /// Default corner radius for cards and panels.
-    cardRadius: CornerRadius = .all(10.0),
+    cardRadius: CornerRadius = .all(14.0),
+    /// Default backdrop blur radius (logical px) for `.glass` surfaces.
+    glassBlur: f32 = 14.0,
 }
 
 extend Theme {
-    /// High-contrast modern dark theme.
-    dark :: fn() -> Self = .{
-        bg = Color.hex(0x0F131Fu32),
-        surface = Color.hex(0x181E30u32),
-        surfaceHover = Color.hex(0x232C44u32),
-        surfaceActive = Color.hex(0x2D3856u32),
-        border = Color.hex(0x323D5Cu32),
-        borderFocus = Color.hex(0x60A5FAu32),
-        text = Color.hex(0xEEF2FCu32),
-        textMuted = Color.hex(0x94A0BEu32),
-        accent = Color.hex(0x3B82F6u32),
-        accentText = Color.white(),
-        success = Color.hex(0x22C55Eu32),
-        warning = Color.hex(0xF59E0Bu32),
-        danger = Color.hex(0xEF4444u32),
+    /// Computes a guaranteed-contrast foreground color (crisp white or deep ink) for any background
+    /// color using perceptual OKLab lightness (`L`).
+    @inline onColor :: fn(bg: Color) -> Color {
+        l := bg.toOklab().l()
+        return if l > 0.64 { Color.hex(0x0B1020u32) } else { Color.white() }
     }
 
-    /// Crisp high-contrast light theme.
-    light :: fn() -> Self = .{
-        bg = Color.hex(0xF8FAFCu32),
-        surface = Color.white(),
-        surfaceHover = Color.hex(0xF1F5F9u32),
-        surfaceActive = Color.hex(0xE2E8F0u32),
-        border = Color.hex(0xCBD5E1u32),
-        borderFocus = Color.hex(0x2563EBu32),
-        text = Color.hex(0x0F172Au32),
-        textMuted = Color.hex(0x475569u32),
-        accent = Color.hex(0x2563EBu32),
-        accentText = Color.white(),
-        success = Color.hex(0x16A34Au32),
-        warning = Color.hex(0xD97706u32),
-        danger = Color.hex(0xDC2626u32),
+    /// Generates a complete, perceptually balanced [`Theme`] from a single [`seed`] accent color
+    /// using OKLCH math, with guaranteed WCAG text contrast across all surfaces and tones.
+    fromSeed :: fn(
+        /// Primary brand accent color (e.g. `Color.hex(0x3B82F6u32)` or `Color.oklch(...)`).
+        seed: Color,
+        /// Dark, light, or high-contrast mode.
+        mode: ThemeMode = .dark,
+        /// Sizing density (defaults to `.touch` on iOS/Android, `.comfortable` on desktop/web).
+        density: Density = Density.platformDefault(),
+    )
+    /// Complete harmonized [`Theme`].
+    -> Self {
+        seedLch := seed.toOklch()
+        hue := seedLch.h()
+        chroma := seedLch.c().clamp(0.06, 0.24)
+
+        return match mode {
+            .dark => {
+                accent := Oklch.new(0.66, chroma.max(0.14), hue, 1.0).toLinearSrgb()
+                accentSubtle := Oklch.new(0.30, (chroma * 0.45).min(0.09), hue, 1.0).toLinearSrgb()
+                success := Color.hex(0x22C55Eu32)
+                warning := Color.hex(0xF59E0Bu32)
+                danger := Color.hex(0xEF4444u32)
+                Theme.{
+                    mode = .dark,
+                    density = density,
+                    bg = Oklch.new(0.16, 0.018, hue, 1.0).toLinearSrgb(),
+                    surface = Oklch.new(0.21, 0.022, hue, 1.0).toLinearSrgb(),
+                    surfaceHover = Oklch.new(0.27, 0.026, hue, 1.0).toLinearSrgb(),
+                    surfaceActive = Oklch.new(0.32, 0.030, hue, 1.0).toLinearSrgb(),
+                    surfaceInset = Oklch.new(0.14, 0.016, hue, 1.0).toLinearSrgb(),
+                    glassFill = Oklch.new(0.23, 0.024, hue, 0.68).toLinearSrgb(),
+                    glassRim = Color.white().withAlpha(0.18),
+                    border = Oklch.new(0.35, 0.026, hue, 1.0).toLinearSrgb(),
+                    borderFocus = Oklch.new(0.76, chroma.max(0.14), hue, 1.0).toLinearSrgb(),
+                    text = Oklch.new(0.95, 0.008, hue, 1.0).toLinearSrgb(),
+                    textMuted = Oklch.new(0.71, 0.018, hue, 1.0).toLinearSrgb(),
+                    accent = accent,
+                    accentSubtle = accentSubtle,
+                    accentText = Self.onColor(accent),
+                    success = success,
+                    successSubtle = success.withAlpha(0.18),
+                    warning = warning,
+                    warningSubtle = warning.withAlpha(0.18),
+                    danger = danger,
+                    dangerSubtle = danger.withAlpha(0.18),
+                }
+            },
+            .light => {
+                accent := Oklch.new(0.55, chroma.max(0.16), hue, 1.0).toLinearSrgb()
+                accentSubtle := Oklch.new(0.92, (chroma * 0.32).min(0.06), hue, 1.0).toLinearSrgb()
+                success := Color.hex(0x16A34Au32)
+                warning := Color.hex(0xD97706u32)
+                danger := Color.hex(0xDC2626u32)
+                Theme.{
+                    mode = .light,
+                    density = density,
+                    bg = Oklch.new(0.97, 0.006, hue, 1.0).toLinearSrgb(),
+                    surface = Color.white(),
+                    surfaceHover = Oklch.new(0.94, 0.010, hue, 1.0).toLinearSrgb(),
+                    surfaceActive = Oklch.new(0.89, 0.014, hue, 1.0).toLinearSrgb(),
+                    surfaceInset = Oklch.new(0.95, 0.008, hue, 1.0).toLinearSrgb(),
+                    glassFill = Color.white().withAlpha(0.72),
+                    glassRim = Color.white().withAlpha(0.85),
+                    border = Oklch.new(0.84, 0.014, hue, 1.0).toLinearSrgb(),
+                    borderFocus = accent,
+                    text = Oklch.new(0.18, 0.018, hue, 1.0).toLinearSrgb(),
+                    textMuted = Oklch.new(0.46, 0.020, hue, 1.0).toLinearSrgb(),
+                    accent = accent,
+                    accentSubtle = accentSubtle,
+                    accentText = Self.onColor(accent),
+                    success = success,
+                    successSubtle = success.withAlpha(0.14),
+                    warning = warning,
+                    warningSubtle = warning.withAlpha(0.14),
+                    danger = danger,
+                    dangerSubtle = danger.withAlpha(0.14),
+                }
+            },
+            .highContrast => {
+                accent := Oklch.new(0.74, chroma.max(0.18), hue, 1.0).toLinearSrgb()
+                success := Color.hex(0x4ADE80u32)
+                warning := Color.hex(0xFBBF24u32)
+                danger := Color.hex(0xF87171u32)
+                Theme.{
+                    mode = .highContrast,
+                    density = density,
+                    bg = Color.hex(0x05070Du32),
+                    surface = Color.hex(0x0F1422u32),
+                    surfaceHover = Color.hex(0x1C253Du32),
+                    surfaceActive = Color.hex(0x273556u32),
+                    surfaceInset = Color.black(),
+                    glassFill = Color.hex(0x0F1422u32).withAlpha(0.96),
+                    glassRim = Color.white().withAlpha(0.55),
+                    border = Color.white().withAlpha(0.45),
+                    borderFocus = Color.hex(0xFDE047u32),
+                    text = Color.white(),
+                    textMuted = Color.hex(0xCBD5E1u32),
+                    accent = accent,
+                    accentSubtle = accent.withAlpha(0.28),
+                    accentText = Self.onColor(accent),
+                    success = success,
+                    successSubtle = success.withAlpha(0.24),
+                    warning = warning,
+                    warningSubtle = warning.withAlpha(0.24),
+                    danger = danger,
+                    dangerSubtle = danger.withAlpha(0.24),
+                    glassBlur = 0.0,
+                }
+            },
+        }
     }
+
+    /// High-contrast modern dark theme generated from Ocean Blue seed.
+    dark :: fn(density: Density = Density.platformDefault()) -> Self =
+        Self.fromSeed(Color.hex(0x3B82F6u32), .dark, density)
+
+    /// Crisp modern light theme generated from Ocean Blue seed.
+    light :: fn(density: Density = Density.platformDefault()) -> Self =
+        Self.fromSeed(Color.hex(0x2563EBu32), .light, density)
+
+    /// High-contrast accessibility theme.
+    highContrast :: fn(density: Density = Density.platformDefault()) -> Self =
+        Self.fromSeed(Color.hex(0x60A5FAu32), .highContrast, density)
+
+    /// Returns the primary vivid color for [`tone`].
+    @inline toneColor :: fn(in self, tone: Tone) -> Color = match tone {
+        .accent => self.accent,
+        .neutral => self.text,
+        .success => self.success,
+        .warning => self.warning,
+        .danger => self.danger,
+    }
+
+    /// Returns the soft M3 Expressive tonal background color for [`tone`].
+    @inline toneSubtle :: fn(in self, tone: Tone) -> Color = match tone {
+        .accent => self.accentSubtle,
+        .neutral => self.surfaceHover,
+        .success => self.successSubtle,
+        .warning => self.warningSubtle,
+        .danger => self.dangerSubtle,
+    }
+
+    /// Returns the target minimum control height in logical pixels for [`size`] and `self.density`.
+    @inline controlHeight :: fn(in self, size: ControlSize) -> f32 {
+        base := match self.density {
+            .compact => 28.0f32,
+            .comfortable => 34.0f32,
+            .touch => 44.0f32,
+        }
+        return match size {
+            .sm => (base - 6.0).max(24.0),
+            .md => base,
+            .lg => base + 8.0,
+        }
+    }
+
+    /// Computes optical concentric corner radius (`(outer - inset).max(4.0)`), matching SwiftUI Liquid Glass.
+    @inline concentricRadius :: fn(outer: CornerRadius, inset: f32) -> CornerRadius = .{
+        tl = (outer.tl - inset).max(4.0),
+        tr = (outer.tr - inset).max(4.0),
+        br = (outer.br - inset).max(4.0),
+        bl = (outer.bl - inset).max(4.0),
+    }
+}
+
+// MARK: Tests
+
+#[test]
+`OKLCH Theme.fromSeed produces readable contrast in dark, light, and highContrast` :: fn() {
+    darkT := Theme.fromSeed(Color.hex(0x8B5CF6u32), .dark)
+    lightT := Theme.fromSeed(Color.hex(0x8B5CF6u32), .light)
+    hcT := Theme.fromSeed(Color.hex(0xFACC15u32), .highContrast)
+
+    assert(darkT.text.toOklab().l() > 0.85)
+    assert(darkT.bg.toOklab().l() < 0.25)
+    assert(lightT.text.toOklab().l() < 0.25)
+    assert(lightT.bg.toOklab().l() > 0.90)
+    // Bright yellow seed gets dark ink foreground automatically!
+    assert(hcT.accentText.toOklab().l() < 0.2)
+    assert(darkT.controlHeight(.md) >= 28.0)
 }

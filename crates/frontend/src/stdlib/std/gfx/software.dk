@@ -168,6 +168,114 @@ extend SoftwareRenderer {
         self.pixels[idx] = self.pixels[idx].blendOver(finalSrc)
     }
 
+    /// Fast O(1)-per-pixel separable sliding-window SIMD frosted glass backdrop blur (2 passes ≈ Gaussian).
+    @private(file)
+    rasterBackdropBlur :: fn(
+        inout self,
+        rect: Rect,
+        radius: CornerRadius,
+        blurRadius: f32,
+        transform: Affine2,
+        opacity: f32,
+        in clip: ClipState,
+    ) {
+        if blurRadius <= 0.5 || opacity <= 0.01 { return }
+        world := transform.applyRect(rect)
+        vis := world.intersect(clip.bounds) ?? Rect.zero()
+        if vis.isEmpty() { return }
+
+        x0 := vis.x.floor().to(i32).max(0)
+        y0 := vis.y.floor().to(i32).max(0)
+        x1 := vis.maxX().ceil().to(i32).min(self.width.to(i32))
+        y1 := vis.maxY().ceil().to(i32).min(self.height.to(i32))
+        bw := x1 - x0
+        bh := y1 - y0
+        if bw <= 1 || bh <= 1 { return }
+
+        scaleX := (transform.a * transform.a + transform.b * transform.b).sqrt().max(1.0)
+        radPx := (blurRadius * scaleX * 0.5).to(i32).clamp(1, 24)
+        scaledRadius := CornerRadius.{
+            tl = radius.tl * scaleX,
+            tr = radius.tr * scaleX,
+            br = radius.br * scaleX,
+            bl = radius.bl * scaleX,
+        }
+
+        wU := bw.to(usize)
+        hU := bh.to(usize)
+        n := wU * hU
+        tmpA := Vec(f32x4).withCapacity(n)
+        tmpB := Vec(f32x4).withCapacity(n)
+        fbW := self.width.to(usize)
+
+        // Copy region into contiguous f32x4 scratch buffer.
+        for ry in 0usize..hU {
+            srcRow := (y0.to(usize) + ry) * fbW + x0.to(usize)
+            for rx in 0usize..wU {
+                tmpA.push(unsafe { self.pixels.getUnchecked(srcRow + rx) }.rgba)
+                tmpB.push(f32x4.zero())
+            }
+        }
+
+        invWin := f32x4.splat(1.0 / (2 * radPx + 1).to(f32))
+        // Two separable H+V passes closely approximate a smooth Gaussian frosted glass kernel.
+        for _ in 0usize..2usize {
+            // Horizontal sliding window: tmpA -> tmpB
+            for ry in 0usize..hU {
+                rowOff := ry * wU
+                acc := f32x4.zero()
+                for k in -radPx..(radPx + 1) {
+                    cx := k.clamp(0, bw - 1).to(usize)
+                    acc = acc + unsafe { tmpA.getUnchecked(rowOff + cx) }
+                }
+                for rx in 0..bw {
+                    unsafe { tmpB.getUnchecked(rowOff + rx.to(usize)) = acc * invWin }
+                    remX := (rx - radPx).clamp(0, bw - 1).to(usize)
+                    addX := (rx + radPx + 1).clamp(0, bw - 1).to(usize)
+                    acc = acc - unsafe { tmpA.getUnchecked(rowOff + remX) } + unsafe { tmpA.getUnchecked(rowOff + addX) }
+                }
+            }
+            // Vertical sliding window: tmpB -> tmpA
+            for rx in 0usize..wU {
+                acc := f32x4.zero()
+                for k in -radPx..(radPx + 1) {
+                    cy := k.clamp(0, bh - 1).to(usize)
+                    acc = acc + unsafe { tmpB.getUnchecked(cy * wU + rx) }
+                }
+                for ry in 0..bh {
+                    unsafe { tmpA.getUnchecked(ry.to(usize) * wU + rx) = acc * invWin }
+                    remY := (ry - radPx).clamp(0, bh - 1).to(usize)
+                    addY := (ry + radPx + 1).clamp(0, bh - 1).to(usize)
+                    acc = acc - unsafe { tmpB.getUnchecked(remY * wU + rx) } + unsafe { tmpB.getUnchecked(addY * wU + rx) }
+                }
+            }
+        }
+
+        // Write blurred pixels back masked by the rounded-rect SDF and opacity.
+        hasRad := !scaledRadius.isZero()
+        for ry in 0..bh {
+            fy := (y0 + ry).to(f32) + 0.5
+            dstRow := (y0 + ry).to(usize) * fbW + x0.to(usize)
+            srcRow := ry.to(usize) * wU
+            for rx in 0..bw {
+                cov := opacity
+                if hasRad {
+                    p := f32x2.new((x0 + rx).to(f32) + 0.5, fy)
+                    cov *= sdfCoverage(roundedRectSdf(p, world, scaledRadius))
+                }
+                if cov <= 0.001 { continue }
+                blurred := unsafe { tmpA.getUnchecked(srcRow + rx.to(usize)) }
+                dstIdx := dstRow + rx.to(usize)
+                if cov >= 0.999 {
+                    unsafe { self.pixels.getUnchecked(dstIdx) = .{ rgba = blurred } }
+                } else {
+                    orig := unsafe { self.pixels.getUnchecked(dstIdx) }.rgba
+                    unsafe { self.pixels.getUnchecked(dstIdx) = .{ rgba = orig.lerp(blurred, cov) } }
+                }
+            }
+        }
+    }
+
     @private(file)
     rasterFillRoundedRect :: fn(
         inout self,
@@ -924,6 +1032,10 @@ extend SoftwareRenderer {
                 .drawShadow(rect, radius, shadow) => {
                     if curAlpha <= 0.0 || curClip.bounds.isEmpty() { continue }
                     self.rasterShadow(rect, radius, shadow, curT, curAlpha, curClip)
+                },
+                .backdropBlur(rect, radius, blurRadius) => {
+                    if curAlpha <= 0.0 || curClip.bounds.isEmpty() { continue }
+                    self.rasterBackdropBlur(rect, radius, blurRadius, curT, curAlpha, curClip)
                 },
                 .fillPath(pathIdx, paint) => {
                     if curAlpha <= 0.0 || curClip.bounds.isEmpty() { continue }

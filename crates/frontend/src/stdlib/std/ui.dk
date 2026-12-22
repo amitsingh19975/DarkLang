@@ -89,13 +89,14 @@ use.export std.ui.runtime.{
 }
 
 // MARK: Layer 3 — Component Library & Theme
-use.export std.ui.theme.{ Theme }
+use.export std.ui.theme.{ ControlSize, Density, Elevation, Theme, ThemeMode, Tone, Variant }
 use.export std.ui.widgets.{
     badge,
     box,
     button,
     card,
     checkbox,
+    chip,
     customCanvas,
     divider,
     grid,
@@ -105,11 +106,16 @@ use.export std.ui.widgets.{
     progressBar,
     safeArea,
     scrollView,
+    segmentedControl,
+    sheet,
     slider,
     spacer,
+    tabs,
     text,
     textField,
+    toast,
     toggle,
+    toolbar,
     vstack,
     zstack,
 }

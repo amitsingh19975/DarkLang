@@ -27,7 +27,7 @@ use std.ui.a11y.{ A11yAction, A11yBackend, A11yNode, A11yProps, A11yRole, A11ySt
 use std.ui.anim.{ AnimTrack, Animatable, Animation }
 use std.ui.state.{ Signal, State, UiSession, activeSession, activeTheme, withSession }
 use std.ui.style.{ Style }
-use std.ui.theme.{ Theme }
+use std.ui.theme.{ ControlSize, Elevation, Theme, Tone, Variant }
 use std.window.{ Event, Key, Modifiers, MouseButton, Window, WindowConfig }
 use.syntax std.core.syntax
 
@@ -83,6 +83,14 @@ UiNode :: struct {
     fontWeight: FontWeight = FontWeight.REGULAR,
     /// Explicit text color override.
     textColor: Option(Color) = .none,
+    /// Visual treatment variant (`solid`, `tonal`, `outline`, `ghost`, `glass`).
+    variant: Variant = .solid,
+    /// Semantic color intent (`accent`, `neutral`, `success`, `warning`, `danger`).
+    tone: Tone = .accent,
+    /// Logical control size (`sm`, `md`, `lg`).
+    controlSize: ControlSize = .md,
+    /// Surface depth / material layer (`flat`, `raised`, `overlay`, `glass`).
+    elevation: Elevation = .raised,
 
     /// Boolean state (e.g. toggle checked).
     boolVal: bool = false,
@@ -174,8 +182,23 @@ extend FrameMeasurer($TB): Measurer {
                 Size.new(layout.bounds.w.ceil(), layout.bounds.h.ceil().max(effSz * 1.3))
             },
             .button => {
+                csz := unsafe { self.nodesPtr.*[idx].controlSize }
                 sz := unsafe { self.nodesPtr.*[idx].fontSize }
-                effSz := if sz > 0.0 { sz } else { th.fontSizeMd }
+                effSz := if sz > 0.0 {
+                    sz
+                } else {
+                    match csz {
+                        .sm => th.fontSizeSm,
+                        .md => th.fontSizeMd,
+                        .lg => th.fontSizeLg,
+                    }
+                }
+                padX := match csz {
+                    .sm => 20.0f32,
+                    .md => 28.0f32,
+                    .lg => 36.0f32,
+                }
+                minH := th.controlHeight(csz)
                 st := TextStyle.{ size = effSz, color = th.accentText }
                 layout := unsafe {
                     self.tbPtr.*.layoutText(
@@ -184,7 +207,7 @@ extend FrameMeasurer($TB): Measurer {
                         TextLayoutOptions.singleLine(),
                     )
                 }
-                Size.new(layout.bounds.w.ceil() + 28.0, (layout.bounds.h.ceil() + 14.0).max(32.0))
+                Size.new(layout.bounds.w.ceil() + padX, (layout.bounds.h.ceil() + 12.0).max(minH))
             },
             .toggle | .checkbox => {
                 st := TextStyle.{ size = th.fontSizeMd, color = th.text }
@@ -211,7 +234,7 @@ extend FrameMeasurer($TB): Measurer {
             },
             .slider => Size.new(available.w.min(260.0).max(120.0), 34.0),
             .progressBar => Size.new(available.w.min(260.0).max(80.0), 14.0),
-            .textField => Size.new(available.w.min(280.0).max(120.0), 34.0),
+            .textField => Size.new(available.w.min(280.0).max(120.0), th.controlHeight(.md)),
             .divider => Size.new(available.w, 12.0),
             _ => Size.zero(),
         }
@@ -588,14 +611,76 @@ extend UiFrame {
             .vstack | .hstack | .zstack | .grid | .box | .spacer => {},
             .card => {
                 rad := if st.radius.isZero() { th.cardRadius } else { st.radius }
-                canvas.drawShadow(r, rad, Shadow.{
-                    offset = f32x2.new(0.0, 4.0),
-                    blur = 10.0,
-                    spread = 0.0,
-                    color = Color.black().withAlpha(0.28),
-                })
-                canvas.fillRoundedRect(r, rad, Paint.color(th.surface))
-                canvas.strokeRect(r, rad, Stroke.new(1.0), Paint.color(th.border))
+                elev := self.nodes[idx].elevation
+                match elev {
+                    .flat => {
+                        if st.bg is .none {
+                            canvas.fillRoundedRect(r, rad, Paint.color(th.surface))
+                        }
+                        if st.borderColor is .none {
+                            canvas.strokeRect(r, rad, Stroke.new(1.0), Paint.color(th.border))
+                        }
+                    },
+                    .raised => {
+                        canvas.drawShadow(r, rad, Shadow.{
+                            offset = f32x2.new(0.0, 4.0),
+                            blur = 12.0,
+                            spread = 0.0,
+                            color = Color.black().withAlpha(if th.mode == .light { 0.10 } else { 0.30 }),
+                        })
+                        if st.bg is .none {
+                            canvas.fillRoundedRect(r, rad, Paint.color(th.surface))
+                        }
+                        if st.borderColor is .none {
+                            rimGrad := LinearGradient.new(
+                                r.origin(),
+                                f32x2.new(r.x, r.maxY()),
+                                if th.mode == .dark { th.glassRim } else { th.border },
+                                th.border,
+                                .linearSrgb,
+                            )
+                            canvas.strokeRect(r, rad, Stroke.new(1.0), .linearGradient(rimGrad))
+                        }
+                    },
+                    .overlay => {
+                        canvas.drawShadow(r, rad, Shadow.{
+                            offset = f32x2.new(0.0, 10.0),
+                            blur = 24.0,
+                            spread = 0.0,
+                            color = Color.black().withAlpha(if th.mode == .light { 0.16 } else { 0.45 }),
+                        })
+                        if st.bg is .none {
+                            canvas.fillRoundedRect(r, rad, Paint.color(th.surfaceHover))
+                        }
+                        if st.borderColor is .none {
+                            canvas.strokeRect(r, rad, Stroke.new(1.0), Paint.color(th.glassRim))
+                        }
+                    },
+                    .glass => {
+                        canvas.drawShadow(r, rad, Shadow.{
+                            offset = f32x2.new(0.0, 8.0),
+                            blur = 20.0,
+                            spread = 0.0,
+                            color = Color.black().withAlpha(if th.mode == .light { 0.10 } else { 0.35 }),
+                        })
+                        if th.glassBlur > 0.5 {
+                            canvas.backdropBlur(r, rad, th.glassBlur)
+                        }
+                        if st.bg is .none {
+                            canvas.fillRoundedRect(r, rad, Paint.color(th.glassFill))
+                        }
+                        if st.borderColor is .none {
+                            rimGrad := LinearGradient.new(
+                                r.origin(),
+                                f32x2.new(r.x, r.maxY()),
+                                th.glassRim,
+                                th.border.withAlpha(0.35),
+                                .linearSrgb,
+                            )
+                            canvas.strokeRect(r, rad, Stroke.new(1.0), .linearGradient(rimGrad))
+                        }
+                    },
+                }
             },
             .scrollView => {},
             .divider => {
@@ -614,9 +699,9 @@ extend UiFrame {
                 canvas.drawText(layout, f32x2.new(r.x, r.y))
             },
             .badge => {
-                col := self.nodes[idx].textColor ?? th.accent
+                col := self.nodes[idx].textColor ?? th.toneColor(self.nodes[idx].tone)
                 canvas.fillRoundedRect(r, CornerRadius.all(r.h * 0.5), Paint.color(col))
-                ts := TextStyle.{ size = th.fontSizeSm, color = th.accentText }
+                ts := TextStyle.{ size = th.fontSizeSm, color = Theme.onColor(col) }
                 layout := textBackend.layoutText(self.nodes[idx].label.view(), ts, TextLayoutOptions.singleLine())
                 tx := r.x + (r.w - layout.bounds.w).max(0.0) * 0.5
                 ty := r.y + (r.h - layout.bounds.h).max(0.0) * 0.5
@@ -641,36 +726,122 @@ extend UiFrame {
                 }
             },
             .button => {
-                rad := if st.radius.isZero() { th.controlRadius } else { st.radius }
-                baseBg := if self.nodes[idx].disabled {
-                    th.surface.mulAlpha(0.5)
-                } else if isActive {
-                    th.accent.scaleExposure(0.85)
-                } else if isHovered {
-                    th.accent.scaleExposure(1.12)
+                baseRad := if st.radius.isZero() { th.controlRadius } else { st.radius }
+                // M3 Expressive tactile shape morph: slightly rounder corners on press.
+                rad := if isActive && !self.nodes[idx].disabled {
+                    CornerRadius.{
+                        tl = (baseRad.tl + 3.0).min(r.h * 0.5),
+                        tr = (baseRad.tr + 3.0).min(r.h * 0.5),
+                        br = (baseRad.br + 3.0).min(r.h * 0.5),
+                        bl = (baseRad.bl + 3.0).min(r.h * 0.5),
+                    }
                 } else {
-                    th.accent
+                    baseRad
                 }
-                canvas.fillRoundedRect(r, rad, Paint.color(baseBg))
+                tone := self.nodes[idx].tone
+                variant := self.nodes[idx].variant
+                toneCol := th.toneColor(tone)
+                subtleCol := th.toneSubtle(tone)
+                dis := self.nodes[idx].disabled
+
+                fgCol := th.text
+                match variant {
+                    .solid => {
+                        fill := if dis {
+                            th.surface.mulAlpha(0.5)
+                        } else if isActive {
+                            toneCol.scaleExposure(0.84)
+                        } else if isHovered {
+                            toneCol.scaleExposure(1.12)
+                        } else {
+                            toneCol
+                        }
+                        canvas.fillRoundedRect(r, rad, Paint.color(fill))
+                        fgCol = if dis { th.textMuted } else { Theme.onColor(toneCol) }
+                    },
+                    .tonal => {
+                        fill := if dis {
+                            th.surface.mulAlpha(0.4)
+                        } else if isActive {
+                            subtleCol.scaleExposure(0.90)
+                        } else if isHovered {
+                            subtleCol.scaleExposure(1.18)
+                        } else {
+                            subtleCol
+                        }
+                        canvas.fillRoundedRect(r, rad, Paint.color(fill))
+                        fgCol = if dis {
+                            th.textMuted
+                        } else if tone == .neutral {
+                            th.text
+                        } else if th.mode == .light {
+                            toneCol
+                        } else {
+                            toneCol.scaleExposure(1.22)
+                        }
+                    },
+                    .outline => {
+                        if !dis && (isHovered || isActive) {
+                            bgHover := if isActive { subtleCol } else { subtleCol.mulAlpha(0.6) }
+                            canvas.fillRoundedRect(r, rad, Paint.color(bgHover))
+                        }
+                        bCol := if dis { th.border.mulAlpha(0.4) } else if tone == .neutral { th.border } else { toneCol }
+                        canvas.strokeRect(r, rad, Stroke.new(1.0), Paint.color(bCol))
+                        fgCol = if dis { th.textMuted } else if tone == .neutral { th.text } else { toneCol }
+                    },
+                    .ghost => {
+                        if !dis && (isHovered || isActive) {
+                            bgHover := if isActive { th.surfaceActive } else { th.surfaceHover }
+                            canvas.fillRoundedRect(r, rad, Paint.color(bgHover))
+                        }
+                        fgCol = if dis { th.textMuted } else if tone == .neutral { th.text } else { toneCol }
+                    },
+                    .glass => {
+                        if th.glassBlur > 0.5 {
+                            canvas.backdropBlur(r, rad, th.glassBlur * 0.75)
+                        }
+                        gFill := if isActive {
+                            th.glassFill.scaleExposure(0.90)
+                        } else if isHovered {
+                            th.glassFill.scaleExposure(1.15)
+                        } else {
+                            th.glassFill
+                        }
+                        canvas.fillRoundedRect(r, rad, Paint.color(gFill))
+                        canvas.strokeRect(r, rad, Stroke.new(1.0), Paint.color(th.glassRim))
+                        fgCol = if dis { th.textMuted } else if tone == .neutral { th.text } else { toneCol }
+                    },
+                }
+
                 if isFocused {
                     canvas.strokeRect(r.grow(2.0), rad, Stroke.new(2.0), Paint.color(th.borderFocus))
                 }
-                sz := if self.nodes[idx].fontSize > 0.0 { self.nodes[idx].fontSize } else { th.fontSizeMd }
-                ts := TextStyle.{ size = sz, color = th.accentText }
+                csz := self.nodes[idx].controlSize
+                sz := if self.nodes[idx].fontSize > 0.0 {
+                    self.nodes[idx].fontSize
+                } else {
+                    match csz {
+                        .sm => th.fontSizeSm,
+                        .md => th.fontSizeMd,
+                        .lg => th.fontSizeLg,
+                    }
+                }
+                ts := TextStyle.{ size = sz, weight = FontWeight.MEDIUM, color = fgCol }
                 layout := textBackend.layoutText(self.nodes[idx].label.view(), ts, TextLayoutOptions.singleLine())
                 tx := r.x + (r.w - layout.bounds.w).max(0.0) * 0.5
                 ty := r.y + (r.h - layout.bounds.h).max(0.0) * 0.5
                 canvas.drawText(layout, f32x2.new(tx, ty))
             },
             .toggle => {
-                on := self.nodes[idx].boolVal
+                t := self.nodes[idx].numVal.clamp(0.0, 1.0)
                 track := Rect.new(r.x, r.y + (r.h - 22.0).max(0.0) * 0.5, 42.0, 22.0)
-                trackCol := if on { th.accent } else if isHovered { th.surfaceActive } else { th.surfaceHover }
+                offCol := if isHovered { th.surfaceActive } else { th.surfaceHover }
+                trackCol := offCol.toOklab().lerp(th.accent.toOklab(), t).toLinearSrgb()
                 canvas.fillRoundedRect(track, CornerRadius.all(11.0), Paint.color(trackCol))
                 if isFocused {
                     canvas.strokeRect(track.grow(2.0), CornerRadius.all(13.0), Stroke.new(2.0), Paint.color(th.borderFocus))
                 }
-                knobX := if on { track.maxX() - 19.0 } else { track.x + 3.0 }
+                knobX := (track.x + 3.0) + (track.w - 22.0) * t
                 knob := Rect.new(knobX, track.y + 3.0, 16.0, 16.0)
                 canvas.fillRoundedRect(knob, CornerRadius.all(8.0), Paint.color(Color.white()))
 

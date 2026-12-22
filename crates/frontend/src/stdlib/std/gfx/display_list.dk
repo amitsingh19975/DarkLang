@@ -37,6 +37,8 @@ DrawCmd :: enum {
     fillRect(Rect, CornerRadius, Paint),
     strokeRect(Rect, CornerRadius, Stroke, Paint),
     drawShadow(Rect, CornerRadius, Shadow),
+    /// Blurs existing framebuffer pixels behind `(rect, cornerRadius)` by `blurRadius` logical px (Liquid Glass).
+    backdropBlur(Rect, CornerRadius, f32),
 
     /// References a [`Path`] stored in [`DisplayList.paths`] by index.
     fillPath(u32, Paint),
@@ -161,6 +163,13 @@ extend Canvas {
 
     drawShadow :: fn(inout self, rect: Rect, radius: CornerRadius, shadow: Shadow) {
         self.list.cmds.push(.drawShadow(rect, radius, shadow))
+    }
+
+    /// Blurs the already-rendered backdrop behind `(rect, radius)` for Liquid Glass surfaces.
+    backdropBlur :: fn(inout self, rect: Rect, radius: CornerRadius, blurRadius: f32) {
+        if blurRadius > 0.5 {
+            self.list.cmds.push(.backdropBlur(rect, radius, blurRadius))
+        }
     }
 
     fillPath :: fn(inout self, path: move Path, paint: Paint) {
