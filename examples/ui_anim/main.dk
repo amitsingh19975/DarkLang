@@ -1,0 +1,259 @@
+//! Interactive `std.ui` Animation & CSS-Style View Transitions Showcase.
+//!
+//! Run with:
+//!   dark run ./examples/ui_anim
+//!
+//! Features demonstrated:
+//! - CSS-style shared-element view transitions (`Style.transitionId` + `viewTransition`)
+//! - Interruptible analytical spring physics (`Spatial Fast`, `Spatial Default`, `Bouncy`, `Effects`)
+//! - 4-lane SIMD `useAnimate` driving `f32`, `CornerRadius` shape morphing, and perceptual OKLab `Color`
+//! - Smooth enter/exit unmounting with `animatedVisibility`
+//! - Accessibility `reduceMotion` toggle
+
+use std.core.geom.{ Insets, Rect }
+use std.gfx.color.{ Color, CornerRadius, Paint }
+use std.ui.{
+    Align,
+    Animation,
+    Justify,
+    Style,
+    Theme,
+    activeSession,
+    activeTheme,
+    animatedVisibility,
+    badge,
+    box,
+    button,
+    card,
+    customCanvas,
+    divider,
+    heading,
+    hstack,
+    runApp,
+    spacer,
+    text,
+    toggle,
+    useAnimate,
+    useState,
+    viewTransition,
+    vstack,
+}
+
+/// Interactive spring & shape-morph playground using `useAnimate` on `f32`, `CornerRadius`, and OKLab `Color`.
+springPlayground :: fn(preset: i64) {
+    morphed := useState(false)
+    showBanner := useState(false)
+
+    anim := match preset {
+        0i64 => Animation.spatialFast(),
+        1i64 => Animation.spatialDefault(),
+        2i64 => Animation.bouncy(),
+        _ => Animation.effectsDefault(),
+    }
+
+    targetW := if morphed.get() { 260.0f32 } else { 96.0f32 }
+    targetRad := if morphed.get() { CornerRadius.all(32.0) } else { CornerRadius.all(10.0) }
+    targetCol := if morphed.get() { Color.hex(0xF97316u32) } else { Color.hex(0x3B82F6u32) }
+
+    w := useAnimate(targetW, anim, key = "morph-w")
+    rad := useAnimate(targetRad, anim, key = "morph-rad")
+    col := useAnimate(targetCol, Animation.effectsDefault(), key = "morph-col")
+
+    card(gap = 12.0) {
+        hstack(align = .center) {
+            heading("Spring & OKLab Morph", size = 15.0)
+            spacer()
+            if button(if morphed.get() { "Reset" } else { "Morph!" }, key = "morph-btn") {
+                morphed.update { |v| !v }
+            }
+            if button(if showBanner.get() { "Hide Toast" } else { "Show Toast" }, key = "toast-btn") {
+                showBanner.update { |v| !v }
+            }
+        }
+
+        // Animated pill/card driven by analytical spring + OKLab color interpolation.
+        customCanvas(
+            width = 760.0,
+            height = 76.0,
+            style = .{
+                bg = .some(Paint.color(activeTheme().bg)),
+                radius = .all(10.0),
+            },
+        ) { |canvas|
+            pillW := w.clamp(64.0, 720.0)
+            pillH := 48.0f32
+            x := (760.0 - pillW) * 0.5
+            y := (76.0 - pillH) * 0.5
+            canvas.fillRoundedRect(Rect.new(x, y, pillW, pillH), rad, Paint.color(col))
+        }
+
+        animatedVisibility(showBanner.get(), anim = anim, key = "toast-vis") { |progress|
+            box(
+                padding = .symmetric(14.0, 8.0),
+                style = .{
+                    opacity = progress,
+                    bg = .some(Paint.color(activeTheme().success.withAlpha(0.18))),
+                    borderColor = .some(activeTheme().success),
+                    borderWidth = 1.0,
+                    radius = .all(8.0),
+                },
+            ) {
+                text("animatedVisibility: stays mounted while animating 1.0 -> 0.0!", color = .some(activeTheme().success))
+            }
+        }
+    }
+}
+
+/// CSS-style cross-page view transition demo (`Style.transitionId` + `viewTransition`).
+viewTransitionDemo :: fn(preset: i64) {
+    selected := useState(0i64) // 0 = gallery, 1 = Ocean detail, 2 = Ember detail
+
+    anim := match preset {
+        0i64 => Animation.spatialFast(),
+        1i64 => Animation.spatialDefault(),
+        2i64 => Animation.bouncy(),
+        _ => Animation.effectsDefault(),
+    }
+
+    route := match selected.get() {
+        1i64 => "detail-ocean",
+        2i64 => "detail-ember",
+        _ => "gallery",
+    }
+
+    card(gap = 12.0, style = .{ flexGrow = 1.0 }) {
+        hstack(align = .center) {
+            heading("CSS-Style View Transitions", size = 15.0)
+            spacer()
+            badge(if selected.get() == 0i64 { "Page: Gallery" } else { "Page: Detail" })
+        }
+        text("Click Open / Back (even mid-flight!) — matching `transitionId` cards morph smoothly across routes.", muted = true, size = 12.0)
+
+        viewTransition(route, anim = Animation.effectsDefault(), key = "route-vt") {
+            if selected.get() == 0i64 {
+                hstack(gap = 16.0, align = .start) {
+                    card(
+                        gap = 8.0,
+                        style = .{
+                            width = .px(220.0),
+                            height = .px(116.0),
+                            bg = .some(Paint.color(Color.hex(0x1D4ED8u32).withAlpha(0.28))),
+                            borderColor = .some(Color.hex(0x60A5FAu32)),
+                            borderWidth = 1.0,
+                            radius = .all(10.0),
+                            transitionId = "hero-ocean",
+                            transitionAnim = .some(anim),
+                        },
+                    ) {
+                        heading("Ocean Synth", size = 14.0)
+                        text("120Hz analytical spring", muted = true, size = 11.5)
+                        if button("Open", key = "open-ocean") {
+                            selected.set(1i64)
+                        }
+                    }
+
+                    card(
+                        gap = 8.0,
+                        style = .{
+                            width = .px(220.0),
+                            height = .px(116.0),
+                            bg = .some(Paint.color(Color.hex(0xC2410Cu32).withAlpha(0.28))),
+                            borderColor = .some(Color.hex(0xFB923Cu32)),
+                            borderWidth = 1.0,
+                            radius = .all(10.0),
+                            transitionId = "hero-ember",
+                            transitionAnim = .some(anim),
+                        },
+                    ) {
+                        heading("Ember Glow", size = 14.0)
+                        text("Interruptible FLIP morph", muted = true, size = 11.5)
+                        if button("Open", key = "open-ember") {
+                            selected.set(2i64)
+                        }
+                    }
+                }
+            } else if selected.get() == 1i64 {
+                card(
+                    gap = 10.0,
+                    style = .{
+                        width = .px(620.0),
+                        height = .px(164.0),
+                        bg = .some(Paint.color(Color.hex(0x1D4ED8u32).withAlpha(0.32))),
+                        borderColor = .some(Color.hex(0x60A5FAu32)),
+                        borderWidth = 1.5,
+                        radius = .all(18.0),
+                        transitionId = "hero-ocean",
+                        transitionAnim = .some(anim),
+                    },
+                ) {
+                    hstack(align = .center) {
+                        heading("Ocean Synth — Detail View", size = 18.0)
+                        spacer()
+                        if button("Back to Gallery", key = "back-ocean") {
+                            selected.set(0i64)
+                        }
+                    }
+                    text("Zero @Namespace or SharedTransitionLayout — just `transitionId = \"hero-ocean\"` on both pages.", muted = true)
+                    text("Try clicking Back rapidly mid-flight: velocity is preserved seamlessly!", size = 12.0)
+                }
+            } else {
+                card(
+                    gap = 10.0,
+                    style = .{
+                        width = .px(620.0),
+                        height = .px(164.0),
+                        bg = .some(Paint.color(Color.hex(0xC2410Cu32).withAlpha(0.32))),
+                        borderColor = .some(Color.hex(0xFB923Cu32)),
+                        borderWidth = 1.5,
+                        radius = .all(18.0),
+                        transitionId = "hero-ember",
+                        transitionAnim = .some(anim),
+                    },
+                ) {
+                    hstack(align = .center) {
+                        heading("Ember Glow — Detail View", size = 18.0)
+                        spacer()
+                        if button("Back to Gallery", key = "back-ember") {
+                            selected.set(0i64)
+                        }
+                    }
+                    text("Both bounds (`Rect`) and corner radius (`10px -> 18px`) morph via 4-lane SIMD springs.", muted = true)
+                    text("When all springs settle, `UiDriver` automatically drops back to 0% animation CPU.", size = 12.0)
+                }
+            }
+        }
+    }
+}
+
+main :: fn() {
+    runApp(
+        title = "Dark std.ui — Animation & View Transitions",
+        width = 860u32,
+        height = 580u32,
+    ) {
+        preset := useState(1i64) // 0=fast, 1=default, 2=bouncy, 3=effects
+        reduceMotion := useState(false)
+        unsafe { activeSession().*.reduceMotion = reduceMotion.get() }
+
+        vstack(gap = 14.0, padding = .all(20.0), flex = 1.0) {
+            hstack(gap = 10.0, align = .center) {
+                heading("std.ui Animation & View Transitions")
+                badge("SIMD Springs")
+                spacer()
+                toggle("Reduce Motion", reduceMotion)
+            }
+
+            hstack(gap = 8.0, align = .center) {
+                text("Spring Preset:", muted = true, size = 12.5)
+                if button(if preset.get() == 0i64 { "[Spatial Fast]" } else { "Spatial Fast" }, key = "p0") { preset.set(0i64) }
+                if button(if preset.get() == 1i64 { "[Spatial Default]" } else { "Spatial Default" }, key = "p1") { preset.set(1i64) }
+                if button(if preset.get() == 2i64 { "[Bouncy]" } else { "Bouncy" }, key = "p2") { preset.set(2i64) }
+                if button(if preset.get() == 3i64 { "[Effects]" } else { "Effects" }, key = "p3") { preset.set(3i64) }
+            }
+
+            divider()
+            springPlayground(preset.get())
+            viewTransitionDemo(preset.get())
+        }
+    }
+}

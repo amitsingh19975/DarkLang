@@ -1273,15 +1273,21 @@ extend UiHarness {
         unsafe {
             _ = sessionPtr.*.drainDispatcher()
             frameMark := context.temp.regionStart()
+            versionBefore := sessionPtr.*.version
             framePtr.*.clear()
             prev := context.user
             withSess := prev.with(AnyView.of(sessionPtr))
             context.user = withSess.with(AnyView.of(framePtr))
             view()
             context.user = prev
-            sessionPtr.*.sweepUnmounted()
-
             framePtr.*.pending.clear()
+            if sessionPtr.*.version != versionBefore {
+                framePtr.*.clear()
+                context.user = withSess.with(AnyView.of(framePtr))
+                view()
+                context.user = prev
+            }
+            sessionPtr.*.sweepUnmounted()
             framePtr.*.computeLayoutAndA11yWith(vp, &sessionPtr.*, &tbPtr.*)
 
             rendererPtr.*.clear(sessionPtr.*.theme.bg)

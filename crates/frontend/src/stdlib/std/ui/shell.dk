@@ -159,6 +159,7 @@ extend UiDriver {
         framePtr := Ptr.of(self.frame)
         sessionPtr := Ptr.of(self.session)
         unsafe {
+            versionBefore := sessionPtr.*.version
             withSession(&sessionPtr.*) {
                 framePtr.*.clear()
                 prev := context.user
@@ -166,8 +167,19 @@ extend UiDriver {
                 view()
                 context.user = prev
             }
-            sessionPtr.*.sweepUnmounted()
             framePtr.*.pending.clear()
+            // If a button/toggle/slider/textField or `onMount` mutated state during composition,
+            // recompose immediately in the same frame for 0-latency response and instant spring start.
+            if sessionPtr.*.version != versionBefore {
+                withSession(&sessionPtr.*) {
+                    framePtr.*.clear()
+                    prev := context.user
+                    context.user = prev.with(AnyView.of(framePtr))
+                    view()
+                    context.user = prev
+                }
+            }
+            sessionPtr.*.sweepUnmounted()
             framePtr.*.computeLayoutAndA11yWith(viewport, &sessionPtr.*, &textBackend)
             a11y.updateTree(sessionPtr.*.a11yTree)
         }
@@ -380,6 +392,7 @@ extend NativeShell {
             didRender := false
             if needRender || session.isDirty() {
                 vp := Rect.new(0.0, 0.0, self.window.width().to(f32), self.window.height().to(f32))
+                versionBefore := session.version
                 withSession(&session) {
                     frame.clear()
                     framePtr := Ptr.of(frame)
@@ -389,6 +402,17 @@ extend NativeShell {
                     context.user = prev
                 }
                 frame.pending.clear()
+                if session.version != versionBefore {
+                    withSession(&session) {
+                        frame.clear()
+                        framePtr := Ptr.of(frame)
+                        prev := context.user
+                        context.user = prev.with(AnyView.of(framePtr))
+                        view(&state)
+                        context.user = prev
+                    }
+                }
+                session.sweepUnmounted()
                 frame.computeLayoutAndA11yWith(vp, &session, &self.textBackend)
                 self.a11y.updateTree(session.a11yTree)
 

@@ -1,0 +1,7 @@
+//! Build file for the `std.ui` animation & view transitions showcase app.
+
+b :: use std.build
+
+build :: fn(w: inout b.Workspace) {
+    b.default(&w)
+}
