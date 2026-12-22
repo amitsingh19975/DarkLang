@@ -1,0 +1,108 @@
+//! Reactive `std.ui` hooks for `std.db` and `std.db.Prefs` (`std.ui.storage`).
+//!
+//! - [`usePrefsValue`]: SwiftUI `@AppStorage`-style two-way bound `State(V)` backed by [`Prefs`].
+//! - [`usePrefsModel`]: loads a full typed struct from [`Prefs`] into reactive `State(T)`.
+//! - [`useDbWatch`]: subscribes to [`Database`] table mutations and triggers reactive UI recomposition.
+
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.str.{ str }
+use std.core.test.{ test }
+use std.db.{ Database, DbEvent, Prefs, SqlField, insert, migrate }
+use std.hash.{ Hash }
+use std.string.{ String }
+use std.ui.lifecycle.{ onChange, onMount }
+use std.ui.runtime.{ UiHarness, useState, useStateWith }
+use std.ui.state.{ State, markDirty }
+use std.ui.theme.{ Theme }
+use.syntax std.core.syntax
+
+/// Reactive preference binding (like SwiftUI `@AppStorage`): reads `prefKey` from `prefs` on first
+/// mount and automatically persists every change back to `prefs` (notifying `Prefs.onChange` listeners).
+usePrefsValue :: fn(
+    prefs: inout Prefs,
+    prefKey: str,
+    defaultVal: $V,
+    key: str = "",
+) -> State(V) where SqlField(V) && Hash(V) {
+    slot := useStateWith(key = key) {
+        prefs.get(prefKey, defaultVal)
+    }
+    cur := slot.get()
+    onChange(cur, key = key) { |nextVal|
+        _ = prefs.set(prefKey, nextVal)
+    }
+    return slot
+}
+
+/// Loads a typed preferences struct `T` from `prefs` into reactive `State(T)`.
+/// Call `prefs.save(val)` after updating the struct to persist changes atomically.
+usePrefsModel :: fn(
+    prefs: in Prefs,
+    $T: type,
+    key: str = "",
+) -> State(T) {
+    return useStateWith(key = key) {
+        match prefs.load(T) {
+            .ok(v) => v,
+            .err(_) => std.db.orm.initModel(T),
+        }
+    }
+}
+
+/// Bumps a reactive `State(u64)` revision counter whenever `db` emits a change event
+/// (filtered to `tableName`, or all tables when `tableName` is empty) so views automatically recompose.
+useDbWatch :: fn(
+    db: inout Database,
+    tableName: str = "",
+    key: str = "",
+) -> State(u64) {
+    rev := useState(0u64, key = key)
+    onMount(key = key) {
+        cb := fn(in _ev: DbEvent) {
+            rev.set(rev.get() + 1u64)
+            markDirty()
+        }
+        if tableName.len() > 0usize {
+            _ = db.onTableChange(tableName, move cb)
+        } else {
+            _ = db.onChange(move cb)
+        }
+    }
+    return rev
+}
+
+// MARK: Unit Tests
+
+#[test]
+testUsePrefsValuePersistsOnChange :: fn() {
+    p := match Prefs.openInMemory() { .ok(s) => s, .err(_) => { assert(false); return } }
+    assert(p.set("dark_mode", false) is .ok(_))
+
+    h := UiHarness.new(80u32, 60u32, Theme.dark())
+    readVal := true
+    shouldToggle := false
+    h.step {
+        dm := usePrefsValue(&p, "dark_mode", true, key = "dm")
+        readVal = dm.get()
+        if shouldToggle {
+            shouldToggle = false
+            dm.set(true)
+        }
+    }
+    assert(readVal == false)
+
+    // Toggle State(bool) to `true` -> automatically persists `true` back to Prefs!
+    shouldToggle = true
+    h.step {
+        dm := usePrefsValue(&p, "dark_mode", true, key = "dm")
+        readVal = dm.get()
+        if shouldToggle {
+            shouldToggle = false
+            dm.set(true)
+        }
+    }
+    assert(readVal == true)
+    assert(p.get("dark_mode", false) == true)
+    p.close()
+}

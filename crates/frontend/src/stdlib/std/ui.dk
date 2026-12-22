@@ -56,7 +56,9 @@ use.export std.ui.state.{
     announce,
     markDirty,
     safeAreaInsets,
+    contentBottomInset,
     withAnimations,
+    withContentInset,
     withAnimationsDisabled,
     withGlass,
     withGlassDisabled,
@@ -95,7 +97,7 @@ use.export std.ui.runtime.{
 }
 
 // MARK: Layer 3 — Component Library & Theme
-use.export std.ui.theme.{ ControlSize, Density, Elevation, FontRole, Theme, ThemeMode, Tone, Variant }
+use.export std.ui.theme.{ ControlSize, Density, DesignLanguage, Elevation, FontRole, Theme, ThemeMode, Tone, Variant }
 use.export std.ui.panel.{ DockSlot, PanelConfig, PanelHandle, PanelMode, dockSpace, panel, usePanel, workspace }
 use.export std.ui.widgets.{
     badge,
@@ -107,6 +109,8 @@ use.export std.ui.widgets.{
     chip,
     customCanvas,
     divider,
+    DragInfo,
+    dragHandle,
     grid,
     heading,
     hstack,
@@ -142,6 +146,7 @@ use.export std.ui.components.{
     disclosureGroup,
     dynamicPill,
     fabMenu,
+    floatingActionButton,
     floatingTabBar,
     glassMorphDroplets,
     iconPath,
@@ -150,11 +155,14 @@ use.export std.ui.components.{
     picker,
     radioGroup,
     searchBar,
+    settingsRow,
     splitButton,
     stepper,
     svgIcon,
     toastStack,
 }
+use.export std.ui.gesture.{ Gesture, GestureInfo, SwipeDirection, gestureArea, trackGesture }
+use.export std.ui.navigation.{ NavRoute, NavStack, NavTransition, navigationStack, useNavigationStack }
 use.export std.ui.responsive.{
     SizeClass,
     activeSizeClass,
@@ -167,10 +175,17 @@ use.export std.ui.responsive.{
     adaptiveStack,
     groupedList,
     isCompact,
+    largeTitleScrollView,
+    listDivider,
     navigationBar,
     responsive,
 }
 use.export std.ui.preview.{
     PreviewDevice,
     runPreview,
+}
+use.export std.ui.storage.{
+    useDbWatch,
+    usePrefsModel,
+    usePrefsValue,
 }

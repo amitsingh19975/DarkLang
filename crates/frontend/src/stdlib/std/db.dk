@@ -1,0 +1,211 @@
+//! Embedded SQLite3 database, `std.cli`-style struct ORM decorators, and Shared Preferences (`std.db`).
+//!
+//! Submodules:
+//! - [`std.db.sqlite`]: Safe SQLite3 connection ([`Database`]), prepared [`Stmt`], [`Row`], transactions.
+//! - [`std.db.orm`]: `#[db.table]`, `#[db.col]`, `#[db.ignore]`, extensible [`SqlField`] trait,
+//!   auto-migrations (`migrate`), and typed CRUD (`insert`, `upsert`, `all`, `findById`, `whereEq`, `deleteById`, `count`).
+//! - [`std.db.prefs`]: Crash-safe typed Shared Preferences ([`Prefs`]) backed by SQLite.
+
+use.export std.db.sqlite.{
+    Database,
+    DbError,
+    DbEvent,
+    DbOp,
+    ListenerId,
+    Row,
+    StepResult,
+    Stmt,
+}
+use.export std.db.orm.{
+    Col,
+    Ignore,
+    SqlField,
+    Table,
+    all,
+    col,
+    count,
+    deleteById,
+    findById,
+    ignore,
+    insert,
+    migrate,
+    snakeName,
+    table,
+    tableNameOf,
+    upsert,
+    whereEq,
+}
+use.export std.db.prefs.{
+    Prefs,
+    PrefsEvent,
+    PrefsOp,
+}
+
+use std.collections.vec.{ Vec }
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.option.{ Option }
+use std.core.test.{ test }
+use std.string.{ String }
+use std.uuid.{ Uuid }
+use.syntax std.core.syntax
+
+// MARK: Unit Tests
+
+#[table(name = "notes")]
+TestNote :: struct {
+    #[col(pk = true)]
+    id: Uuid,
+    #[col(index = true)]
+    title: String,
+    body: String,
+    pinned: bool = false,
+    label: Option(String) = .none,
+    #[ignore]
+    dirty: bool = false,
+}
+
+TestSettings :: struct {
+    darkMode: bool = true,
+    fontScale: f32 = 1.0,
+    workspace: String,
+    #[ignore]
+    transientFlag: bool = true,
+}
+
+gDbEventCount: i64 = 0i64
+gNoteEventCount: i64 = 0i64
+gPrefsEventCount: i64 = 0i64
+gKeyEventCount: i64 = 0i64
+
+onAnyDb :: fn(in _ev: DbEvent) { gDbEventCount += 1i64 }
+onNoteDb :: fn(in _ev: DbEvent) { gNoteEventCount += 1i64 }
+onAnyPrefs :: fn(in _ev: PrefsEvent) { gPrefsEventCount += 1i64 }
+onLaunchKey :: fn(in _ev: PrefsEvent) { gKeyEventCount += 1i64 }
+
+#[test]
+testDbOrmCrudAndEvents :: fn() {
+    gDbEventCount = 0i64
+    gNoteEventCount = 0i64
+
+    conn := match Database.openInMemory() { .ok(d) => d, .err(_) => { assert(false); return } }
+    anySub := conn.onChange(onAnyDb)
+    noteSub := conn.onTableChange("test_note", onNoteDb)
+
+    assert(migrate(&conn, TestNote) is .ok(_))
+    assert(gDbEventCount == 1i64)
+    assert(gNoteEventCount == 1i64)
+
+    id1 := Uuid.v7FromTimestamp(1700000001000u64)
+    id2 := Uuid.v7FromTimestamp(1700000002000u64)
+
+    n1 := TestNote.{
+        id = id1,
+        title = String.from("Liquid Glass"),
+        body = String.from("Snell refraction specs"),
+        pinned = true,
+        label = .some(String.from("design")),
+        dirty = true,
+    }
+    n2 := TestNote.{
+        id = id2,
+        title = String.from("SQLite ORM"),
+        body = String.from("Tag-based structs"),
+        pinned = false,
+        label = .none,
+    }
+
+    assert(insert(&conn, n1) is .ok(_))
+    assert(insert(&conn, n2) is .ok(_))
+    assert(gNoteEventCount == 3i64)
+    assert(match count(conn, TestNote) { .ok(c) => c == 2i64, .err(_) => false })
+
+    // Transaction rollback must NOT emit events to listeners
+    assert(conn.begin() is .ok(_))
+    assert(deleteById(&conn, TestNote, id2) is .ok(_))
+    assert(gNoteEventCount == 3i64) // buffered while inside tx
+    assert(conn.rollback() is .ok(_))
+    assert(gNoteEventCount == 3i64) // discarded on rollback
+    assert(match count(conn, TestNote) { .ok(c) => c == 2i64, .err(_) => false })
+
+    // findById with Uuid PK
+    found := match findById(conn, TestNote, id1) {
+        .ok(.some(v)) => v,
+        _ => { assert(false); return },
+    }
+    assert(found.id == id1)
+    assert(found.title.view() == "Liquid Glass")
+    assert(found.pinned)
+    assert(found.label is .some(_))
+    assert(!found.dirty)
+
+    // whereEq
+    pinnedRows := match whereEq(conn, TestNote, "pinned", true) { .ok(v) => v, .err(_) => { assert(false); return } }
+    assert(pinnedRows.len() == 1usize)
+    assert(pinnedRows[0].id == id1)
+
+    // upsert + deleteById + unsubscribe
+    n1Updated := TestNote.{
+        id = id1,
+        title = String.from("Liquid Glass v2"),
+        body = String.from("Updated"),
+        pinned = true,
+        label = .none,
+    }
+    assert(upsert(&conn, n1Updated) is .ok(_))
+    assert(gNoteEventCount == 4i64)
+
+    conn.unsubscribe(noteSub)
+    deleted := match deleteById(&conn, TestNote, id2) { .ok(n) => n, .err(_) => { assert(false); return } }
+    assert(deleted == 1i64)
+    assert(gNoteEventCount == 4i64) // unsubscribed
+    assert(gDbEventCount == 5i64)   // still subscribed
+    conn.unsubscribe(anySub)
+    conn.close()
+}
+
+#[test]
+testSharedPreferencesAndEvents :: fn() {
+    gPrefsEventCount = 0i64
+    gKeyEventCount = 0i64
+
+    p := match Prefs.openInMemory() { .ok(s) => s, .err(_) => { assert(false); return } }
+    anySub := p.onChange(onAnyPrefs)
+    keySub := p.onKeyChange("launch_count", onLaunchKey)
+
+    def := match p.load(TestSettings) { .ok(s) => s, .err(_) => { assert(false); return } }
+    assert(def.darkMode == true)
+    assert(def.fontScale == 1.0f32)
+    assert(def.workspace.view() == "")
+    assert(def.transientFlag == true)
+
+    updated := TestSettings.{
+        darkMode = false,
+        fontScale = 1.25f32,
+        workspace = String.from("dark-lang"),
+        transientFlag = false,
+    }
+    assert(p.save(updated) is .ok(_))
+    assert(gPrefsEventCount == 1i64)
+    assert(gKeyEventCount == 0i64)
+
+    reloaded := match p.load(TestSettings) { .ok(s) => s, .err(_) => { assert(false); return } }
+    assert(reloaded.darkMode == false)
+    assert(reloaded.fontScale == 1.25f32)
+    assert(reloaded.workspace.view() == "dark-lang")
+    assert(reloaded.transientFlag == true)
+
+    assert(p.get("launch_count", 0i64) == 0i64)
+    assert(p.set("launch_count", 42i64) is .ok(_))
+    assert(gPrefsEventCount == 2i64)
+    assert(gKeyEventCount == 1i64)
+    assert(p.get("launch_count", 0i64) == 42i64)
+
+    p.unsubscribe(keySub)
+    assert(p.remove("launch_count") is .ok(_))
+    assert(gPrefsEventCount == 3i64)
+    assert(gKeyEventCount == 1i64) // unsubscribed
+    assert(p.get("launch_count", 0i64) == 0i64)
+    p.unsubscribe(anySub)
+    p.close()
+}

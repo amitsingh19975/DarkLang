@@ -1,0 +1,257 @@
+//! Cross-platform typed Shared Preferences (`std.db.prefs`) backed by an atomic SQLite `_prefs` table.
+//!
+//! Works with any plain Dark struct (respecting field defaults and `#[db.ignore]`) as well as
+//! ad-hoc key-value reads/writes.
+//!
+//! # Example
+//! ```dark ignore
+//! db :: use std.db
+//!
+//! AppSettings :: struct {
+//!     darkMode: bool = true,
+//!     fontScale: f32 = 1.0,
+//!     lastWorkspace: String = String.from(""),
+//!     #[db.ignore]
+//!     sessionOnly: bool = false,
+//! }
+//!
+//! p := db.Prefs.open("app_prefs.db")?
+//! s := p.load(AppSettings)?
+//! s.darkMode = false
+//! p.save(s)?
+//! ```
+
+use std.collections.vec.{ Vec }
+use std.core.base
+use std.core.cmp.{ Eq, PartialEq }
+use std.core.option.{ Option }
+use std.core.result.{ Result }
+use std.core.str.{ str }
+use std.db.orm.{ SqlField, col, ignore, initModel, snakeName, tableNameOf }
+use std.db.sqlite.{ Database, DbError, ListenerId, StepResult }
+use std.string.{ String }
+use.syntax std.core.syntax
+
+/// Kind of change reported in a [`PrefsEvent`].
+PrefsOp :: enum: u8 {
+    set,
+    remove,
+    save,
+}
+
+extend PrefsOp: PartialEq, Eq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = match self {
+        .set => other is .set,
+        .remove => other is .remove,
+        .save => other is .save,
+    }
+}
+
+/// Change notification payload delivered to [`Prefs.onChange`] / [`Prefs.onKeyChange`] listeners.
+PrefsEvent :: struct {
+    key: String,
+    op: PrefsOp,
+}
+
+@private(file)
+PrefsListener :: struct {
+    id: u64,
+    active: bool = true,
+    keyFilter: String, // empty = all keys
+    callback: fn(in PrefsEvent),
+}
+
+/// Transactional, crash-safe Shared Preferences store backed by SQLite with change notifications.
+Prefs :: struct {
+    db: Database,
+    @private(file)
+    listeners: Vec(PrefsListener) = .new(),
+    @private(file)
+    nextListenerId: u64 = 1u64,
+}
+
+extend Prefs {
+    /// Opens (or creates) a Shared Preferences SQLite database at `path`.
+    open :: fn(path: str) -> Result(Self, DbError) {
+        db := Database.open(path)?
+        db.exec("CREATE TABLE IF NOT EXISTS \"_dark_prefs\" (\"k\" TEXT PRIMARY KEY NOT NULL, \"v\" BLOB)")?
+        return .ok(.{ db = db })
+    }
+
+    /// Opens an ephemeral in-memory Shared Preferences store (ideal for tests).
+    openInMemory :: fn() -> Result(Self, DbError) {
+        db := Database.openInMemory()?
+        db.exec("CREATE TABLE IF NOT EXISTS \"_dark_prefs\" (\"k\" TEXT PRIMARY KEY NOT NULL, \"v\" BLOB)")?
+        return .ok(.{ db = db })
+    }
+
+    /// Reads an ad-hoc preference key as type `V`, returning `defaultVal` if missing.
+    get :: fn(in self, key: str, defaultVal: $V) -> V where SqlField(V) {
+        st := match self.db.prepare("SELECT \"v\" FROM \"_dark_prefs\" WHERE \"k\" = ? LIMIT 1") {
+            .ok(s) => s,
+            .err(_) => return defaultVal,
+        }
+        if st.bindText(1i32, key) is .err(_) {
+            st.finalize()
+            return defaultVal
+        }
+        out := defaultVal
+        if st.step() is .ok(.row) {
+            if st.row() is .ok(rw) {
+                _ = out.readInto(rw, 0i32)
+            }
+        }
+        st.finalize()
+        return out
+    }
+
+    /// Registers a listener invoked whenever any preference key is set, removed, or saved.
+    onChange :: fn(inout self, move callback: fn(in PrefsEvent)) -> ListenerId {
+        id := self.nextListenerId
+        self.nextListenerId += 1u64
+        self.listeners.push(.{
+            id = id,
+            active = true,
+            keyFilter = String.from(""),
+            callback = callback,
+        })
+        return .{ raw = id }
+    }
+
+    /// Registers a listener filtered to a specific preference key (e.g. `"app_settings.dark_mode"`).
+    onKeyChange :: fn(inout self, key: str, move callback: fn(in PrefsEvent)) -> ListenerId {
+        id := self.nextListenerId
+        self.nextListenerId += 1u64
+        self.listeners.push(.{
+            id = id,
+            active = true,
+            keyFilter = String.from(key),
+            callback = callback,
+        })
+        return .{ raw = id }
+    }
+
+    /// Unregisters a previously registered preference listener.
+    unsubscribe :: fn(inout self, id: ListenerId) {
+        for i in 0usize..self.listeners.len() {
+            if self.listeners[i].id == id.raw {
+                self.listeners[i].active = false
+            }
+        }
+    }
+
+    @private(file)
+    notify :: fn(in self, key: str, op: PrefsOp) {
+        ev := PrefsEvent.{ key = String.from(key), op = op }
+        for i in 0usize..self.listeners.len() {
+            if !self.listeners[i].active { continue }
+            flt := self.listeners[i].keyFilter.view()
+            if flt.len() == 0usize || flt == key {
+                (self.listeners[i].callback)(ev)
+            }
+        }
+    }
+
+    /// Writes an ad-hoc preference key/value pair and notifies listeners.
+    set :: fn(inout self, key: str, in val: $V) -> Result((), DbError) where SqlField(V) {
+        st := self.db.prepare("INSERT OR REPLACE INTO \"_dark_prefs\" (\"k\", \"v\") VALUES (?, ?)")?
+        if st.bindText(1i32, key) is .err(e) { st.finalize(); return .err(e) }
+        if val.bind(&st, 2i32) is .err(e) { st.finalize(); return .err(e) }
+        res := st.step()
+        st.finalize()
+        if res is .err(e) { return .err(e) }
+        self.notify(key, .set)
+        return .ok(())
+    }
+
+    /// Removes a preference key if present and notifies listeners.
+    remove :: fn(inout self, key: str) -> Result((), DbError) {
+        st := self.db.prepare("DELETE FROM \"_dark_prefs\" WHERE \"k\" = ?")?
+        if st.bindText(1i32, key) is .err(e) { st.finalize(); return .err(e) }
+        res := st.step()
+        st.finalize()
+        if res is .err(e) { return .err(e) }
+        self.notify(key, .remove)
+        return .ok(())
+    }
+
+    /// Loads every non-ignored field of struct `T` from the store, preserving struct defaults for
+    /// any keys not yet persisted.
+    load :: fn(in self, $T: type) -> Result(T, DbError) {
+        out := initModel(T)
+        r :: T.Info.record() ?? return .ok(out)
+        ns := tableNameOf(T)
+
+        st := self.db.prepare("SELECT \"v\" FROM \"_dark_prefs\" WHERE \"k\" = ? LIMIT 1")?
+        #for m in r.members {
+            F :: m.ty()
+            if !m.tag(ignore).isSome() {
+                k := String.from(ns.view())
+                k.pushChar('.')
+                cName := match m.tag(col) {
+                    .some(c) => if c.name.len() > 0usize { String.from(c.name) } else { snakeName(m.name) },
+                    .none => snakeName(m.name),
+                }
+                k.pushStr(cName.view())
+                _ = st.reset()
+                if st.bindText(1i32, k.view()) is .ok(_) {
+                    if st.step() is .ok(.row) {
+                        if st.row() is .ok(rw) {
+                            _ = out.#insert(m.ident()).readInto(rw, 0i32)
+                        }
+                    }
+                }
+            }
+        }
+        st.finalize()
+        return .ok(out)
+    }
+
+    /// Atomically persists every non-ignored field of `value` inside a SQLite transaction.
+    save :: fn(inout self, in value: $T) -> Result((), DbError) {
+        r :: T.Info.record() ?? return .ok(())
+        ns := tableNameOf(T)
+
+        self.db.begin()?
+        st := match self.db.prepare("INSERT OR REPLACE INTO \"_dark_prefs\" (\"k\", \"v\") VALUES (?, ?)") {
+            .ok(s) => s,
+            .err(e) => { _ = self.db.rollback(); return .err(e) },
+        }
+
+        #for m in r.members {
+            if !m.tag(ignore).isSome() {
+                k := String.from(ns.view())
+                k.pushChar('.')
+                cName := match m.tag(col) {
+                    .some(c) => if c.name.len() > 0usize { String.from(c.name) } else { snakeName(m.name) },
+                    .none => snakeName(m.name),
+                }
+                k.pushStr(cName.view())
+                _ = st.reset()
+                if st.bindText(1i32, k.view()) is .err(e) {
+                    st.finalize()
+                    _ = self.db.rollback()
+                    return .err(e)
+                }
+                if value.#insert(m.ident()).bind(&st, 2i32) is .err(e) {
+                    st.finalize()
+                    _ = self.db.rollback()
+                    return .err(e)
+                }
+                if st.step() is .err(e) {
+                    st.finalize()
+                    _ = self.db.rollback()
+                    return .err(e)
+                }
+            }
+        }
+        st.finalize()
+        self.db.commit()?
+        self.notify(ns.view(), .save)
+        return .ok(())
+    }
+
+    /// Closes the underlying SQLite connection.
+    @inline close :: fn(inout self) { self.db.close() }
+}

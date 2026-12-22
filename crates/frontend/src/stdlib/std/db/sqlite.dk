@@ -1,0 +1,705 @@
+//! Safe cross-platform SQLite3 wrapper (`std.db.sqlite`).
+//!
+//! Links system `libsqlite3` (preinstalled on macOS, iOS, Android, Linux, and Windows) via
+//! `use @c("<sqlite3.h>", lib = "sqlite3", ...)` and provides safe [`Database`], [`Stmt`],
+//! [`Row`], transactions, WAL mode, and foreign-key enforcement.
+
+use std.collections.vec.{ Vec }
+use std.core.base
+use std.core.cmp.{ Eq, PartialEq }
+use std.core.compiler.{ target }
+use std.core.mem.{ zeroed }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+use std.core.str.{ str }
+use std.string.{ String }
+use.syntax std.core.syntax
+
+// MARK: Errors & Step Result
+
+/// Error returned by SQLite database operations.
+DbError :: enum {
+    /// Failed to open the database file.
+    openFailed(String),
+    /// SQL syntax error, constraint violation, or runtime SQLite error.
+    sql(String),
+    /// Type mismatch or null column when reading a non-nullable field.
+    typeMismatch(String),
+    /// Attempted to use a closed database or finalized statement.
+    closed,
+    /// Model struct is missing a `#[db.col(pk = true)]` primary key field.
+    missingPrimaryKey,
+}
+
+/// Result of stepping a prepared [`Stmt`].
+StepResult :: enum: u8 {
+    /// A result row is ready to read via [`Stmt.row`].
+    row,
+    /// Statement execution completed with no more rows.
+    done,
+}
+
+extend StepResult: PartialEq, Eq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = match self {
+        .row => other is .row,
+        .done => other is .done,
+    }
+}
+
+// MARK: Platform SQLite3 C / WASM Host Bridge
+
+using #if target().isWindows() {
+    // Windows 10/11 ships winsqlite3.dll in System32 with the standard SQLite3 C API.
+    sq :: use @c(
+        "<winsqlite/winsqlite3.h>",
+        lib = "winsqlite3",
+        code = "
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+static inline char *dark_sq_cstr(const uint8_t *s, size_t len) {
+    char *buf = (char *)malloc(len + 1);
+    if (!buf) return NULL;
+    if (len > 0 && s) memcpy(buf, s, len);
+    buf[len] = '\\0';
+    return buf;
+}
+static inline int32_t dark_sq_open(const uint8_t *path, size_t pathLen, void **outDb) {
+    char *cpath = dark_sq_cstr(path, pathLen);
+    if (!cpath) return SQLITE_NOMEM;
+    sqlite3 *db = NULL;
+    int rc = sqlite3_open_v2(cpath, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, NULL);
+    free(cpath);
+    if (rc != SQLITE_OK) { if (db) sqlite3_close(db); *outDb = NULL; return rc; }
+    *outDb = (void *)db;
+    return SQLITE_OK;
+}
+static inline void dark_sq_close(void *db) { if (db) sqlite3_close_v2((sqlite3 *)db); }
+static inline const uint8_t *dark_sq_errmsg(void *db, size_t *outLen) {
+    const char *msg = db ? sqlite3_errmsg((sqlite3 *)db) : \"database closed\";
+    if (!msg) msg = \"unknown sqlite error\";
+    *outLen = strlen(msg);
+    return (const uint8_t *)msg;
+}
+static inline int32_t dark_sq_exec(void *db, const uint8_t *sql, size_t sqlLen) {
+    char *csql = dark_sq_cstr(sql, sqlLen);
+    if (!csql) return SQLITE_NOMEM;
+    int rc = sqlite3_exec((sqlite3 *)db, csql, NULL, NULL, NULL);
+    free(csql);
+    return rc;
+}
+static inline int32_t dark_sq_prepare(void *db, const uint8_t *sql, size_t sqlLen, void **outStmt) {
+    sqlite3_stmt *st = NULL;
+    int rc = sqlite3_prepare_v2((sqlite3 *)db, (const char *)sql, (int)sqlLen, &st, NULL);
+    *outStmt = (void *)st;
+    return rc;
+}
+static inline void dark_sq_finalize(void *stmt) { if (stmt) sqlite3_finalize((sqlite3_stmt *)stmt); }
+static inline int32_t dark_sq_reset(void *stmt) {
+    if (!stmt) return SQLITE_MISUSE;
+    sqlite3_clear_bindings((sqlite3_stmt *)stmt);
+    return sqlite3_reset((sqlite3_stmt *)stmt);
+}
+static inline int32_t dark_sq_step(void *stmt) {
+    if (!stmt) return SQLITE_MISUSE;
+    int rc = sqlite3_step((sqlite3_stmt *)stmt);
+    if (rc == SQLITE_ROW) return 1;
+    if (rc == SQLITE_DONE) return 0;
+    return -rc;
+}
+static inline int32_t dark_sq_bind_null(void *stmt, int32_t idx) { return sqlite3_bind_null((sqlite3_stmt *)stmt, idx); }
+static inline int32_t dark_sq_bind_int64(void *stmt, int32_t idx, int64_t v) { return sqlite3_bind_int64((sqlite3_stmt *)stmt, idx, (sqlite3_int64)v); }
+static inline int32_t dark_sq_bind_double(void *stmt, int32_t idx, double v) { return sqlite3_bind_double((sqlite3_stmt *)stmt, idx, v); }
+static inline int32_t dark_sq_bind_text(void *stmt, int32_t idx, const uint8_t *s, size_t len) { return sqlite3_bind_text((sqlite3_stmt *)stmt, idx, (const char *)s, (int)len, SQLITE_TRANSIENT); }
+static inline int32_t dark_sq_bind_blob(void *stmt, int32_t idx, const uint8_t *b, size_t len) { return sqlite3_bind_blob((sqlite3_stmt *)stmt, idx, (const void *)b, (int)len, SQLITE_TRANSIENT); }
+static inline int32_t dark_sq_col_count(void *stmt) { return sqlite3_column_count((sqlite3_stmt *)stmt); }
+static inline int32_t dark_sq_col_is_null(void *stmt, int32_t idx) { return sqlite3_column_type((sqlite3_stmt *)stmt, idx) == SQLITE_NULL ? 1 : 0; }
+static inline int64_t dark_sq_col_int64(void *stmt, int32_t idx) { return (int64_t)sqlite3_column_int64((sqlite3_stmt *)stmt, idx); }
+static inline double dark_sq_col_double(void *stmt, int32_t idx) { return sqlite3_column_double((sqlite3_stmt *)stmt, idx); }
+static inline const uint8_t *dark_sq_col_text(void *stmt, int32_t idx, size_t *outLen) {
+    const unsigned char *p = sqlite3_column_text((sqlite3_stmt *)stmt, idx);
+    int n = sqlite3_column_bytes((sqlite3_stmt *)stmt, idx);
+    *outLen = (n > 0) ? (size_t)n : 0;
+    return (const uint8_t *)p;
+}
+static inline const uint8_t *dark_sq_col_blob(void *stmt, int32_t idx, size_t *outLen) {
+    const void *p = sqlite3_column_blob((sqlite3_stmt *)stmt, idx);
+    int n = sqlite3_column_bytes((sqlite3_stmt *)stmt, idx);
+    *outLen = (n > 0) ? (size_t)n : 0;
+    return (const uint8_t *)p;
+}
+static inline int64_t dark_sq_last_insert_rowid(void *db) { return db ? (int64_t)sqlite3_last_insert_rowid((sqlite3 *)db) : 0; }
+static inline int64_t dark_sq_changes(void *db) { return db ? (int64_t)sqlite3_changes((sqlite3 *)db) : 0; }
+",
+    )
+} else #if target().isWasm() {
+    // WebAssembly host bridge (implemented in JS via official SQLite WASM + OPFS or IndexedDB).
+    @extern("dark_web_sq_open", lib = "env")
+    wasm_sq_open :: fn(path: Ptr(u8), pathLen: u64, outDb: Ptr(Ptr(u8))) -> i32
+    @extern("dark_web_sq_close", lib = "env")
+    wasm_sq_close :: fn(db: Ptr(u8))
+    @extern("dark_web_sq_errmsg", lib = "env")
+    wasm_sq_errmsg :: fn(db: Ptr(u8), outLen: Ptr(u64)) -> Ptr(u8)
+    @extern("dark_web_sq_exec", lib = "env")
+    wasm_sq_exec :: fn(db: Ptr(u8), sql: Ptr(u8), sqlLen: u64) -> i32
+    @extern("dark_web_sq_prepare", lib = "env")
+    wasm_sq_prepare :: fn(db: Ptr(u8), sql: Ptr(u8), sqlLen: u64, outStmt: Ptr(Ptr(u8))) -> i32
+    @extern("dark_web_sq_finalize", lib = "env")
+    wasm_sq_finalize :: fn(stmt: Ptr(u8))
+    @extern("dark_web_sq_reset", lib = "env")
+    wasm_sq_reset :: fn(stmt: Ptr(u8)) -> i32
+    @extern("dark_web_sq_step", lib = "env")
+    wasm_sq_step :: fn(stmt: Ptr(u8)) -> i32
+    @extern("dark_web_sq_bind_null", lib = "env")
+    wasm_sq_bind_null :: fn(stmt: Ptr(u8), idx: i32) -> i32
+    @extern("dark_web_sq_bind_int64", lib = "env")
+    wasm_sq_bind_int64 :: fn(stmt: Ptr(u8), idx: i32, v: i64) -> i32
+    @extern("dark_web_sq_bind_double", lib = "env")
+    wasm_sq_bind_double :: fn(stmt: Ptr(u8), idx: i32, v: f64) -> i32
+    @extern("dark_web_sq_bind_text", lib = "env")
+    wasm_sq_bind_text :: fn(stmt: Ptr(u8), idx: i32, s: Ptr(u8), len: u64) -> i32
+    @extern("dark_web_sq_bind_blob", lib = "env")
+    wasm_sq_bind_blob :: fn(stmt: Ptr(u8), idx: i32, b: Ptr(u8), len: u64) -> i32
+    @extern("dark_web_sq_col_count", lib = "env")
+    wasm_sq_col_count :: fn(stmt: Ptr(u8)) -> i32
+    @extern("dark_web_sq_col_is_null", lib = "env")
+    wasm_sq_col_is_null :: fn(stmt: Ptr(u8), idx: i32) -> i32
+    @extern("dark_web_sq_col_int64", lib = "env")
+    wasm_sq_col_int64 :: fn(stmt: Ptr(u8), idx: i32) -> i64
+    @extern("dark_web_sq_col_double", lib = "env")
+    wasm_sq_col_double :: fn(stmt: Ptr(u8), idx: i32) -> f64
+    @extern("dark_web_sq_col_text", lib = "env")
+    wasm_sq_col_text :: fn(stmt: Ptr(u8), idx: i32, outLen: Ptr(u64)) -> Ptr(u8)
+    @extern("dark_web_sq_col_blob", lib = "env")
+    wasm_sq_col_blob :: fn(stmt: Ptr(u8), idx: i32, outLen: Ptr(u64)) -> Ptr(u8)
+    @extern("dark_web_sq_last_insert_rowid", lib = "env")
+    wasm_sq_last_insert_rowid :: fn(db: Ptr(u8)) -> i64
+    @extern("dark_web_sq_changes", lib = "env")
+    wasm_sq_changes :: fn(db: Ptr(u8)) -> i64
+
+    /// Unified `sq` namespace forwarding to the WASM host imports.
+    @private(file)
+    sq :: struct {}
+
+    extend sq {
+        @inline sqlite3_libversion :: fn() -> i32 = 0i32
+        @inline dark_sq_open :: fn(path: Ptr(u8), pathLen: u64, outDb: Ptr(Ptr(u8))) -> i32 = unsafe { wasm_sq_open(path, pathLen, outDb) }
+        @inline dark_sq_close :: fn(db: Ptr(u8)) { unsafe { wasm_sq_close(db) } }
+        @inline dark_sq_errmsg :: fn(db: Ptr(u8), outLen: Ptr(u64)) -> Ptr(u8) = unsafe { wasm_sq_errmsg(db, outLen) }
+        @inline dark_sq_exec :: fn(db: Ptr(u8), sql: Ptr(u8), sqlLen: u64) -> i32 = unsafe { wasm_sq_exec(db, sql, sqlLen) }
+        @inline dark_sq_prepare :: fn(db: Ptr(u8), sql: Ptr(u8), sqlLen: u64, outStmt: Ptr(Ptr(u8))) -> i32 = unsafe { wasm_sq_prepare(db, sql, sqlLen, outStmt) }
+        @inline dark_sq_finalize :: fn(stmt: Ptr(u8)) { unsafe { wasm_sq_finalize(stmt) } }
+        @inline dark_sq_reset :: fn(stmt: Ptr(u8)) -> i32 = unsafe { wasm_sq_reset(stmt) }
+        @inline dark_sq_step :: fn(stmt: Ptr(u8)) -> i32 = unsafe { wasm_sq_step(stmt) }
+        @inline dark_sq_bind_null :: fn(stmt: Ptr(u8), idx: i32) -> i32 = unsafe { wasm_sq_bind_null(stmt, idx) }
+        @inline dark_sq_bind_int64 :: fn(stmt: Ptr(u8), idx: i32, v: i64) -> i32 = unsafe { wasm_sq_bind_int64(stmt, idx, v) }
+        @inline dark_sq_bind_double :: fn(stmt: Ptr(u8), idx: i32, v: f64) -> i32 = unsafe { wasm_sq_bind_double(stmt, idx, v) }
+        @inline dark_sq_bind_text :: fn(stmt: Ptr(u8), idx: i32, s: Ptr(u8), len: u64) -> i32 = unsafe { wasm_sq_bind_text(stmt, idx, s, len) }
+        @inline dark_sq_bind_blob :: fn(stmt: Ptr(u8), idx: i32, b: Ptr(u8), len: u64) -> i32 = unsafe { wasm_sq_bind_blob(stmt, idx, b, len) }
+        @inline dark_sq_col_count :: fn(stmt: Ptr(u8)) -> i32 = unsafe { wasm_sq_col_count(stmt) }
+        @inline dark_sq_col_is_null :: fn(stmt: Ptr(u8), idx: i32) -> i32 = unsafe { wasm_sq_col_is_null(stmt, idx) }
+        @inline dark_sq_col_int64 :: fn(stmt: Ptr(u8), idx: i32) -> i64 = unsafe { wasm_sq_col_int64(stmt, idx) }
+        @inline dark_sq_col_double :: fn(stmt: Ptr(u8), idx: i32) -> f64 = unsafe { wasm_sq_col_double(stmt, idx) }
+        @inline dark_sq_col_text :: fn(stmt: Ptr(u8), idx: i32, outLen: Ptr(u64)) -> Ptr(u8) = unsafe { wasm_sq_col_text(stmt, idx, outLen) }
+        @inline dark_sq_col_blob :: fn(stmt: Ptr(u8), idx: i32, outLen: Ptr(u64)) -> Ptr(u8) = unsafe { wasm_sq_col_blob(stmt, idx, outLen) }
+        @inline dark_sq_last_insert_rowid :: fn(db: Ptr(u8)) -> i64 = unsafe { wasm_sq_last_insert_rowid(db) }
+        @inline dark_sq_changes :: fn(db: Ptr(u8)) -> i64 = unsafe { wasm_sq_changes(db) }
+    }
+} else {
+    sq :: use @c(
+        "<sqlite3.h>",
+        lib = "sqlite3",
+        code = "
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+static inline char *dark_sq_cstr(const uint8_t *s, size_t len) {
+    char *buf = (char *)malloc(len + 1);
+    if (!buf) return NULL;
+    if (len > 0 && s) memcpy(buf, s, len);
+    buf[len] = '\\0';
+    return buf;
+}
+
+static inline int32_t dark_sq_open(const uint8_t *path, size_t pathLen, void **outDb) {
+    char *cpath = dark_sq_cstr(path, pathLen);
+    if (!cpath) return SQLITE_NOMEM;
+    sqlite3 *db = NULL;
+    int rc = sqlite3_open_v2(cpath, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, NULL);
+    free(cpath);
+    if (rc != SQLITE_OK) {
+        if (db) sqlite3_close(db);
+        *outDb = NULL;
+        return rc;
+    }
+    *outDb = (void *)db;
+    return SQLITE_OK;
+}
+
+static inline void dark_sq_close(void *db) {
+    if (db) sqlite3_close_v2((sqlite3 *)db);
+}
+
+static inline const uint8_t *dark_sq_errmsg(void *db, size_t *outLen) {
+    const char *msg = db ? sqlite3_errmsg((sqlite3 *)db) : \"database closed\";
+    if (!msg) msg = \"unknown sqlite error\";
+    *outLen = strlen(msg);
+    return (const uint8_t *)msg;
+}
+
+static inline int32_t dark_sq_exec(void *db, const uint8_t *sql, size_t sqlLen) {
+    char *csql = dark_sq_cstr(sql, sqlLen);
+    if (!csql) return SQLITE_NOMEM;
+    int rc = sqlite3_exec((sqlite3 *)db, csql, NULL, NULL, NULL);
+    free(csql);
+    return rc;
+}
+
+static inline int32_t dark_sq_prepare(void *db, const uint8_t *sql, size_t sqlLen, void **outStmt) {
+    sqlite3_stmt *st = NULL;
+    int rc = sqlite3_prepare_v2((sqlite3 *)db, (const char *)sql, (int)sqlLen, &st, NULL);
+    *outStmt = (void *)st;
+    return rc;
+}
+
+static inline void dark_sq_finalize(void *stmt) {
+    if (stmt) sqlite3_finalize((sqlite3_stmt *)stmt);
+}
+
+static inline int32_t dark_sq_reset(void *stmt) {
+    if (!stmt) return SQLITE_MISUSE;
+    sqlite3_clear_bindings((sqlite3_stmt *)stmt);
+    return sqlite3_reset((sqlite3_stmt *)stmt);
+}
+
+static inline int32_t dark_sq_step(void *stmt) {
+    if (!stmt) return SQLITE_MISUSE;
+    int rc = sqlite3_step((sqlite3_stmt *)stmt);
+    if (rc == SQLITE_ROW) return 1;
+    if (rc == SQLITE_DONE) return 0;
+    return -rc;
+}
+
+static inline int32_t dark_sq_bind_null(void *stmt, int32_t idx) {
+    return sqlite3_bind_null((sqlite3_stmt *)stmt, idx);
+}
+static inline int32_t dark_sq_bind_int64(void *stmt, int32_t idx, int64_t v) {
+    return sqlite3_bind_int64((sqlite3_stmt *)stmt, idx, (sqlite3_int64)v);
+}
+static inline int32_t dark_sq_bind_double(void *stmt, int32_t idx, double v) {
+    return sqlite3_bind_double((sqlite3_stmt *)stmt, idx, v);
+}
+static inline int32_t dark_sq_bind_text(void *stmt, int32_t idx, const uint8_t *s, size_t len) {
+    return sqlite3_bind_text((sqlite3_stmt *)stmt, idx, (const char *)s, (int)len, SQLITE_TRANSIENT);
+}
+static inline int32_t dark_sq_bind_blob(void *stmt, int32_t idx, const uint8_t *b, size_t len) {
+    return sqlite3_bind_blob((sqlite3_stmt *)stmt, idx, (const void *)b, (int)len, SQLITE_TRANSIENT);
+}
+
+static inline int32_t dark_sq_col_count(void *stmt) {
+    return sqlite3_column_count((sqlite3_stmt *)stmt);
+}
+static inline int32_t dark_sq_col_is_null(void *stmt, int32_t idx) {
+    return sqlite3_column_type((sqlite3_stmt *)stmt, idx) == SQLITE_NULL ? 1 : 0;
+}
+static inline int64_t dark_sq_col_int64(void *stmt, int32_t idx) {
+    return (int64_t)sqlite3_column_int64((sqlite3_stmt *)stmt, idx);
+}
+static inline double dark_sq_col_double(void *stmt, int32_t idx) {
+    return sqlite3_column_double((sqlite3_stmt *)stmt, idx);
+}
+static inline const uint8_t *dark_sq_col_text(void *stmt, int32_t idx, size_t *outLen) {
+    const unsigned char *p = sqlite3_column_text((sqlite3_stmt *)stmt, idx);
+    int n = sqlite3_column_bytes((sqlite3_stmt *)stmt, idx);
+    *outLen = (n > 0) ? (size_t)n : 0;
+    return (const uint8_t *)p;
+}
+static inline const uint8_t *dark_sq_col_blob(void *stmt, int32_t idx, size_t *outLen) {
+    const void *p = sqlite3_column_blob((sqlite3_stmt *)stmt, idx);
+    int n = sqlite3_column_bytes((sqlite3_stmt *)stmt, idx);
+    *outLen = (n > 0) ? (size_t)n : 0;
+    return (const uint8_t *)p;
+}
+
+static inline int64_t dark_sq_last_insert_rowid(void *db) {
+    return db ? (int64_t)sqlite3_last_insert_rowid((sqlite3 *)db) : 0;
+}
+static inline int64_t dark_sq_changes(void *db) {
+    return db ? (int64_t)sqlite3_changes((sqlite3 *)db) : 0;
+}
+",
+    )
+}
+
+@private(file)
+copyBytesToString :: fn(ptr: Ptr(u8), len: usize) -> String {
+    s := String.withCapacity(len)
+    if len == 0usize { return s }
+    // Copy raw UTF-8 bytes via Vec -> str or byte push
+    v := Vec(u8).withCapacity(len)
+    for i in 0usize..len {
+        v.push(unsafe { ptr.add(i).read() })
+    }
+    return match String.fromUtf8(v.asSlice()) {
+        .ok(st) => st,
+        .err(_) => String.from("<invalid utf8>"),
+    }
+}
+
+@private(file)
+lastError :: fn(db: Ptr(u8)) -> String {
+    len := 0u64
+    p := unsafe { sq.dark_sq_errmsg(db, Ptr.of(len)) }
+    return copyBytesToString(p, len.to(usize))
+}
+
+// MARK: Row, Stmt & Database
+
+/// Borrowed view of the current result row of a stepped [`Stmt`].
+Row :: struct {
+    @private(file)
+    stmt: Ptr(u8),
+}
+
+extend Row {
+    /// Number of columns in the result row.
+    @inline columnCount :: fn(in self) -> i32 = unsafe { sq.dark_sq_col_count(self.stmt) }
+
+    /// Returns `true` if column `idx` (0-based) is SQL `NULL`.
+    @inline isNull :: fn(in self, idx: i32) -> bool = unsafe { sq.dark_sq_col_is_null(self.stmt, idx) != 0i32 }
+
+    /// Reads column `idx` (0-based) as `i64`.
+    @inline int :: fn(in self, idx: i32) -> i64 = unsafe { sq.dark_sq_col_int64(self.stmt, idx) }
+
+    /// Reads column `idx` (0-based) as `f64`.
+    @inline real :: fn(in self, idx: i32) -> f64 = unsafe { sq.dark_sq_col_double(self.stmt, idx) }
+
+    /// Reads column `idx` (0-based) as a UTF-8 [`String`].
+    text :: fn(in self, idx: i32) -> String {
+        len := 0u64
+        p := unsafe { sq.dark_sq_col_text(self.stmt, idx, Ptr.of(len)) }
+        if len == 0u64 { return String.from("") }
+        return copyBytesToString(p, len.to(usize))
+    }
+
+    /// Reads column `idx` (0-based) as raw bytes (`BLOB`).
+    blob :: fn(in self, idx: i32) -> Vec(u8) {
+        len := 0u64
+        p := unsafe { sq.dark_sq_col_blob(self.stmt, idx, Ptr.of(len)) }
+        n := len.to(usize)
+        out := Vec(u8).withCapacity(n)
+        for i in 0usize..n {
+            out.push(unsafe { p.add(i).read() })
+        }
+        return out
+    }
+}
+
+/// Prepared SQLite statement with 1-based parameter bindings and row stepping.
+Stmt :: struct {
+    @private(file)
+    raw: Option(Ptr(u8)),
+    @private(file)
+    db: Ptr(u8),
+}
+
+extend Stmt {
+    /// Binds SQL `NULL` to 1-based parameter `idx`.
+    bindNull :: fn(inout self, idx: i32) -> Result((), DbError) {
+        st := match self.raw { .some(p) => p, .none => return .err(.closed) }
+        if unsafe { sq.dark_sq_bind_null(st, idx) } != 0i32 {
+            return .err(.sql(lastError(self.db)))
+        }
+        return .ok(())
+    }
+
+    /// Binds `i64` to 1-based parameter `idx`.
+    bindInt :: fn(inout self, idx: i32, val: i64) -> Result((), DbError) {
+        st := match self.raw { .some(p) => p, .none => return .err(.closed) }
+        if unsafe { sq.dark_sq_bind_int64(st, idx, val) } != 0i32 {
+            return .err(.sql(lastError(self.db)))
+        }
+        return .ok(())
+    }
+
+    /// Binds `f64` to 1-based parameter `idx`.
+    bindReal :: fn(inout self, idx: i32, val: f64) -> Result((), DbError) {
+        st := match self.raw { .some(p) => p, .none => return .err(.closed) }
+        if unsafe { sq.dark_sq_bind_double(st, idx, val) } != 0i32 {
+            return .err(.sql(lastError(self.db)))
+        }
+        return .ok(())
+    }
+
+    /// Binds UTF-8 text to 1-based parameter `idx`.
+    bindText :: fn(inout self, idx: i32, val: str) -> Result((), DbError) {
+        st := match self.raw { .some(p) => p, .none => return .err(.closed) }
+        b := val.asBytes()
+        if unsafe { sq.dark_sq_bind_text(st, idx, b.asPtr(), b.len().to(u64)) } != 0i32 {
+            return .err(.sql(lastError(self.db)))
+        }
+        return .ok(())
+    }
+
+    /// Binds raw bytes (`BLOB`) to 1-based parameter `idx`.
+    bindBlob :: fn(inout self, idx: i32, val: []u8) -> Result((), DbError) {
+        st := match self.raw { .some(p) => p, .none => return .err(.closed) }
+        if unsafe { sq.dark_sq_bind_blob(st, idx, val.asPtr(), val.len().to(u64)) } != 0i32 {
+            return .err(.sql(lastError(self.db)))
+        }
+        return .ok(())
+    }
+
+    /// Advances the statement by one step: `.row` if a row is ready, `.done` when finished.
+    step :: fn(inout self) -> Result(StepResult, DbError) {
+        st := match self.raw { .some(p) => p, .none => return .err(.closed) }
+        rc := unsafe { sq.dark_sq_step(st) }
+        if rc == 1i32 { return .ok(.row) }
+        if rc == 0i32 { return .ok(.done) }
+        return .err(.sql(lastError(self.db)))
+    }
+
+    /// Returns a [`Row`] handle for the most recently stepped `.row`.
+    row :: fn(in self) -> Result(Row, DbError) {
+        st := match self.raw { .some(p) => p, .none => return .err(.closed) }
+        return .ok(.{ stmt = st })
+    }
+
+    /// Resets the statement and clears bindings for reuse.
+    reset :: fn(inout self) -> Result((), DbError) {
+        st := match self.raw { .some(p) => p, .none => return .err(.closed) }
+        if unsafe { sq.dark_sq_reset(st) } != 0i32 {
+            return .err(.sql(lastError(self.db)))
+        }
+        return .ok(())
+    }
+
+    /// Finalizes and frees the underlying SQLite statement.
+    finalize :: fn(inout self) {
+        if self.raw is .some(p) {
+            unsafe { sq.dark_sq_finalize(p) }
+            self.raw = .none
+        }
+    }
+}
+
+/// Kind of mutation reported in a [`DbEvent`].
+DbOp :: enum: u8 {
+    insert,
+    upsert,
+    delete,
+    migrate,
+    exec,
+}
+
+extend DbOp: PartialEq, Eq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = match self {
+        .insert => other is .insert,
+        .upsert => other is .upsert,
+        .delete => other is .delete,
+        .migrate => other is .migrate,
+        .exec => other is .exec,
+    }
+}
+
+/// Change notification payload delivered to [`Database.onChange`] listeners.
+DbEvent :: struct {
+    table: String,
+    op: DbOp,
+    rowId: i64,
+}
+
+/// Opaque subscription token returned by [`Database.onChange`] and [`Prefs.onChange`].
+ListenerId :: struct {
+    raw: u64,
+}
+
+extend ListenerId: PartialEq, Eq {
+    @inline eq :: fn(in self, other: in Self) -> bool = self.raw == other.raw
+}
+
+@private(file)
+DbListener :: struct {
+    id: u64,
+    active: bool = true,
+    tableFilter: String, // empty = all tables
+    callback: fn(in DbEvent),
+}
+
+/// Handle to an open SQLite3 database connection with transaction-aware change notifications.
+Database :: struct {
+    @private(file)
+    raw: Option(Ptr(u8)),
+    @private(file)
+    listeners: Vec(DbListener) = .new(),
+    @private(file)
+    nextListenerId: u64 = 1u64,
+    @private(file)
+    inTx: bool = false,
+    @private(file)
+    pendingEvents: Vec(DbEvent) = .new(),
+}
+
+extend Database {
+    /// Opens (or creates) a SQLite database at `path` with WAL mode and foreign keys enabled.
+    open :: fn(path: str) -> Result(Self, DbError) {
+        _ = unsafe { sq.sqlite3_libversion() }
+        b := path.asBytes()
+        outPtr := unsafe { zeroed(Ptr(u8)) }
+        rc := unsafe { sq.dark_sq_open(b.asPtr(), b.len().to(u64), Ptr.of(outPtr)) }
+        if rc != 0i32 {
+            return .err(.openFailed(String.from("failed to open sqlite database")))
+        }
+        db := Self.{ raw = .some(outPtr) }
+        _ = db.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")
+        return .ok(db)
+    }
+
+    /// Opens an ephemeral in-memory SQLite database (`":memory:"`).
+    @inline openInMemory :: fn() -> Result(Self, DbError) = Self.open(":memory:")
+
+    /// Executes one or more semicolon-separated SQL statements with no result rows.
+    exec :: fn(inout self, sql: str) -> Result((), DbError) {
+        p := match self.raw { .some(h) => h, .none => return .err(.closed) }
+        b := sql.asBytes()
+        if unsafe { sq.dark_sq_exec(p, b.asPtr(), b.len().to(u64)) } != 0i32 {
+            return .err(.sql(lastError(p)))
+        }
+        return .ok(())
+    }
+
+    /// Prepares a parameterized SQL statement.
+    prepare :: fn(in self, sql: str) -> Result(Stmt, DbError) {
+        p := match self.raw { .some(h) => h, .none => return .err(.closed) }
+        b := sql.asBytes()
+        stPtr := unsafe { zeroed(Ptr(u8)) }
+        if unsafe { sq.dark_sq_prepare(p, b.asPtr(), b.len().to(u64), Ptr.of(stPtr)) } != 0i32 {
+            return .err(.sql(lastError(p)))
+        }
+        return .ok(.{ raw = .some(stPtr), db = p })
+    }
+
+    /// Registers a listener invoked whenever a table is mutated (`insert`, `upsert`, `deleteById`, `migrate`).
+    /// Mutations inside a transaction are buffered and delivered only after `commit()` succeeds.
+    onChange :: fn(inout self, move callback: fn(in DbEvent)) -> ListenerId {
+        id := self.nextListenerId
+        self.nextListenerId += 1u64
+        self.listeners.push(.{
+            id = id,
+            active = true,
+            tableFilter = String.from(""),
+            callback = callback,
+        })
+        return .{ raw = id }
+    }
+
+    /// Registers a listener filtered to a single SQL table name.
+    onTableChange :: fn(inout self, tableName: str, move callback: fn(in DbEvent)) -> ListenerId {
+        id := self.nextListenerId
+        self.nextListenerId += 1u64
+        self.listeners.push(.{
+            id = id,
+            active = true,
+            tableFilter = String.from(tableName),
+            callback = callback,
+        })
+        return .{ raw = id }
+    }
+
+    /// Unregisters a previously registered listener.
+    unsubscribe :: fn(inout self, id: ListenerId) {
+        for i in 0usize..self.listeners.len() {
+            if self.listeners[i].id == id.raw {
+                self.listeners[i].active = false
+            }
+        }
+    }
+
+    /// Emits a [`DbEvent`] immediately, or buffers it until `commit()` if inside a transaction.
+    notifyChange :: fn(inout self, tableName: str, op: DbOp, rowId: i64 = 0i64) {
+        ev := DbEvent.{ table = String.from(tableName), op = op, rowId = rowId }
+        if self.inTx {
+            self.pendingEvents.push(move ev)
+            return
+        }
+        self.dispatchEvent(ev)
+    }
+
+    @private(file)
+    dispatchEvent :: fn(in self, in ev: DbEvent) {
+        for i in 0usize..self.listeners.len() {
+            if !self.listeners[i].active { continue }
+            flt := self.listeners[i].tableFilter.view()
+            if flt.len() == 0usize || flt == ev.table.view() {
+                (self.listeners[i].callback)(ev)
+            }
+        }
+    }
+
+    /// Begins an explicit transaction (buffers change events until `commit()`).
+    begin :: fn(inout self) -> Result((), DbError) {
+        self.exec("BEGIN IMMEDIATE")?
+        self.inTx = true
+        return .ok(())
+    }
+
+    /// Commits the current transaction and flushes all buffered change notifications.
+    commit :: fn(inout self) -> Result((), DbError) {
+        self.exec("COMMIT")?
+        self.inTx = false
+        for i in 0usize..self.pendingEvents.len() {
+            self.dispatchEvent(self.pendingEvents[i])
+        }
+        self.pendingEvents.clear()
+        return .ok(())
+    }
+
+    /// Rolls back the current transaction and discards all buffered change notifications.
+    rollback :: fn(inout self) -> Result((), DbError) {
+        res := self.exec("ROLLBACK")
+        self.inTx = false
+        self.pendingEvents.clear()
+        return res
+    }
+
+    /// Runs `body` inside a SQLite transaction, committing on `.ok` and rolling back on `.err`.
+    transaction :: fn(inout self, body: inout fn(inout Database) -> Result($R, DbError)) -> Result(R, DbError) {
+        self.begin()?
+        res := body(&self)
+        match res {
+            .ok(v) => {
+                self.commit()?
+                return .ok(v)
+            },
+            .err(e) => {
+                _ = self.rollback()
+                return .err(e)
+            },
+        }
+    }
+
+    /// Returns the rowid of the most recent successful `INSERT`.
+    lastInsertRowId :: fn(in self) -> i64 = match self.raw {
+        .some(p) => unsafe { sq.dark_sq_last_insert_rowid(p) },
+        .none => 0i64,
+    }
+
+    /// Returns the number of rows modified by the most recent `INSERT`/`UPDATE`/`DELETE`.
+    changes :: fn(in self) -> i64 = match self.raw {
+        .some(p) => unsafe { sq.dark_sq_changes(p) },
+        .none => 0i64,
+    }
+
+    /// Closes the database connection.
+    close :: fn(inout self) {
+        if self.raw is .some(p) {
+            unsafe { sq.dark_sq_close(p) }
+            self.raw = .none
+        }
+    }
+}

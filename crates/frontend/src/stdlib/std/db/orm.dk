@@ -1,0 +1,613 @@
+//! `std.cli`-style compile-time struct decorators, [`SqlField`] trait, auto-migrations,
+//! and typed SQLite CRUD (`std.db.orm`).
+//!
+//! # Example
+//! ```dark ignore
+//! db :: use std.db
+//! use std.uuid.{ Uuid }
+//!
+//! #[db.table(name = "notes")]
+//! Note :: struct {
+//!     #[db.col(pk = true)]
+//!     id: Uuid = Uuid.v7(),
+//!     #[db.col(index = true)]
+//!     title: String,
+//!     body: String,
+//!     pinned: bool = false,
+//!     #[db.ignore]
+//!     dirty: bool = false,
+//! }
+//! ```
+
+use std.allocator.{ Allocator }
+use std.collections.vec.{ Vec }
+use std.context.{ context }
+use std.core.base
+use std.core.meta.{ tag }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+use std.core.str.{ str }
+use std.db.sqlite.{ Database, DbError, DbOp, Row, StepResult, Stmt }
+use std.string.{ String }
+use std.uuid.{ Uuid }
+use.syntax std.core.syntax
+
+// MARK: Compile-Time Tags (Decorators)
+
+/// Table configuration attached via `#[db.table(name = "notes")]`.
+Table :: struct {
+    /// Custom SQL table name (defaults to snake_case struct name when empty).
+    name: str = "",
+}
+table :: tag(Table)
+
+/// Column configuration attached via `#[db.col(pk = true, auto = true, unique = true, index = true, name = "...")]`.
+Col :: struct {
+    /// Custom SQL column name (defaults to snake_case field name when empty).
+    name: str = "",
+    /// Marks this column as the `PRIMARY KEY`.
+    pk: bool = false,
+    /// Marks an integer `PRIMARY KEY` as `AUTOINCREMENT` (skipped on `insert` when `0`).
+    auto: bool = false,
+    /// Adds a `UNIQUE` constraint.
+    unique: bool = false,
+    /// Creates a `CREATE INDEX IF NOT EXISTS` on this column during `migrate`.
+    index: bool = false,
+}
+col :: tag(Col)
+
+/// Excludes a struct field from SQLite persistence and Shared Preferences (`#[db.ignore]`).
+Ignore :: struct {
+    /// Optional documentation note for why this field is transient.
+    reason: str = "",
+}
+ignore :: tag(Ignore)
+
+// MARK: SqlField Trait (Extensible Type Mapping)
+
+/// Implemented by any type that can be bound to and read from a SQLite column.
+SqlField :: trait {
+    /// Default empty value used before a field is read when no struct default exists.
+    empty :: fn() -> Self
+    /// SQLite column affinity (`"INTEGER"`, `"REAL"`, `"TEXT"`, `"BLOB"`).
+    sqlType :: fn(in self) -> str
+    /// Returns `true` for nullable types (`Option(T)`).
+    nullable :: fn(in self) -> bool
+    /// Binds `self` to 1-based parameter `idx` on `stmt`.
+    bind :: fn(in self, stmt: inout Stmt, idx: i32) -> Result((), DbError)
+    /// Reads column `idx` (0-based) from `row` into `self`.
+    readInto :: fn(inout self, row: in Row, idx: i32) -> Result((), DbError)
+}
+
+extend bool: SqlField {
+    empty :: fn() -> Self = false
+    sqlType :: fn(in self) -> str = "INTEGER"
+    nullable :: fn(in self) -> bool = false
+    bind :: fn(in self, stmt: inout Stmt, idx: i32) -> Result((), DbError) =
+        stmt.bindInt(idx, if self { 1i64 } else { 0i64 })
+    readInto :: fn(inout self, row: in Row, idx: i32) -> Result((), DbError) {
+        self = row.int(idx) != 0i64
+        return .ok(())
+    }
+}
+
+extend i32: SqlField {
+    empty :: fn() -> Self = 0i32
+    sqlType :: fn(in self) -> str = "INTEGER"
+    nullable :: fn(in self) -> bool = false
+    bind :: fn(in self, stmt: inout Stmt, idx: i32) -> Result((), DbError) = stmt.bindInt(idx, self.to(i64))
+    readInto :: fn(inout self, row: in Row, idx: i32) -> Result((), DbError) {
+        self = row.int(idx).to(i32, .wrap)
+        return .ok(())
+    }
+}
+
+extend i64: SqlField {
+    empty :: fn() -> Self = 0i64
+    sqlType :: fn(in self) -> str = "INTEGER"
+    nullable :: fn(in self) -> bool = false
+    bind :: fn(in self, stmt: inout Stmt, idx: i32) -> Result((), DbError) = stmt.bindInt(idx, self)
+    readInto :: fn(inout self, row: in Row, idx: i32) -> Result((), DbError) {
+        self = row.int(idx)
+        return .ok(())
+    }
+}
+
+extend u32: SqlField {
+    empty :: fn() -> Self = 0u32
+    sqlType :: fn(in self) -> str = "INTEGER"
+    nullable :: fn(in self) -> bool = false
+    bind :: fn(in self, stmt: inout Stmt, idx: i32) -> Result((), DbError) = stmt.bindInt(idx, self.to(i64))
+    readInto :: fn(inout self, row: in Row, idx: i32) -> Result((), DbError) {
+        self = row.int(idx).to(u32, .wrap)
+        return .ok(())
+    }
+}
+
+extend u64: SqlField {
+    empty :: fn() -> Self = 0u64
+    sqlType :: fn(in self) -> str = "INTEGER"
+    nullable :: fn(in self) -> bool = false
+    bind :: fn(in self, stmt: inout Stmt, idx: i32) -> Result((), DbError) = stmt.bindInt(idx, self.to(i64, .wrap))
+    readInto :: fn(inout self, row: in Row, idx: i32) -> Result((), DbError) {
+        self = row.int(idx).to(u64, .wrap)
+        return .ok(())
+    }
+}
+
+extend f32: SqlField {
+    empty :: fn() -> Self = 0.0f32
+    sqlType :: fn(in self) -> str = "REAL"
+    nullable :: fn(in self) -> bool = false
+    bind :: fn(in self, stmt: inout Stmt, idx: i32) -> Result((), DbError) = stmt.bindReal(idx, self.to(f64))
+    readInto :: fn(inout self, row: in Row, idx: i32) -> Result((), DbError) {
+        self = row.real(idx).to(f32)
+        return .ok(())
+    }
+}
+
+extend f64: SqlField {
+    empty :: fn() -> Self = 0.0f64
+    sqlType :: fn(in self) -> str = "REAL"
+    nullable :: fn(in self) -> bool = false
+    bind :: fn(in self, stmt: inout Stmt, idx: i32) -> Result((), DbError) = stmt.bindReal(idx, self)
+    readInto :: fn(inout self, row: in Row, idx: i32) -> Result((), DbError) {
+        self = row.real(idx)
+        return .ok(())
+    }
+}
+
+extend String: SqlField {
+    empty :: fn() -> Self = String.from("")
+    sqlType :: fn(in self) -> str = "TEXT"
+    nullable :: fn(in self) -> bool = false
+    bind :: fn(in self, stmt: inout Stmt, idx: i32) -> Result((), DbError) = stmt.bindText(idx, self.view())
+    readInto :: fn(inout self, row: in Row, idx: i32) -> Result((), DbError) {
+        self = row.text(idx)
+        return .ok(())
+    }
+}
+
+extend Vec(u8): SqlField {
+    empty :: fn() -> Self = Vec(u8).new()
+    sqlType :: fn(in self) -> str = "BLOB"
+    nullable :: fn(in self) -> bool = false
+    bind :: fn(in self, stmt: inout Stmt, idx: i32) -> Result((), DbError) = stmt.bindBlob(idx, self.asSlice())
+    readInto :: fn(inout self, row: in Row, idx: i32) -> Result((), DbError) {
+        self = row.blob(idx)
+        return .ok(())
+    }
+}
+
+extend Uuid: SqlField {
+    empty :: fn() -> Self = Uuid.nil()
+    sqlType :: fn(in self) -> str = "TEXT"
+    nullable :: fn(in self) -> bool = false
+    bind :: fn(in self, stmt: inout Stmt, idx: i32) -> Result((), DbError) {
+        s := self.toString()
+        return stmt.bindText(idx, s.view())
+    }
+    readInto :: fn(inout self, row: in Row, idx: i32) -> Result((), DbError) {
+        s := row.text(idx)
+        match Uuid.parse(s.view()) {
+            .ok(u) => { self = u; return .ok(()) },
+            .err(_) => return .err(.typeMismatch(String.from("invalid UUID in column"))),
+        }
+    }
+}
+
+extend Option($T): SqlField where SqlField(T) {
+    empty :: fn() -> Self = .none
+    sqlType :: fn(in self) -> str = "TEXT"
+    nullable :: fn(in self) -> bool = true
+    bind :: fn(in self, stmt: inout Stmt, idx: i32) -> Result((), DbError) = match self {
+        .some(v) => v.bind(&stmt, idx),
+        .none => stmt.bindNull(idx),
+    }
+    readInto :: fn(inout self, row: in Row, idx: i32) -> Result((), DbError) {
+        if row.isNull(idx) {
+            self = .none
+            return .ok(())
+        }
+        v := T.empty()
+        v.readInto(row, idx)?
+        self = .some(v)
+        return .ok(())
+    }
+}
+
+// MARK: Identifier & Schema Helpers
+
+@private(file)
+ASCII_LOWER :: [
+    'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm',
+    'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
+]
+
+@private(file)
+pushLowerAscii :: fn(dst: inout String, c: u8) {
+    dst.pushChar(ASCII_LOWER[(c - b'A').to(usize)])
+}
+
+/// Safe `camelCase` / `PascalCase` -> `snake_case` converter (zero `unsafe`).
+snakeName :: fn(name: str) -> String {
+    b := name.asBytes()
+    out := String.withCapacity(b.len() + 4usize)
+    for i in 0usize..b.len() {
+        c := b[i]
+        if c >= b'A' && c <= b'Z' {
+            if i > 0usize {
+                out.pushChar('_')
+            }
+            pushLowerAscii(&out, c)
+        } else {
+            out.pushStr(name.slice(i, i + 1usize))
+        }
+    }
+    return out
+}
+
+/// Resolves the SQL table name for struct `T` (snake_case of `T.Info.name`, e.g. `UserNote` -> `user_note`).
+tableNameOf :: fn($T: type) -> String = snakeName(T.Info.name)
+
+/// Initializes a `T` value from field defaults or `SqlField.empty()`.
+initModel :: fn($T: type) -> T {
+    allocator := context.allocator
+    place := allocator.alloc(T) ?? panic("out of memory")
+    r :: T.Info.record() ?? {
+        val := unsafe { place.read() }
+        unsafe { allocator.free(place) }
+        return val
+    }
+    #for m in r.members {
+        F :: m.ty()
+        given := m.defaultValue(F)
+        value := given ?? F.empty()
+        unsafe { Ptr.of(place.* .#insert(m.ident())).write(move value) }
+    }
+    result := unsafe { place.read() }
+    unsafe { allocator.free(place) }
+    return result
+}
+
+/// Reads all persisted columns of `T` from `row` into a new `T` instance.
+readModel :: fn($T: type, row: in Row) -> Result(T, DbError) {
+    out := initModel(T)
+    r :: T.Info.record() ?? return .ok(out)
+    colIdx := 0i32
+    #for m in r.members {
+        if !m.tag(ignore).isSome() {
+            out.#insert(m.ident()).readInto(row, colIdx)?
+            colIdx += 1i32
+        }
+    }
+    return .ok(out)
+}
+
+@private(file)
+colNameOf :: fn(fieldName: str, c: Option(Col)) -> String = match c {
+    .some(ct) => if ct.name.len() > 0usize { String.from(ct.name) } else { snakeName(fieldName) },
+    .none => snakeName(fieldName),
+}
+
+@private(file)
+colIsPk :: fn(c: Option(Col)) -> bool = match c { .some(ct) => ct.pk, .none => false }
+
+@private(file)
+colIsAuto :: fn(c: Option(Col)) -> bool = match c { .some(ct) => ct.auto, .none => false }
+
+@private(file)
+colIsUnique :: fn(c: Option(Col)) -> bool = match c { .some(ct) => ct.unique, .none => false }
+
+@private(file)
+colIsIndex :: fn(c: Option(Col)) -> bool = match c { .some(ct) => ct.index, .none => false }
+
+// MARK: Compile-Time ORM Operations on Database
+
+/// Creates the table for `T` if missing, auto-adds any new columns via `ALTER TABLE ADD COLUMN`,
+/// and creates indexes for `#[db.col(index = true)]` fields.
+migrate :: fn(db: inout Database, $T: type) -> Result((), DbError) {
+    r :: T.Info.record() ?? return .ok(())
+    tname := tableNameOf(T)
+
+    // 1. Build CREATE TABLE IF NOT EXISTS ...
+    sql := String.from("CREATE TABLE IF NOT EXISTS \"")
+    sql.pushStr(tname.view())
+    sql.pushStr("\" (")
+    first := true
+    #for m in r.members {
+        F :: m.ty()
+        if !m.tag(ignore).isSome() {
+            if !first { sql.pushStr(", ") }
+            first = false
+            cName := colNameOf(m.name, m.tag(col))
+            sql.pushChar('"')
+            sql.pushStr(cName.view())
+            sql.pushStr("\" ")
+            probe := F.empty()
+            sql.pushStr(probe.sqlType())
+            if colIsPk(m.tag(col)) {
+                sql.pushStr(" PRIMARY KEY")
+                if colIsAuto(m.tag(col)) { sql.pushStr(" AUTOINCREMENT") }
+            } else if colIsUnique(m.tag(col)) {
+                sql.pushStr(" UNIQUE")
+            }
+            if !probe.nullable() {
+                sql.pushStr(" NOT NULL")
+            }
+        }
+    }
+    sql.pushChar(')')
+    db.exec(sql.view())?
+
+    // 2. Inspect existing columns via PRAGMA table_info(...) and auto-add missing columns.
+    pragmaSql := String.from("PRAGMA table_info(\"")
+    pragmaSql.pushStr(tname.view())
+    pragmaSql.pushStr("\")")
+    st := db.prepare(pragmaSql.view())?
+    existing := Vec(String).new()
+    while st.step()? == .row {
+        rw := st.row()?
+        existing.push(rw.text(1i32))
+    }
+    st.finalize()
+
+    #for m in r.members {
+        F :: m.ty()
+        if !m.tag(ignore).isSome() {
+            cName := colNameOf(m.name, m.tag(col))
+            found := false
+            for ei in 0usize..existing.len() {
+                if existing[ei].view() == cName.view() {
+                    found = true
+                    break
+                }
+            }
+            if !found {
+                alt := String.from("ALTER TABLE \"")
+                alt.pushStr(tname.view())
+                alt.pushStr("\" ADD COLUMN \"")
+                alt.pushStr(cName.view())
+                alt.pushStr("\" ")
+                probe := F.empty()
+                alt.pushStr(probe.sqlType())
+                db.exec(alt.view())?
+            }
+            if colIsIndex(m.tag(col)) {
+                idxSql := String.from("CREATE INDEX IF NOT EXISTS \"idx_")
+                idxSql.pushStr(tname.view())
+                idxSql.pushChar('_')
+                idxSql.pushStr(cName.view())
+                idxSql.pushStr("\" ON \"")
+                idxSql.pushStr(tname.view())
+                idxSql.pushStr("\" (\"")
+                idxSql.pushStr(cName.view())
+                idxSql.pushStr("\")")
+                db.exec(idxSql.view())?
+            }
+        }
+    }
+    db.notifyChange(tname.view(), .migrate, 0i64)
+    return .ok(())
+}
+
+/// Inserts `record` into its table and returns the SQLite `last_insert_rowid()`.
+insert :: fn(db: inout Database, in record: $T) -> Result(i64, DbError) =
+    insertImpl(&db, record, replace = false)
+
+/// Inserts or replaces `record` (`INSERT OR REPLACE INTO ...`).
+upsert :: fn(db: inout Database, in record: $T) -> Result((), DbError) {
+    _ = insertImpl(&db, record, replace = true)?
+    return .ok(())
+}
+
+@private(file)
+insertImpl :: fn(db: inout Database, in record: $T, replace: bool) -> Result(i64, DbError) {
+    r :: T.Info.record() ?? return .ok(0i64)
+    tname := tableNameOf(T)
+
+    cols := String.from("")
+    placeholders := String.from("")
+    first := true
+    #for m in r.members {
+        if !m.tag(ignore).isSome() {
+            cTag := m.tag(col)
+            skipAuto := !replace && (cTag is .some(c) && c.pk && c.auto)
+            if !skipAuto {
+                cName := match cTag {
+                    .some(c) => if c.name.len() > 0usize { String.from(c.name) } else { snakeName(m.name) },
+                    .none => snakeName(m.name),
+                }
+                if !first {
+                    cols.pushStr(", ")
+                    placeholders.pushStr(", ")
+                }
+                first = false
+                cols.pushChar('"')
+                cols.pushStr(cName.view())
+                cols.pushChar('"')
+                placeholders.pushChar('?')
+            }
+        }
+    }
+
+    sql := String.from(if replace { "INSERT OR REPLACE INTO \"" } else { "INSERT INTO \"" })
+    sql.pushStr(tname.view())
+    sql.pushStr("\" (")
+    sql.pushStr(cols.view())
+    sql.pushStr(") VALUES (")
+    sql.pushStr(placeholders.view())
+    sql.pushChar(')')
+
+    st := db.prepare(sql.view())?
+    bindIdx := 1i32
+    #for m in r.members {
+        if !m.tag(ignore).isSome() {
+            cTag := m.tag(col)
+            skipAuto := !replace && (cTag is .some(c) && c.pk && c.auto)
+            if !skipAuto {
+                res := record.#insert(m.ident()).bind(&st, bindIdx)
+                if res is .err(e) {
+                    st.finalize()
+                    return .err(e)
+                }
+                bindIdx += 1i32
+            }
+        }
+    }
+    stepRes := st.step()
+    st.finalize()
+    if stepRes is .err(e) { return .err(e) }
+    rid := db.lastInsertRowId()
+    db.notifyChange(tname.view(), if replace { .upsert } else { .insert }, rid)
+    return .ok(rid)
+}
+
+/// Selects all rows from the table for `T`.
+all :: fn(db: in Database, $T: type) -> Result(Vec(T), DbError) {
+    r :: T.Info.record() ?? return .ok(Vec(T).new())
+    tname := tableNameOf(T)
+    sql := selectPrefix(T, tname.view())
+    st := db.prepare(sql.view())?
+    out := Vec(T).new()
+    while st.step()? == .row {
+        rw := st.row()?
+        item := readModel(T, rw)?
+        out.push(move item)
+    }
+    st.finalize()
+    return .ok(out)
+}
+
+/// Looks up a single row by its `#[db.col(pk = true)]` primary key column.
+findById :: fn(db: in Database, $T: type, in id: $K) -> Result(Option(T), DbError) where SqlField(K) {
+    r :: T.Info.record() ?? return .err(.missingPrimaryKey)
+    tname := tableNameOf(T)
+    pkCol := String.from("")
+    #for m in r.members {
+        if !m.tag(ignore).isSome() {
+            if m.tag(col) is .some(c) && c.pk {
+                pkCol = if c.name.len() > 0usize { String.from(c.name) } else { snakeName(m.name) }
+            }
+        }
+    }
+    if pkCol.len() == 0usize {
+        return .err(.missingPrimaryKey)
+    }
+    sql := selectPrefix(T, tname.view())
+    sql.pushStr(" WHERE \"")
+    sql.pushStr(pkCol.view())
+    sql.pushStr("\" = ? LIMIT 1")
+
+    st := db.prepare(sql.view())?
+    if id.bind(&st, 1i32) is .err(e) { st.finalize(); return .err(e) }
+    stepRes := st.step()
+    match stepRes {
+        .ok(.row) => {
+            rw := st.row()?
+            item := readModel(T, rw)?
+            st.finalize()
+            return .ok(.some(item))
+        },
+        .ok(.done) => {
+            st.finalize()
+            return .ok(.none)
+        },
+        .err(e) => {
+            st.finalize()
+            return .err(e)
+        },
+    }
+}
+
+/// Selects all rows of `T` where `column = val`.
+whereEq :: fn(db: in Database, $T: type, column: str, in val: $V) -> Result(Vec(T), DbError) where SqlField(V) {
+    tname := tableNameOf(T)
+    sql := selectPrefix(T, tname.view())
+    sql.pushStr(" WHERE \"")
+    sql.pushStr(column)
+    sql.pushStr("\" = ?")
+
+    st := db.prepare(sql.view())?
+    if val.bind(&st, 1i32) is .err(e) { st.finalize(); return .err(e) }
+    out := Vec(T).new()
+    while st.step()? == .row {
+        rw := st.row()?
+        item := readModel(T, rw)?
+        out.push(move item)
+    }
+    st.finalize()
+    return .ok(out)
+}
+
+/// Deletes the row of `T` matching its `#[db.col(pk = true)]` primary key and returns rows deleted.
+deleteById :: fn(db: inout Database, $T: type, in id: $K) -> Result(i64, DbError) where SqlField(K) {
+    r :: T.Info.record() ?? return .err(.missingPrimaryKey)
+    tname := tableNameOf(T)
+    pkCol := String.from("")
+    #for m in r.members {
+        if !m.tag(ignore).isSome() {
+            if m.tag(col) is .some(c) && c.pk {
+                pkCol = if c.name.len() > 0usize { String.from(c.name) } else { snakeName(m.name) }
+            }
+        }
+    }
+    if pkCol.len() == 0usize { return .err(.missingPrimaryKey) }
+    sql := String.from("DELETE FROM \"")
+    sql.pushStr(tname.view())
+    sql.pushStr("\" WHERE \"")
+    sql.pushStr(pkCol.view())
+    sql.pushStr("\" = ?")
+
+    st := db.prepare(sql.view())?
+    if id.bind(&st, 1i32) is .err(e) { st.finalize(); return .err(e) }
+    stepRes := st.step()
+    st.finalize()
+    if stepRes is .err(e) { return .err(e) }
+    ch := db.changes()
+    if ch > 0i64 {
+        db.notifyChange(tname.view(), .delete, ch)
+    }
+    return .ok(ch)
+}
+
+/// Returns the total number of rows in the table for `T`.
+count :: fn(db: in Database, $T: type) -> Result(i64, DbError) {
+    tname := tableNameOf(T)
+    sql := String.from("SELECT COUNT(*) FROM \"")
+    sql.pushStr(tname.view())
+    sql.pushChar('"')
+    st := db.prepare(sql.view())?
+    n := 0i64
+    if st.step()? == .row {
+        rw := st.row()?
+        n = rw.int(0i32)
+    }
+    st.finalize()
+    return .ok(n)
+}
+
+@private(file)
+selectPrefix :: fn($T: type, tname: str) -> String {
+    r :: T.Info.record() ?? return String.from("SELECT 1")
+    sql := String.from("SELECT ")
+    first := true
+    #for m in r.members {
+        if !m.tag(ignore).isSome() {
+            if !first { sql.pushStr(", ") }
+            first = false
+            cName := match m.tag(col) {
+                .some(c) => if c.name.len() > 0usize { String.from(c.name) } else { snakeName(m.name) },
+                .none => snakeName(m.name),
+            }
+            sql.pushChar('"')
+            sql.pushStr(cName.view())
+            sql.pushChar('"')
+        }
+    }
+    sql.pushStr(" FROM \"")
+    sql.pushStr(tname)
+    sql.pushChar('"')
+    return sql
+}
