@@ -8,12 +8,21 @@ use std.core.compiler.{ target }
 using #if target().os == .macos {
     use.export std.window.platform.apple.{ MacWindow }
     NativeWindow :: MacWindow
+} else #if target().os == .ios {
+    use.export std.window.platform.ios.{ IosWindow }
+    NativeWindow :: IosWindow
+} else #if target().os == .android {
+    use.export std.window.platform.android.{ AndroidWindow }
+    NativeWindow :: AndroidWindow
 } else #if target().os == .linux {
     use.export std.window.platform.linux.{ LinuxWindow }
     NativeWindow :: LinuxWindow
 } else #if target().isWindows() {
     use.export std.window.platform.windows.{ Win32Window }
     NativeWindow :: Win32Window
+} else #if target().isWasm() {
+    use.export std.window.platform.web.{ WebWindow }
+    NativeWindow :: WebWindow
 } else {
     use std.core.base
     use std.core.option.{ Option }

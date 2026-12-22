@@ -1,0 +1,87 @@
+//! Web / WebAssembly HTML `<canvas>` window backend.
+
+use std.core.compiler.{ target }
+
+using #if target().isWasm() {
+use std.collections.vec.{ Vec }
+use std.core.base
+use std.core.geom.{ Insets }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+use std.gfx.color.{ Bgra8 }
+use std.window.types.{ Event, RawWindowHandle, WindowConfig, WindowError }
+use.syntax std.core.syntax
+
+@extern("dark_web_present_bgra8", lib = "env")
+webPresentBgra8 :: fn(canvasId: u32, pixels: Ptr(u8), width: u32, height: u32)
+
+/// WebAssembly browser `<canvas>` window backend.
+WebWindow :: struct {
+    canvasId: u32,
+    width: u32,
+    height: u32,
+    scaleFactor: f32,
+    safeArea: Insets,
+    open: bool,
+    events: Vec(Event),
+    eventHead: usize,
+}
+
+extend WebWindow {
+    @inline empty :: fn() -> Self = .{
+        canvasId = 0u32,
+        width = 0u32,
+        height = 0u32,
+        scaleFactor = 1.0f32,
+        safeArea = .zero(),
+        open = false,
+        events = .new(),
+        eventHead = 0usize,
+    }
+
+    open :: fn(config: WindowConfig) -> Result(Self, WindowError) {
+        if config.width == 0u32 || config.height == 0u32 {
+            return .err(.invalidSize)
+        }
+        return .ok(.{
+            canvasId = 1u32,
+            width = config.width,
+            height = config.height,
+            scaleFactor = 1.0f32,
+            safeArea = .zero(),
+            open = true,
+            events = .new(),
+            eventHead = 0usize,
+        })
+    }
+
+    setTitle :: fn(inout self, _title: str) {}
+    rawHandle :: fn(in self) -> RawWindowHandle = .web(self.canvasId)
+
+    presentBgra8 :: fn(in self, pixels: []Bgra8, width: u32, height: u32) {
+        unsafe { webPresentBgra8(self.canvasId, pixels.asPtr().cast(u8), width, height) }
+    }
+
+    pushEvent :: fn(inout self, ev: move Event) {
+        self.events.push(move ev)
+    }
+
+    pollEvent :: fn(inout self) -> Option(Event) {
+        if self.eventHead < self.events.len() {
+            ev := self.events[self.eventHead]
+            self.eventHead += 1usize
+            if self.eventHead == self.events.len() {
+                self.events.clear()
+                self.eventHead = 0usize
+            }
+            return .some(ev)
+        }
+        return .none
+    }
+
+    close :: fn(inout self) {
+        self.open = false
+    }
+}
+}

@@ -11,6 +11,7 @@ use std.collections.vec.{ Vec }
 use std.context.{ context }
 use std.core.assert.{ assert }
 use std.core.base
+use std.core.geom.{ Insets }
 use std.core.geom.vec
 use std.core.mem.{ alignOf, sizeOf }
 use std.core.option.{ Option }
@@ -138,6 +139,12 @@ UiSession :: struct {
     focusedId: Option(UiId) = .none,
     /// Last known pointer position in logical window pixels.
     pointerPos: f32x2 = [0.0, 0.0],
+    /// Current OS safe-area insets (notch, Dynamic Island, status/home bars on iOS/Android).
+    safeArea: Insets = .zero(),
+    /// Active primary touch finger ID for single-touch-to-pointer synthesis on mobile/tablet.
+    activeTouchId: Option(u64) = .none,
+    /// `true` while a text input widget holds focus (mobile shells use this to show/hide the soft keyboard).
+    textInputActive: bool = false,
 
     /// Persistent scroll offsets keyed by [`UiId`].
     scrollOffsets: Dict(UiId, f32x2) = .new(),
@@ -320,6 +327,14 @@ activeSession :: fn() -> Ptr(UiSession) {
 activeTheme :: fn() -> Theme {
     s := activeSession()
     return unsafe { s.*.theme }
+}
+
+/// Returns the active OS safe-area insets from `context.user` (zero on desktop).
+safeAreaInsets :: fn() -> Insets {
+    if context.user.find(Ptr(UiSession)) is .some(p) {
+        return unsafe { p.*.safeArea }
+    }
+    return Insets.zero()
 }
 
 /// Marks the active [`UiSession`] dirty if one is bound in `context.user`.

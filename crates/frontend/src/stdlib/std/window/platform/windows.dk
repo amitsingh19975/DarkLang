@@ -151,6 +151,11 @@ static inline int32_t dark_win32_poll_event(DarkWin32Win *w, DarkWin32Event *out
             case WM_MBUTTONUP:   out->kind = 6; out->a = 2; return 1;
             case WM_KEYDOWN:     out->kind = 8; out->a = (uint32_t)msg.wParam; return 1;
             case WM_KEYUP:       out->kind = 9; out->a = (uint32_t)msg.wParam; return 1;
+            case WM_CHAR:
+                if (msg.wParam >= 32 && msg.wParam != 127 && (out->mods & (2u | 8u)) == 0) {
+                    out->kind = 12; out->a = (uint32_t)msg.wParam; return 1;
+                }
+                break;
             default: break;
         }
     }
@@ -315,6 +320,10 @@ extend Win32Window {
             8i32 => .some(.keyDown(decodeWinKey(ev.a), mods)),
             9i32 => .some(.keyUp(decodeWinKey(ev.a), mods)),
             10i32 => .some(.focusChanged(ev.a != 0u32)),
+            12i32 => match char.fromU32(ev.a) {
+                .some(ch) => .some(.textInput(ch)),
+                .none => .none,
+            },
             _ => .none,
         }
     }

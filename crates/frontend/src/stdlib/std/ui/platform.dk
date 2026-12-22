@@ -7,7 +7,7 @@ use std.string.{ String }
 use std.window.{ Modifiers }
 use.syntax std.core.syntax
 
-using #if target().isApple() {
+using #if target().os == .macos {
     use.export std.ui.platform.apple.a11y.{ AppleA11yBackend }
     use std.ui.platform.apple.clipboard.{ appleClipboardGet, appleClipboardSet }
 
@@ -20,21 +20,59 @@ using #if target().isApple() {
     /// Returns `true` when the OS line-start/end modifier is held (`Cmd` on macOS).
     @inline isLineJumpMod :: fn(mods: Modifiers) -> bool = mods.meta && !mods.alt
 
-    /// Reads plain UTF-8 text from the native OS clipboard.
+    /// Reads plain UTF-8 text from the native macOS clipboard.
     clipboardGet :: fn() -> String = appleClipboardGet()
 
-    /// Writes plain UTF-8 [`text`] to the native OS clipboard.
+    /// Writes plain UTF-8 [`text`] to the native macOS clipboard.
     clipboardSet :: fn(text: str) {
         appleClipboardSet(text)
     }
-} else {
-    /// Returns `true` when the OS primary shortcut modifier is held (`Ctrl` on Windows/Linux).
+} else #if target().os == .ios {
+    use std.ui.platform.ios.clipboard.{ iosClipboardGet, iosClipboardSet }
+
+    /// Returns `true` when the OS primary shortcut modifier is held (`Cmd` on iPadOS/iOS hardware keyboard).
+    @inline isPrimaryShortcutMod :: fn(mods: Modifiers) -> bool = mods.meta && !mods.ctrl
+
+    /// Returns `true` when the OS word-navigation/deletion modifier is held (`Option` on iPadOS/iOS).
+    @inline isWordJumpMod :: fn(mods: Modifiers) -> bool = mods.alt && !mods.meta
+
+    /// Returns `true` when the OS line-start/end modifier is held (`Cmd` on iPadOS/iOS).
+    @inline isLineJumpMod :: fn(mods: Modifiers) -> bool = mods.meta && !mods.alt
+
+    /// Reads plain UTF-8 text from the native iOS pasteboard.
+    clipboardGet :: fn() -> String = iosClipboardGet()
+
+    /// Writes plain UTF-8 [`text`] to the native iOS pasteboard.
+    clipboardSet :: fn(text: str) {
+        iosClipboardSet(text)
+    }
+} else #if target().isWindows() {
+    use std.ui.platform.windows.clipboard.{ winClipboardGet, winClipboardSet }
+
+    /// Returns `true` when the OS primary shortcut modifier is held (`Ctrl` on Windows).
     @inline isPrimaryShortcutMod :: fn(mods: Modifiers) -> bool = mods.ctrl && !mods.meta
 
-    /// Returns `true` when the OS word-navigation/deletion modifier is held (`Ctrl` on Windows/Linux).
+    /// Returns `true` when the OS word-navigation/deletion modifier is held (`Ctrl` on Windows).
     @inline isWordJumpMod :: fn(mods: Modifiers) -> bool = mods.ctrl && !mods.alt
 
-    /// Returns `true` when the OS line-start/end modifier is held (`false` on Windows/Linux — use `Home`/`End`).
+    /// Returns `true` when the OS line-start/end modifier is held (`false` on Windows — use `Home`/`End`).
+    @inline isLineJumpMod :: fn(mods: Modifiers) -> bool = false
+
+    /// Reads plain UTF-8 text from the native Windows clipboard.
+    clipboardGet :: fn() -> String = winClipboardGet()
+
+    /// Writes plain UTF-8 [`text`] to the native Windows clipboard.
+    clipboardSet :: fn(text: str) {
+        winClipboardSet(text)
+    }
+} else {
+    /// Returns `true` when the OS primary shortcut modifier is held (`Ctrl` on Linux/Android/Web).
+    @inline isPrimaryShortcutMod :: fn(mods: Modifiers) -> bool = mods.ctrl && !mods.meta
+
+    /// Returns `true` when the OS word-navigation/deletion modifier is held (`Ctrl` on Linux/Android/Web).
+    @inline isWordJumpMod :: fn(mods: Modifiers) -> bool = mods.ctrl && !mods.alt
+
+    /// Returns `true` when the OS line-start/end modifier is held (`false` on Linux/Android/Web — use `Home`/`End`).
     @inline isLineJumpMod :: fn(mods: Modifiers) -> bool = false
 
     /// Reads plain UTF-8 text from the OS clipboard (no-op fallback).

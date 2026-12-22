@@ -17,7 +17,8 @@ use.export std.gfx.layout.{ Align, AlignSelf, DisplayMode, FlexWrap, Justify, Le
 use.export std.gfx.text.{ FontWeight }
 
 // MARK: Layer 1 — Platform Shell
-use.export std.ui.shell.{ AppShell, NativeShell, ShellConfig, runApp }
+use.export std.ui.shell.{ AppShell, NativeShell, ShellConfig, UiDriver, runApp }
+use.export std.window.{ KeyboardKind }
 
 // MARK: Layer 2 — Core UI Engine
 use.export std.ui.a11y.{
@@ -42,6 +43,7 @@ use.export std.ui.state.{
     activeTheme,
     announce,
     markDirty,
+    safeAreaInsets,
     withSession,
     withTheme,
 }
@@ -62,6 +64,7 @@ use.export std.ui.widgets.{
     hstack,
     image,
     progressBar,
+    safeArea,
     scrollView,
     slider,
     spacer,

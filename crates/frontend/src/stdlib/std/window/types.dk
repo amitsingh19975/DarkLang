@@ -2,7 +2,7 @@
 
 use std.core.base
 use std.core.cmp.{ PartialEq, Eq }
-use std.core.geom.{ Size }
+use std.core.geom.{ Insets, Size }
 use std.core.ptr.{ Ptr }
 use.syntax std.core.syntax
 
@@ -191,6 +191,15 @@ extend Key: PartialEq {
 
 extend Key: Eq {}
 
+/// Soft keyboard layout hint for mobile platforms (iOS / Android).
+KeyboardKind :: enum {
+    default,
+    numeric,
+    email,
+    url,
+    password,
+}
+
 /// Window and input events returned by [`std.window.Window.pollEvent`].
 Event :: enum {
     /// The user clicked the window close button or pressed the OS close shortcut.
@@ -199,6 +208,8 @@ Event :: enum {
     resized(u32, u32),
     /// The window's display DPI scale factor changed.
     scaleFactorChanged(f32),
+    /// The safe-area insets (notch, Dynamic Island, status/nav bars) changed.
+    safeAreaChanged(Insets),
     /// The window gained (`true`) or lost (`false`) keyboard focus.
     focusChanged(bool),
     /// The pointer moved to [`f32x2`] in top-left y-down content coordinates.
@@ -209,24 +220,44 @@ Event :: enum {
     mouseUp(MouseButton, f32x2, Modifiers),
     /// Mouse wheel or trackpad scroll delta `(dx, dy)`.
     mouseWheel(f32x2, Modifiers),
+    /// A finger touched down (`touchId`, logical content position).
+    touchBegan(u64, f32x2),
+    /// A finger moved (`touchId`, logical content position).
+    touchMoved(u64, f32x2),
+    /// A finger lifted (`touchId`, logical content position).
+    touchEnded(u64, f32x2),
+    /// A touch sequence was cancelled by the OS (`touchId`).
+    touchCancelled(u64),
     /// A logical key was pressed.
     keyDown(Key, Modifiers),
     /// A logical key was released.
     keyUp(Key, Modifiers),
-    /// A Unicode scalar value entered via keyboard text input.
+    /// A Unicode scalar value entered via keyboard or IME text input.
     textInput(char),
     /// The OS requested that the window contents be redrawn.
     redrawRequested,
+    /// The application was moved to the background / suspended (iOS / Android).
+    suspended,
+    /// The application returned to the foreground / resumed (iOS / Android).
+    resumed,
+    /// The OS signalled memory pressure (drop caches / atlases if possible).
+    lowMemory,
 }
 
 /// Platform-native window handles for attaching GPU APIs (Metal, Vulkan, WebGPU, Direct3D, OpenGL).
 RawWindowHandle :: enum {
     /// macOS AppKit `NSWindow*` and `NSView*` (content view).
     appKit(Ptr(u8), Ptr(u8)),
+    /// iOS UIKit `UIWindow*` and `UIView*` (root view).
+    uiKit(Ptr(u8), Ptr(u8)),
+    /// Android NDK `ANativeWindow*`.
+    android(Ptr(u8)),
     /// Linux X11 `Display*` and XID `Window`.
     xlib(Ptr(u8), u64),
     /// Windows Win32 `HWND` and `HINSTANCE`.
     win32(Ptr(u8), Ptr(u8)),
+    /// Web/WASM HTML `<canvas>` handle ID.
+    web(u32),
     /// In-memory headless window (no OS surface).
     headless,
 }

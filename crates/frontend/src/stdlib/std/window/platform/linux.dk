@@ -147,9 +147,20 @@ static inline int32_t dark_x11_poll_event(DarkX11Win *w, DarkX11Event *out) {
                 out->kind = (ev.type == ButtonPress) ? 5 : 6;
                 out->a = ev.xbutton.button;
                 return 1;
-            case KeyPress:
+            case KeyPress: {
+                out->kind = 8;
+                out->a = (uint32_t)XLookupKeysym(&ev.xkey, 0);
+                out->mods = dark_x11_mods(ev.xkey.state);
+                char buf[8];
+                KeySym ks = 0;
+                int n = XLookupString(&ev.xkey, buf, (int)sizeof(buf), &ks, NULL);
+                if (n == 1 && (unsigned char)buf[0] >= 0x20 && (unsigned char)buf[0] <= 0x7E) {
+                    out->b = (uint32_t)(unsigned char)buf[0];
+                }
+                return 1;
+            }
             case KeyRelease:
-                out->kind = (ev.type == KeyPress) ? 8 : 9;
+                out->kind = 9;
                 out->a = (uint32_t)XLookupKeysym(&ev.xkey, 0);
                 out->mods = dark_x11_mods(ev.xkey.state);
                 return 1;
@@ -221,6 +232,8 @@ LinuxWindow :: struct {
     height: u32,
     scaleFactor: f32,
     open: bool,
+    @private(file)
+    pendingTextChar: u32 = 0u32,
 }
 
 extend LinuxWindow {
@@ -284,6 +297,11 @@ extend LinuxWindow {
     /// Polls the next X11 event and translates it into [`Event`], or `.none`.
     pollEvent :: fn(inout self) -> Option(Event) {
         if !self.open { return .none }
+        if self.pendingTextChar != 0u32 {
+            ch := self.pendingTextChar
+            self.pendingTextChar = 0u32
+            return .some(.textInput(ch))
+        }
         h := self.handle ?? return .none
         evBuf: [1]x11.DarkX11Event = [
             x11.DarkX11Event.{ kind = 0i32, a = 0u32, b = 0u32, x = 0.0f32, y = 0.0f32, mods = 0u32 },
@@ -321,7 +339,12 @@ extend LinuxWindow {
                 return .some(.mouseUp(btn, pos, mods))
             },
             7i32 => .some(.mouseWheel(pos, mods)),
-            8i32 => .some(.keyDown(decodeKeysym(ev.a), mods)),
+            8i32 => {
+                if ev.b != 0u32 && !mods.ctrl && !mods.alt && !mods.meta {
+                    self.pendingTextChar = ev.b
+                }
+                return .some(.keyDown(decodeKeysym(ev.a), mods))
+            },
             9i32 => .some(.keyUp(decodeKeysym(ev.a), mods)),
             10i32 => .some(.focusChanged(ev.a != 0u32)),
             11i32 => .some(.redrawRequested),

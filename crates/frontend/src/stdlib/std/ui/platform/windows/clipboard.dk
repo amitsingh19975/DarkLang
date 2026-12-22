@@ -1,0 +1,83 @@
+//! Windows native clipboard bridge (`CF_UNICODETEXT`) for `std.ui`.
+
+use std.core.compiler.{ target }
+
+using #if target().isWindows() {
+use std.collections.vec.{ Vec }
+use std.core.base
+use std.core.ptr.{ Ptr }
+use std.core.str.{ str }
+use std.string.{ String }
+use.syntax std.core.syntax
+
+winpb :: use @c(
+    "<windows.h>",
+    code = "
+#include <stdint.h>
+#include <string.h>
+
+static inline void dark_win_clipboard_set(const uint8_t *bytes, size_t len) {
+    if (!OpenClipboard(NULL)) return;
+    EmptyClipboard();
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, (const char *)bytes, (int)len, NULL, 0);
+    if (wlen >= 0) {
+        HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, (size_t)(wlen + 1) * sizeof(wchar_t));
+        if (hMem) {
+            wchar_t *dst = (wchar_t *)GlobalLock(hMem);
+            if (dst) {
+                MultiByteToWideChar(CP_UTF8, 0, (const char *)bytes, (int)len, dst, wlen);
+                dst[wlen] = 0;
+                GlobalUnlock(hMem);
+                SetClipboardData(CF_UNICODETEXT, hMem);
+            } else {
+                GlobalFree(hMem);
+            }
+        }
+    }
+    CloseClipboard();
+}
+
+static inline size_t dark_win_clipboard_get(uint8_t *outBuf, size_t cap) {
+    if (!OpenClipboard(NULL)) return 0;
+    HANDLE hData = GetClipboardData(CF_UNICODETEXT);
+    if (!hData) {
+        CloseClipboard();
+        return 0;
+    }
+    const wchar_t *src = (const wchar_t *)GlobalLock(hData);
+    if (!src) {
+        CloseClipboard();
+        return 0;
+    }
+    int len = WideCharToMultiByte(CP_UTF8, 0, src, -1, NULL, 0, NULL, NULL);
+    size_t u8Len = (len > 1) ? (size_t)(len - 1) : 0;
+    if (outBuf && cap > 0 && u8Len > 0) {
+        WideCharToMultiByte(CP_UTF8, 0, src, -1, (char *)outBuf, (int)cap, NULL, NULL);
+    }
+    GlobalUnlock(hData);
+    CloseClipboard();
+    return u8Len;
+}
+",
+)
+
+/// Writes UTF-8 [`text`] to the Windows system clipboard (`Ctrl+C` / `Ctrl+X`).
+winClipboardSet :: fn(text: str) {
+    bytes := text.asBytes()
+    unsafe { winpb.dark_win_clipboard_set(bytes.asPtr(), bytes.len().to(u64)) }
+}
+
+/// Reads the current UTF-8 text from the Windows system clipboard (`Ctrl+V`), or returns empty string.
+winClipboardGet :: fn() -> String {
+    len := unsafe { winpb.dark_win_clipboard_get(Ptr(u8).fromAddr(0u64), 0u64) }.to(usize)
+    if len == 0usize {
+        return String.new()
+    }
+    buf := Vec(u8).withCapacity(len)
+    for _ in 0usize..len {
+        buf.push(0u8)
+    }
+    _ = unsafe { winpb.dark_win_clipboard_get(buf.asSlice().asPtr(), len.to(u64)) }
+    return String.from(unsafe { str.fromBytesUnchecked(buf.asSlice()) })
+}
+}

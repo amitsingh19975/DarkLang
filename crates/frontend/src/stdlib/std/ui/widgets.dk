@@ -7,6 +7,7 @@
 use std.core.assert.{ assert }
 use std.core.base
 use std.core.geom.{ Insets }
+use std.core.geom.vec
 use std.core.option.{ Option }
 use std.core.str.{ str }
 use std.core.test.{ test }
@@ -18,7 +19,7 @@ use std.string.{ String }
 use std.ui.a11y.{ A11yAction, A11yProps, A11yRole, UiId }
 use std.ui.platform.{ clipboardGet, clipboardSet, isLineJumpMod, isPrimaryShortcutMod, isWordJumpMod }
 use std.ui.runtime.{ UiFrame, UiHarness, UiNode, UiNodeKind, activeFrame }
-use std.ui.state.{ Signal, State, activeSession, activeTheme }
+use std.ui.state.{ Signal, State, activeSession, activeTheme, safeAreaInsets }
 use std.ui.style.{ Style }
 use std.ui.theme.{ Theme }
 use std.window.{ Event, Key, Modifiers }
@@ -62,6 +63,39 @@ vstack :: fn(
     unsafe { f.*.pushParent(idx) }
     body()
     unsafe { f.*.popParent() }
+}
+
+/// Vertical container that automatically pads its content by the OS safe-area insets
+/// (iOS notch / Dynamic Island / home indicator, Android status / navigation bars).
+safeArea :: fn(
+    gap: f32 = 0.0,
+    padding: Insets = .zero(),
+    align: Align = .stretch,
+    justify: Justify = .start,
+    flex: f32 = 1.0,
+    style: Style = .{},
+    key: str = "",
+    a11y: A11yProps = .{},
+    body: inout fn(),
+) {
+    sa := safeAreaInsets()
+    combined := Insets.{
+        top = sa.top + padding.top,
+        right = sa.right + padding.right,
+        bottom = sa.bottom + padding.bottom,
+        left = sa.left + padding.left,
+    }
+    vstack(
+        gap = gap,
+        padding = combined,
+        align = align,
+        justify = justify,
+        flex = flex,
+        style = style,
+        key = key,
+        a11y = a11y,
+        body = &body,
+    )
 }
 
 /// Horizontal Flexbox stack (`row` direction).
@@ -859,4 +893,53 @@ renderTestUi :: fn(inout s: TestUiState) {
     tfId := harness.session.a11yTree.nodes[tfIdx].id
     harness.sendA11yAction(tfId, .setValue(String.from("Dark"))) { renderTestUi(&st) }
     assert(st.name.value.view() == "Dark")
+}
+
+#[test]
+`std.ui cross-platform touch, safeArea, and soft-keyboard state` :: fn() {
+    harness := UiHarness.new(320u32, 240u32, Theme.dark())
+    taps := Signal(i64).new(0i64)
+    note := Signal(String).new(String.from(""))
+
+    // 1. Safe-area inset shifts content down by `top = 44.0`.
+    harness.sendEvent(.safeAreaChanged(Insets.{ top = 44.0, right = 0.0, bottom = 34.0, left = 0.0 })) {
+        safeArea(gap = 8.0) {
+            if button("Tap Me") {
+                taps.set(taps.get() + 1i64)
+            }
+            textField(&note, placeholder = "Note", a11y = .{ label = "Note Input" })
+        }
+    }
+    btnIdx := harness.session.a11yTree.findByRoleAndLabel(.button, "Tap Me") ?? panic("missing button")
+    btnRect := harness.session.a11yTree.nodes[btnIdx].bounds
+    assert(btnRect.y >= 44.0)
+
+    // 2. Single-touch tap synthesizes pointer down/up and activates button.
+    center := f32x2.new(btnRect.x + btnRect.w * 0.5, btnRect.y + btnRect.h * 0.5)
+    harness.sendEvent(.touchBegan(1u64, center)) {
+        safeArea(gap = 8.0) {
+            if button("Tap Me") { taps.set(taps.get() + 1i64) }
+            textField(&note, placeholder = "Note", a11y = .{ label = "Note Input" })
+        }
+    }
+    harness.sendEvent(.touchEnded(1u64, center)) {
+        safeArea(gap = 8.0) {
+            if button("Tap Me") { taps.set(taps.get() + 1i64) }
+            textField(&note, placeholder = "Note", a11y = .{ label = "Note Input" })
+        }
+    }
+    assert(taps.get() == 1i64)
+    assert(!harness.session.textInputActive)
+
+    // 3. Tapping textField activates `session.textInputActive` (for mobile soft keyboard).
+    tfIdx := harness.session.a11yTree.findByRoleAndLabel(.textField, "Note Input") ?? panic("missing tf")
+    tfRect := harness.session.a11yTree.nodes[tfIdx].bounds
+    tfCenter := f32x2.new(tfRect.x + tfRect.w * 0.5, tfRect.y + tfRect.h * 0.5)
+    harness.sendEvent(.touchBegan(2u64, tfCenter)) {
+        safeArea(gap = 8.0) {
+            if button("Tap Me") { taps.set(taps.get() + 1i64) }
+            textField(&note, placeholder = "Note", a11y = .{ label = "Note Input" })
+        }
+    }
+    assert(harness.session.textInputActive)
 }

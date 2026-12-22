@@ -1,0 +1,189 @@
+//! iOS UIKit window backend (`UIWindow` + `CALayer` + `UITouch` + `safeAreaInsets`).
+
+use std.core.compiler.{ target }
+
+using #if target().os == .ios {
+use std.collections.vec.{ Vec }
+use std.core.base
+use std.core.geom.{ Insets }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+use std.gfx.color.{ Bgra8 }
+use std.window.types.{ Event, RawWindowHandle, WindowConfig, WindowError }
+use.syntax std.core.syntax
+
+uikit :: use @objc(
+    "<UIKit/UIKit.h>",
+    "<QuartzCore/QuartzCore.h>",
+    "<CoreGraphics/CoreGraphics.h>",
+    framework = ["UIKit", "QuartzCore", "CoreGraphics", "Foundation"],
+    code = "
+#include <stdint.h>
+#include <stdlib.h>
+
+typedef struct {
+    void *uiWindow;
+    void *rootView;
+    void *layer;
+    void *colorSpace;
+    uint32_t width;
+    uint32_t height;
+    float scaleFactor;
+    float safeTop, safeRight, safeBottom, safeLeft;
+    uint8_t open;
+} DarkIosWin;
+
+static inline DarkIosWin * _Nullable dark_ios_win_open(void) {
+    @autoreleasepool {
+        CGRect bounds = [[UIScreen mainScreen] bounds];
+        CGFloat scale = [[UIScreen mainScreen] scale];
+        UIWindow *win = [[UIWindow alloc] initWithFrame:bounds];
+        UIViewController *vc = [[UIViewController alloc] init];
+        [win setRootViewController:vc];
+        [win makeKeyAndVisible];
+        UIView *view = [vc view];
+        CALayer *layer = [view layer];
+        [layer setContentsScale:scale];
+        UIEdgeInsets sa = [win safeAreaInsets];
+
+        DarkIosWin *w = (DarkIosWin *)calloc(1, sizeof(DarkIosWin));
+        if (!w) return NULL;
+        w->uiWindow = (__bridge_retained void *)win;
+        w->rootView = (__bridge void *)view;
+        w->layer = (__bridge void *)layer;
+        w->colorSpace = (void *)CGColorSpaceCreateDeviceRGB();
+        w->width = (uint32_t)bounds.size.width;
+        w->height = (uint32_t)bounds.size.height;
+        w->scaleFactor = (scale > 1.0) ? (float)scale : 1.0f;
+        w->safeTop = (float)sa.top;
+        w->safeRight = (float)sa.right;
+        w->safeBottom = (float)sa.bottom;
+        w->safeLeft = (float)sa.left;
+        w->open = 1;
+        return w;
+    }
+}
+
+static inline void dark_ios_win_present_bgra8(DarkIosWin *w, const uint8_t *pixels, uint32_t width, uint32_t height) {
+    if (!w || !w->open || !pixels || width == 0 || height == 0) return;
+    @autoreleasepool {
+        CALayer *layer = (__bridge CALayer *)w->layer;
+        CGColorSpaceRef cs = (CGColorSpaceRef)w->colorSpace;
+        size_t rowBytes = (size_t)width * 4u;
+        CFDataRef data = CFDataCreate(kCFAllocatorDefault, pixels, (CFIndex)(rowBytes * (size_t)height));
+        if (!data) return;
+        CGDataProviderRef provider = CGDataProviderCreateWithCFData(data);
+        CGImageRef img = CGImageCreate(
+            width, height, 8, 32, rowBytes, cs,
+            kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little,
+            provider, NULL, false, kCGRenderingIntentDefault
+        );
+        if (img) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            [layer setContents:(__bridge id)img];
+            [CATransaction commit];
+            CGImageRelease(img);
+        }
+        CGDataProviderRelease(provider);
+        CFRelease(data);
+    }
+}
+
+static inline void dark_ios_win_close(DarkIosWin *w) {
+    if (!w) return;
+    w->open = 0;
+    if (w->colorSpace) { CGColorSpaceRelease((CGColorSpaceRef)w->colorSpace); w->colorSpace = NULL; }
+    if (w->uiWindow) { CFRelease(w->uiWindow); w->uiWindow = NULL; }
+    free(w);
+}
+",
+)
+
+/// Native iOS window backed by `UIWindow` + `CALayer` + `safeAreaInsets`.
+IosWindow :: struct {
+    handle: Option(Ptr(uikit.DarkIosWin)),
+    width: u32,
+    height: u32,
+    scaleFactor: f32,
+    safeArea: Insets,
+    open: bool,
+    events: Vec(Event),
+    eventHead: usize,
+}
+
+extend IosWindow {
+    @inline empty :: fn() -> Self = .{
+        handle = .none,
+        width = 0u32,
+        height = 0u32,
+        scaleFactor = 1.0f32,
+        safeArea = .zero(),
+        open = false,
+        events = .new(),
+        eventHead = 0usize,
+    }
+
+    open :: fn(_config: WindowConfig) -> Result(Self, WindowError) {
+        raw := unsafe { uikit.dark_ios_win_open() }
+        if raw.addr() == 0u64 {
+            return .err(.creationFailed)
+        }
+        w := unsafe { raw.* }
+        return .ok(.{
+            handle = .some(raw),
+            width = w.width,
+            height = w.height,
+            scaleFactor = w.scaleFactor,
+            safeArea = Insets.{ top = w.safeTop, right = w.safeRight, bottom = w.safeBottom, left = w.safeLeft },
+            open = true,
+            events = .new(),
+            eventHead = 0usize,
+        })
+    }
+
+    setTitle :: fn(inout self, _title: str) {}
+
+    rawHandle :: fn(in self) -> RawWindowHandle {
+        match self.handle {
+            .some(h) => {
+                w := unsafe { h.* }
+                return .uiKit(w.uiWindow, w.rootView)
+            },
+            .none => return .headless,
+        }
+    }
+
+    presentBgra8 :: fn(in self, pixels: []Bgra8, width: u32, height: u32) {
+        if self.handle is .some(h) {
+            unsafe { uikit.dark_ios_win_present_bgra8(h, pixels.asPtr().cast(u8), width, height) }
+        }
+    }
+
+    pushEvent :: fn(inout self, ev: move Event) {
+        self.events.push(move ev)
+    }
+
+    pollEvent :: fn(inout self) -> Option(Event) {
+        if self.eventHead < self.events.len() {
+            ev := self.events[self.eventHead]
+            self.eventHead += 1usize
+            if self.eventHead == self.events.len() {
+                self.events.clear()
+                self.eventHead = 0usize
+            }
+            return .some(ev)
+        }
+        return .none
+    }
+
+    close :: fn(inout self) {
+        self.open = false
+        if self.handle is .some(h) {
+            unsafe { uikit.dark_ios_win_close(h) }
+            self.handle = .none
+        }
+    }
+}
+}

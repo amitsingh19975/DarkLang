@@ -772,6 +772,17 @@ extend UiFrame {
         }
     }
 
+    @private(file)
+    updateTextInputActive :: fn(in self, inout session: UiSession) {
+        session.textInputActive = match session.focusedId {
+            .some(fid) => match self.findNodeIndex(fid) {
+                .some(idx) => self.nodes[idx].kind == .textField,
+                .none => false,
+            },
+            .none => false,
+        }
+    }
+
     /// Processes a window [`Event`] against the current laid-out frame, updating [`session`]
     /// and populating `self.pending` for widget callbacks on the next composition pass.
     dispatchWindowEvent :: fn(inout self, ev: Event, inout session: UiSession) {
@@ -817,10 +828,12 @@ extend UiFrame {
                         } else if self.nodes[idx].kind == .textField {
                             session.setCaret(id, self.nodes[idx].label.len())
                         }
+                        self.updateTextInputActive(&session)
                         session.markDirty()
                     },
                     .none => {
                         session.focusedId = .none
+                        session.textInputActive = false
                         session.markDirty()
                     },
                 }
@@ -862,6 +875,7 @@ extend UiFrame {
             .keyDown(k, mods) => {
                 if k == .tab {
                     session.focusedId = session.a11yTree.nextFocusable(session.focusedId, backwards = mods.shift)
+                    self.updateTextInputActive(&session)
                     session.markDirty()
                     return
                 }
@@ -900,6 +914,42 @@ extend UiFrame {
                         session.markDirty()
                     }
                 }
+            },
+            .safeAreaChanged(ins) => {
+                if ins != session.safeArea {
+                    session.safeArea = ins
+                    session.markDirty()
+                }
+            },
+            .touchBegan(tid, p) => {
+                if session.activeTouchId is .none {
+                    session.activeTouchId = .some(tid)
+                    self.dispatchWindowEvent(.mouseMoved(p), &session)
+                    self.dispatchWindowEvent(.mouseDown(.left, p, Modifiers.{}), &session)
+                }
+            },
+            .touchMoved(tid, p) => {
+                if session.activeTouchId is .some(cur) && cur == tid {
+                    self.dispatchWindowEvent(.mouseMoved(p), &session)
+                }
+            },
+            .touchEnded(tid, p) => {
+                if session.activeTouchId is .some(cur) && cur == tid {
+                    session.activeTouchId = .none
+                    self.dispatchWindowEvent(.mouseUp(.left, p, Modifiers.{}), &session)
+                    session.hoveredId = .none
+                }
+            },
+            .touchCancelled(tid) => {
+                if session.activeTouchId is .some(cur) && cur == tid {
+                    session.activeTouchId = .none
+                    session.activeId = .none
+                    session.hoveredId = .none
+                    session.markDirty()
+                }
+            },
+            .resumed => {
+                session.markDirty()
             },
             _ => {},
         }

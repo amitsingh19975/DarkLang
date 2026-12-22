@@ -1,0 +1,130 @@
+//! Android NDK window backend (`ANativeWindow` surface presentation + touch/lifecycle event queue).
+
+use std.core.compiler.{ target }
+
+using #if target().os == .android {
+use std.collections.vec.{ Vec }
+use std.core.base
+use std.core.geom.{ Insets }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+use std.gfx.color.{ Bgra8 }
+use std.window.types.{ Event, RawWindowHandle, WindowConfig, WindowError }
+use.syntax std.core.syntax
+
+ndk :: use @c(
+    "<android/native_window.h>",
+    lib = "android",
+    code = "
+#include <stdint.h>
+#include <string.h>
+
+static inline void dark_android_present_bgra8(ANativeWindow *win, const uint8_t *bgra, uint32_t width, uint32_t height) {
+    if (!win || !bgra || width == 0 || height == 0) return;
+    ANativeWindow_setBuffersGeometry(win, (int32_t)width, (int32_t)height, WINDOW_FORMAT_RGBA_8888);
+    ANativeWindow_Buffer buf;
+    if (ANativeWindow_lock(win, &buf, NULL) != 0) return;
+    uint32_t copyW = (uint32_t)buf.width < width ? (uint32_t)buf.width : width;
+    uint32_t copyH = (uint32_t)buf.height < height ? (uint32_t)buf.height : height;
+    uint8_t *dst = (uint8_t *)buf.bits;
+    for (uint32_t y = 0; y < copyH; y++) {
+        const uint8_t *srow = bgra + (size_t)y * (size_t)width * 4u;
+        uint8_t *drow = dst + (size_t)y * (size_t)buf.stride * 4u;
+        for (uint32_t x = 0; x < copyW; x++) {
+            drow[x * 4 + 0] = srow[x * 4 + 2]; // R
+            drow[x * 4 + 1] = srow[x * 4 + 1]; // G
+            drow[x * 4 + 2] = srow[x * 4 + 0]; // B
+            drow[x * 4 + 3] = srow[x * 4 + 3]; // A
+        }
+    }
+    ANativeWindow_unlockAndPost(win);
+}
+",
+)
+
+/// Native Android window backed by an `ANativeWindow*` provided by `ANativeActivity` / `SurfaceView`.
+AndroidWindow :: struct {
+    nativeWin: Option(Ptr(ndk.ANativeWindow)),
+    width: u32,
+    height: u32,
+    scaleFactor: f32,
+    safeArea: Insets,
+    open: bool,
+    events: Vec(Event),
+    eventHead: usize,
+}
+
+extend AndroidWindow {
+    @inline empty :: fn() -> Self = .{
+        nativeWin = .none,
+        width = 0u32,
+        height = 0u32,
+        scaleFactor = 1.0f32,
+        safeArea = .zero(),
+        open = false,
+        events = .new(),
+        eventHead = 0usize,
+    }
+
+    open :: fn(config: WindowConfig) -> Result(Self, WindowError) {
+        if config.width == 0u32 || config.height == 0u32 {
+            return .err(.invalidSize)
+        }
+        return .ok(.{
+            nativeWin = .none,
+            width = config.width,
+            height = config.height,
+            scaleFactor = 1.0f32,
+            safeArea = .zero(),
+            open = true,
+            events = .new(),
+            eventHead = 0usize,
+        })
+    }
+
+    /// Attaches an `ANativeWindow*` received from Android's `onNativeWindowCreated` callback.
+    attachNativeWindow :: fn(inout self, win: Ptr(u8), width: u32, height: u32, density: f32 = 1.0) {
+        self.nativeWin = .some(win.cast(ndk.ANativeWindow))
+        self.width = width
+        self.height = height
+        self.scaleFactor = density.max(1.0)
+        self.events.push(.resized(width, height))
+    }
+
+    setTitle :: fn(inout self, _title: str) {}
+
+    rawHandle :: fn(in self) -> RawWindowHandle = match self.nativeWin {
+        .some(w) => .android(w.cast(u8)),
+        .none => .headless,
+    }
+
+    presentBgra8 :: fn(in self, pixels: []Bgra8, width: u32, height: u32) {
+        if self.nativeWin is .some(w) {
+            unsafe { ndk.dark_android_present_bgra8(w, pixels.asPtr().cast(u8), width, height) }
+        }
+    }
+
+    pushEvent :: fn(inout self, ev: move Event) {
+        self.events.push(move ev)
+    }
+
+    pollEvent :: fn(inout self) -> Option(Event) {
+        if self.eventHead < self.events.len() {
+            ev := self.events[self.eventHead]
+            self.eventHead += 1usize
+            if self.eventHead == self.events.len() {
+                self.events.clear()
+                self.eventHead = 0usize
+            }
+            return .some(ev)
+        }
+        return .none
+    }
+
+    close :: fn(inout self) {
+        self.open = false
+        self.nativeWin = .none
+    }
+}
+}

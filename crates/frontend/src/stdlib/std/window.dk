@@ -43,7 +43,7 @@
 use std.collections.vec.{ Vec }
 use std.core.assert.{ assert }
 use std.core.base
-use std.core.geom.{ Rect, Size }
+use std.core.geom.{ Insets, Rect, Size }
 use std.core.option.{ Option }
 use std.core.result.{ Result }
 use std.core.test.{ test }
@@ -58,6 +58,7 @@ use.syntax std.core.syntax
 use.export std.window.types.{
     Event,
     Key,
+    KeyboardKind,
     Modifiers,
     MouseButton,
     RawWindowHandle,
@@ -74,6 +75,7 @@ HeadlessWindow :: struct {
     width: u32,
     height: u32,
     scaleFactor: f32,
+    safeArea: Insets,
     open: bool,
     events: Vec(Event),
     eventHead: usize,
@@ -86,6 +88,7 @@ extend HeadlessWindow {
         width = 0u32,
         height = 0u32,
         scaleFactor = 1.0f32,
+        safeArea = .zero(),
         open = false,
         events = .new(),
         eventHead = 0usize,
@@ -100,6 +103,7 @@ extend HeadlessWindow {
             width = config.width,
             height = config.height,
             scaleFactor = 1.0f32,
+            safeArea = .zero(),
             open = true,
             events = .new(),
             eventHead = 0usize,
@@ -110,7 +114,7 @@ extend HeadlessWindow {
         self.title = String.from(title)
     }
 
-    pushEvent :: fn(inout self, ev: Event) {
+    pushEvent :: fn(inout self, ev: move Event) {
         match ev {
             .resized(w, h) => {
                 if w > 0u32 && h > 0u32 {
@@ -122,6 +126,9 @@ extend HeadlessWindow {
                 if s > 0.0f32 {
                     self.scaleFactor = s
                 }
+            },
+            .safeAreaChanged(ins) => {
+                self.safeArea = ins
             },
             _ => {},
         }
@@ -218,6 +225,10 @@ extend Window {
     @inline
     scaleFactor :: fn(in self) -> f32 = if self.isHeadless { self.headlessWin.scaleFactor } else { self.native.scaleFactor }
 
+    /// Returns the OS safe-area insets (notch / Dynamic Island / status & navigation bars; zero on desktop).
+    @inline
+    safeAreaInsets :: fn(in self) -> Insets = if self.isHeadless { self.headlessWin.safeArea } else { Insets.zero() }
+
     /// Returns the total number of frames presented to this window.
     @inline
     framesPresented :: fn(in self) -> u64 = self.frameCount
@@ -244,9 +255,9 @@ extend Window {
     }
 
     /// Injects a synthetic [`Event`] into a headless window's event queue (no-op on native windows).
-    pushEvent :: fn(inout self, ev: Event) {
+    pushEvent :: fn(inout self, ev: move Event) {
         if self.isHeadless {
-            self.headlessWin.pushEvent(ev)
+            self.headlessWin.pushEvent(move ev)
         }
     }
 
