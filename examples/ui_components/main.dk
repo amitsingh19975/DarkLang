@@ -107,19 +107,9 @@ VirtualFeedItem :: struct {
     subtitle: String,
 }
 
-appendU64 :: fn(inout out: String, n: u64) {
-    if n >= 10u64 {
-        appendU64(&out, n / 10u64)
-    }
-    digits := ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
-    out.pushStr(digits[(n % 10u64).to(usize)])
-}
-
 makeInitialFeed :: fn() -> Vec(VirtualFeedItem) {
     v := Vec(VirtualFeedItem).new()
     for i in 0u64..80u64 {
-        t := String.from("Feed Item #")
-        appendU64(&t, i + 1u64)
         sub := if i == 42u64 {
             String.from("Pinned target · KeyPath id = \\Self.id")
         } else if (i % 3u64) == 0u64 {
@@ -127,7 +117,7 @@ makeInitialFeed :: fn() -> Vec(VirtualFeedItem) {
         } else {
             String.from("Virtualized · O(visible) nodes")
         }
-        v.push(VirtualFeedItem.{ id = 1000u64 + i, title = t, subtitle = sub })
+        v.push(VirtualFeedItem.{ id = 1000u64 + i, title = f"Feed Item #{i + 1u64}", subtitle = sub })
     }
     return v
 }
@@ -146,9 +136,7 @@ virtualListPage :: fn(lastAction: State(String)) {
             hstack(gap = 8.0, align = .center) {
                 heading("Infinite Virtual List", role = .headline)
                 spacer()
-                cntLabel := String.from("")
-                appendU64(&cntLabel, infCount.get().to(u64))
-                cntLabel.pushStr(" rows")
+                cntLabel := f"{infCount.get()} rows"
                 badge(cntLabel.view(), tone = .accent)
             }
             text("Auto-measured via LazyFenwick (no itemHeight). Scroll to bottom to auto-load +100 rows.", role = .caption, muted = true)
@@ -166,12 +154,7 @@ virtualListPage :: fn(lastAction: State(String)) {
             }
 
             range := infScroll.visibleRange()
-            meta := String.from("First visible: #")
-            appendU64(&meta, infScroll.firstVisibleItemIndex().to(u64))
-            meta.pushStr(" · Mounted: ")
-            appendU64(&meta, range.0.to(u64))
-            meta.pushStr("..")
-            appendU64(&meta, range.1.to(u64))
+            meta := f"First visible: #{infScroll.firstVisibleItemIndex()} · Mounted: {range.0}..{range.1}"
             text(meta.view(), role = .caption2, muted = true)
 
             nearEnd := virtualList(
@@ -182,16 +165,13 @@ virtualListPage :: fn(lastAction: State(String)) {
                 nearEndThreshold = 180.0,
                 key = "vl-inf",
             ) { |idx|
-                title := String.from("Infinite Row #")
-                appendU64(&title, idx.to(u64))
+                title := f"Infinite Row #{idx}"
                 if listRow(
                     title.view(),
                     subtitle = "Auto-measured · O(visible) nodes",
                     key = "vl-row",
                 ) {
-                    msg := String.from("Clicked Infinite Row #")
-                    appendU64(&msg, idx.to(u64))
-                    lastAction.set(msg)
+                    lastAction.set(f"Clicked Infinite Row #{idx}")
                 }
             }
             if nearEnd && infCount.get() < 10_000usize {
@@ -214,11 +194,9 @@ virtualListPage :: fn(lastAction: State(String)) {
                     nextPrependId.set(if nid > 1u64 { nid - 1u64 } else { 1u64 })
                     feedItems.mutate(fn(inout vec: Vec(VirtualFeedItem)) {
                         next := Vec(VirtualFeedItem).new()
-                        t := String.from("Prepended #")
-                        appendU64(&t, nid)
                         next.push(VirtualFeedItem.{
                             id = nid,
-                            title = t,
+                            title = f"Prepended #{nid}",
                             subtitle = String.from("Inserted at index 0 — existing IDs preserved"),
                         })
                         for i in 0usize..vec.len() {
@@ -252,9 +230,7 @@ virtualListPage :: fn(lastAction: State(String)) {
                         subtitle = item.subtitle.view(),
                         key = "vl-kp-row",
                     ) {
-                        msg := String.from("Selected ")
-                        msg.pushStr(item.title.view())
-                        lastAction.set(msg)
+                        lastAction.set(f"Selected {item.title.view()}")
                     }
                 }
             }
