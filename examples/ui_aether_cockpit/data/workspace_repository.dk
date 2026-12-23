@@ -18,6 +18,7 @@ use std.ui.{ State, Tone, spawnBg }
 use std.uuid.{ Uuid }
 
 use .domain_models.{
+    agentScreenRules,
     AgentTask,
     CockpitState,
     ContextModuleMeta,
@@ -549,6 +550,8 @@ approveContract :: fn(app: State(CockpitState), showToast: State(bool), checks: 
         prompt.pushStr("\nThis must hold:\n")
         prompt.pushStr(confirm)
     }
+    screenRules := agentScreenRules()
+    prompt.pushStr(screenRules.view())
     cmd := buildAgentShellCommand(runner.view(), prompt.view())
     app.mutate { |inout s| s.draft.active = false }
     dispatchRun(app, showToast, idx, request.view(), cmd.view(), true, checks, touches, confirm)

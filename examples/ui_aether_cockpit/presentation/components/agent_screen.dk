@@ -1,0 +1,114 @@
+//! A reply that carries a screen: an agent may end with a ```ui block, which is drawn here with `std.ui.doc`.
+//! Its buttons only write into the message box or open a view; the user still sends, and agrees the contract.
+
+use std.collections.vec.{ Vec }
+use std.string.{ String }
+use std.ui.{
+    State,
+    UiDoc,
+    UiDocEvent,
+    UiDocNode,
+    activeTheme,
+    button,
+    focusField,
+    hstack,
+    parseUiDoc,
+    renderDoc,
+    text,
+    useStateWith,
+    vstack,
+}
+
+use .domain_models.{ AGENT_ACTIONS }
+
+/// A reply cut around its first ```ui block.
+ReplyParts :: struct {
+    before: String,
+    screen: String,
+    after: String,
+}
+
+@private(file)
+addLine :: fn(out: inout String, line: str) {
+    if out.view().len() > 0usize { out.pushStr("\n") }
+    out.pushStr(line)
+}
+
+@private(file)
+splitReply :: fn(reply: str) -> ReplyParts {
+    parts := ReplyParts.{ before = String.new(), screen = String.new(), after = String.new() }
+    place := 0usize
+    for line in reply.split("\n") {
+        if place == 0usize && line.trim() == "```ui" {
+            place = 1usize
+        } else if place == 1usize && line.trim() == "```" {
+            place = 2usize
+        } else if place == 0usize {
+            addLine(&parts.before, line)
+        } else if place == 1usize {
+            addLine(&parts.screen, line)
+        } else {
+            addLine(&parts.after, line)
+        }
+    }
+    return parts
+}
+
+@private(file)
+answer :: fn(event: UiDocEvent, viewIdx: State(usize), steerInput: State(String)) {
+    action := event.action.view()
+    if action == "changes.review" {
+        viewIdx.set(1usize)
+        return
+    }
+    message := if action == "plan.approve" { String.from("Go ahead.") } else { String.from("Change the plan: ") }
+    if action == "plan.approve" {
+        for i in 0usize..event.checked.len() {
+            message.pushStr(if i == 0usize { " Also: " } else { ", " })
+            message.pushStr(event.checked[i].view())
+        }
+    }
+    steerInput.set(move message)
+    focusField("steer-input")
+}
+
+/// The reply of one turn: its text, and the screen it sent, if it sent one.
+agentReply :: fn(viewIdx: State(usize), steerInput: State(String), taskId: i64, si: usize, reply: str) {
+    th := activeTheme()
+    parts := splitReply(reply)
+    if parts.before.view().len() > 0usize {
+        text(parts.before.view(), role = .body)
+    }
+    if parts.screen.view().len() > 0usize {
+        key := f"agent-screen-{taskId}-{si}"
+        doc := useStateWith(key = key.view()) {
+            parseUiDoc(parts.screen.view(), AGENT_ACTIONS.asSlice()) ?? UiDoc.{ nodes = Vec(UiDocNode).new() }
+        }
+        readable := doc.withRef { |d| d.nodes.len() > 0usize }
+        if readable {
+            if renderDoc(doc, key = key.view(), source = "Drawn from the reply") is .some(event) {
+                answer(event, viewIdx, steerInput)
+            }
+        } else if parseUiDoc(parts.screen.view(), AGENT_ACTIONS.asSlice()) is .err(errors) {
+            vstack(gap = 4.0, key = key.view()) {
+                text("The reply's screen could not be drawn", role = .body, color = .some(th.danger))
+                list := String.new()
+                for i in 0usize..errors.len() {
+                    line := f"{errors[i].path.view()}: {errors[i].message.view()}"
+                    text(line.view(), role = .footnote)
+                    addLine(&list, line.view())
+                }
+                hstack {
+                    if button("Tell the agent", variant = .tonal, tone = .neutral, size = .sm, key = "screen-errors") {
+                        message := f"Your ui block has mistakes:\n{list.view()}"
+                        steerInput.set(String.from(message.view()))
+                        focusField("steer-input")
+                    }
+                }
+            }
+        }
+    }
+    if parts.after.view().len() > 0usize {
+        text(parts.after.view(), role = .body)
+    }
+}

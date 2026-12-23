@@ -36,6 +36,7 @@ use .domain_models.{ CockpitState, StepStatus, runThatChanged }
 use .data_workspace.{ applyTask, approveContract, openFileInCodeLens, removeTaskCopy, toggleRun }
 use .data_verify.{ detectChecks }
 use .ui_composer.{ agentComposer }
+use .ui_agent_screen.{ agentReply }
 
 chatHeader :: fn(
     app: State(CockpitState),
@@ -77,7 +78,16 @@ chatHeader :: fn(
 }
 
 /// One request and its reply.
-turn :: fn(app: State(CockpitState), viewIdx: State(usize), showToast: State(bool), si: usize, asked: str, reply: str, status: StepStatus) {
+turn :: fn(
+    app: State(CockpitState),
+    viewIdx: State(usize),
+    steerInput: State(String),
+    showToast: State(bool),
+    si: usize,
+    asked: str,
+    reply: str,
+    status: StepStatus,
+) {
     th := activeTheme()
     hstack(justify = .end) {
         box(
@@ -100,7 +110,8 @@ turn :: fn(app: State(CockpitState), viewIdx: State(usize), showToast: State(boo
         }
     }
     if reply.len() > 0usize {
-        text(reply, role = .body)
+        taskId := app.withRef { |s| s.tasks[s.activeTaskIdx].id }
+        agentReply(viewIdx, steerInput, taskId, si, reply)
     }
     proofCard(app, viewIdx, si)
     runRow(app, showToast, si)
@@ -366,7 +377,7 @@ chatView :: fn(
                             asked := app.withRef { |s| String.from(s.tasks[idx].steps[si].title.view()) }
                             reply := app.withRef { |s| String.from(s.tasks[idx].steps[si].output.view()) }
                             status := app.withRef { |s| s.tasks[idx].steps[si].status }
-                            turn(app, viewIdx, showToast, si, asked.view(), reply.view(), status)
+                            turn(app, viewIdx, steerInput, showToast, si, asked.view(), reply.view(), status)
                         }
                         changesCard(app, viewIdx, showToast)
                     }

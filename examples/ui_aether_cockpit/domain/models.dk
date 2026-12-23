@@ -4,7 +4,7 @@ use std.collections.vec.{ Vec }
 use std.core.option.{ Option }
 use std.db.{ col, table }
 use std.string.{ String }
-use std.ui.{ State, Tone }
+use std.ui.{ State, Tone, uiDocSchema }
 use std.uuid.{ Uuid }
 
 // MARK: Formatting Helpers
@@ -25,6 +25,20 @@ fmtTokensK :: fn(tokens: i64) -> String {
     whole := tenths / 10i64
     frac := tenths % 10i64
     return f"{whole}.{frac}k"
+}
+
+// MARK: Screens in replies
+
+/// What a button in an agent's screen may ask for. None of them runs anything.
+AGENT_ACTIONS: const [3]str = ["plan.approve", "plan.revise", "changes.review"]
+
+/// The part of an agent's instructions that says how to send a screen.
+agentScreenRules :: fn() -> String {
+    rules := String.from("\nIf a small screen would help the user answer (a plan to approve, options to tick), end your reply with one fenced block that opens with ```ui and holds it.\n")
+    schema := uiDocSchema(AGENT_ACTIONS.asSlice())
+    rules.pushStr(schema.view())
+    rules.pushStr("plan.approve and plan.revise write the user's answer, with the ticked keys, into their message box. changes.review opens the changed files.\n")
+    return rules
 }
 
 // MARK: Enums
