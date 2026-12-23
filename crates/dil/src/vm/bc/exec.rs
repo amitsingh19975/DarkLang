@@ -1280,11 +1280,13 @@ impl Vm {
                             fail!(format!("calls nested deeper than {max}"));
                         }
                         let callee: &Bc = match s.bc.get() {
-                            Some(cb) => &**cb,
+                            // SAFETY: the VM owns the code and outlives the run
+                            Some(cb) => unsafe { &*cb.as_ptr() },
                             None => match self.bc_for(&s.callable) {
                                 Some(cb) => {
-                                    let _ = s.bc.set(cb);
-                                    &**s.bc.get().expect("just set")
+                                    let _ = s.bc.set(Arc::downgrade(&cb));
+                                    // SAFETY: the VM owns the code and outlives the run
+                                    unsafe { &*Arc::as_ptr(&cb) }
                                 }
                                 None => fail!(format!("`{}` cannot run here", s.name)),
                             },

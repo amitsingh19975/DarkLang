@@ -6,7 +6,7 @@
 //! across calls, with wide (`i65..=i128`) and aggregate values flattened into adjacent words and
 //! rare boxed values (`>i128`, `f80`, `f128`, vectors, unions) kept in a side stack.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 
 use dark_lang_adt::map::FastMap;
 #[cfg(debug_assertions)]
@@ -387,7 +387,8 @@ struct SlowSite {
 struct Site {
     name: Arc<str>,
     callable: Arc<Callable>,
-    bc: OnceLock<Arc<Bc>>,
+    /// Not owning, as a function that calls itself would keep its own code alive (see [`Vm::keep_bc`]).
+    bc: OnceLock<Weak<Bc>>,
 }
 
 pub(super) struct Bc {
@@ -551,7 +552,7 @@ impl Vm {
         };
         let fc = self.function_code(unit, *op, code).ok()?;
         if let Some(done) = fc.bc.get() {
-            return done.clone();
+            return done.as_ref().and_then(Weak::upgrade);
         }
         if let Some(t) = TENTATIVE.with(|t| {
             t.borrow()
@@ -585,7 +586,7 @@ impl Vm {
             }
             if outermost {
                 for entry in t.drain(..) {
-                    let _ = entry.code.bc.set(entry.built);
+                    entry.code.bc.get_or_init(|| self.keep_bc(entry.built));
                 }
             } else {
                 t.push(Tentative {
@@ -596,10 +597,19 @@ impl Vm {
             }
         });
         if outermost {
-            fc.bc.get_or_init(|| built).clone()
+            fc.bc.get_or_init(|| self.keep_bc(built)).as_ref().and_then(Weak::upgrade)
         } else {
             built
         }
+    }
+
+    /// Makes the VM the owner of `built`: it lives as long as the VM, and functions and call sites only point at it.
+    fn keep_bc(&self, built: Option<Arc<Bc>>) -> Option<Weak<Bc>> {
+        built.map(|bc| {
+            let weak = Arc::downgrade(&bc);
+            self.inner.compiled.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(bc);
+            weak
+        })
     }
 
     pub(super) fn callee_ok(&self, callable: &Arc<Callable>) -> bool {

@@ -430,11 +430,11 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                             }
                         } else {
                             let callee_bc = match s.bc.get() {
-                                Some(cb) => cb,
+                                Some(cb) => cb.upgrade()?,
                                 None => {
                                     let cb = vm.bc_for(&s.callable)?;
-                                    let _ = s.bc.set(cb);
-                                    s.bc.get()?
+                                    let _ = s.bc.set(Arc::downgrade(&cb));
+                                    cb
                                 }
                             };
                             if COMPILING.with(|c| c.borrow().contains(&callee_bc.func)) {
@@ -442,9 +442,9 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                             }
                             let callee_code = callee_bc
                                 .jit
-                                .get_or_init(|| compile_with::<HostBackend>(vm, callee_bc))
+                                .get_or_init(|| compile_with::<HostBackend>(vm, &callee_bc))
                                 .as_ref()?;
-                            let callee_params = expand_param_slots(callee_bc)?;
+                            let callee_params = expand_param_slots(&callee_bc)?;
                             if args.len() != callee_params.len() {
                                 return None;
                             }

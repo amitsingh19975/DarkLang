@@ -728,8 +728,9 @@ pub struct FuncCode {
     /// Every value of the function is a number (an integer of up to 64 bits, a float of up to 64, an address): its registers hold nothing that is freed, so
     /// the frame is dropped by moving the end of the register file back.
     pub scalar_only: bool,
-    /// The other interpreter's code for the function, when it qualifies for it (see [`super::bc`]).
-    pub(super) bc: std::sync::OnceLock<Option<std::sync::Arc<super::bc::Bc>>>,
+    /// The other interpreter's code for the function, when it qualifies for it (see [`super::bc`]). The VM owns it: the code holds this function, so a
+    /// strong handle here would keep both, and the IR context they were made in, for ever.
+    pub(super) bc: std::sync::OnceLock<Option<std::sync::Weak<super::bc::Bc>>>,
     /// The plans for continuing the function in native code from a loop header (`osr`), made when a loop gets hot.
     osr: std::sync::Mutex<
         std::collections::HashMap<(usize, bool), Option<std::sync::Arc<super::osr::Plan>>>,

@@ -5065,3 +5065,19 @@ func.func @open_and_panic() -> i32 {
     assert_eq!(vm.call("close", &[Value::Int(leaked_fd as i64)]), Ok(Value::Int(0)));
     assert!(vm.live_resources().is_empty());
 }
+
+#[test]
+fn a_dropped_vm_frees_the_code_of_functions_that_call_and_recurse() {
+    let ctx = Arc::new(Context::new());
+    let source = "func.func @inc(%a: i64) -> i64 {\n %one = arith.constant 1 : i64\n %r = arith.addi %a, %one : i64\n func.return %r : i64\n }\n\
+        func.func @down(%n: i64) -> i64 {\n %z = arith.constant 0 : i64\n %c = arith.cmpi eq, %n, %z : i64\n cf.cond_br %c, ^done, ^more\n^done:\n func.return %z : i64\n^more:\n \
+        %one = arith.constant 1 : i64\n %m = arith.subi %n, %one : i64\n %r = func.call @down(%m) : (i64) -> i64\n %s = func.call @inc(%r) : (i64) -> i64\n func.return %s : i64\n }";
+    let module = parse_module(&ctx, source, "t").unwrap();
+    let vm = Vm::new();
+    vm.add_module(ctx.clone(), module, "t").unwrap();
+    for _ in 0..3 {
+        assert_eq!(vm.call("down", &[Value::Int(20)]), Ok(Value::Int(20)));
+    }
+    drop(vm);
+    assert_eq!(Arc::strong_count(&ctx), 1);
+}

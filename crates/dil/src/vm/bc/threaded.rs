@@ -1231,11 +1231,12 @@ fn exec_call_slow(
                 return;
             }
             let callee: *const Bc = match s.bc.get() {
-                Some(cb) => Arc::as_ptr(cb),
+                // owned by the VM, which outlives the run
+                Some(cb) => cb.as_ptr(),
                 None => match vm.bc_for(&s.callable) {
                     Some(cb) => {
-                        let _ = s.bc.set(cb);
-                        Arc::as_ptr(s.bc.get().expect("just set"))
+                        let _ = s.bc.set(Arc::downgrade(&cb));
+                        Arc::as_ptr(&cb)
                     }
                     None => {
                         fail_at(ctx, ip, ops, format!("`{}` cannot run here", s.name));
@@ -1398,7 +1399,7 @@ fn op_call(ip: *const Op, r: *mut i64, ops: *const Op, bc: *const Bc, ctx: *mut 
                     let vm = &*c.vm;
                     vm.inner.runtime.note_call(*id);
                     let entry = vm.inner.runtime.entry(*id);
-                    let callee = Arc::as_ptr(callee_arc);
+                    let callee = callee_arc.as_ptr();
                     let callee_ref = &*callee;
                     let new_base = c.base + bc_ref.slots;
                     let need = new_base + callee_ref.slots;

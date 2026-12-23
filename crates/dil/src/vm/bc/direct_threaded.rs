@@ -1141,11 +1141,12 @@ fn exec_call_slow(
                 return None;
             }
             let callee: *const Bc = match s.bc.get() {
-                Some(cb) => Arc::as_ptr(cb),
+                // owned by the VM, which outlives the run
+                Some(cb) => cb.as_ptr(),
                 None => match vm.bc_for(&s.callable) {
                     Some(cb) => {
-                        let _ = s.bc.set(cb);
-                        Arc::as_ptr(s.bc.get().expect("just set"))
+                        let _ = s.bc.set(Arc::downgrade(&cb));
+                        Arc::as_ptr(&cb)
                     }
                     None => {
                         fail_at(ctx, ip, ops, format!("`{}` cannot run here", s.name));
@@ -1306,7 +1307,7 @@ fn d_call(ip: *const DirectOp, r: *mut i64, ops: *const DirectOp, bc: *const Bc,
         if c.call_hook.is_none() && !c.profiling && bc_ref.nboxed == 0 && c.frames.len() < c.max {
             if let Callable::Ir { id, stub, .. } = &*s.callable {
                 if let Some(callee_arc) = s.bc.get() {
-                    let callee = Arc::as_ptr(callee_arc);
+                    let callee = callee_arc.as_ptr();
                     let callee_ref = &*callee;
                     if let Some(stream) = callee_ref.direct.get() {
                         let vm = &*c.vm;

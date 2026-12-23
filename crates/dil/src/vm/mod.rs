@@ -845,6 +845,8 @@ struct Inner {
     stubs: AppendVec<Stub>,
     /// The C function pointers made for IR functions (`func.constant`), by name.
     c_pointers: ConcurrentMap<String, usize>,
+    /// The bytecode made for functions (see [`Vm::bc_for`]).
+    compiled: std::sync::Mutex<Vec<Arc<bc::Bc>>>,
     /// VM-internal unique handles for IR functions whose signatures include non-C aggregates (structs/tuples/arrays).
     ir_fn_pointers: ConcurrentMap<String, usize>,
     /// Reverse lookup from function pointer address (C trampoline or VM-internal handle) to VM function name.
@@ -1017,6 +1019,7 @@ impl Vm {
                 libraries: Libraries::default(),
                 stubs: Default::default(),
                 c_pointers: ConcurrentMap::default(),
+                compiled: Default::default(),
                 ir_fn_pointers: ConcurrentMap::default(),
                 fn_by_pointer: ConcurrentMap::default(),
                 ir_fn_tags: Default::default(),
