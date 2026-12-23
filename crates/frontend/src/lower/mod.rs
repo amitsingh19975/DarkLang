@@ -654,6 +654,9 @@ impl LowerSession {
                 let mut f = b.func(dil_context::SET_CELL);
                 f.private().args(&[("ctx", ptr)]);
                 f.declare();
+                let mut f = b.func(dil_context::CELL_OR);
+                f.private().args(&[("own", ptr)]).returns(&[ptr]);
+                f.declare();
             }
         }
         let tfin = std::time::Instant::now();
@@ -727,7 +730,7 @@ enum FnFail {
 /// The pass that hands the context along, and what it names.
 mod dil_context {
     pub(super) use dark_lang_dil::parser::passes::ThreadContextPass;
-    pub(super) use dark_lang_dil::parser::passes::{GET_CELL, SET_CELL};
+    pub(super) use dark_lang_dil::parser::passes::{CELL_OR, GET_CELL, SET_CELL};
 
     /// The call that reads the context (see the pass).
     pub(super) const CURRENT: &str = "dark_context";

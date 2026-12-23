@@ -94,7 +94,7 @@ pub(crate) mod place_tree;
 mod threads;
 mod thread_context;
 pub use forward_context::ForwardContextPass;
-pub use thread_context::{ThreadContextPass, GET_CELL, SET_CELL};
+pub use thread_context::{ThreadContextPass, CELL_OR, GET_CELL, SET_CELL};
 mod vrp;
 
 pub use affine_opt::{

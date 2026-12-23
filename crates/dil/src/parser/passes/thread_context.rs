@@ -18,6 +18,8 @@
 //! **Ambient** is for a VM that is given one module at a time, where a function of an earlier module is only a declaration in
 //! a later one, so no signature may change: the current context is a cell of the host's instead. A read is
 //! `__ct_context_get()`, a change `__ct_context_set(p)`, and an entry point sets the default and puts back what was there.
+//! The host may also call any other function directly, with the cell empty: a function that reads the context does as an
+//! entry point does, but keeps a current context there is (`__ct_context_or(own)`, the cell or else its own default).
 
 use dark_lang_common::index::Index as _;
 use smallvec::SmallVec;
@@ -62,6 +64,8 @@ pub struct ThreadContextPass {
 /// The host's cell of the current context, in ambient mode.
 pub const GET_CELL: &str = "__ct_context_get";
 pub const SET_CELL: &str = "__ct_context_set";
+/// The cell, or the address it is given when the cell is empty.
+pub const CELL_OR: &str = "__ct_context_or";
 
 /// How a function has its context.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -251,6 +255,18 @@ fn ambient(ed: &mut Editor<'_>, ctx: &Context, functions: &[(OpId, Has)], defaul
     };
     let get = symbol(ed, GET_CELL);
     let set = symbol(ed, SET_CELL);
+    let or = symbol(ed, CELL_OR);
+    // found before the reads are rewritten. `currentContext` hands out the address, which must outlive it: its callers see to it
+    let readers: ahash::AHashSet<OpId> = functions
+        .iter()
+        .filter(|&&(func, has)| {
+            let module: &Module = ed.module();
+            matches!(has, Has::Hidden | Has::Declared)
+                && written(module.get_ident(module.op(func).sym_name)) != CURRENT_FN
+                && ops_under(module, func).into_iter().any(|op| reads(module, ctx, op))
+        })
+        .map(|&(func, _)| func)
+        .collect();
     for op in ops_under(ed.module(), target) {
         if calls(ed.module(), ctx, op, CURRENT) {
             let result = ed.module().op(op).results[0].0;
@@ -265,7 +281,10 @@ fn ambient(ed: &mut Editor<'_>, ctx: &Context, functions: &[(OpId, Has)], defaul
         }
     }
     for &(func, has) in functions {
-        let (Has::Root, Some((name, ty))) = (has, default) else { continue };
+        let Some((name, ty)) = default else { continue };
+        if has != Has::Root && !readers.contains(&func) {
+            continue;
+        }
         let module = ed.module();
         let Some(entry) = module.op(func).regions.first().and_then(|&r| module.region(r).blocks.first().copied()) else { continue };
         let start = module.block(entry).head;
@@ -275,7 +294,11 @@ fn ambient(ed: &mut Editor<'_>, ctx: &Context, functions: &[(OpId, Has)], defaul
             .collect();
         let before = ed.create_op_before(ctx, start, "func.call", &[], &[ptr], &[("callee", get)]);
         let before = ed.module().op(before).results[0].0;
-        let own = root_context(ed, ctx, start, name, ty, ptr);
+        let mut own = root_context(ed, ctx, start, name, ty, ptr);
+        if has != Has::Root {
+            let chosen = ed.create_op_before(ctx, start, "func.call", &[own], &[ptr], &[("callee", or)]);
+            own = ed.module().op(chosen).results[0].0;
+        }
         ed.create_op_before(ctx, start, "func.call", &[own], &[], &[("callee", set)]);
         for back in returns {
             ed.create_op_before(ctx, back, "func.call", &[before], &[], &[("callee", set)]);

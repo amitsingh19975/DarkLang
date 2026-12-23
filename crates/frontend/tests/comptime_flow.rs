@@ -2127,3 +2127,26 @@ main :: fn() -> i64 = bad(1)
         "expected non-tail `@tailcall(must)` diagnostic, got:\n{err}"
     );
 }
+
+#[test]
+fn a_function_run_at_compile_time_directly_has_a_context() {
+    let src = r#"
+use std.string.{ String }
+
+size :: fn() -> usize {
+    a := String.from("abc")
+    b := String.from("defg")
+    return a.len() + b.len()
+}
+
+N :: #run String.from(".dk").len()
+M :: #run size() + size()
+
+main :: fn() -> i64 {
+    if N != 3 { return 1 }
+    if M != 14 { return 2 }
+    return 0
+}
+"#;
+    assert_eq!(run_main(src).unwrap(), Value::Int(0));
+}

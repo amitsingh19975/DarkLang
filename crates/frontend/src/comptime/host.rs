@@ -46,6 +46,8 @@ pub(crate) struct HostCxGuard {
     prev: Option<HostPtrs>,
     prev_allocs: Vec<*mut std::ffi::c_void>,
     prev_diags: Vec<EmittedDiag>,
+    /// The current context before the call: one that traps does not put it back itself.
+    prev_context: i64,
 }
 
 impl HostCxGuard {
@@ -61,12 +63,13 @@ impl HostCxGuard {
         });
         let prev_allocs = TEMP_ALLOCS.with(|a| std::mem::take(&mut *a.borrow_mut()));
         let prev_diags = EMITTED_DIAGS.with(|d| std::mem::take(&mut *d.borrow_mut()));
-        HostCxGuard { prev, prev_allocs, prev_diags }
+        HostCxGuard { prev, prev_allocs, prev_diags, prev_context: CONTEXT.with(Cell::get) }
     }
 }
 
 impl Drop for HostCxGuard {
     fn drop(&mut self) {
+        CONTEXT.with(|c| c.set(self.prev_context));
         let allocs = TEMP_ALLOCS.with(|a| std::mem::replace(&mut *a.borrow_mut(), std::mem::take(&mut self.prev_allocs)));
         if !allocs.is_empty() {
             HOST_CX.with(|cell| {
@@ -183,6 +186,13 @@ fn fast_cx(bail: *mut u8, f: impl FnOnce(&Session, &Stages) -> Option<i64>) -> i
 
 extern "C" fn fast_ct_context_get(_bail: *mut u8) -> i64 {
     CONTEXT.with(Cell::get)
+}
+
+extern "C" fn fast_ct_context_or(own: i64, _bail: *mut u8) -> i64 {
+    match CONTEXT.with(Cell::get) {
+        0 => own,
+        current => current,
+    }
 }
 
 extern "C" fn fast_ct_context_set(address: i64, _bail: *mut u8) -> i64 {
@@ -322,6 +332,10 @@ pub(crate) fn register_host_fns(vm: &Vm) {
         FastHostFn::Arity0(fast_ct_context_get),
         |_| Ok(Value::Int(CONTEXT.with(Cell::get))),
     );
+    let _ = vm.add_fast_host_function("__ct_context_or", FastHostFn::Arity1(fast_ct_context_or), |args| match args {
+        [Value::Int(own)] => Ok(Value::Int(fast_ct_context_or(*own, std::ptr::null_mut()))),
+        _ => Err("a context is given by its address".to_owned()),
+    });
     let _ = vm.add_fast_host_function(
         "__ct_context_set",
         FastHostFn::Arity1(fast_ct_context_set),
