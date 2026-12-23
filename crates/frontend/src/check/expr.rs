@@ -113,7 +113,7 @@ impl<'a> Checker<'a> {
                 }
                 Err(Visit::Error)
             }
-            K::Binary if self.side.state(n) == NodeState::Soft && self.walk.deferred_calls.contains_key(&n) => {
+            K::Binary | K::Postfix if self.side.state(n) == NodeState::Soft && self.walk.deferred_calls.contains_key(&n) => {
                 Ok(Val::DeferredCall(n))
             }
             K::Insert if self.side.state(n) == NodeState::Soft => match self.side.expansion(n) {
@@ -642,10 +642,18 @@ impl<'a> Checker<'a> {
                         let rhs = decl_tree.child(entity.node, 3);
                         let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
                         let env = Env::new(entity.file);
-                        let _ = folder.fold(&env, rhs);
-                        folder
-                            .last_expr_ty
-                            .unwrap_or_else(|| self.s.entities.nominal_type(enum_entity, &self.s.types))
+                        // `Option(i64).some(2)` and `Option(i64).none` say the type before the variant
+                        let callee = if decl_tree.kind(rhs) == K::Call { decl_tree.child(rhs, 0) } else { rhs };
+                        let written = (decl_tree.kind(callee) == K::Member)
+                            .then(|| folder.ty(&env, decl_tree.child(callee, 0)).ok())
+                            .flatten()
+                            .filter(|&ty| matches!(self.s.types.get(ty), Type::Nominal { entity, args } if *entity == enum_entity && !args.is_empty()));
+                        written.unwrap_or_else(|| {
+                            let _ = folder.fold(&env, rhs);
+                            folder
+                                .last_expr_ty
+                                .unwrap_or_else(|| self.s.entities.nominal_type(enum_entity, &self.s.types))
+                        })
                     } else {
                         self.s.entities.nominal_type(enum_entity, &self.s.types)
                     };
@@ -744,7 +752,11 @@ impl<'a> Checker<'a> {
                 self.side.set(n, NodeState::Done, Some(expected));
                 Ok(())
             }
-            Val::Typed(t) if self.keypath_coerces_to_fn(t, expected) => Ok(()),
+            // only a key path written here is a function: one held in a value stays a key path
+            Val::Typed(t) if self.keypath_coerces_to_fn(t, expected) => {
+                self.keypath_as_fn(n, t);
+                Ok(())
+            }
             Val::Typed(t) if self.keypath_coerces_to_field_path(t, expected) => Ok(()),
             Val::Typed(t) if self.some_fn_coerces_to_fn(t, expected) || self.fn_coerces_to_once(t, expected) => Ok(()),
             Val::Typed(t)
@@ -3350,6 +3362,22 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+        }
+        {
+            let instance = self.instance.as_ref();
+            let generic = (instance.is_none() && self.header.has_generic_params).then_some(self.me);
+            // (an instance's own header is concrete: the choice is written in the generic function's)
+            let written = match instance.and_then(|of| self.s.entities.header(of.f)) {
+                Some(Header::Function(h)) => h,
+                _ => &self.header,
+            };
+            crate::comptime::fold::Folder::new(self.s, self.stages).bind_choices(
+                &mut env,
+                self.s.entities.get(instance.map_or(self.me, |of| of.f)).file,
+                written,
+                |i| instance.and_then(|of| of.const_binders.iter().find(|&&(at, _)| at == i).map(|(_, v)| v.clone())),
+                generic,
+            );
         }
         for (k, &b) in self.header.nested_binders.iter().enumerate() {
             let idx = crate::types::header::NESTED_BINDERS + k as u16;

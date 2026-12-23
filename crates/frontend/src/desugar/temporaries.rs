@@ -9,6 +9,7 @@ use smallvec::SmallVec;
 
 use super::{Desugarer, Kind, LocalId};
 use crate::check::side::Resolution;
+use crate::comptime::value::CtValue;
 use crate::desugar::core::{CoreId, DropTarget};
 use crate::ids::TypeId;
 use crate::syntax::forms::BuiltinForm;
@@ -51,9 +52,28 @@ impl Desugarer<'_> {
                 _ => break,
             }
         }
-        if self.is_new_value(n) {
+        if t.kind(n) == K::Interp {
+            // the string reads what its placeholders hold (a plain one drops its own temporaries)
+            for c in t.nodes(n).filter(|&c| t.kind(c) == K::Placeholder) {
+                let held = t.child(c, 0);
+                if !self.ty(held).is_ok_and(|ty| self.is_plain(ty)) {
+                    self.root_temporary(held, found);
+                }
+            }
+        } else if self.is_new_value(n) {
             if self.ty(n).is_ok_and(|ty| self.needs_an_owner(ty)) {
                 found.push(n);
+            } else if t.kind(n) == K::Call && self.ty(n).is_ok_and(|ty| self.is_view(ty)) {
+                // `mk().view()`: the view is into what the call borrowed
+                self.borrowed_arguments(n, found);
+            } else if matches!(t.kind(n), K::StructLit | K::ImplicitStruct) {
+                // `N.{ name = mk() }`: the fields are views into what they were given
+                for field in t.nodes(n).filter(|&f| matches!(t.kind(f), K::FieldInit | K::NamedArg)) {
+                    let value = t.child(field, 1);
+                    if self.side.view_coerce(value).is_some() {
+                        self.root_temporary(value, found);
+                    }
+                }
             }
         } else if t.kind(n) == K::Call && self.called(n).is_some_and(|h| !gives_a_value(h)) {
             // a projection's place is in what it borrowed, which may itself be new (`first(make()).*`)
@@ -199,6 +219,15 @@ impl Desugarer<'_> {
             self.s.types.get(ty),
             Type::Int { .. } | Type::Index { .. } | Type::Float { .. } | Type::Within { .. } | Type::Mask { .. } | Type::Unit
         )
+    }
+
+    /// `str` or a slice.
+    fn is_view(&self, ty: TypeId) -> bool {
+        let wk = &self.s.well_known;
+        let is_str = wk.default_string.is_some_and(|e| {
+            matches!(self.s.entities.header(e), Some(Header::Constant(CtValue::Type(t))) if *t == ty)
+        });
+        is_str || matches!(self.s.types.get(ty), Type::Nominal { entity, .. } if Some(*entity) == wk.slice)
     }
 
     /// A type that is dropped by itself (one that must be dropped by hand is the checker's to report).

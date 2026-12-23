@@ -1400,7 +1400,7 @@ impl<'a> Checker<'a> {
             }
         }
 
-        // Resolve runtime formatting types and each placeholder's `show` / `debug` / `debugFields` method.
+        // Resolve runtime formatting types and each placeholder's `show` method.
         let wk = &self.s.well_known;
         let fmt_entities = [
             wk.text,

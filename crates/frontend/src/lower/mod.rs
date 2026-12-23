@@ -660,7 +660,14 @@ impl LowerSession {
             }
         }
         let tfin = std::time::Instant::now();
-        let mut built = b.finish().map_err(|e| LowerStop::Fail(format!("the lowered IR is wrong (a lowering bug):\n{e}")))?;
+        let mut built = b.finish().map_err(|e| {
+            // what an instance's check refused leaves a hole in the IR: the report above is the error, not the hole
+            LowerStop::Fail(if s.errors.seen_error() {
+                "stopped at the errors above".to_owned()
+            } else {
+                format!("the lowered IR is wrong (a lowering bug):\n{e}")
+            })
+        })?;
         self.finish_time += tfin.elapsed();
         if let Some(default) = &context {
             let roots = named_roots.iter().map(|(_, name)| name.clone()).collect();

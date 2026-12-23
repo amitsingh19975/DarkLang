@@ -1050,6 +1050,13 @@ impl<'a> FnCx<'a> {
                 }
             }
         }
+        Folder::new(self.s, self.stages).bind_choices(
+            &mut env,
+            self.s.entities.get(self.me).file,
+            self.h,
+            |i| self.inst.const_binders.iter().find(|&&(at, _)| at == i).map(|(_, v)| v.clone()),
+            None,
+        );
         for (i, p) in self.h.params.iter().enumerate().take(upto.max(self.h.params.len())) {
             let pt = match self.s.types.get(p.ty) {
                 Type::Dependent { .. } if i >= upto => continue,
@@ -1259,6 +1266,13 @@ impl<'a> FnCx<'a> {
 
     fn fold_env_in(&self, file: FileId) -> Env {
         let mut env = Env::new(file);
+        Folder::new(self.s, self.stages).bind_choices(
+            &mut env,
+            self.s.entities.get(self.me).file,
+            self.h,
+            |i| self.inst.const_binders.iter().find(|&&(at, _)| at == i).map(|(_, v)| v.clone()),
+            None,
+        );
         for (i, p) in self.h.params.iter().enumerate() {
             let is_dep = matches!(self.s.types.get(p.ty), Type::Dependent { .. })
                 || p.variadic.is_some_and(|v| matches!(self.s.types.get(v.elem()), Type::Dependent { .. }));

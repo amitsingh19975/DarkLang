@@ -90,6 +90,18 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A key path written where a function of its root is wanted is that function: the node takes the function's type,
+    /// which is what desugaring builds the closure from.
+    pub(super) fn keypath_as_fn(&mut self, n: NodeId, kp_ty: TypeId) {
+        let Some((root, result)) = self.keypath_parts(kp_ty) else { return };
+        if self.tree.kind(n) != K::KeyPath {
+            return;
+        }
+        let params = Box::new([root]);
+        let ty = self.s.types.intern(Type::Fn { params, result, thin: false, contextless: false, once: false });
+        self.side.set(n, NodeState::Done, Some(ty));
+    }
+
     /// Whether a soft root-inferred key path (`\.name`) can fit `expected`.
     pub(super) fn keypath_fits(&self, _n: NodeId, expected: TypeId) -> bool {
         if expected == self.s.types.deferred() || expected == self.s.types.error() {
@@ -218,7 +230,11 @@ impl<'a> Checker<'a> {
         }
         self.side.set(n, NodeState::Done, Some(kp_ty));
 
-        if kp_ty == expected || self.keypath_coerces_to_fn(kp_ty, expected) {
+        if self.keypath_coerces_to_fn(kp_ty, expected) {
+            self.keypath_as_fn(n, kp_ty);
+            return Ok(());
+        }
+        if kp_ty == expected {
             Ok(())
         } else {
             let (expected, found) = (self.ty_name(expected), self.ty_name(kp_ty));

@@ -19,6 +19,8 @@ use dark_lang_diagnostics::annotated_string::{AnnotatedString, AnnotatedStringBu
 
 use super::Tokens;
 use super::Tok;
+use super::ops::{OpInfo, declaration};
+use dark_lang_common::lexer::token_buffer::TokenIndex;
 use super::tree::{NodeId, NodeKind as K, Tree};
 
 /// A token a form matches: its kind and, for a word or an operator, its interned spelling (so a match is two integer
@@ -688,6 +690,8 @@ pub struct Forms {
     /// The file's syntax imports by the token their `use` is at: the group they activate, or none when the module
     /// they name doesn't exist.
     imports: Vec<(usize, Option<u8>)>,
+    /// The operators the files of this table declare with `@operator`, by the form group that activates them.
+    operators: Vec<(IdentifierId, OpInfo, u8)>,
     /// Deterministic 64-bit semantic fingerprint of all forms + syntax imports in this table (store-independent).
     fingerprint: u64,
 }
@@ -783,6 +787,10 @@ impl Forms {
     /// trusted packages' are added first, so they win over an import's. A `@shadow` form wins over the ones before it.
     /// A namespaced import's forms are compared only among themselves.
     pub fn add_file(&mut self, file: crate::ids::FileId, tree: &Tree, tokens: &Tokens, group: u8, namespaced: bool) {
+        // an operator can't be written after a namespace, so only a plain import brings it
+        if !namespaced {
+            self.add_operators(tokens, group.min(MAX_GROUP));
+        }
         for decl in tree.nodes(tree.root()) {
             let read = Reader {
                 tree,
@@ -833,6 +841,38 @@ impl Forms {
                 self.forms.push(form);
             }
         }
+    }
+
+    /// The top-level `@operator` declarations of a file.
+    fn add_operators(&mut self, tokens: &Tokens, group: u8) {
+        let mut depth = 0usize;
+        for i in 0..tokens.size() {
+            match tokens.get_kind(TokenIndex::new(i as i32)) {
+                Tok::LBrace => depth += 1,
+                Tok::RBrace => depth = depth.saturating_sub(1),
+                Tok::Operator if depth == 0 => {
+                    let Some((id, info)) = declaration(tokens, i) else { continue };
+                    self.operators.push((id, info, group));
+                    // by spelling: the fingerprint does not depend on the store the ids are of
+                    let text = tokens.get_token_text(TokenIndex::new(i as i32));
+                    for byte in text.bytes() {
+                        self.fingerprint = fnv_u64(self.fingerprint, u64::from(byte));
+                    }
+                    let what = info.infix.map_or(0, |g| u64::from(g.level())) * 4 + u64::from(info.prefix) * 2 + u64::from(info.postfix);
+                    self.fingerprint = fnv_u64(self.fingerprint, what * 64 + u64::from(group));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub fn has_operators(&self) -> bool {
+        !self.operators.is_empty()
+    }
+
+    /// The declarations of `id` in the groups that are `active`.
+    pub fn operators(&self, id: IdentifierId, active: u64) -> impl Iterator<Item = OpInfo> + '_ {
+        self.operators.iter().filter(move |(op, _, group)| *op == id && active & (1 << *group) != 0).map(|(_, info, _)| *info)
     }
 
     /// An entry form already a candidate, and active where `form` would be, with the same pattern.

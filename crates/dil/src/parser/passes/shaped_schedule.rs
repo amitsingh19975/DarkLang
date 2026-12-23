@@ -1595,9 +1595,48 @@ fn lower_dynamic_1d_kernel_to_gpu(ed: &mut Editor<'_>, ctx: &Context, k: &Gpu1DK
     ed.erase_op(k.loop_op);
 }
 
+/// The ops between the loops of a nest, told apart: those that are the same for every iteration are hoisted before the
+/// launch; those that follow the outer index (the overflow check of `i * w`) are done by each thread before the body.
+/// `None` when one of the latter can't be: it reads memory or does more than compute or assert.
+#[derive(Default)]
+struct BetweenLoops {
+    hoisted: Vec<OpId>,
+    per_thread: Vec<OpId>,
+}
+
+impl BetweenLoops {
+    fn add(&mut self, module: &Module, ops: &[OpId], ivs: &[ValueId], outer_op: OpId) -> Option<()> {
+        let made_by = |list: &[OpId], v: ValueId| matches!(module.value(v).def, ValueDef::OpResult { op, .. } if list.contains(&op));
+        for &op in ops {
+            let d = module.op(op);
+            if !d.regions.is_empty() {
+                return None;
+            }
+            let name = module.get_string(d.name);
+            let varies = d.operands.iter().any(|u| ivs.contains(&u.value) || made_by(&self.per_thread, u.value));
+            if varies {
+                if !is_gpu_safe_pure_op(name) {
+                    return None;
+                }
+                self.per_thread.push(op);
+            } else {
+                if name != "llvm.load" && !is_gpu_safe_pure_op(name) {
+                    return None;
+                }
+                if d.operands.iter().any(|u| is_defined_inside(module, u.value, outer_op) && !made_by(&self.hoisted, u.value)) {
+                    return None;
+                }
+                self.hoisted.push(op);
+            }
+        }
+        Some(())
+    }
+}
+
 struct Gpu2DKernel {
     outer_op: OpId,
     pre_inner_ops: Vec<OpId>,
+    per_thread_ops: Vec<OpId>,
     private_allocas: Vec<OpId>,
     lb0: BoundExpr,
     ub0: BoundExpr,
@@ -1624,20 +1663,9 @@ fn match_gpu_2d_affine_kernel(ctx: &Context, module: &Module, outer_op: OpId) ->
         return None;
     }
     let inner_op = oops[oops.len() - 2];
-    let pre_inner_ops = oops[..oops.len() - 2].to_vec();
-    for &pop in &pre_inner_ops {
-        let pd = module.op(pop);
-        if !pd.regions.is_empty() {
-            return None;
-        }
-        let pname = module.get_string(pd.name);
-        if pname != "llvm.load" && !is_gpu_safe_pure_op(pname) {
-            return None;
-        }
-        if pd.operands.iter().any(|u| u.value == iv0 || is_defined_inside(module, u.value, outer_op)) {
-            return None;
-        }
-    }
+    let mut between = BetweenLoops::default();
+    between.add(module, &oops[..oops.len() - 2], &[iv0], outer_op)?;
+    let BetweenLoops { hoisted: pre_inner_ops, per_thread: per_thread_ops } = between;
     let inner_name = module.get_string(module.op(inner_op).name);
     let (lb1, ub1, expected_yield) = if inner_name == "affine.for" {
         let (lb1, ub1, _) = affine_for_bounds(ctx, module, inner_op)?;
@@ -1763,7 +1791,7 @@ fn match_gpu_2d_affine_kernel(ctx: &Context, module: &Module, outer_op: OpId) ->
             return None;
         }
     }
-    Some(Gpu2DKernel { outer_op, pre_inner_ops, private_allocas, lb0, ub0, lb1, ub1, iv0, iv1, body_ops })
+    Some(Gpu2DKernel { outer_op, pre_inner_ops, per_thread_ops, private_allocas, lb0, ub0, lb1, ub1, iv0, iv1, body_ops })
 }
 
 fn lower_2d_kernel_to_gpu(ed: &mut Editor<'_>, ctx: &Context, k: &Gpu2DKernel) {
@@ -1829,7 +1857,7 @@ fn lower_2d_kernel_to_gpu(ed: &mut Editor<'_>, ctx: &Context, k: &Gpu2DKernel) {
     let gy = emit_before_val(ed, ctx, k.outer_op, "arith.divui", &[num_y, by], idx_ty, &[]);
     let gx = emit_before_val(ed, ctx, k.outer_op, "arith.divui", &[num_x, bx], idx_ty, &[]);
 
-    let buffers = collect_gpu_buffers(ed, ctx, k.outer_op, k.outer_op, &k.body_ops);
+    let buffers = collect_gpu_buffers(ed, ctx, k.outer_op, k.outer_op, &[k.per_thread_ops.as_slice(), &k.body_ops].concat());
     let mut launch_ops = vec![gx, gy, c1, bx, by, c1];
     launch_ops.extend_from_slice(&buffers);
     let launch = ed.create_op_before(ctx, k.outer_op, "gpu.launch", &launch_ops, &[], &[]);
@@ -1860,6 +1888,7 @@ fn lower_2d_kernel_to_gpu(ed: &mut Editor<'_>, ctx: &Context, k: &Gpu2DKernel) {
     remap.insert(k.iv0, i_val);
     remap.insert(k.iv1, j_val);
     clone_kernel_body_ops(ed, ctx, &k.private_allocas, iblk, &mut remap);
+    clone_kernel_body_ops(ed, ctx, &k.per_thread_ops, iblk, &mut remap);
     clone_kernel_body_ops(ed, ctx, &k.body_ops, iblk, &mut remap);
 
     ed.create_op_at(ctx, Place::End(iblk), "cf.br", &[], &[], &[], &[(done_blk, &[])]);
@@ -2684,6 +2713,7 @@ fn op_is_inside(module: &Module, op: OpId, ancestor: OpId) -> bool {
 struct Gpu3DKernel {
     outer_op: OpId,
     pre_ops: Vec<OpId>,
+    per_thread_ops: Vec<OpId>,
     /// Loop-private `llvm.alloca`s (and their outer GEPs) cloned inside each GPU thread's region.
     private_allocas: Vec<OpId>,
     lb0: BoundExpr,
@@ -2741,20 +2771,8 @@ fn match_gpu_3d_affine_kernel(ctx: &Context, module: &Module, outer_op: OpId) ->
         return None;
     }
     let mid_op = oops[oops.len() - 2];
-    let mut pre_ops = oops[..oops.len() - 2].to_vec();
-    for &pop in &pre_ops {
-        let pd = module.op(pop);
-        if !pd.regions.is_empty() {
-            return None;
-        }
-        let pname = module.get_string(pd.name);
-        if pname != "llvm.load" && !is_gpu_safe_pure_op(pname) {
-            return None;
-        }
-        if pd.operands.iter().any(|u| u.value == iv0 || is_defined_inside(module, u.value, outer_op)) {
-            return None;
-        }
-    }
+    let mut between = BetweenLoops::default();
+    between.add(module, &oops[..oops.len() - 2], &[iv0], outer_op)?;
     let (lb1, ub1, mid_yield) = loop_bounds_any(ctx, module, mid_op)?;
     let mreg = *module.op(mid_op).regions.first()?;
     if module.region(mreg).blocks.len() != 1 {
@@ -2767,25 +2785,8 @@ fn match_gpu_3d_affine_kernel(ctx: &Context, module: &Module, outer_op: OpId) ->
         return None;
     }
     let inner_op = mops[mops.len() - 2];
-    for &pop in &mops[..mops.len() - 2] {
-        let pd = module.op(pop);
-        if !pd.regions.is_empty() {
-            return None;
-        }
-        let pname = module.get_string(pd.name);
-        if pname != "llvm.load" && !is_gpu_safe_pure_op(pname) {
-            return None;
-        }
-        if pd.operands.iter().any(|u| {
-            u.value == iv0
-                || u.value == iv1
-                || (is_defined_inside(module, u.value, outer_op)
-                    && !matches!(module.value(u.value).def, ValueDef::OpResult { op, .. } if pre_ops.contains(&op)))
-        }) {
-            return None;
-        }
-        pre_ops.push(pop);
-    }
+    between.add(module, &mops[..mops.len() - 2], &[iv0, iv1], outer_op)?;
+    let BetweenLoops { hoisted: pre_ops, per_thread: per_thread_ops } = between;
     let (lb2, ub2, inner_yield) = loop_bounds_any(ctx, module, inner_op)?;
     let is_hoistable = |b: BoundExpr| match b {
         BoundExpr::Const(_) => true,
@@ -2891,6 +2892,7 @@ fn match_gpu_3d_affine_kernel(ctx: &Context, module: &Module, outer_op: OpId) ->
     Some(Gpu3DKernel {
         outer_op,
         pre_ops,
+        per_thread_ops,
         private_allocas,
         lb0,
         ub0,
@@ -2978,7 +2980,7 @@ fn lower_3d_kernel_to_gpu(ed: &mut Editor<'_>, ctx: &Context, k: &Gpu3DKernel) {
     let gy = emit_before_val(ed, ctx, k.outer_op, "arith.divui", &[num_y, by], idx_ty, &[]);
     let gx = emit_before_val(ed, ctx, k.outer_op, "arith.divui", &[num_x, bx], idx_ty, &[]);
 
-    let buffers = collect_gpu_buffers(ed, ctx, k.outer_op, k.outer_op, &k.body_ops);
+    let buffers = collect_gpu_buffers(ed, ctx, k.outer_op, k.outer_op, &[k.per_thread_ops.as_slice(), &k.body_ops].concat());
     let mut launch_ops = vec![gx, gy, gz, bx, by, bz];
     launch_ops.extend_from_slice(&buffers);
     let launch = ed.create_op_before(ctx, k.outer_op, "gpu.launch", &launch_ops, &[], &[]);
@@ -3018,6 +3020,7 @@ fn lower_3d_kernel_to_gpu(ed: &mut Editor<'_>, ctx: &Context, k: &Gpu3DKernel) {
     if !k.private_allocas.is_empty() {
         clone_kernel_body_ops(ed, ctx, &k.private_allocas, iblk, &mut remap);
     }
+    clone_kernel_body_ops(ed, ctx, &k.per_thread_ops, iblk, &mut remap);
     clone_kernel_body_ops(ed, ctx, &k.body_ops, iblk, &mut remap);
 
     ed.create_op_at(ctx, Place::End(iblk), "cf.br", &[], &[], &[], &[(done_blk, &[])]);

@@ -153,7 +153,10 @@ impl<'a> Desugarer<'a> {
     }
 
     pub(super) fn expr(&mut self, n: NodeId) -> Result<CoreId, String> {
-        if let Some(at) = self.temporaries.iter().position(|&(temp, _)| temp == n) {
+        // (a viewed one is kept where its view is made, `desugar_view_coerce_val`)
+        if let Some(at) = self.temporaries.iter().position(|&(temp, _)| temp == n)
+            && self.side.view_coerce(n).is_none()
+        {
             let (_, local) = self.temporaries.remove(at);
             return self.keep_temporary(n, local);
         }
@@ -404,12 +407,20 @@ impl<'a> Desugarer<'a> {
             return Ok(self.apply_view_steps(at, src_place, &vc.view_steps, vc.mutable, prelude));
         }
         debug_assert!(!vc.view_steps.is_empty(), "view coerce without deref steps has view steps");
-        let src_place = if let Some(place) = self.place_for_view(src) {
+        // a new value its reader drops afterwards is made into the reader's local, and viewed there
+        let kept = self.temporaries.iter().position(|&(temp, _)| temp == src).map(|at| self.temporaries.remove(at).1);
+        let src_place = if let Some(place) = if kept.is_some() { None } else { self.place_for_view(src) } {
             place
         } else {
             let val = if use_expr_raw { self.expr_raw(src)? } else { self.expr(src)? };
             let src_ty = self.ty(src)?;
-            let tmp = self.hidden(at, src_ty, true);
+            let tmp = match kept {
+                Some(local) => {
+                    self.locals[local.0 as usize].assigned = true;
+                    local
+                }
+                None => self.hidden(at, src_ty, true),
+            };
             prelude.push(self.node(Kind::Let { local: tmp, value: val }, self.unit(), at));
             Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: src_ty }
         };
@@ -989,6 +1000,10 @@ impl<'a> Desugarer<'a> {
             // `.blue`: a variant with no payload, of the enum it was given
             K::ImplicitMember => {
                 let ty = self.ty(n)?;
+                // a variant of a parameter's choice (`v: i32 | .wrap`) is no value at run time
+                if ty == self.unit() {
+                    return Ok(self.node(Kind::Unit, ty, n));
+                }
                 let name = t
                     .tokens(n)
                     .find(|&at| matches!(self.tokens.get_kind(at), Tok::Identifier | Tok::RawIdentifier))
@@ -3787,7 +3802,82 @@ impl<'a> Desugarer<'a> {
         let Some(ct) = self.side.keypath(n).cloned() else {
             return Err(self.not_yet(n, "an unresolved key path"));
         };
+        if let Type::Fn { params, result, .. } = self.s.types.get(ty).clone() {
+            return self.keypath_closure(n, &ct, ty, params[0], result);
+        }
         Ok(self.node(Kind::KeyPathOffset(Box::new(ct)), ty, n))
+    }
+
+    /// `\.name` as a function: a closure of no captures that reads the path from its argument.
+    fn keypath_closure(&mut self, n: NodeId, ct: &CtKeyPath, fn_ty: TypeId, root: TypeId, result: TypeId) -> Result<CoreId, String> {
+        let CtKeyPath::Field { steps, .. } = ct else {
+            return Err(self.not_yet(n, "this key path as a function"));
+        };
+        // (reading out of the borrowed argument copies, which only a plain value allows)
+        if !self.s.types.has_param(result) && !crate::types::header::is_copy(self.s, result) {
+            return Err(self.not_yet(n, "a key path to a value that is not `Copy` as a function"));
+        }
+        let (outer_nodes, outer_args) = (std::mem::take(&mut self.nodes), std::mem::take(&mut self.args));
+        let mut cur = self.node(Kind::Param(1), root, n);
+        let mut cur_ty = root;
+        for &step in steps.iter() {
+            match step {
+                KeyPathStep::Field(name) => {
+                    let path = self.resolve_field_path(cur_ty, name).ok_or_else(|| self.not_yet(n, "a key path field step"))?;
+                    for (name, next) in path {
+                        cur = self.node(Kind::Field { base: cur, name }, next, n);
+                        cur_ty = next;
+                    }
+                }
+                KeyPathStep::TupleIndex(index) => {
+                    let Type::Tuple { elems, .. } = self.s.types.get(cur_ty) else {
+                        return Err(self.not_yet(n, "a key path tuple index"));
+                    };
+                    cur_ty = elems[index as usize];
+                    cur = self.node(Kind::Element { base: cur, index }, cur_ty, n);
+                }
+            }
+        }
+        cur = self.node(Kind::Return(Some(cur)), self.unit(), n);
+        let nodes = std::mem::replace(&mut self.nodes, outer_nodes);
+        let args = std::mem::replace(&mut self.args, outer_args);
+        let closure = self.closures.len() as u32;
+        self.closures.push(super::core::ClosureBody {
+            at: n,
+            params: Box::new([root]),
+            param_modes: Box::new([Mode::Default]),
+            result,
+            captures: Box::default(),
+            owned: false,
+            escapes: true,
+            consumes_captures: false,
+            called_once: false,
+            is_thin: false,
+            contextless: false,
+            inline_hint: true,
+            outline_key: None,
+            body: super::core::Body {
+                posts: Box::default(),
+                file: self.file,
+                nodes,
+                locals: Default::default(),
+                args,
+                items: Default::default(),
+                fields: Default::default(),
+                exp_locs: Default::default(),
+                closures: Default::default(),
+                ct_quotes: Default::default(),
+                ct_token_quotes: Default::default(),
+                ct_interps: Default::default(),
+                const_args: Default::default(),
+                local_consts: Default::default(),
+                loop_hints: Default::default(),
+                call_tailcalls: Default::default(),
+                root: cur,
+            },
+        });
+        let captures = self.push_args(&[]);
+        Ok(self.node(Kind::MakeClosure { closure, captures }, fn_ty, n))
     }
 
     /// `base[idx]`: static key-path field/element chain, runtime `KeyPathGet`, or `[]` operator overload.
@@ -5013,6 +5103,16 @@ impl<'a> Desugarer<'a> {
                         let lhs = t.child(node, 0);
                         mark_res(root_res(t, this.side, lhs), available);
                     }
+                    // `v += 1` writes `v` too
+                    K::Binary => {
+                        let writes = t.token(node).is_some_and(|tok| {
+                            let op = this.tokens.get_token_text(tok);
+                            op.ends_with('=') && !matches!(op.as_ref(), "==" | "!=" | "<=" | ">=")
+                        });
+                        if writes {
+                            mark_res(root_res(t, this.side, t.child(node, 0)), available);
+                        }
+                    }
                     K::Prefix => {
                         if let Some(tok) = t.token(node)
                             && this.tokens.get_token_text(tok) == "&"
@@ -5442,17 +5542,26 @@ impl<'a> Desugarer<'a> {
                         parent_args.push(Arg::Value(val_core));
                         (cap_local, false)
                     } else {
-                        let place = match self.place(expr_node) {
-                            Ok(p) => p,
-                            Err(_) => {
-                                let val_core = self.expr(expr_node)?;
-                                let tmp = self.hidden(expr_node, expr_ty, false);
-                                // a copy of what has an owner (a borrowed parameter, a field of one) is not freed
-                                if !self.reads_a_place(expr_node) {
-                                    self.owned_targets.push((super::core::DropTarget::Local(tmp), expr_ty));
+                        let kept = self.temporaries.iter().position(|&(temp, _)| temp == expr_node);
+                        let place = if let Some(at) = kept {
+                            // dropped by whoever reads the string, after it has
+                            let (_, local) = self.temporaries.remove(at);
+                            let value = self.expr(expr_node)?;
+                            outer_stmts.push(self.node(Kind::Let { local, value }, unit, expr_node));
+                            Place { root: Root::Local(local), fields: CoreRange::EMPTY, ty: expr_ty }
+                        } else {
+                            match self.place(expr_node) {
+                                Ok(p) => p,
+                                Err(_) => {
+                                    let val_core = self.expr(expr_node)?;
+                                    let tmp = self.hidden(expr_node, expr_ty, false);
+                                    // a copy of what has an owner (a borrowed parameter, a field of one) is not freed
+                                    if !self.reads_a_place(expr_node) {
+                                        self.owned_targets.push((super::core::DropTarget::Local(tmp), expr_ty));
+                                    }
+                                    outer_stmts.push(self.node(Kind::Let { local: tmp, value: val_core }, unit, expr_node));
+                                    Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: expr_ty }
                                 }
-                                outer_stmts.push(self.node(Kind::Let { local: tmp, value: val_core }, unit, expr_node));
-                                Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: expr_ty }
                             }
                         };
                         let ptr_ty = self.s.types.intern(Type::Ptr { pointee: expr_ty });
@@ -5574,7 +5683,7 @@ impl<'a> Desugarer<'a> {
                     ]);
                     let fmt_val = child.node(Kind::Struct(fmt_fields), format_ty, c);
 
-                    // 5. Call the resolved `show` / `debug` / `debugFields` method on the captured value.
+                    // 5. Call the resolved `show` method on the captured value.
                     let method_id = match self.side.res(c) {
                         Resolution::Entity(f) => f,
                         _ => {

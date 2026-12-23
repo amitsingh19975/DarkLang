@@ -13,17 +13,102 @@ impl<'a> Folder<'a> {
         value
     }
 
-    /// The clause a parameter `v: A | B` stands for: whether the type given for `v` is one of them.
+    /// The clause a parameter `v: A | B` stands for: whether the type given for `v` is one of them, or the argument is
+    /// one of the literals and variants among them (`i32 | .wrap | 3`).
     pub(super) fn param_choice(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
         let Some((name, choice)) = self.param_alternatives(env.file, n) else { return Err(Stop::Failed) };
+        if let Some(CtValue::Tuple(entry)) = env.get(self.choice_name(name))
+            && entry.first().is_some_and(|given| entry[1..].contains(given))
+        {
+            return Ok(CtValue::Bool(true));
+        }
         let type_name = self.s.stores.identifiers().intern(&format!("{}.Type", self.text(name)));
         let Some(CtValue::Type(given)) = env.get(type_name).cloned() else { return Err(Stop::Generic) };
         self.generic_stop(&[CtValue::Type(given)])?;
         let mut any = false;
         for alternative in choice {
-            any |= self.ty(env, alternative)? == given;
+            if self.literal_value(env.file, alternative).is_none() {
+                any |= self.ty(env, alternative)? == given;
+            }
         }
         Ok(CtValue::Bool(any))
+    }
+
+    /// The name `v.choice` is bound under: a tuple of what the call gave `v`, when that is one of the literals or
+    /// variants of its choice (else an empty tuple), and then those literals and variants.
+    pub(crate) fn choice_name(&self, param: IdentifierId) -> IdentifierId {
+        self.s.stores.identifiers().intern(&format!("{}.choice", self.text(param)))
+    }
+
+    /// Binds `v.choice` ([`Self::choice_name`]) for each parameter of `h` whose choice lists a literal or a variant.
+    /// `given` is what the instance got for parameter `i`; `generic` in a body that isn't an instance yet.
+    pub(crate) fn bind_choices(
+        &mut self,
+        env: &mut Env,
+        file: FileId,
+        h: &crate::types::header::FnHeader,
+        given: impl Fn(u16) -> Option<CtValue>,
+        generic: Option<EntityId>,
+    ) {
+        if h.where_.is_empty() {
+            return;
+        }
+        for (i, p) in h.params.iter().enumerate() {
+            let members = self.choice_members(file, &h.where_, p.name);
+            if members.is_empty() {
+                continue;
+            }
+            let got = match generic {
+                Some(owner) => CtValue::Param { owner, index: i as u16 },
+                None => given(i as u16).unwrap_or_else(|| CtValue::Tuple(std::sync::Arc::from([]))),
+            };
+            let entry: Vec<CtValue> = std::iter::once(got).chain(members).collect();
+            env.bind(self.choice_name(p.name), CtValue::Tuple(entry.into()));
+        }
+    }
+
+    /// The value of `n` when it is written as a literal or a variant: `3`, `"a"`, `'c'`, `true`, `.wrap`.
+    pub(crate) fn literal_value(&mut self, file: FileId, n: NodeId) -> Option<CtValue> {
+        let tree = self.tree(file);
+        match tree.kind(n) {
+            K::ImplicitMember => {
+                let tokens = self.tokens(file);
+                tree.tokens(n)
+                    .find(|&t| matches!(tokens.get_kind(t), Tok::Identifier | Tok::RawIdentifier))
+                    .map(|t| CtValue::Member(tokens.get_identifier(t)))
+            }
+            K::Int | K::Prefix | K::Suffixed | K::Str | K::Char | K::Bool => {
+                self.fold(&Env::new(file), n).ok().filter(|v| !matches!(v, CtValue::Type(_)))
+            }
+            _ => None,
+        }
+    }
+
+    /// The literals and variants of the parameter `name`'s choice that none of its types already takes.
+    pub(crate) fn choice_members(&mut self, file: FileId, clauses: &[NodeId], name: IdentifierId) -> SmallVec<[CtValue; 4]> {
+        let mut members: SmallVec<[(CtValue, Option<TypeId>); 4]> = SmallVec::new();
+        let mut types: SmallVec<[TypeId; 4]> = SmallVec::new();
+        for &w in clauses {
+            let Some((of, choice)) = self.param_alternatives(file, w) else { continue };
+            if of != name {
+                continue;
+            }
+            for alternative in choice {
+                if let Some(v) = self.literal_value(file, alternative) {
+                    let ty = if matches!(v, CtValue::Member(_)) { None } else { self.last_expr_ty };
+                    members.push((v, ty));
+                } else if let Ok(t) = self.ty(&Env::new(file), alternative) {
+                    types.push(t);
+                }
+            }
+        }
+        // a literal of a listed type is just a value of it
+        let number = types.iter().any(|&t| matches!(self.s.types.get(t), Type::Int { .. } | Type::Index { .. }));
+        members.retain(|(v, ty)| match v {
+            CtValue::Int(_) => !number,
+            _ => ty.is_none_or(|t| !types.contains(&t)),
+        });
+        members.into_iter().map(|(v, _)| v).collect()
     }
 
     /// The name and the types of a parameter written `name: A | B`.
@@ -621,6 +706,25 @@ impl<'a> Folder<'a> {
             let a = self.fold_expected(env, lhs_node, operand_exp)?;
             let a_ty = self.last_expr_ty;
             self.generic_stop(std::slice::from_ref(&a))?;
+            // `#if v == .wrap` of a parameter whose choice lists `.wrap`: whether that is what the call gave
+            if is_eq
+                && tree.kind(lhs_node) == K::Name
+                && let Some(at) = tree.token(lhs_node)
+                && let Some(CtValue::Tuple(entry)) =
+                    env.get(self.choice_name(self.tokens(env.file).get_identifier(at))).cloned()
+            {
+                let written = self.alternatives(env.file, rhs_node).unwrap_or_else(|| smallvec::smallvec![rhs_node]);
+                let asked: Option<SmallVec<[CtValue; 4]>> =
+                    written.iter().map(|&n| self.literal_value(env.file, n)).collect();
+                if let Some(asked) = asked
+                    && asked.iter().all(|v| entry[1..].contains(v))
+                {
+                    self.generic_stop(&entry[..1])?;
+                    let given = asked.contains(&entry[0]);
+                    self.last_expr_ty = Some(self.s.types.intern(Type::Mask { lanes: 1, scalable: false }));
+                    return Ok(CtValue::Bool(given == (op_id == self.s.common.eq_eq)));
+                }
+            }
             // `x == a | b` in a `where`: whether `x` is one of them (types, literals, variants, constants). In brackets,
             // `(a | b)` is the operator.
             if is_eq

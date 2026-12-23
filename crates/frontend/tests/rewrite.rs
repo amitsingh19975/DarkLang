@@ -844,3 +844,23 @@ main :: fn() -> i64 {
 }
 
 
+
+#[test]
+fn rewrite_law_over_a_small_function_applies_before_it_is_inlined() {
+    let src = r#"
+@cost(work = .linear)
+slow :: fn(x: i64) -> i64 { return x + 1 }
+@cost(work = .const)
+fast :: fn(x: i64) -> i64 { return x + 100 }
+
+rewrite(x: i64) { slow(x) => fast(x) }
+
+main :: fn(x: i64) -> i64 {
+    return slow(x)
+}
+"#;
+    let mut prog = lower_roots(src, &["main"], BuildMode::Release).expect("lower");
+    let main_sym = prog.roots[0].1.clone();
+    run_pipeline(&mut prog, dark_lang_dil::parser::passes::OPT).expect("opt");
+    assert_eq!(eval_vm(&prog, &main_sym, &[Value::Int(5)]), Value::Int(105));
+}

@@ -1226,6 +1226,8 @@ impl SiteIndex {
             let member_frag = if !canonical.contains('#')
                 && let Some((_, member)) = raw.rsplit_once('.')
                 && !member.is_empty()
+                // `std.thread.ThreadLocal` is a type written with its path, not a member of it
+                && !canonical.ends_with(&format!(".{member}.html"))
             {
                 let prefix = if canonical.contains(".enum.") {
                     "variant-"
@@ -1332,6 +1334,13 @@ pub fn render_html(modules: &[ModuleDocData]) -> Vec<(String, String)> {
             }
         }
     }
+    for (name, href) in super::book::search_entries() {
+        search_entries.push(format!(
+            "{{\"name\": {}, \"kind\": \"guide\", \"href\": {}, \"summary\": \"\"}}",
+            json_str(&name),
+            json_str(&href)
+        ));
+    }
     let search_json = format!("[\n  {}\n]\n", search_entries.join(",\n  "));
     files.push(("search-index.json".to_owned(), search_json.clone()));
     files.push((
@@ -1376,6 +1385,7 @@ pub fn render_html(modules: &[ModuleDocData]) -> Vec<(String, String)> {
         total_methods
     );
     index_body.push_str("</section>\n");
+    index_body.push_str(&super::book::index_cards());
 
     for (pkg, pkg_mods) in &packages {
         let pkg_desc = match *pkg {
@@ -1433,6 +1443,8 @@ pub fn render_html(modules: &[ModuleDocData]) -> Vec<(String, String)> {
             "",
         ),
     ));
+
+    files.extend(super::book::pages(site_name));
 
     // 4. Per-module HTML pages (categorized Rustdoc overview) + dedicated per-type/trait pages
     for (mi, m) in modules.iter().enumerate() {
@@ -2721,7 +2733,7 @@ fn build_prev_next_html(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_layout(
+pub(super) fn render_layout(
     title: &str,
     site_name: &str,
     body_class: &str,
@@ -3040,7 +3052,7 @@ fn callout_icon_svg(kind: &str) -> &'static str {
 }
 
 /// Minimal CommonMark + GFM callout + intra-doc link HTML renderer.
-fn markdown_to_html(
+pub(super) fn markdown_to_html(
     md: &str,
     links: &[(String, String)],
     type_links: &HashMap<String, String>,
@@ -3093,9 +3105,11 @@ fn markdown_to_html(
             } else {
                 parsed_lang.as_str()
             };
+            // what the sample above it prints
+            let wrap_cls = if parsed_lang == "output" { "code-wrap is-output" } else { "code-wrap" };
             let _ = writeln!(
                 out,
-                "<div class=\"code-wrap\">{badge_html}<pre><code class=\"lang-{}\">{rendered_code}</code></pre><button class=\"copy-btn\" type=\"button\">Copy</button></div>",
+                "<div class=\"{wrap_cls}\">{badge_html}<pre><code class=\"lang-{}\">{rendered_code}</code></pre><button class=\"copy-btn\" type=\"button\">Copy</button></div>",
                 html_escape(code_cls),
             );
             continue;
@@ -3154,6 +3168,25 @@ fn markdown_to_html(
             out.push_str("</ul>\n");
             continue;
         }
+        // GFM table: a row of `|` cells with a `|---|` row under it
+        if starts_table(&lines[i..]) {
+            out.push_str("<div class=\"table-wrap\"><table><thead><tr>");
+            for cell in table_cells(trimmed) {
+                let _ = write!(out, "<th>{}</th>", inline_md_to_html(&cell, links));
+            }
+            out.push_str("</tr></thead><tbody>\n");
+            i += 2;
+            while i < lines.len() && lines[i].trim().starts_with('|') {
+                out.push_str("<tr>");
+                for cell in table_cells(lines[i].trim()) {
+                    let _ = write!(out, "<td>{}</td>", inline_md_to_html(&cell, links));
+                }
+                out.push_str("</tr>\n");
+                i += 1;
+            }
+            out.push_str("</tbody></table></div>\n");
+            continue;
+        }
         // Paragraph
         let mut para = Vec::new();
         while i < lines.len() {
@@ -3164,6 +3197,7 @@ fn markdown_to_html(
                 || t.starts_with('>')
                 || t.starts_with("- ")
                 || t.starts_with("* ")
+                || starts_table(&lines[i..])
             {
                 break;
             }
@@ -3173,6 +3207,36 @@ fn markdown_to_html(
         let _ = writeln!(out, "<p>{}</p>", inline_md_to_html(&para.join(" "), links));
     }
     out
+}
+
+/// Whether `lines` opens a table: a row of cells and the `|---|` row that separates the header.
+fn starts_table(lines: &[&str]) -> bool {
+    let [head, rule, ..] = lines else { return false };
+    let (head, rule) = (head.trim(), rule.trim());
+    head.starts_with('|') && rule.starts_with('|') && rule.contains('-') && rule.chars().all(|c| "|-: ".contains(c))
+}
+
+/// The cells of a table row. A `|` written `\|`, or inside backticks, is part of its cell.
+fn table_cells(row: &str) -> Vec<String> {
+    let row = row.strip_prefix('|').unwrap_or(row);
+    let mut cells = Vec::new();
+    let mut cell = String::new();
+    let mut code = false;
+    let mut chars = row.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&'|') => cell.extend(chars.next()),
+            '|' if !code => cells.push(std::mem::take(&mut cell).trim().to_owned()),
+            _ => {
+                code ^= c == '`';
+                cell.push(c);
+            }
+        }
+    }
+    if !cell.trim().is_empty() {
+        cells.push(cell.trim().to_owned());
+    }
+    cells
 }
 
 /// Strips Markdown intra-doc link syntax (`[`Target`]`, `[label][`Target`]`) and backticks
@@ -3220,7 +3284,7 @@ fn plain_summary(text: &str) -> String {
     out
 }
 
-fn inline_md_to_html(text: &str, links: &[(String, String)]) -> String {
+pub(super) fn inline_md_to_html(text: &str, links: &[(String, String)]) -> String {
     let mut out = String::new();
     let bytes = text.as_bytes();
     let mut i = 0usize;
@@ -3267,6 +3331,27 @@ fn inline_md_to_html(text: &str, links: &[(String, String)]) -> String {
                     continue;
                 }
             }
+        }
+        // `[label](url)` link
+        if bytes[i] == b'['
+            && let Some(mid) = text[i + 1..].find("](")
+            && !text[i + 1..i + 1 + mid].contains('[')
+            && let Some(end) = text[i + 3 + mid..].find(')')
+        {
+            let label = inline_md_to_html(&text[i + 1..i + 1 + mid], &[]);
+            let href = &text[i + 3 + mid..i + 3 + mid + end];
+            let _ = write!(out, "<a href=\"{}\">{label}</a>", html_escape(href));
+            i += 4 + mid + end;
+            continue;
+        }
+        // `**bold**`
+        if text[i..].starts_with("**")
+            && let Some(end) = text[i + 2..].find("**")
+            && end > 0
+        {
+            let _ = write!(out, "<strong>{}</strong>", inline_md_to_html(&text[i + 2..i + 2 + end], links));
+            i += end + 4;
+            continue;
         }
         // Inline `code`
         if bytes[i] == b'`' {
@@ -4007,7 +4092,7 @@ fn sanitize_id(s: &str) -> String {
         .collect()
 }
 
-fn html_escape(s: &str) -> String {
+pub(super) fn html_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -4039,4 +4124,19 @@ fn json_str(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_table_and_bold_become_html() {
+        let md = "Intro:\n| A | `x | y` |\n|---|---|\n| **b** | c \\| d |\n\nAfter.";
+        let html = markdown_to_html(md, &[], &HashMap::new());
+        assert!(html.contains("<p>Intro:</p>"), "{html}");
+        assert!(html.contains("<th>A</th><th><code>x | y</code></th>"), "{html}");
+        assert!(html.contains("<td><strong>b</strong></td><td>c | d</td>"), "{html}");
+        assert!(html.contains("<p>After.</p>"), "{html}");
+    }
 }

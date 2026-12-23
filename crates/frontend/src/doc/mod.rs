@@ -22,6 +22,7 @@ use dark_lang_diagnostics::span::Span;
 use crate::ids::{EntityId, FileId};
 use crate::syntax::Tokens;
 
+mod book;
 pub mod extract;
 pub mod facts;
 pub mod links;

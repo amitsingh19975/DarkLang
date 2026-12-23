@@ -316,7 +316,19 @@ fn compile_inline_wrappers(
         let mut call_args = Vec::with_capacity(f.params.len());
         let mut ok = true;
         for (idx, p) in f.params.iter().enumerate() {
-            let Some(pt_c) = format_c_type(&p.ty, &typedef_names, &record_has_tag) else {
+            // a function pointer's name goes inside its declarator, so it gets a typedef of its own
+            let pt_c = if let CType::FnPtr { variadic: false, ret, params } = &p.ty {
+                let part = |t: &CType| format_c_type(t, &typedef_names, &record_has_tag);
+                part(ret).zip(params.iter().map(part).collect::<Option<Vec<_>>>()).map(|(ret, params)| {
+                    let name = format!("__dark_fp_{}_{idx}", f.name);
+                    let params = if params.is_empty() { "void".to_owned() } else { params.join(", ") };
+                    let _ = writeln!(wrapper_src, "typedef {ret} (*{name})({params});");
+                    name
+                })
+            } else {
+                format_c_type(&p.ty, &typedef_names, &record_has_tag)
+            };
+            let Some(pt_c) = pt_c else {
                 ok = false;
                 break;
             };

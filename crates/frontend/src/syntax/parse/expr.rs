@@ -1149,7 +1149,7 @@ impl Parser<'_> {
         self.block_of(true)
     }
 
-    fn block_of(&mut self, items: bool) -> NodeId {
+    pub(super) fn block_of(&mut self, items: bool) -> NodeId {
         if !self.at(Tok::LBrace) {
             return self.unexpected("`{`");
         }

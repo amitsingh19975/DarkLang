@@ -1100,6 +1100,8 @@ mod tests {
             lang: ClangLang::Swift,
             inline_header: Some(swift_code.to_owned()),
             swift_module: Some("SwiftUnitProbe".to_owned()),
+            // the header is made by `swiftc`, which only a build runs
+            build_foreign: true,
             ..Default::default()
         };
         let dark = import_c_to_dark(&spec).expect("import Swift module to Dark");

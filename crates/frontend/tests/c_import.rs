@@ -300,3 +300,32 @@ main :: fn() -> i64 {
         Value::Int(124)
     );
 }
+
+#[test]
+fn c_import_refuses_unknown_imports_and_non_string_arguments() {
+    for (import, expected) in [
+        (r#"@java("x")"#, "there is no `@java` import"),
+        (r#"@c(1, "stdlib.h")"#, "`@c` takes strings"),
+        (r#"@c("stdlib.h", define = ["A=1", 2])"#, "`define` takes a string or a list of them"),
+    ] {
+        let src = format!("c :: use {import}\n\nmain :: fn() {{}}\n");
+        let err = run_dark(&src, &[]).expect_err(import);
+        assert!(err.contains(expected), "{import}: {err}");
+    }
+}
+
+#[test]
+fn c_import_static_inline_takes_a_callback() {
+    let src = r#"
+c :: use @c(header = "
+    static inline int apply_twice(int (*f)(int), int x) { return f(f(x)); }
+", safe = true)
+
+double :: fn(x: i32) -> i32 = x * 2
+
+main :: fn() -> i32 {
+    return c.apply_twice(double, 3)
+}
+"#;
+    assert_eq!(run_dark(src, &[]).expect("runs"), Value::Int(12));
+}

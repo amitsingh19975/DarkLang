@@ -1195,7 +1195,8 @@ fn cst_needs_space(
         };
     }
     // Slice and fixed-array types: `[]T`, `[4]i32`, `[]$T`, `[]*T`, `[]?T` (not `...[N] i: usize`).
-    if prev.kind == Tok::RBracket {
+    // (`#[test] name`: the `]` that closes a tag is no slice type's)
+    if prev.kind == Tok::RBracket && prev.node_kind != K::MetaAttrs {
         if (cur.kind == Tok::Identifier
             && !is_control_keyword(c_text)
             && next.is_none_or(|nx| nx.kind != Tok::Colon))
@@ -1247,6 +1248,12 @@ pub fn unified_diff(path: &str, old: &str, new: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_after_an_attribute_keeps_its_space() {
+        let src = "#[test] adds :: fn() {}\n";
+        assert_eq!(format_source(src, &FormatOptions::default()), src);
+    }
 
     #[test]
     fn formats_functions_operators_structs_and_comments_idempotently() {

@@ -272,6 +272,10 @@ struct Args {
     #[arg(long, value_enum, default_value_t = DocFormatArg::Html)]
     doc_format: DocFormatArg,
 
+    /// With `--doc`: do not open the HTML site in the browser.
+    #[arg(long, default_value_t = false)]
+    no_open: bool,
+
     /// Passes to run on the IR, as text: `verify-structure, func(cse, dce)`. Instead of --check.
     #[arg(long, value_name = "PIPELINE")]
     pipeline: Option<String>,
@@ -694,7 +698,8 @@ fn main() {
              \x20 build [TARGET]    Compile project artifacts\n\
              \x20 run [TARGET]      Build and run an executable (`-- <args>` to forward)\n\
              \x20 check [TARGET]    Typecheck without emitting binaries or running project code\n\
-             \x20 doc [OPTIONS]     Generate, check, or run documentation tests\n\
+             \x20 doc [OPTIONS]     Build the API docs, guide and tutorial and open them (outside a project, or\n\
+             \x20                   with `--std`: the standard library's; `--no-open` to only write them)\n\
              \x20 fmt [OPTIONS]     Format Dark source files (`--check`, `--diff`, `--stdout`)\n\
              \x20 debug [TARGET]    Debug a project interactively or over DAP (`--dap`)\n\
              \x20 test [OPTIONS]    Run project tests\n\
@@ -1272,6 +1277,9 @@ fn run_frontend(args: &Args) {
         match dark_lang_frontend::doc::write_docs(&fe.session, &doc_files, Path::new(out_dir), fmt) {
             Ok(written) => {
                 println!("wrote {} doc file(s) to {out_dir}", written.len());
+                if fmt == dark_lang_frontend::doc::DocFormat::Html && !args.no_open {
+                    dark_lang_driver::open_in_browser(&Path::new(out_dir).join("index.html"));
+                }
                 return;
             }
             Err(e) => {

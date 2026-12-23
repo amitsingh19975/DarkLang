@@ -1453,6 +1453,14 @@ impl<'a> Checker<'a> {
             }
             CtValue::Record(fields) => {
                 let ids = self.s.stores.identifiers();
+                // how the folder writes a `char` (`fold_char_value`)
+                if let [(name, CtValue::Int(code))] = &**fields
+                    && ids.get(*name) == "raw"
+                    && u32::try_from(*code).is_ok_and(|c| char::from_u32(c).is_some())
+                    && let Some(e) = self.s.well_known.char_type
+                {
+                    return Ok(self.s.entities.nominal_type(e, &self.s.types));
+                }
                 let has = |k: &str| fields.iter().any(|(f, _)| ids.get(*f) == k);
                 let rname = if has("isPinned") && has("offset") {
                     Some("Member")

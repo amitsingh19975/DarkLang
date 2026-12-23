@@ -2355,6 +2355,9 @@ impl<'a> Checker<'a> {
                 } else {
                     self.mode_node(value, state, closures, linear);
                     self.mark_expr_moved(value, n, state, linear);
+                    if self.side.ty(n).is_some_and(|ty| is_view_type(self.s, ty)) {
+                        self.check_viewed_temporary(value);
+                    }
                     // Re-executing a local declaration inside a loop freshly initializes it.
                     state.clear_decl(n);
                     if self.side.ty(n).is_some_and(|ty| is_view_type(self.s, ty))
@@ -2449,6 +2452,9 @@ impl<'a> Checker<'a> {
                         }
                     }
                     return;
+                }
+                if self.expr_type(lhs).is_some_and(|ty| is_view_type(self.s, ty)) {
+                    self.check_viewed_temporary(rhs);
                 }
                 if let Some((decl, true, param_idx)) = self.root_decl(lhs) {
                     state.invalidate_views_of(decl, n, false);
@@ -5497,6 +5503,111 @@ impl<'a> Checker<'a> {
 
     /// Returns the local variable `owner_decl` borrowed by a view expression `val_node`
     /// (`s.view()`, `xs.asSlice()`, implicit `View` coercion `String -> str`, or chaining `v2 := v`).
+    /// The new value a view kept from `n` would be into: nothing holds it, so the view would outlive it
+    /// (`x: str = make()`, `keep(make())`, `make().view()`).
+    fn viewed_temporary(&self, mut n: NodeId) -> Option<NodeId> {
+        let t = self.tree;
+        while matches!(t.kind(n), K::Paren | K::WithMode | K::Ascribe) {
+            n = t.child(n, 0);
+        }
+        if self.side.view_coerce(n).is_some() {
+            let mut root = n;
+            while matches!(t.kind(root), K::Paren | K::Member) {
+                root = t.child(root, 0);
+            }
+            if self.is_owned_temporary(root) {
+                return Some(root);
+            }
+        }
+        match t.kind(n) {
+            K::Call if self.expr_type(n).is_some_and(|ty| self.is_bare_view(ty)) => {
+                let h = self.called_header(n)?;
+                let callee = t.child(n, 0);
+                let mut args: SmallVec<[(Mode, NodeId); 4]> = SmallVec::new();
+                let mut next = 0;
+                if t.kind(callee) == K::Member && h.params.first().is_some_and(|p| p.name == self.s.common.self_) {
+                    args.push((h.params[0].mode, t.child(callee, 0)));
+                    next = 1;
+                }
+                for a in t.nodes(n).skip(1) {
+                    let (param, value) = if t.kind(a) == K::NamedArg {
+                        let name = t.token(t.child(a, 0)).map(|at| self.tokens.get_identifier(at));
+                        (h.params.iter().find(|p| Some(p.name) == name), t.child(a, 1))
+                    } else {
+                        next += 1;
+                        (h.params.get(next - 1), a)
+                    };
+                    if let Some(p) = param {
+                        args.push((p.mode, value));
+                    }
+                }
+                args.into_iter()
+                    .filter(|&(mode, _)| matches!(mode, Mode::Default | Mode::In))
+                    .find_map(|(_, a)| if self.is_owned_temporary(a) { Some(a) } else { self.viewed_temporary(a) })
+            }
+            // a variant holds what it is given
+            K::Call if t.kind(t.child(n, 0)) == K::ImplicitMember => {
+                t.nodes(n).skip(1).find_map(|a| self.viewed_temporary(a))
+            }
+            K::StructLit | K::ImplicitStruct | K::Tuple | K::Array => t.nodes(n).find_map(|c| {
+                let value = if matches!(t.kind(c), K::NamedArg | K::FieldInit) { t.child(c, 1) } else { c };
+                self.viewed_temporary(value)
+            }),
+            K::Block => t.nodes(n).last().and_then(|last| self.viewed_temporary(last)),
+            _ => None,
+        }
+    }
+
+    /// A view that is only a window into something else. A `Result`, `Option` or tuple that can hold one may not (its
+    /// view may be the `.err` side), so a call giving one is not taken to.
+    fn is_bare_view(&self, ty: TypeId) -> bool {
+        let wk = &self.s.well_known;
+        let wraps = match self.s.types.get(ty) {
+            crate::types::ty::Type::Nominal { entity, .. } => {
+                Some(*entity) == wk.option || Some(*entity) == wk.result
+            }
+            crate::types::ty::Type::Tuple { .. } => true,
+            _ => false,
+        };
+        !wraps && is_view_type(self.s, ty)
+    }
+
+    /// Whether `n` is a call that makes a value of its own with something to free.
+    fn is_owned_temporary(&self, mut n: NodeId) -> bool {
+        let t = self.tree;
+        while matches!(t.kind(n), K::Paren | K::WithMode) {
+            n = t.child(n, 0);
+        }
+        t.kind(n) == K::Call
+            && self.called_header(n).is_some_and(|h| {
+                !h.is_unsafe && h.result_mode_binder.is_none() && !matches!(h.result_mode, Mode::In | Mode::Inout)
+            })
+            && self.expr_type(n).is_some_and(|ty| !is_view_type(self.s, ty) && !self.is_copy_in_fn(ty))
+    }
+
+    /// The header of the function the call `n` names.
+    fn called_header(&self, n: NodeId) -> Option<&FnHeader> {
+        let res = match self.side.res(n) {
+            Resolution::None => self.side.res(self.tree.child(n, 0)),
+            r => r,
+        };
+        match res {
+            Resolution::Entity(f) => match self.s.entities.header(f) {
+                Some(Header::Function(h)) => Some(h),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn check_viewed_temporary(&mut self, value: NodeId) {
+        if let Some(temporary) = self.viewed_temporary(value) {
+            let err = Problem::BadArgMode("cannot keep a borrowed view of temporary value".to_string())
+                .help("bind the value to a name first, so that it lives as long as the view");
+            self.mode_error(temporary, err);
+        }
+    }
+
     fn local_view_owner(&self, val_node: NodeId, state: &ModeState) -> Option<NodeId> {
         let t = self.tree;
         let mut cur = val_node;

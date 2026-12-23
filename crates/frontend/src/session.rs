@@ -10,7 +10,7 @@ use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex
 use dark_lang_common::value_store::SharedValueStores;
 use dark_lang_diagnostics::basic::DiagnosticBuilder;
 use dark_lang_diagnostics::code_registry::DiagnosticCodeRegistry;
-use dark_lang_diagnostics::consumer::Consumer;
+use dark_lang_diagnostics::consumer::{Consumer, ErrorTrackingConsumer};
 use dark_lang_diagnostics::errors::diganostic_error::UnknownModule;
 use dark_lang_diagnostics::diag_msg;
 use dark_lang_diagnostics::emitter::Emitter;
@@ -496,6 +496,8 @@ pub struct Session {
     /// Pre-interned parser keywords and operator spellings (built once per session).
     pub words: Words,
     pub consumer: Arc<dyn Consumer>,
+    /// `consumer`, remembering whether an error went through it.
+    pub errors: Arc<ErrorTrackingConsumer>,
     /// Failed header imports of files nothing has reached yet (see [`Session::report_held_imports`]).
     pub(crate) held_imports: Vec<(FileId, Vec<(TokenIndex, String)>)>,
     pub codes: Arc<DiagnosticCodeRegistry>,
@@ -594,6 +596,8 @@ pub struct Session {
 
 impl Session {
     pub fn new(consumer: Arc<dyn Consumer>) -> Self {
+        let errors = Arc::new(ErrorTrackingConsumer::new(consumer));
+        let consumer: Arc<dyn Consumer> = errors.clone();
         let stores = Arc::new(SharedValueStores::new());
         let common = CommonIds::new(&stores);
         let words = Words::new(&stores);
@@ -606,6 +610,7 @@ impl Session {
             words,
             stores,
             consumer,
+            errors,
             held_imports: Vec::new(),
             codes: dark_lang_diagnostics::code_registry(),
             sources: Sources::new(),
@@ -1964,6 +1969,10 @@ impl Frontend {
             for p in entries {
                 if p.is_dir() {
                     let Some(sub) = p.file_name().and_then(|n| n.to_str()) else { continue };
+                    // hidden folders hold generated files (the build program's `.runner`), not modules
+                    if sub.starts_with('.') {
+                        continue;
+                    }
                     let next_prefix = if rel_prefix.is_empty() {
                         sub.to_owned()
                     } else {

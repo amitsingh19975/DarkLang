@@ -1,0 +1,270 @@
+# Verification (design, not built)
+
+The compiler proves that a marked function meets its contract and cannot fail a run-time check. If it cannot prove it, the program does not
+compile. The model is Floyd-Hoare logic with weakest preconditions, one function at a time, discharged by an SMT solver (as in Dafny, Verus and
+SPARK). It is not a proof assistant: there are no tactics and no proof terms.
+
+## 1. The guarantee
+
+For a `@verified` function called with arguments that satisfy its `pre`, in a program whose trusted parts (section 7) keep their contracts:
+
+- no run-time check in it fails (`assert`, overflow, division, shift, bounds, conversion, range), and it reaches no `panic` or `unreachable`;
+- every `post` holds when it returns, and every `invariant` holds where section 6 says it does;
+- it has no undefined behaviour from an assumption the compiler made;
+- it returns, unless it is marked as one that may not (section 5, "Termination").
+
+Not covered: running out of memory or stack, timing, deadlock, floating-point properties, bugs in the compiler or solver, and hardware.
+"Proven" never means "correct": it means the code meets the contract as written.
+
+## 2. What exists today
+
+| Piece | State |
+|---|---|
+| `pre`, `post` on functions | built: an assert with safety checks on, `llvm.intr.assume` without |
+| ranges in a bodiless declaration's clauses | built: trusted; the VM checks them, native code does not |
+| `@invariant` on structs | built: checked at construction, **assumed at every field read** |
+| `within`, `NonZero` | built: checked conversions; `newUnchecked` is unsafe |
+| `assert`, `assume`, `unreachable` | built (`std.core.assert`) |
+| run-time checks | `cf.assert` with a message and source places |
+| a decision procedure | `smt_solver.rs`, bit-blasting to SAT |
+
+`@invariant` is unsound today. `s := Small.{ val = 1 }; s.val = 50` breaks `@invariant(self.val <= 10)` with no check, and the next read
+tells the compiler `val <= 10`. In the VM this panics with "the program promised"; in optimized native code a false assumption is undefined
+behaviour. Phase 0 fixes it.
+
+## 3. Syntax
+
+### Turning it on
+
+```text
+@verified
+clampIndex :: fn(i: usize, n: usize) -> usize
+pre n > 0
+post result < n
+= if i < n { i } else { n - 1 }
+```
+
+`@verified` goes on a function, or on a module to cover every function in it. Proofs run on every build, debug and release, and results are cached so that only changed queries run again. The flag
+`--verify=marked|all|off` picks what is proved:
+
+- `marked` (default): the `@verified` items. A failed proof is a compile error, without any flag.
+- `all`: every function of the root package, for finding what would not prove.
+- `off`: nothing. The clauses behave as they do in unverified code, and no check is removed. The build prints that it skipped the proofs.
+
+### Clauses
+
+| Form | Where | Meaning |
+|---|---|---|
+| `pre c` | after the signature (as now) | the caller owes `c` |
+| `post c` | after the signature (as now) | the function owes `c`; `result` is the returned value |
+| `invariant c` | between a loop's header and its `{` | true on entry and after every iteration |
+| `decreases e` | after a signature or a loop header | a measure that gets smaller |
+| `@invariant(c)` | on a struct (as now) | true of every value of the type (section 6) |
+| `old(x)` | in `post` and `invariant` | the value `x` had on entry |
+| `forall(range) { \|i\| c }`, `exists(..)` | in any clause | quantifiers, erased at run time |
+| `assert(c)` | statement | must be proved, then is known |
+| `assume(c)` | statement | **trusted**: known without proof, and reported |
+| `@trusted` | on a function | its contract is taken as given, its body is not checked, and it is reported |
+
+`invariant`, `decreases` and `old` are words only in these places, as `pre` is.
+
+```text
+@verified
+find :: fn(xs: Slice(i64), x: i64) -> Option(usize)
+post result is .some(i) && i < xs.len() && xs[i] == x
+  || result is .none && forall(0..xs.len()) { |j| xs[j] != x }
+{
+    i: usize = 0
+    while i < xs.len()
+    invariant i <= xs.len()
+    invariant forall(0..i) { |j| xs[j] != x }
+    decreases xs.len() - i
+    {
+        if xs[i] == x { return .some(i) }
+        i += 1
+    }
+    return .none
+}
+```
+
+The binding `i` of `is` inside a `post` needs the `is` scoping rules to carry through `&&`; if they do not, this is written with a helper.
+
+## 4. Contract expressions
+
+A clause is an ordinary `bool` expression with these limits, checked by the compiler:
+
+- **Pure.** It calls only functions the effect facts call pure, and it writes nothing.
+- **Cannot fail.** Every check inside a clause is an obligation: `xs[i] == x` must prove `i < xs.len()`, `a + b <= n` must prove `a + b` does
+  not overflow. Clauses are checked in order and each may use the ones before it (`pre i < xs.len()` then `pre xs[i] > 0`); `&&` and `||`
+  short-circuit the same way.
+- **Terminates.** A function called from a clause has a `decreases` or is loop-free and not recursive.
+- A call to a function in a clause is understood through its `post`, or through its body if it is `@open` (phase 4).
+- `post` may not name a `move` parameter (as now). A plain or `in` parameter has one value. An `inout` parameter named in `post` is its final
+  value, and `old(x)` its entry value. An `out` parameter has no `old`.
+
+Arithmetic in a clause means the same as in code (machine widths, and it must not overflow). Unbounded integers in clauses (`x.toMath()`) are
+left for later.
+
+## 5. Semantics
+
+### State
+
+A value is a solver term. Ownership is what makes this enough: safe code cannot change a value through another name while someone holds it, so
+a write through `inout` is a new value for that one place, and there is no heap to model and no separation logic. This holds only for what
+`verify-ownership` and the front end's access checks guarantee.
+
+| Dark | Solver |
+|---|---|
+| `iN`, `uN`, `usize` | bit-vector of its width (`usize` of the target's) |
+| `bool` | Bool |
+| `struct`, tuple, `enum` | its parts; an enum is a tag and the parts of each variant |
+| `Slice(T)`, array | a length and an array from index to `T` |
+| float, raw pointer load, atomic load, extern result | an arbitrary value of the type |
+
+An arbitrary value is sound: nothing can be proved about it that is not true of every value.
+
+### Verification conditions
+
+Walking a function's body, the verifier keeps a path condition and proves each obligation `O` under it: it asks whether
+`facts && path && !O` is satisfiable. Only **unsat** is a proof. `sat` gives a counterexample. `unknown` or a limit is a failure.
+
+| Construct | Effect |
+|---|---|
+| entry | assume each `pre`, parameter ranges and type invariants |
+| a check | prove it, then assume it |
+| branch, `match` | each arm under its condition; values joined at the end |
+| call | prove the callee's `pre`; give every place it may write an arbitrary value; assume its `post` |
+| loop | prove `invariant` on entry; give what the body writes an arbitrary value; assume `invariant` and the condition; check the body; prove `invariant` again. After the loop: `invariant` and the exit condition, or what held at a `break` |
+| return, `?` | prove each `post`, after drops have run |
+
+A caller sees only the callee's contract, never its body. So a library function that can panic needs a `pre`: `Slice.index` asserts
+`i < self.len()` inside its body today, and needs `pre i < self.len()` for a verified caller to discharge it.
+
+### Termination
+
+Every loop and every recursive cycle in verified code has a `decreases e`: `e` is an unsigned integer, or a tuple of them compared in order,
+strictly smaller at each next iteration or recursive call. A `for` over a range or a slice needs none. A function or loop that is meant to run
+forever is marked (`@noexit`, a `for { }` with no `break`); its guarantee drops the last point of section 1. A function called from a clause
+may not be marked so, since a function that never returns can be given any `post`.
+
+### Generics, traits, closures
+
+- A generic function is proved **per instance** at first. Proving it once from its bounds comes later.
+- A trait method's contract belongs to the trait. An implementation may require less and promise more, never the other way; the compiler
+  proves `trait.pre => impl.pre` and `impl.post => trait.post`.
+- A call through a function value, `dyn` or a closure is rejected in verified code unless the callee is known after specialization. Contracts
+  on function types come later.
+
+### Concurrency
+
+Verified code may not share mutable state with another thread. Values read from `Atomic`, `Mutex` or a channel are arbitrary. Spawning is
+rejected at first.
+
+## 6. Type invariants
+
+`@invariant` states a fact about every value that code outside the type's own module can see.
+
+- It is proved where a value is constructed.
+- Fields it names may be written only inside the module that declares the type.
+- A function that takes `self` assumes it on entry.
+- From a write to such a field, the invariant of that value is not assumed until it is shown again. It must be shown at every return (for a
+  value that lives on) and before the whole value is passed or stored anywhere.
+- Elsewhere it may be assumed on any read.
+
+This lets `len` and `buf` change one after the other. It is stricter than today: a write from outside the module becomes an error, in
+unverified code too, since unverified code relies on the fact as well. "Shown" means proved in verified code. In unverified code with safety
+checks on it is an assert at those same points.
+
+With safety checks off an unverified writer is checked by nothing. So a type's invariant is assumed only if every function that writes its
+fields is verified or keeps the check; otherwise no read of that type assumes it. All writers are in one module, so this is known when that
+module is compiled, and it is recorded on the type in the IR for other units.
+
+## 7. Trust
+
+Each of these is taken without proof. The build lists them (`--verify-report`), with places, so the size of the trusted base can be seen:
+
+`assume`, `@trusted`, `@unsafe` blocks and functions, `extern`, `@compiler` declarations, `fn.ir` bodies and raw `#ir`, `@contract(...)`,
+`@semantics(...)`, clauses on bodiless declarations, `newUnchecked`, and every unverified function a verified one calls.
+
+Verified code may call an unverified function that has no contract. Its result and everything it may write are arbitrary values, and it is
+listed as trusted not to panic.
+
+In verified code, `@unsafe` needs `@trusted` around it: the verifier does not reason about raw pointers. An unsafe precondition that can be
+written as a `pre` should be.
+
+### The rule for assumptions
+
+**Every assumption in a verified function is an obligation**, unless it is in the list above. That covers ranges, invariants, `pre` in builds
+without safety checks and anything added later. The verifier runs before any pass that uses an assumption.
+
+### Calls from unverified code
+
+A verified function's `pre` is a promise from its caller. An unverified caller has proved nothing, so that call keeps a run-time check of
+`pre`, in every build, including `--safety off`. A verified caller has proved it and skips the check. This needs two entries to the function,
+or the check placed at each unverified call.
+
+### Contradictions
+
+`pre n > 0` with `pre n < 0` proves anything. The verifier checks that each function's `pre`s can all hold, and that each path to an `assume`
+is still satisfiable after it; if not, it is an error.
+
+## 8. Where it runs
+
+1. The front end lowers clauses to ops the verifier can tell from ordinary code (a `contract` dialect: requires, ensures, invariant,
+   decreases, each a region that yields an `i1`), not to `cf.assert` or `llvm.intr.assume`.
+2. A function's contract is stored with its declaration in the IR, so a caller in another unit (`.dilm`) sees it without the body.
+3. The `verify-contracts` pass runs on the lowered IR **with all checks on**, whatever the build's safety setting, after specialization and
+   before optimization.
+4. A lowering pass then turns the contract ops into asserts, assumes or nothing, as the build asks. A check is removed only if it was proved.
+
+The verifier proves the IR, so a front-end bug that lowers a program wrongly or leaves out a check is not caught.
+
+### Solver
+
+- Queries are SMT-LIB over bit-vectors, arrays and, later, quantifiers.
+- From phase 1 a pinned Z3 is bundled with the toolchain (MIT licence, shipped with its notice). The verifier talks to it in SMT-LIB text over
+  a pipe, not through its library, so the solver can be replaced without touching the verifier.
+- Our own solver comes after everything works (phase 5). `smt_solver.rs` is the starting point; today it is not enough, as 64-bit multiply
+  and divide are slow to bit-blast and its quantifiers need small finite domains.
+- Builds must be reproducible: a fixed solver version, a resource limit (not a wall-clock timeout), and a cache keyed by the query's hash and
+  the solver version.
+
+### Diagnostics
+
+A failed obligation is reported at its source with the capture table the check already has, the clause it came from, and, for `sat`, a
+counterexample in source names (`i = 4, xs.len() = 4`). "False" and "could not decide" are different errors. A construct the verifier does not
+support is an error that names it; it is never skipped. Codes are assigned when built.
+
+## 9. Phases
+
+Each phase ships only when what it does not support is rejected.
+
+| Phase | Adds | Done when |
+|---|---|---|
+| 0. Close trust holes | section 6 for `@invariant`; a list of every place an assumption is made | the program in section 2 returns 111 in every build |
+| 1. Straight-line proofs | `@verified`, `--verify`, `pre`/`post`, integers and `bool`, branches, checks; no loops, no calls | `clampIndex` proves; with `n - 1` changed to `n` it fails with a counterexample |
+| 2. Calls and loops | contracts across calls and units, `invariant`, `decreases`, recursion | a binary search on two indices proves overflow-free and terminating |
+| 3. Data | structs, enums, `Slice`, `old`, `forall`, `exists`, type invariants as facts | `find` above proves |
+| 4. Abstraction | trait contracts, generic proofs from bounds, `@open` and proof-only functions, check removal | a small collection verifies against its contract |
+| 5. Own solver | our solver in place of Z3 | it proves every accepted query of the recorded corpus, within the resource limit, and never says unsat where Z3 finds a model |
+| Later | floats, concurrency, raw pointers, export of hard goals to Lean | not planned |
+
+Front-end work (parsing, clause lowering, `@invariant` rules, `pre` in the standard library) is separate from the verifier pass and the solver
+interface in `crates/dil`.
+
+### Testing the verifier
+
+- Every accepted test function is also run in the VM on random and edge inputs that satisfy `pre`, with all checks on. A panic is a soundness bug.
+- Every accepted proof has a rejected twin with one broken line.
+- Each source of assumption in section 7 has a test that tries to abuse it.
+
+## 10. Decisions (2026-12-23)
+
+| Question | Decision |
+|---|---|
+| Who may write the fields of an `@invariant`? | only the declaring module (section 6) |
+| What is assumed about such a type with safety checks off? | the invariant, only if every writer is verified or keeps the check (section 6) |
+| May `@verified` code call unverified functions with no contract? | yes: results and writes are arbitrary, and the call is reported as trusted (section 7) |
+| Overflow inside a clause | a proof error; clauses use machine arithmetic (section 4) |
+| When do proofs run? | every build, cached (section 3) |
+| How do users get the solver? | Z3 bundled from phase 1; our own solver once everything works (sections 8 and 9) |

@@ -261,9 +261,9 @@ main :: fn() {}
 
     // Full run: 4 pass, 0 fail, 1 skipped
     let all = dark(&root, &["test"]);
-    assert!(all.contains("✓ addsTwo"), "{all}");
+    assert!(all.contains("✓ PASS   addsTwo"), "{all}");
     assert!(all.contains("resultOk") && all.contains("slowCheck") && all.contains("expectedPanic"), "{all}");
-    assert!(all.contains("○ skippedOne"), "{all}");
+    assert!(all.contains("○ SKIP   skippedOne"), "{all}");
     assert!(all.contains("4 passed") && all.contains("1 skipped"), "{all}");
 
     // `--skip-slow`: skips `slowCheck` too -> 3 passed, 2 skipped
@@ -272,7 +272,7 @@ main :: fn() {}
 
     // Substring filter: `dark test adds` runs only `addsTwo`
     let filtered = dark(&root, &["test", "adds"]);
-    assert!(filtered.contains("1 passed") && filtered.contains("(1 total)"), "{filtered}");
+    assert!(filtered.contains("1 passed") && filtered.contains("  1 total"), "{filtered}");
 
     std::fs::remove_dir_all(&root).ok();
 }
@@ -983,7 +983,7 @@ build :: fn(w: inout b.Workspace) {
 
     let test_out = dark(&app, &["test"]);
     assert!(
-        test_out.contains("1 passed") && !test_out.contains("failed"),
+        test_out.contains("1 passed") && test_out.contains("0 failed"),
         "expected `dark test` to pass with C library, got:\n{test_out}"
     );
 
@@ -2019,19 +2019,27 @@ main :: fn() {
     let out1 = dark(&app, &["run"]);
     assert!(out1.contains("OBJ_CACHE=123"), "unexpected first run output:\n{out1}");
 
-    // Verify Level 3 AOT object cache populated `build/.cache/obj/<fp>.o`
-    let obj_dir = app.join("build").join(".cache").join("obj");
-    let objs1: Vec<_> = std::fs::read_dir(&obj_dir)
-        .expect("expected build/.cache/obj dir")
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("o"))
-        .collect();
-    assert_eq!(objs1.len(), 1, "expected 1 cached .o file, got: {objs1:?}");
-    let first_mtime = std::fs::metadata(&objs1[0]).unwrap().modified().unwrap();
+    // A debug build caches the objects of its units in `build/.cache/cgu`, each named by what is in it
+    let obj_dir = app.join("build").join(".cache").join("cgu");
+    let objects = || {
+        let mut found: Vec<_> = std::fs::read_dir(&obj_dir)
+            .expect("expected build/.cache/cgu dir")
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("o"))
+            .map(|p| {
+                let written = std::fs::metadata(&p).unwrap().modified().unwrap();
+                (p, written)
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    let first = objects();
+    assert!(!first.is_empty(), "expected cached .o files");
 
     // Comment-only edit invalidates Level 1 source hash, but lowered DIL is identical ->
-    // Level 3 AOT object cache reuses the exact same `.o` file without re-running MLIR/LLVM!
+    // the object cache reuses the exact same `.o` files without compiling them again
     std::thread::sleep(std::time::Duration::from_millis(20));
     std::fs::write(
         app.join("main.dk"),
@@ -2049,15 +2057,7 @@ main :: fn() {
     let out2 = dark(&app, &["run"]);
     assert!(out2.contains("OBJ_CACHE=123"), "unexpected second run output:\n{out2}");
 
-    let objs2: Vec<_> = std::fs::read_dir(&obj_dir)
-        .unwrap()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("o"))
-        .collect();
-    assert_eq!(objs2.len(), 1, "expected Level 3 .o cache hit (still 1 .o), got: {objs2:?}");
-    let second_mtime = std::fs::metadata(&objs2[0]).unwrap().modified().unwrap();
-    assert_eq!(first_mtime, second_mtime, "expected cached .o file not to be rewritten on identical DIL");
+    assert_eq!(first, objects(), "expected every cached object to be reused, none rewritten, on identical DIL");
 
     let _ = std::fs::remove_dir_all(&base);
 }

@@ -84,8 +84,8 @@ event (`retry :: fn(f: Header(.function), times: u32 = 3)`), filled from `#[retr
 Every payload has `decl()`: a `Decl` with `name()`, `ident()`, `span()` (compile time), `loc()` (the run-time `Loc` of it), `package()`,
 `doc()`, `isPublic()`, `has(tag)` and `tag(t)`. Then the getters its stage allows, as the table says; `declOf(x)` gives the `Decl` of a type
 or a function value. In a `.replace`, `value()` is the value as it was before the replacement, so a wrapper calls it. Every handle prints
-(`frontend-syntax.md` section 46): `{d}` is a declaration's name, `{d:?}` its kind, name and place, `{f.body()}` the code, `{span}` the
-place; so `error("`{d}` must not allocate")` and `w.log("{f:?}")` need nothing more.
+(`frontend-syntax.md` section 46): `{d}` is a declaration's name, `{f.body()}` the code, `{span}` the
+place; so `error("`{d}` must not allocate")` and `w.log("{f}")` need nothing more.
 
 ### Changes: what the result means
 
@@ -263,7 +263,7 @@ json :: fn(t: Header(.record)) -> Change {
 Options :: struct {
     #[cli.short('v')]                 verbose: bool,
     #[cli.short('o'), cli.required]   output: str,
-    #[cli.help("files to copy")]      files: Array(str),
+    #[cli.help("files to copy")]      files: Vec(str),
     retries: u32 = 3,
 }
 main :: fn() { opts := Options.parseArgs() ?? exit(2) ... }
@@ -394,7 +394,7 @@ compileKernel :: fn(f: Lowered(.function, tagged = kernel)) -> Change {
 ```text
 // user
 #[realtime] mix :: fn(a: Slice(f32), b: Slice(f32), out: inout Slice(f32)) {
-    tmp := Array(f32).withCapacity(a.len)           // error: `mix` must not allocate
+    tmp := Vec(f32).withCapacity(a.len)           // error: `mix` must not allocate
     ...
 }
 
@@ -411,7 +411,7 @@ noAlloc :: fn(f: Checked(.function, tagged = realtime)) -> Change {
 error: `mix` must not allocate
   --> audio/mix.dk:3:12
    |
- 3 |     tmp := Array(f32).withCapacity(a.len)
+ 3 |     tmp := Vec(f32).withCapacity(a.len)
    |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ allocates: withCapacity -> reserve -> ctx.allocator.alloc
 ```
 
@@ -662,7 +662,7 @@ build :: fn(w: Workspace) {
 // dark build --tool=migrate-http3
 build :: fn(w: Workspace) {
     app := w.package("app", entry = "src/main.dk")
-    edits := Array(Edit).new()
+    edits := Vec(Edit).new()
     for e in w.intercept(.{ events = [.checked], in = .{ package = app } }) {
         match e {
             .checked(f) => {
@@ -756,7 +756,7 @@ build :: fn(w: Workspace) {
 build :: fn(w: Workspace) {
     app := w.package("app", entry = "src/main.dk")
     next: u32 = 0
-    entries := Array(CoverEntry).new()
+    entries := Vec(CoverEntry).new()
     for e in w.intercept(.{ events = [.checked], in = .{ package = app, kind = .function } }) {
         match e {
             .checked(f) => {

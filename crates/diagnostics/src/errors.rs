@@ -829,6 +829,11 @@ pub mod diganostic_error {
             , help: ["the spaces around an operator decide its form: write " code(written)]
             , class: User
         };
+        DuplicateOperator("E374", op: &str) {
+            msg: [code(op) " is already declared with this fixity"]
+            , help: ["an operator has one declaration for each fixity; remove this one, or pick another token"]
+            , class: User
+        };
         UnknownOperator("E250", op: &str) {
             msg: [code(op) " is not a declared operator"]
             , help: ["an operator is declared with " code("@operator") " before it is used; check the spelling, or split the run with a space"]

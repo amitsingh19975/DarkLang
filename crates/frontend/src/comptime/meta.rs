@@ -336,7 +336,10 @@ pub fn verify_struct_schemas(s: &Session, stages: &Stages) -> Result<(), Stop> {
     check_plain(wk.meta.diagnostic, &["kind", "code", "level", "message", "span", "name", "owner", "package"])?;
     check_plain(wk.meta.output, &["target", "symbols"])?;
     check_plain(wk.meta.signature, &["params", "resultType"])?;
-    check_plain(wk.meta.param_decl, &["name", "ident", "type", "mode"])?;
+    check_plain(
+        wk.meta.param_decl,
+        &["name", "ident", "type", "mode", "isComptime", "isVariadic", "defaultCode", "whereClause", "bound"],
+    )?;
     check_plain(wk.meta.local, &["name", "ident", "type", "code"])?;
     check_plain(wk.meta.call_node, &["target", "type", "code"])?;
     check_plain(wk.meta.member_node, &["owner", "name", "base", "code"])?;

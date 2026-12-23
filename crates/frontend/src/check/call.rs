@@ -2053,6 +2053,24 @@ impl<'a> Checker<'a> {
                 Err(v) => return v,
             }
         }
+        // `#if v == .wrap` of a parameter whose choice lists `.wrap` (`v: i32 | .wrap`): the instance answers, and `v`
+        // has no value to compare
+        if let [(lhs, _), (rhs, Val::Member(id))] = vals.as_slice()
+            && (raw_id == self.s.common.eq_eq || raw_id == self.s.common.not_eq)
+            && t.kind(*lhs) == K::Name
+            && let Some(name) = t.token(*lhs)
+        {
+            let name = self.tokens.get_identifier(name);
+            let key = Folder::new(self.s, self.stages).choice_name(name);
+            self.ensure_base_env();
+            if let Some(CtValue::Tuple(entry)) = self.walk.base_env.as_ref().and_then(|env| env.get(key))
+                && entry[1..].contains(&CtValue::Member(*id))
+            {
+                let rhs = *rhs;
+                self.side.set(rhs, NodeState::Done, Some(self.unit()));
+                return Visit::Done(self.s.types.intern(Type::Mask { lanes: 1, scalable: false }));
+            }
+        }
         // `T == i32`: types compared, a `bool` known at compile time (section 19; an instance's `if T == i32` picks its arm)
         let type_ty = self.s.types.type_type();
         // `?T` -> `Option(T)`, `*T` -> `Ptr(T)`, compound `**T`/`?*T`/`*?T`/`??T`, and `T ! E` -> `Result(T, E)` in expression position.

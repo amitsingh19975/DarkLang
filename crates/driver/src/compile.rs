@@ -1274,6 +1274,9 @@ pub(crate) fn compile_artifact_in_process(
         let written = dark_lang_frontend::doc::write_docs(&fe.session, &[program], &out_path, fmt)
             .map_err(|e| format!("failed to write docs to {out_dir}: {e}"))?;
         println!("wrote {} doc file(s) to {}", written.len(), out_dir);
+        if fmt == dark_lang_frontend::doc::DocFormat::Html {
+            crate::docs::site_written(&out_path);
+        }
         return Ok(!consumer.seen_error());
     }
     if cfg.doc_test {
@@ -1599,14 +1602,23 @@ pub(crate) fn compile_test_binary_in_process(
         let Some(name_id) = ent.name else { continue };
         let fn_name = scan_fe.session.stores.identifiers().get(name_id).to_owned();
         let attrs = tree.child(ent.node, 0);
-        if tree.kind(attrs) != K::Attrs {
+        // in a `#[test] { ... }` block, what takes nothing and gives nothing (or a `Result`) is a test
+        let block = test_block_of(tree, ent.node);
+        if tree.kind(attrs) != K::Attrs && block.is_none() {
             continue;
         }
         let mut found_test = false;
         let mut slow = false;
         let mut ignore: Option<String> = None;
         let mut panics: Option<String> = None;
-        for group in tree.nodes(attrs).filter(|&g| tree.kind(g) == K::MetaAttrs) {
+        let in_block = block.filter(|_| runs_as_test(&scan_fe, e));
+        for group in in_block
+            .into_iter()
+            .chain(Some(attrs))
+            .filter(|&a| tree.kind(a) == K::Attrs)
+            .flat_map(|a| tree.nodes(a))
+            .filter(|&g| tree.kind(g) == K::MetaAttrs)
+        {
             for mark in tree.nodes(group) {
                 let path = if tree.kind(mark) == K::Call { tree.child(mark, 0) } else { mark };
                 let mark_name = match tree.kind(path) {
@@ -1930,14 +1942,23 @@ pub(crate) fn run_stdlib_tests_events(
         let tree = fe.session.sources.tree(ent.file);
         let tokens = fe.session.sources.lexed(ent.file);
         let attrs = tree.child(ent.node, 0);
-        if tree.kind(attrs) != K::Attrs {
+        // in a `#[test] { ... }` block, what takes nothing and gives nothing (or a `Result`) is a test
+        let block = test_block_of(tree, ent.node);
+        if tree.kind(attrs) != K::Attrs && block.is_none() {
             continue;
         }
         let mut found_test = false;
         let mut slow = false;
         let mut ignore: Option<String> = None;
         let mut panics: Option<String> = None;
-        for group in tree.nodes(attrs).filter(|&g| tree.kind(g) == K::MetaAttrs) {
+        let in_block = block.filter(|_| runs_as_test(&fe, e));
+        for group in in_block
+            .into_iter()
+            .chain(Some(attrs))
+            .filter(|&a| tree.kind(a) == K::Attrs)
+            .flat_map(|a| tree.nodes(a))
+            .filter(|&g| tree.kind(g) == K::MetaAttrs)
+        {
             for mark in tree.nodes(group) {
                 let path = if tree.kind(mark) == K::Call { tree.child(mark, 0) } else { mark };
                 let mark_name = match tree.kind(path) {
@@ -2120,4 +2141,32 @@ pub(crate) fn run_stdlib_tests_events(
         let _ = event_tx.send(HostEvent::TestFinished(tidx, passed, duration_ns));
     }
     let _ = event_tx.send(HostEvent::Done(if any_failed { 1 } else { 0 }));
+}
+
+/// The attributes of the `#[test] { ... }` block the declaration `node` is in.
+fn test_block_of(tree: &dark_lang_frontend::syntax::Tree, node: dark_lang_frontend::syntax::NodeId) -> Option<dark_lang_frontend::syntax::NodeId> {
+    use dark_lang_frontend::syntax::NodeKind as K;
+    tree.nodes(tree.root())
+        .filter(|&n| tree.kind(n) == K::Attributed && tree.kind(tree.child(n, 1)) == K::Block)
+        .find(|&n| {
+            tree.nodes(tree.child(n, 1))
+                .any(|item| item == node || (tree.kind(item) == K::Discard && tree.child(item, 0) == node))
+        })
+        .map(|n| tree.child(n, 0))
+}
+
+/// Whether the function `e` can be run as a test: it takes nothing, and gives nothing or a `Result`.
+fn runs_as_test(fe: &Frontend, e: EntityId) -> bool {
+    let result_ent = fe.session.well_known.result;
+    match fe.session.entities.header(e) {
+        Some(Header::Function(h)) => {
+            h.params.is_empty()
+                && h.result.is_none_or(|r| match fe.session.types.get(r) {
+                    Type::Unit => true,
+                    Type::Nominal { entity, .. } => Some(*entity) == result_ent,
+                    _ => false,
+                })
+        }
+        _ => false,
+    }
 }

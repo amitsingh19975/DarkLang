@@ -88,6 +88,7 @@ pub struct Words {
     pub(super) ir: IdentifierId,
     pub(super) syntax: IdentifierId,
     pub(super) export: IdentifierId,
+    pub(super) test: IdentifierId,
     pub(super) ident: IdentifierId,
     pub(super) wildcard: IdentifierId,
     pub(super) self_: IdentifierId,
@@ -152,6 +153,7 @@ impl Words {
             ir: w("ir"),
             syntax: w("syntax"),
             export: w("export"),
+            test: w("test"),
             ident: w("ident"),
             wildcard: w("_"),
             self_: w("self"),
@@ -377,6 +379,8 @@ pub(super) struct Parser<'t> {
     /// The namespaced syntax imports in scope (`tensor :: use.syntax ...`): a form of the group is written after the
     /// name and a glued `.` (`tensor.for ...`). Scoped as `active` is.
     pub(super) namespaces: SmallVec<[(IdentifierId, u8); 2]>,
+    /// The `@operator` declarations in scope, scoped as `active` is.
+    pub(super) operators: SmallVec<[(IdentifierId, OpInfo); 2]>,
     /// The expression form a statement chose at its first token (where it is, which form): the operand there takes it
     /// instead of ranking the candidates again.
     pub(super) chosen: Option<(usize, usize)>,
@@ -470,6 +474,7 @@ impl<'t> Parser<'t> {
             in_form_bracket: false,
             active: 1,
             namespaces: SmallVec::new(),
+            operators: SmallVec::new(),
             chosen: None,
             quiet: false,
             depth: 0,
@@ -544,8 +549,18 @@ impl<'t> Parser<'t> {
     /// What the operator at `i` is (nothing for a token that is no operator, or an undeclared one).
     #[inline(always)]
     pub(super) fn info(&self, i: usize) -> OpInfo {
-        self.op(i)
-            .map_or_else(OpInfo::default, |id| self.cx.ops.get(id))
+        let Some(id) = self.op(i) else { return OpInfo::default() };
+        let standard = self.cx.ops.get(id);
+        if self.operators.is_empty() && !self.forms.has_operators() {
+            return standard;
+        }
+        standard.or(self.declared_operator(id))
+    }
+
+    /// What `@operator` declarations in scope, and the ones syntax imports brought, make of the operator `id`.
+    pub(super) fn declared_operator(&self, id: IdentifierId) -> OpInfo {
+        let local = self.operators.iter().filter(|(op, _)| *op == id).map(|(_, info)| *info);
+        local.chain(self.forms.operators(id, self.active)).fold(OpInfo::default(), OpInfo::or)
     }
 
     /// The operator at `i` is a range: `..` or `..=`.
@@ -974,11 +989,12 @@ impl<'t> Parser<'t> {
         self.no_brace = false;
         self.no_bar = false;
         self.in_form_bracket = false;
-        let (active, namespaces) = (self.active, self.namespaces.len());
+        let (active, namespaces, operators) = (self.active, self.namespaces.len(), self.operators.len());
         let r = f(self);
         // what a syntax import inside activated ends with its block
         self.active = active;
         self.namespaces.truncate(namespaces);
+        self.operators.truncate(operators);
         if self.pos < close {
             self.expected("the closing bracket");
             self.skip_to(close);

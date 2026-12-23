@@ -195,7 +195,13 @@ impl Env<'_, '_> {
                             let shared = context_operand
                                 .and_then(|k| operands.get(k))
                                 .map(|&v| place_with(self.loans, c.module, c.ctx, v).0);
-                            if !declared && self.reaches_alike(operands[first], operands[i], shared) {
+                            if !declared && self.reaches_alike(
+                                operands[first],
+                                exclusive.iter().any(|(k, _)| *k == first),
+                                operands[i],
+                                exclusive.iter().any(|(k, _)| *k == i),
+                                shared,
+                            ) {
                                 let mut r = report(
                                     rep::Kind::AliasInCall {
                                         value: operands[i],
@@ -418,7 +424,7 @@ impl Env<'_, '_> {
                     for first in 0..i {
                         if (changes(i) || changes(first))
                             && (places_overlap(module, c.ctx, operands[first], operands[i])
-                                || self.reaches_alike(operands[first], operands[i], None))
+                                || self.reaches_alike(operands[first], true, operands[i], true, None))
                         {
                             let mut r = report(
                                 rep::Kind::AliasInAggregate {
@@ -1590,16 +1596,22 @@ impl Env<'_, '_> {
         found
     }
 
-    /// Whether two values can reach the same memory. `context` is where the context is: two values that each hold
-    /// a loan of it (each was made with its allocator) don't reach each other through that.
-    pub(super) fn reaches_alike(&self, a: ValueId, b: ValueId, context: Option<ValueId>) -> bool {
+    /// Whether two values can reach the same memory and one of them may write it: two that only read one memory are two
+    /// readers of it. `a_writes` says the first argument itself is written (it is passed `inout` or `out`); what a value
+    /// only holds is written through an exclusive loan alone. `context` is where the context is: two values that each
+    /// hold a loan of it (each was made with its allocator) don't reach each other through that.
+    pub(super) fn reaches_alike(&self, a: ValueId, a_writes: bool, b: ValueId, b_writes: bool, context: Option<ValueId>) -> bool {
         let (ra, rb) = (self.reach(a), self.reach(b));
+        let writes = |v: ValueId, itself: bool, at: usize| match at {
+            0 => itself,
+            _ => self.loans.get(&v).and_then(|l| l.get(at - 1)).is_some_and(|(_, l)| l.exclusive),
+        };
         // the first of each is the argument itself, the rest what it holds
         ra.iter().enumerate().any(|(i, x)| {
             rb.iter().enumerate().any(|(j, y)| {
                 // `state.set(value)`: a handle into the context's memory, and a value holding some of its own
                 let allocator = (i > 0 || j > 0) && Some(x.0) == context;
-                !allocator && x.0 == y.0 && paths_overlap(&x.1, &y.1)
+                !allocator && x.0 == y.0 && paths_overlap(&x.1, &y.1) && (writes(a, a_writes, i) || writes(b, b_writes, j))
             })
         })
     }

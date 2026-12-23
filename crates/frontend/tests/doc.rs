@@ -1108,3 +1108,25 @@ extend Vec2 {
     assert!(!mod_page.contains("<a class=\"item-dir-row\""), "{mod_page}");
     assert!(!mod_page.contains("Blanket &amp; Primitive Implementations"), "{mod_page}");
 }
+
+#[test]
+fn guide_and_tutorial_ship_with_the_html_site() {
+    use dark_lang_frontend::doc::render_html;
+
+    let files: std::collections::HashMap<String, String> = render_html(&[]).into_iter().collect();
+    for page in ["index.html", "book.html", "tutorial.html", "book-ownership.html", "tutorial-6-tests.html"] {
+        assert!(files.contains_key(page), "missing {page}");
+    }
+    // every link between the guide pages leads to a page, and to a heading where it names one
+    for (name, html) in files.iter().filter(|(name, _)| name.ends_with(".html")) {
+        for href in html.split("href=\"").skip(1).filter_map(|rest| rest.split('"').next()) {
+            if href.starts_with("http") || href.starts_with("assets/") {
+                continue;
+            }
+            let (page, anchor) = href.split_once('#').unwrap_or((href, ""));
+            let target = if page.is_empty() { Some(html) } else { files.get(page) };
+            let target = target.unwrap_or_else(|| panic!("{name}: broken link {href}"));
+            assert!(anchor.is_empty() || target.contains(&format!("id=\"{anchor}\"")), "{name}: broken anchor {href}");
+        }
+    }
+}

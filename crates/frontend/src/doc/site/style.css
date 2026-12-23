@@ -234,6 +234,16 @@ kbd {
 .breadcrumb .crumb-current { color: var(--fg); font-weight: 500; }
 .breadcrumb .crumb-sep { opacity: 0.45; }
 
+.site-links { display: flex; gap: 2px; }
+.site-links a {
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  color: var(--fg-soft);
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.site-links a:hover { color: var(--fg); background: var(--bg-hover); text-decoration: none; }
+
 .search-trigger {
   display: inline-flex;
   align-items: center;
@@ -1615,4 +1625,27 @@ body.is-source {
     z-index: 45;
     background: rgba(0, 0, 0, 0.5);
   }
+}
+
+/* Guide and tutorial pages */
+body.is-book .nav-link, body.is-index .nav-link[href^="book-"], body.is-index .nav-link[href^="tutorial-"] { font-family: var(--font-sans); }
+.prose h2.book-heading { margin: 34px 0 12px; font-size: 21px; letter-spacing: -0.015em; }
+@media (max-width: 520px) {
+  .site-links a:first-child { display: none; }
+  .site-links a { padding: 5px 6px; }
+  .brand-title { display: none; }
+}
+
+.code-wrap.is-output { margin-top: -6px; }
+.code-wrap.is-output pre { border-style: dashed; background: transparent; }
+.code-wrap.is-output pre::before {
+  content: "Output";
+  display: block;
+  margin-bottom: 6px;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--fg-muted);
 }

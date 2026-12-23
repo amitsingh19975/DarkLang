@@ -664,7 +664,9 @@ impl Pass for PurityVerifyPass {
             {
                 continue;
             }
-            let fname = module.get_ident(module.op(f).sym_name).to_owned();
+            // the name as written: lowering sets a symbol apart with a `$` suffix
+            let written = |name: &str| name.split('$').next().unwrap_or(name).to_owned();
+            let fname = written(module.get_ident(module.op(f).sym_name));
             for op in ops_under(module, f) {
                 if op != f && !allowed(module, ctx, &pure, &mut_globals, op) {
                     let op_name = module.get_string(module.op(op).name);
@@ -675,6 +677,10 @@ impl Pass for PurityVerifyPass {
                         }
                         "asm.inst" => match super::asm_to_llvm::asm_inst_mnemonic(module, ctx, op) {
                             Some(m) => format!("asm.inst({m})"),
+                            None => op_name.to_owned(),
+                        },
+                        "func.call" => match callee_name(module, ctx, op) {
+                            Some(c) => format!("func.call @{}", written(module.get_ident(c))),
                             None => op_name.to_owned(),
                         },
                         _ => op_name.to_owned(),

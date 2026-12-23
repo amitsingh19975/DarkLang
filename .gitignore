@@ -6,3 +6,17 @@ crates/isa/isa_gen/sources/tblgen/amdgcn.json.gz
 
 # front-end reference code, copied into the crate by hand
 crates/frontend/src/ref/
+
+# outputs of `dark build`, wherever a project is
+/build/
+**/build/.cache/
+**/build/.runner/
+**/build/c/
+**/build/aarch64-*/
+**/build/x86_64-*/
+
+# local state and logs
+.aether/
+.claude/
+*.log
+*.dylib

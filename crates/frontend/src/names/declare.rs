@@ -87,6 +87,7 @@ pub fn declare(
         pending_macros: VecDeque::new(),
         resolve_c,
         failed_c: Vec::new(),
+        in_test_block: false,
     };
     for item in tree.nodes(tree.root()) {
         d.item(item, &mut make);
@@ -181,6 +182,7 @@ pub fn declare_branch_items(
         pending_macros: VecDeque::new(),
         resolve_c,
         failed_c: Vec::new(),
+        in_test_block: false,
     };
     for item in tree.nodes(branch) {
         d.item(item, &mut make);
@@ -234,6 +236,7 @@ pub fn declare_macro_items(
         pending_macros: VecDeque::new(),
         resolve_c,
         failed_c: Vec::new(),
+        in_test_block: false,
     };
     for item in tree.nodes(tree.root()) {
         d.item(item, &mut make);
@@ -266,6 +269,8 @@ struct Declarer<'a> {
     pending_macros: VecDeque<(EntityId, FileId, NodeId)>,
     resolve_c: &'a mut dyn FnMut(dark_lang_clang_import::CImportSpec) -> Result<FileId, String>,
     failed_c: Vec<(TokenIndex, String)>,
+    /// Inside `#[test] { ... }`.
+    in_test_block: bool,
 }
 
 /// A `use` path: relative (`.m...`) or not, and its segments (name, token).
@@ -287,6 +292,14 @@ impl Declarer<'_> {
         let t = self.tree;
         match t.kind(n) {
             K::Discard => self.item(t.child(n, 0), make),
+            // `#[test] { ... }`: its declarations are the file's, kept to the file
+            K::Attributed if t.kind(t.child(n, 1)) == K::Block => {
+                let outer = std::mem::replace(&mut self.in_test_block, true);
+                for item in t.nodes(t.child(n, 1)) {
+                    self.item(item, make);
+                }
+                self.in_test_block = outer;
+            }
             // (attrs | None, name, type | None, value)
             K::Const => {
                 if t.kind(t.child(n, 3)) == K::Rewrite {
@@ -682,6 +695,15 @@ impl Declarer<'_> {
         }
     }
 
+    fn import_error(&self, at: TokenIndex, what: &str, help: &str) {
+        self.emitter
+            .error(at, ImportOption::diag(what))
+            .found_at_loc(at, diag_msg!(found(what)))
+            .help(diag_msg!(val(help)))
+            .emit()
+            .expect("emits");
+    }
+
     /// Parses `@c("stdio.h", "math.h", include = "...", define = "FOO=1", lib = "m", header = "...")`.
     fn parse_c_import_attr(&self, attrs: NodeId) -> Option<dark_lang_clang_import::CImportSpec> {
         let ids = self.tokens.value_store.identifiers();
@@ -703,7 +725,13 @@ impl Declarer<'_> {
                 "cpp" => dark_lang_clang_import::ClangLang::Cpp,
                 "swift" => dark_lang_clang_import::ClangLang::Swift,
                 "python" | "py" => dark_lang_clang_import::ClangLang::Python,
-                _ => continue,
+                "compiler" => continue,
+                _ => {
+                    let at = self.tree.span(path).start_index();
+                    let what = format!("there is no `@{attr_name}` import");
+                    self.import_error(at, &what, "the imports are `@c`, `@cpp`, `@objc`, `@swift` and `@python`");
+                    continue;
+                }
             };
             let mut spec = dark_lang_clang_import::CImportSpec {
                 lang,
@@ -732,13 +760,7 @@ impl Declarer<'_> {
                     return Some(vec![s]);
                 }
                 if self.tree.kind(n) == K::Array {
-                    let mut out = Vec::new();
-                    for item in self.tree.nodes(n) {
-                        if let Some(s) = read_str(item) {
-                            out.push(s);
-                        }
-                    }
-                    return Some(out);
+                    return self.tree.nodes(n).map(read_str).collect();
                 }
                 None
             };
@@ -778,12 +800,7 @@ impl Declarer<'_> {
                         };
                         let help = "the options are `include`, `define`, `lib`, `header`, `safe`, `strip`, `nullable`, `std`, \
                                     `namespace`, `instantiate`, `exceptions`, `framework`, `classes` and `module`";
-                        self.emitter
-                            .error(at, ImportOption::diag(&what))
-                            .found_at_loc(at, diag_msg!(found(&what)))
-                            .help(diag_msg!(val(help)))
-                            .emit()
-                            .expect("emits");
+                        self.import_error(at, &what, help);
                     }
                     match key {
                         "header" | "code" => {
@@ -869,6 +886,10 @@ impl Declarer<'_> {
                     }
                 } else if let Some(vals) = read_strs(arg) {
                     spec.headers.extend(vals);
+                } else {
+                    let at = self.tree.span(arg).start_index();
+                    let what = format!("`@{attr_name}` takes strings: the headers, files or modules to import");
+                    self.import_error(at, &what, "write it in quotes, such as `\"stdio.h\"`");
                 }
             }
             return Some(spec);
@@ -1084,6 +1105,9 @@ impl Declarer<'_> {
                 Some(arg) if self.is_id(arg, self.common.file) => Visibility::File,
                 _ => Visibility::Package,
             };
+        }
+        if self.in_test_block {
+            return Visibility::File;
         }
         // `#[test]` / `#[test(...)]` functions are file-private by default so they don't need `@private`
         // and never leak into module exports or public API docs.

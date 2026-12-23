@@ -2,11 +2,12 @@
 
 use dark_lang_common::cst::Mark;
 use dark_lang_common::pratt;
-use dark_lang_diagnostics::errors::diganostic_error::{StatementNotEnded, UnknownSyntaxModule};
+use dark_lang_diagnostics::errors::diganostic_error::{DuplicateOperator, StatementNotEnded, UnknownSyntaxModule};
 
 use super::expr::Expr;
 use super::{NO_ASSIGN, Parser};
 use crate::syntax::Tok;
+use crate::syntax::ops::declaration as operator_declaration;
 use crate::syntax::tree::{NodeId, NodeKind as K};
 
 impl Parser<'_> {
@@ -209,7 +210,14 @@ impl Parser<'_> {
     /// `@a #[f]` before a declaration, or one `@name(args)` standing alone (a statement directive).
     fn attributed_statement(&mut self) {
         let m = self.mark();
+        let first = self.pos;
         let count = self.attrs();
+        // `#[test] { ... }` among declarations: a block of tests
+        if self.items && self.at(Tok::LBrace) && (first..self.pos).any(|i| self.word_at(i) == Some(self.w.test)) {
+            self.block_of(true);
+            self.finish(m, K::Attributed);
+            return;
+        }
         if self.starts_declaration() {
             return self.declaration(m);
         }
@@ -320,8 +328,22 @@ impl Parser<'_> {
         self.unexpected(what)
     }
 
+    /// Puts an `@operator` declaration in force from here to the end of the block.
+    fn declare_operator(&mut self, at: usize) {
+        let Some((id, info)) = operator_declaration(self.t, at) else { return };
+        // the stdlib's own operators may be written again as they are, never regrouped
+        let regrouped = matches!((self.cx.ops.get(id).infix, info.infix), (Some(a), Some(b)) if a != b);
+        if regrouped || self.declared_operator(id).overlaps(info) {
+            let text = self.text(at);
+            self.report(at, DuplicateOperator::diag(&text));
+            return;
+        }
+        self.operators.push((id, info));
+    }
+
     /// `name :: value`, `name := value`, `name: T = value`, `name: T`, after its attributes (or a `None`) from `m`.
     fn declaration(&mut self, m: Mark) {
+        let at = self.pos;
         if self.at(Tok::Operator) {
             self.leaf(K::Name);
         } else {
@@ -331,6 +353,7 @@ impl Parser<'_> {
             self.none();
             self.expr();
             self.finish(m, K::Const);
+            self.declare_operator(at);
             return;
         }
         self.bump(); // `:`
@@ -379,9 +402,7 @@ impl Parser<'_> {
                 self.bump();
                 let lm = self.mark();
                 self.within(true, |p| {
-                    p.list(|p| {
-                        p.name("a name to import");
-                    })
+                    p.list(Self::imported_name)
                 });
                 self.finish(lm, K::UseList);
             } else {
@@ -391,6 +412,15 @@ impl Parser<'_> {
         }
         self.use_path_and_list();
         self.finish(m, K::Use)
+    }
+
+    /// A name or an operator in a `use` list.
+    fn imported_name(&mut self) {
+        if self.at(Tok::Operator) {
+            self.leaf(K::Name);
+        } else {
+            self.name("a name to import");
+        }
     }
 
     /// `[@private] use.export a.b`, `use.export .x.{ y, z }`: re-exports names (and extensions / `fn.ident` for globs).
@@ -429,9 +459,7 @@ impl Parser<'_> {
         if list {
             let lm = self.mark();
             self.within(true, |p| {
-                p.list(|p| {
-                    p.name("a name to import");
-                })
+                p.list(Self::imported_name)
             });
             self.finish(lm, K::UseList);
         } else {

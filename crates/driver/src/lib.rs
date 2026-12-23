@@ -15,6 +15,7 @@ use dark_lang_dil::vm::{Value, Vm};
 mod cache;
 mod clib;
 mod compile;
+mod docs;
 mod git;
 mod inspect;
 mod pkg;
@@ -22,6 +23,7 @@ mod scaffold;
 mod semver;
 
 pub use inspect::{ResolvedDepSnapshot, WorkspaceSnapshot, inspect_workspace_for_file};
+pub use docs::open_in_browser;
 pub use scaffold::{cmd_add, cmd_init, cmd_new, cmd_publish};
 
 /// Runs `dark build` or `dark run` with `words` after it, in the current folder; the exit status. `lib_dir` is the
@@ -30,6 +32,7 @@ pub use scaffold::{cmd_add, cmd_init, cmd_new, cmd_publish};
 pub fn project(command: &str, words: &[String], lib_dir: &str) -> Result<i32, String> {
     let mut lib_dir = std::env::var("DARK_LIB_DIR").unwrap_or_else(|_| lib_dir.to_owned());
     let mut no_cache = false;
+    let mut open = true;
     let mut rest = Vec::new();
     let mut words = words.iter();
     while let Some(word) = words.next() {
@@ -37,6 +40,7 @@ pub fn project(command: &str, words: &[String], lib_dir: &str) -> Result<i32, St
             // driver-level options consumed before forwarding to build.dk
             "--lib-dir" => lib_dir = words.next().ok_or("`--lib-dir` takes a folder")?.clone(),
             "--no-cache" => no_cache = true,
+            "--no-open" if command == "doc" => open = false,
             "--timing" => dark_lang_frontend::profile::enable(),
             "--" => {
                 rest.push(word.clone());
@@ -51,7 +55,16 @@ pub fn project(command: &str, words: &[String], lib_dir: &str) -> Result<i32, St
     // If the first positional argument before `--` is an existing directory, run the command in that project folder
     // (except for `fmt`, where positional arguments are targets, and `test` on a stdlib path, which is passed to `build.dk`).
     if command != "fmt" {
-        if let Some(pos) = rest.iter().take_while(|w| w.as_str() != "--").position(|w| !w.starts_with('-')) {
+        // the value of a `doc` option is not the project folder (`--doc-out docs`)
+        let option_value = |i: usize| {
+            command == "doc" && i > 0 && matches!(rest[i - 1].as_str(), "--doc-out" | "--doc-format" | "--doctest-filter")
+        };
+        let positional = rest
+            .iter()
+            .take_while(|w| w.as_str() != "--")
+            .enumerate()
+            .position(|(i, w)| !w.starts_with('-') && !option_value(i));
+        if let Some(pos) = positional {
             let candidate = root.join(&rest[pos]);
             let is_stdlib_test = command == "test" && find_stdlib_root(&candidate).is_some();
             if candidate.is_dir() && !is_stdlib_test {
@@ -66,6 +79,18 @@ pub fn project(command: &str, words: &[String], lib_dir: &str) -> Result<i32, St
         let code = dark_lang_frontend::profile::span("driver.fmt", || run_default_fmt(&root, &rest));
         dark_lang_frontend::profile::finish();
         return code;
+    }
+    // With nothing to document here (or with `--std`), `dark doc` is the standard library's site.
+    if command == "doc" && !rest.iter().any(|w| w == "-h" || w == "--help") {
+        let words = docs::DocWords::parse(&rest)?;
+        if words.std || (!words.other && !docs::has_project(&root)) {
+            let code = docs::std_docs(&lib_dir, words.out.as_deref(), words.format)?;
+            if open {
+                docs::open_written();
+            }
+            dark_lang_frontend::profile::finish();
+            return Ok(code);
+        }
     }
     let program = dark_lang_frontend::profile::span("driver.prepare", || prepare(&root))?;
     let target = dark_lang_features::target::TargetSpec::host(false).triple.llvm_string();
@@ -82,6 +107,9 @@ pub fn project(command: &str, words: &[String], lib_dir: &str) -> Result<i32, St
     if show_status {
         let _ = write!(std::io::stderr(), "\r\x1b[2K");
         let _ = std::io::stderr().flush();
+    }
+    if command == "doc" && open && code == 0 {
+        docs::open_written();
     }
     dark_lang_frontend::profile::finish();
     Ok(code)

@@ -801,3 +801,22 @@ badReturn :: fn() -> Owned {
         "expected 4 ClosureModeViolation diagnostics (assign, var, struct lit, return), got {hits}:\n{rep}"
     );
 }
+
+/// `v += 1` writes a capture as `v = v + 1` does, so it is captured by reference: also where the parameter is `move`.
+#[test]
+fn a_compound_assignment_writes_the_captured_variable() {
+    let (value, said) = run(
+        r#"
+once :: fn(f: move fn.once()) { f() }
+
+main :: fn() -> i64 {
+    calls: i64 = 0
+    once(fn() { calls += 1 })
+    once(fn() { calls += 10 })
+    return calls
+}
+"#,
+        &[],
+    );
+    assert_eq!(value, Value::Int(11), "{said}");
+}

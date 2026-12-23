@@ -711,6 +711,27 @@ impl<'a> Checker<'a> {
                 fits.retain(|(_, fit, arr)| splat_count(fit, arr) == best);
             }
         }
+        // At compile time an interpolated string may be a `str` too; where a `Text` is also taken it stays one, as it
+        // is at run time (`#run println(f"{n}")`).
+        if fits.len() > 1
+            && vals.iter().any(|&(_, v)| matches!(v, Val::Interp(_)))
+            && let Some(str_ty) = self.s.well_known.default_string.and_then(|e| match self.s.entities.header(e) {
+                Some(crate::types::header::Header::Constant(crate::comptime::value::CtValue::Type(t))) => Some(*t),
+                _ => None,
+            })
+        {
+            let as_str = |fit: &Fit, arranged: &Arranged<'_>| -> usize {
+                let slice: &[(NodeId, Val)] = match arranged {
+                    Arranged::Borrowed(s) => s,
+                    Arranged::Owned(s) => s.as_slice(),
+                    Arranged::Variadic { pre, .. } => pre.as_slice(),
+                };
+                fit.params.iter().zip(slice.iter()).filter(|&(&pty, &(_, v))| matches!(v, Val::Interp(_)) && pty == str_ty).count()
+            };
+            if let Some(best) = fits.iter().map(|(_, fit, arr)| as_str(fit, arr)).min() {
+                fits.retain(|(_, fit, arr)| as_str(fit, arr) == best);
+            }
+        }
         if fits.len() > 1 {
             self.disambiguate_fits_by_mode(n, &mut fits);
         }
@@ -752,10 +773,21 @@ impl<'a> Checker<'a> {
                 return Err(Visit::Soft);
             }
         }
-        if fits.len() > 1 && fits.iter().any(|(_, fit, _)| !fit.sure) {
+        // An argument whose type only the instance knows (a trait method of an open receiver) fits every overload: the
+        // instance picks.
+        let unknown = vals.iter().any(|&(_, v)| matches!(v, Val::Typed(t) if t == self.s.types.deferred()));
+        if fits.len() > 1 && (unknown || fits.iter().any(|(_, fit, _)| !fit.sure)) {
             let first = fits[0].1.result;
             let ty = if fits.iter().all(|(_, fit, _)| fit.result == first) { first } else { self.s.types.deferred() };
             return Ok((ty, None));
+        }
+        // The only one that fits what a generic body knows may not be the one an instance picks: `f(x: Wrap($T))`
+        // takes what `f(x: $T)` was bound for when `x` turns out to be a `Wrap`.
+        if let [(f, fit, _)] = fits.as_slice()
+            && !fit.sure
+            && self.narrower_may_fit(*f, fit.result, candidates, vals)
+        {
+            return Ok((fit.result, None));
         }
         match fits.len() {
             1 => {
@@ -783,6 +815,25 @@ impl<'a> Checker<'a> {
                 Err(Visit::Soft)
             }
         }
+    }
+
+    /// Whether a free function takes a narrower type than `chosen` does, where an argument's type is a parameter of
+    /// this generic body: the instance, which knows the type, is to pick between them.
+    fn narrower_may_fit(&self, chosen: EntityId, result: TypeId, candidates: &[EntityId], vals: &[(NodeId, Val)]) -> bool {
+        let free = |f: EntityId| match self.s.entities.header(f) {
+            Some(Header::Function(h)) if self.s.entities.get(f).owner.is_none() => Some(h),
+            _ => None,
+        };
+        let is_param = |t: TypeId| matches!(self.s.types.get(t), Type::Param { .. });
+        let Some(wide) = free(chosen) else { return false };
+        candidates.iter().filter(|&&f| f != chosen).filter_map(|&f| free(f)).any(|narrow| {
+            narrow.result == Some(result)
+                && narrow.params.len() == vals.len()
+                && wide.params.len() == vals.len()
+                && wide.params.iter().zip(&narrow.params).zip(vals).any(|((w, n), &(_, v))| {
+                    matches!(v, Val::Typed(t) if is_param(t)) && is_param(w.ty) && !is_param(n.ty)
+                })
+        })
     }
 
     /// Disambiguates multiple overloads that fit by parameter types when they differ by parameter/receiver/result mode
@@ -1237,6 +1288,40 @@ impl<'a> Checker<'a> {
                 return Ok(None);
             }
         }
+        // `v: i32 | .wrap` given `.wrap`: the instance is for that variant, as for a `$` argument
+        let mut const_binders: SmallVec<[(u16, CtValue); 4]> = SmallVec::new();
+        let mut chosen: SmallVec<[u16; 2]> = SmallVec::new();
+        if !h.where_.is_empty() {
+            let file = self.s.entities.get(f).file;
+            for (i, (p, &(anode, _))) in h.params.iter().zip(args).enumerate() {
+                if p.kind != ParamKind::Run {
+                    continue;
+                }
+                let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                let members = folder.choice_members(file, &h.where_, p.name);
+                if members.is_empty() {
+                    continue;
+                }
+                if let Some(v) = folder.literal_value(self.walk.file, anode).filter(|v| members.contains(v)) {
+                    if matches!(v, CtValue::Member(_)) {
+                        chosen.push(i as u16);
+                    }
+                    const_binders.push((i as u16, v));
+                }
+            }
+        }
+        // a variant has no value at run time
+        let as_units: SmallVec<[(NodeId, Val); 4]>;
+        let args = if chosen.is_empty() {
+            args
+        } else {
+            as_units = args
+                .iter()
+                .enumerate()
+                .map(|(i, &(n, v))| (n, if chosen.contains(&(i as u16)) { Val::Typed(self.unit()) } else { v }))
+                .collect();
+            &as_units
+        };
         // `.allocates` against `f: Fact`: the enum's variants are read from its header, which may not be made yet.
         // Also prewarm `View`/`ViewMut` and `Dyn` extension headers for concrete mismatches.
         for (p, &(_, v)) in h.params.iter().zip(args) {
@@ -1318,7 +1403,6 @@ impl<'a> Checker<'a> {
 
         // Phase 1: bind generic parameters from typed arguments; a binder only literals reach is left for phase 2.
         let mut binders: SmallVec<[Option<TypeId>; 4]> = SmallVec::from_elem(None, args.len());
-        let mut const_binders: SmallVec<[(u16, CtValue); 4]> = SmallVec::new();
         let mut literal_only: SmallVec<[usize; 2]> = SmallVec::new();
         // If an expected return type was pushed top-down (`o: Option(i64) = makeNone()`, `x: i64 = 1 + 2`), pre-bind return generics from it.
         if let (Some(exp), Some(res_pat)) = (expected_ret, h.result) {
@@ -2196,6 +2280,13 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        Folder::with_caches(self.s, self.stages, self.caches).bind_choices(
+            &mut env,
+            entity.file,
+            h,
+            |i| const_binders.iter().find(|&&(at, _)| at == i).map(|(_, v)| v.clone()),
+            None,
+        );
         for (k, &b) in h.nested_binders.iter().enumerate() {
             let idx = crate::types::header::NESTED_BINDERS + k as u16;
             if let Some((_, val)) = const_binders.iter().find(|&&(i, _)| i == idx) {
@@ -2560,7 +2651,8 @@ impl<'a> Checker<'a> {
                     if caller_param_idx == Some(i) && node == call {
                         continue;
                     }
-                    if value_matched.get(i).copied().unwrap_or(false) {
+                    // (a variant of a parameter's choice has no value at run time either)
+                    if value_matched.get(i).copied().unwrap_or(false) || (matches!(v, Val::Member(_)) && ty == self.unit()) {
                         if self.side.state(node) != NodeState::Done {
                             self.side.set(node, NodeState::Done, Some(self.unit()));
                         }
@@ -4050,19 +4142,24 @@ impl<'a> Checker<'a> {
                 cand_tys.push(ty);
                 // `ty`'s own arguments are candidates only when the result is written as `ty`'s constructor applied
                 // (`-> Range(a.Type)` against `Range(usize)`): `-> Base(a.Type)` gives no `Range(usize)` for `1 + 1`
-                let same_ctor = match self.s.types.get(ty) {
-                    Type::Nominal { entity, .. } => {
-                        let file = self.s.entities.get(dep_owner).file;
-                        let tree = self.s.sources.tree(file);
-                        let callee = (tree.kind(dep_node) == K::Call).then(|| tree.child(dep_node, 0));
-                        callee.filter(|&c| tree.kind(c) == K::Name).and_then(|c| tree.token(c)).is_some_and(|at| {
-                            let id = self.s.sources.lexed(file).get_identifier(at);
-                            matches!(crate::names::scope::lookup(&self.s.sources, &self.s.entities, file, id),
-                                crate::names::scope::Lookup::Found(ids) if ids.len() == 1 && ids[0] == *entity)
-                        })
-                    }
-                    _ => false,
+                // the type whose constructor the result is written as (`Range` of `Range(a.Type)`)
+                let ctor = {
+                    let file = self.s.entities.get(dep_owner).file;
+                    let tree = self.s.sources.tree(file);
+                    let callee = (tree.kind(dep_node) == K::Call).then(|| tree.child(dep_node, 0));
+                    callee.filter(|&c| tree.kind(c) == K::Name).and_then(|c| tree.token(c)).and_then(|at| {
+                        let id = self.s.sources.lexed(file).get_identifier(at);
+                        match crate::names::scope::lookup(&self.s.sources, &self.s.entities, file, id) {
+                            crate::names::scope::Lookup::Found(ids) if ids.len() == 1 => Some(ids[0]),
+                            _ => None,
+                        }
+                    })
                 };
+                let same_ctor = matches!(self.s.types.get(ty), Type::Nominal { entity, .. } if ctor == Some(*entity));
+                // a struct's constructor gives that struct and nothing else: `1..4` is no `usize`
+                if !same_ctor && ctor.is_some_and(|e| matches!(self.s.entities.get(e).kind, crate::units::entity::EntityKind::Struct)) {
+                    continue;
+                }
                 if same_ctor && let Type::Nominal { args: ty_args, .. } = self.s.types.get(ty) {
                     for a in ty_args.iter() {
                         if let CtValue::Type(t) = a

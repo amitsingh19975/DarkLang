@@ -3583,6 +3583,24 @@ impl<'a> FnCx<'a> {
             let mut binders: SmallVec<[Option<TypeId>; 4]> = SmallVec::from_elem(None, h.params.len());
             let mut consts: SmallVec<[(u16, CtValue); 2]> = SmallVec::new();
             let mut generic = false;
+            // the literal or variant given for a choice (`v: i32 | .wrap`) is part of the instance
+            if !h.where_.is_empty() {
+                let file = self.s.entities.get(f).file;
+                let caller = self.s.entities.get(self.me).file;
+                for (i, (p, a)) in h.params.iter().zip(args).enumerate() {
+                    let Arg::Value(v) = *a else { continue };
+                    let mut folder = crate::comptime::fold::Folder::new(self.s, self.stages);
+                    let members = folder.choice_members(file, &h.where_, p.name);
+                    if members.is_empty() {
+                        continue;
+                    }
+                    let written = self.core.node(v).at;
+                    if let Some(given) = folder.literal_value(caller, written).filter(|g| members.contains(g)) {
+                        consts.push((i as u16, given));
+                        generic = true;
+                    }
+                }
+            }
             for a in args {
                 match *a {
                     Arg::ModeBind { binder, access } => {
