@@ -7,6 +7,7 @@ use std.gfx.layout.{ Align, Justify, Overflow }
 use std.gfx.text.{ FontWeight }
 use std.string.{ String }
 use std.ui.{
+    bottomDock,
     PanelHandle,
     State,
     activeSession,
@@ -335,52 +336,56 @@ chatView :: fn(
     idx := app.withRef { |s| s.activeTaskIdx }
     stepCount := app.withRef { |s| s.tasks[idx].steps.len() }
 
-    vstack(gap = 0.0, flex = 1.0, align = .center) {
-        scrollView(flex = 1.0, key = "chat-scroll", style = .{ width = .percent(1.0) }) {
-            vstack(align = .center, style = .{ width = .percent(1.0) }) {
-                vstack(gap = 16.0, style = .{ width = .percent(1.0), maxWidth = 768.0, padding = Insets.symmetric(20.0, 24.0) }) {
-                    if stepCount == 0usize {
-                        hstack(gap = 8.0) {
-                            blob("+", candy(5usize), size = 44.0)
+    // The composer floats over the conversation, which scrolls behind it and out from under it.
+    bottomDock(
+        "composer-dock",
+        content = fn() {
+            scrollView(flex = 1.0, key = "chat-scroll", style = .{ width = .percent(1.0) }) {
+                vstack(align = .center, style = .{ width = .percent(1.0) }) {
+                    vstack(gap = 16.0, style = .{ width = .percent(1.0), maxWidth = 768.0, padding = Insets.symmetric(20.0, 24.0) }) {
+                        if stepCount == 0usize {
+                            hstack(gap = 8.0) {
+                                blob("+", candy(5usize), size = 44.0)
+                            }
+                            heading("What should we build?", role = .headline)
+                            text("Pick an idea or type your own. Replies and command output show up here.", role = .body, muted = true)
+                            if ideaCard("✓", "Fix a failing test", candy(2usize), "idea-test") {
+                                steerInput.set(String.from("Find the failing test and fix it"))
+                                focusField("steer-input")
+                            }
+                            if ideaCard("?", "Explain this repo", candy(3usize), "idea-explain") {
+                                steerInput.set(String.from("Explain how this repository is laid out"))
+                                focusField("steer-input")
+                            }
+                            if ideaCard("¶", "Tidy up the README", candy(1usize), "idea-readme") {
+                                steerInput.set(String.from("Tidy up the README"))
+                                focusField("steer-input")
+                            }
                         }
-                        heading("What should we build?", role = .headline)
-                        text("Pick an idea or type your own. Replies and command output show up here.", role = .body, muted = true)
-                        if ideaCard("✓", "Fix a failing test", candy(2usize), "idea-test") {
-                            steerInput.set(String.from("Find the failing test and fix it"))
-                            focusField("steer-input")
+                        for si in 0usize..stepCount {
+                            asked := app.withRef { |s| String.from(s.tasks[idx].steps[si].title.view()) }
+                            reply := app.withRef { |s| String.from(s.tasks[idx].steps[si].output.view()) }
+                            status := app.withRef { |s| s.tasks[idx].steps[si].status }
+                            turn(app, viewIdx, showToast, si, asked.view(), reply.view(), status)
                         }
-                        if ideaCard("?", "Explain this repo", candy(3usize), "idea-explain") {
-                            steerInput.set(String.from("Explain how this repository is laid out"))
-                            focusField("steer-input")
-                        }
-                        if ideaCard("¶", "Tidy up the README", candy(1usize), "idea-readme") {
-                            steerInput.set(String.from("Tidy up the README"))
-                            focusField("steer-input")
-                        }
+                        changesCard(app, viewIdx, showToast)
                     }
-                    for si in 0usize..stepCount {
-                        asked := app.withRef { |s| String.from(s.tasks[idx].steps[si].title.view()) }
-                        reply := app.withRef { |s| String.from(s.tasks[idx].steps[si].output.view()) }
-                        status := app.withRef { |s| s.tasks[idx].steps[si].status }
-                        turn(app, viewIdx, showToast, si, asked.view(), reply.view(), status)
-                    }
-                    changesCard(app, viewIdx, showToast)
                 }
+            }
+        },
+        style = .{ width = .percent(1.0), maxWidth = 768.0, flexShrink = 0.0, padding = Insets.{ top = 0.0, right = 20.0, bottom = 8.0, left = 20.0 }, overflow = .visible },
+    ) {
+        busyOp := app.withRef { |s| String.from(s.busyOp.view()) }
+        if busyOp.view().len() > 0usize {
+            box(padding = Insets.symmetric(4.0, 6.0)) {
+                working(busyOp.view(), "git-spin")
             }
         }
-        box(style = .{ width = .percent(1.0), maxWidth = 768.0, flexShrink = 0.0, padding = Insets.{ top = 0.0, right = 20.0, bottom = 8.0, left = 20.0 }, overflow = .visible }) {
-            busyOp := app.withRef { |s| String.from(s.busyOp.view()) }
-            if busyOp.view().len() > 0usize {
-                box(padding = Insets.symmetric(4.0, 6.0)) {
-                    working(busyOp.view(), "git-spin")
-                }
-            }
-            drafting := app.withRef { |s| s.draft.active }
-            if drafting {
-                contractCard(app, steerInput, showToast, overBudget)
-            } else {
-                agentComposer(app, steerInput, showToast, overBudget)
-            }
+        drafting := app.withRef { |s| s.draft.active }
+        if drafting {
+            contractCard(app, steerInput, showToast, overBudget)
+        } else {
+            agentComposer(app, steerInput, showToast, overBudget)
         }
     }
 }

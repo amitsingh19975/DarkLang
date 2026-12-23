@@ -479,6 +479,9 @@ UiSession :: struct: ~Send, ~Sync {
     holdUntil: f32 = 0.0,
     /// Persistent text-field caret byte offsets keyed by [`UiId`].
     caretOffsets: Dict(UiId, usize) = .new(),
+    /// The focused field's caret, and how long it has stayed there: what its blink is timed from.
+    caretAt: Option((UiId, usize)) = .none,
+    caretIdle: f32 = 0.0,
     /// Persistent text-field selection anchor byte offsets keyed by [`UiId`].
     selectionAnchors: Dict(UiId, usize) = .new(),
     /// View-local `useState` cells keyed by [`UiId`], persisted across frames.
@@ -571,6 +574,18 @@ extend UiSession {
 
     /// Returns the last laid-out height for an opted-in measured node [`id`].
     measuredRowHeightOf :: fn(in self, id: UiId) -> Option(f32) = self.measuredRowHeights.get(id)
+
+    /// Whether the blinking caret is in its visible half: half a second on, half off.
+    @inline caretShown :: fn(in self) -> bool = self.caretIdle - self.caretIdle.floor() < 0.5
+
+    /// The caret of the focused field is at [`pos`]; a caret that just moved or changed fields shows solid.
+    placeCaret :: fn(inout self, id: UiId, pos: usize) {
+        same := if self.caretAt is .some(at) { at.0 == id && at.1 == pos } else { false }
+        if !same {
+            self.caretAt = .some((id, pos))
+            self.caretIdle = 0.0
+        }
+    }
 
     /// Returns the stored caret byte offset for text field [`id`].
     caretOf :: fn(in self, id: UiId, defaultPos: usize) -> usize = self.caretOffsets.get(id) ?? defaultPos
@@ -761,6 +776,14 @@ extend UiSession {
     stepAnimations :: fn(inout self, dt: f32) -> bool {
         if self.suspended {
             return false
+        }
+        // A blink is not an animation: it asks for one frame when the caret turns on or off, and none between.
+        if self.textInputActive {
+            shown := self.caretShown()
+            self.caretIdle += dt.max(0.0)
+            if shown != self.caretShown() {
+                self.markDirty()
+            }
         }
         clampedDt := dt.clamp(0.0, 0.05)
         scrolling := self.stepScroll(clampedDt)

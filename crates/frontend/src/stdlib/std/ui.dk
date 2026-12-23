@@ -97,11 +97,22 @@ use.export std.ui.runtime.{
 }
 
 // MARK: Layer 3 — Component Library & Theme
+use.export std.ui.doc.{
+    UiDoc,
+    UiDocError,
+    UiDocEvent,
+    UiDocKind,
+    UiDocNode,
+    parseUiDoc,
+    renderDoc,
+    uiDocSchema,
+}
 use.export std.ui.theme.{ ControlSize, Density, DesignLanguage, Elevation, FontRole, Theme, ThemeMode, Tone, Variant }
 use.export std.ui.panel.{ DockSlot, PanelConfig, PanelHandle, PanelMode, dockSpace, panel, usePanel, workspace }
 use.export std.ui.widgets.{
     badge,
     blurBox,
+    bottomDock,
     box,
     button,
     card,

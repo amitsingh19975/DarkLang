@@ -134,7 +134,8 @@ SemanticDiff :: struct {
     checks: Vec(DiffCheck),
     rawLines: Vec(String),
     state: DiffState,
-    showRaw: bool,
+    /// The diff is folded away; a change opens with its code showing.
+    collapsed: bool,
 }
 
 LogEntry :: struct {
@@ -416,7 +417,8 @@ waiting :: fn(in st: CockpitState, ti: usize) -> Option((usize, Attention)) {
     if proofTone == .warning {
         return .some((2usize, Attention.{ taskIdx = ti, reason = String.from("Check the warnings"), tone = .warning }))
     }
-    if status == .needsReview {
+    // Changes that have since been committed or thrown away are not waiting for anyone.
+    if status == .needsReview && st.tasks[ti].diffs.len() > 0usize {
         return .some((3usize, Attention.{ taskIdx = ti, reason = String.from("Review the changes"), tone = .warning }))
     }
     return .none

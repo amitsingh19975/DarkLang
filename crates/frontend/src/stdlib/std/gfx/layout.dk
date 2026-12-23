@@ -301,6 +301,18 @@ extend LayoutTree {
         self.placePass(root, viewport, &measurer)
     }
 
+    /// How much child [`ci`] can give up along the main axis before it reaches its minimum.
+    @private(file)
+    shrinkable :: fn(in self, ci: usize, isRow: bool, content: Rect) -> f32 {
+        cst := self.nodes[ci].style
+        msz := self.nodes[ci].measuredSize
+        return if isRow {
+            ((cst.width.resolve(content.w) ?? msz.w) - cst.minWidth).max(0.0)
+        } else {
+            ((cst.height.resolve(content.h) ?? msz.h) - cst.minHeight).max(0.0)
+        }
+    }
+
     @private(file)
     measurePass :: fn(
         inout self,
@@ -608,7 +620,6 @@ extend LayoutTree {
             baseMain := 0.0f32
             lineCross := 0.0f32
             totalGrow := 0.0f32
-            totalShrink := 0.0f32
 
             while lineEnd < nRel {
                 c := unsafe { relChildren.getUnchecked(lineEnd) }
@@ -632,7 +643,6 @@ extend LayoutTree {
                 baseMain += addGap + itemMain
                 lineCross = lineCross.max(itemCross)
                 totalGrow += cst.flexGrow.max(0.0)
-                totalShrink += cst.flexShrink.max(0.0)
                 lineEnd += 1usize
             }
 
@@ -663,7 +673,26 @@ extend LayoutTree {
             }
 
             invGrow := if totalGrow > 0.0 { 1.0 / totalGrow } else { 0.0 }
-            invShrink := if totalShrink > 0.0 { 1.0 / totalShrink } else { 0.0 }
+
+            // Too much for the line: the items that fill what is left (`flexGrow`) give way first, however large
+            // their content, so a long list scrolls instead of squeezing the bars around it. Only what they
+            // cannot take comes off the others.
+            pool := 0.0f32
+            otherShrink := 0.0f32
+            if freeSpace < 0.0 {
+                for k in lineStart..lineEnd {
+                    ci := unsafe { relChildren.getUnchecked(k) }.index()
+                    cst := self.nodes[ci].style
+                    if cst.flexShrink <= 0.0 { continue }
+                    if cst.flexGrow > 0.0 {
+                        pool += self.shrinkable(ci, isRow, content)
+                    } else {
+                        otherShrink += cst.flexShrink
+                    }
+                }
+            }
+            fromPool := (-freeSpace).max(0.0).min(pool)
+            rest := (-freeSpace).max(0.0) - fromPool
 
             for k in lineStart..lineEnd {
                 c := unsafe { relChildren.getUnchecked(k) }
@@ -678,8 +707,12 @@ extend LayoutTree {
                 }
                 if freeSpace > 0.0 && totalGrow > 0.0 && cst.flexGrow > 0.0 {
                     ownMain += freeSpace * (cst.flexGrow * invGrow)
-                } else if freeSpace < 0.0 && totalShrink > 0.0 && cst.flexShrink > 0.0 {
-                    ownMain += freeSpace * (cst.flexShrink * invShrink)
+                } else if freeSpace < 0.0 && cst.flexShrink > 0.0 {
+                    if cst.flexGrow > 0.0 {
+                        if pool > 0.0 { ownMain -= fromPool * (self.shrinkable(ci, isRow, content) / pool) }
+                    } else if otherShrink > 0.0 {
+                        ownMain -= rest * (cst.flexShrink / otherShrink)
+                    }
                 }
                 ownMain = if isRow {
                     clampSize(ownMain, cst.minWidth, cst.maxWidth)
@@ -767,6 +800,23 @@ extend FixedTextMeasurer: Measurer {
         self.width.min(available.w),
         self.height,
     )
+}
+
+#[test]
+`a huge filling item shrinks and its neighbours keep their size` :: fn() {
+    tree := LayoutTree.new()
+    root := tree.addNode(.none, LayoutStyle.default())
+    bar := tree.addNode(.some(root), LayoutStyle.fixed(100.0, 40.0))
+    fillStyle := LayoutStyle.default()
+    fillStyle.flexGrow = 1.0
+    fill := tree.addNode(.some(root), fillStyle)
+    _ = tree.addNode(.some(fill), LayoutStyle.fixed(100.0, 900.0))
+
+    measurer := FixedTextMeasurer.{ width = 60.0, height = 24.0 }
+    tree.compute(root, Rect.new(0.0, 0.0, 100.0, 200.0), &measurer)
+
+    assert(tree.rectOf(bar).h == 40.0)
+    assert(tree.rectOf(fill).h == 160.0)
 }
 
 #[test]

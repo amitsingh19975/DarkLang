@@ -1,0 +1,420 @@
+//! Screens as data (`std.ui.doc`): a small JSON description of a screen that a program, or an AI agent, writes and
+//! the app draws with its own widgets and theme.
+//!
+//! [`parseUiDoc`] checks the whole document and reports every mistake with its path, so whoever wrote it can fix it.
+//! [`uiDocSchema`] says what may be written. [`renderDoc`] draws it and reports the button pressed.
+//!
+//! A document holds no code, colours or sizes. Its buttons name actions from a list the app gives; it can ask
+//! for nothing else.
+
+use std.collections.vec.{ Vec }
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.test.{ test }
+use std.core.geom.{ Insets }
+use std.gfx.color.{ Paint }
+use std.json.{ Document, DocView }
+use std.string.{ String }
+use std.ui.runtime.{ useState }
+use std.ui.state.{ State, activeTheme }
+use std.ui.theme.{ ControlSize, Elevation, FontRole, Tone, Variant }
+use std.ui.widgets.{ badge, box, button, card, checkbox, divider, heading, hstack, progressBar, spacer, text, vstack }
+
+/// How deep a document may nest, and how many nodes it may hold: it comes from outside the program.
+UI_DOC_MAX_DEPTH: const usize = 12usize
+UI_DOC_MAX_NODES: const usize = 500usize
+
+UiDocKind :: enum {
+    column,
+    row,
+    card,
+    heading,
+    text,
+    code,
+    badge,
+    button,
+    checkbox,
+    progress,
+    divider,
+    spacer,
+}
+
+UiDocNode :: struct {
+    kind: UiDocKind,
+    text: String,
+    key: String,
+    action: String,
+    tone: Tone,
+    value: f32,
+    checked: bool,
+    /// Indices into [`UiDoc.nodes`].
+    children: Vec(usize),
+}
+
+/// A parsed document. Node 0 is the root.
+UiDoc :: struct {
+    nodes: Vec(UiDocNode),
+    /// The button pressed since [`renderDoc`] last reported one.
+    fired: Option(usize) = .none,
+}
+
+/// One thing wrong with a document, and where: `$.children[2].tone`.
+UiDocError :: struct {
+    path: String,
+    message: String,
+}
+
+/// A button of a document was pressed.
+UiDocEvent :: struct {
+    action: String,
+    /// The keys of the checkboxes that are ticked.
+    checked: Vec(String),
+}
+
+@private(file)
+kindOf :: fn(name: str) -> Option(UiDocKind) = match name {
+    "column" => .some(.column),
+    "row" => .some(.row),
+    "card" => .some(.card),
+    "heading" => .some(.heading),
+    "text" => .some(.text),
+    "code" => .some(.code),
+    "badge" => .some(.badge),
+    "button" => .some(.button),
+    "checkbox" => .some(.checkbox),
+    "progress" => .some(.progress),
+    "divider" => .some(.divider),
+    "spacer" => .some(.spacer),
+    _ => .none,
+}
+
+/// The properties each kind takes besides `type`; a `*` marks one that must be there.
+@private(file)
+propsOf :: fn(kind: UiDocKind) -> str = match kind {
+    .column | .row | .card => "children*",
+    .heading | .text | .code => "text*",
+    .badge => "text* tone",
+    .button => "text* action* tone",
+    .checkbox => "text* key* checked",
+    .progress => "value* text",
+    .divider | .spacer => "",
+}
+
+/// What a document may contain, in words to give to whoever writes one.
+uiDocSchema :: fn(actions: []str) -> String {
+    out := String.from("A screen is one JSON object. Every node has \"type\". A * marks a required property.\n")
+    names := ["column", "row", "card", "heading", "text", "code", "badge", "button", "checkbox", "progress", "divider", "spacer"]
+    for i in 0usize..names.len() {
+        kind := kindOf(names[i]) ?? continue
+        line := f"- {names[i]}: {propsOf(kind)}\n"
+        out.pushStr(line.view())
+    }
+    out.pushStr("tone is accent, neutral, success, warning or danger. value is 0 to 1. children is an array of nodes.\n")
+    out.pushStr("action is one of:")
+    for i in 0usize..actions.len() {
+        out.pushStr(" ")
+        out.pushStr(actions[i])
+    }
+    out.pushStr("\n")
+    return out
+}
+
+@private(file)
+report :: fn(errors: inout Vec(UiDocError), path: str, message: str) {
+    errors.push(UiDocError.{ path = String.from(path), message = String.from(message) })
+}
+
+/// The string at property [`name`], reporting one of another type.
+@private(file)
+stringProp :: fn(view: DocView, name: str, path: str, errors: inout Vec(UiDocError)) -> String {
+    found := view.get(name) ?? return String.new()
+    value := found.asStr() ?? {
+        at := f"{path}.{name}"
+        report(&errors, at.view(), "must be a string")
+        return String.new()
+    }
+    return String.from(value)
+}
+
+/// Adds the node at [`view`] and its children to [`doc`]; its index, unless it could not be read at all.
+@private(file)
+readNode :: fn(
+    view: DocView,
+    path: str,
+    depth: usize,
+    actions: []str,
+    doc: inout UiDoc,
+    errors: inout Vec(UiDocError),
+) -> Option(usize) {
+    if depth > UI_DOC_MAX_DEPTH {
+        report(&errors, path, "nested too deeply")
+        return .none
+    }
+    if doc.nodes.len() >= UI_DOC_MAX_NODES {
+        report(&errors, path, "too many nodes")
+        return .none
+    }
+    if view.tag() != .object {
+        report(&errors, path, "a node must be an object")
+        return .none
+    }
+    typeName := stringProp(view, "type", path, &errors)
+    kind := kindOf(typeName.view()) ?? {
+        message := f"unknown type \"{typeName.view()}\""
+        report(&errors, path, message.view())
+        return .none
+    }
+    allowed := propsOf(kind)
+
+    for i in 0usize..view.len() {
+        name := view.keyAt(i) ?? continue
+        if name == "type" { continue }
+        known := false
+        for prop in allowed.split(" ") {
+            if prop.trimEndMatches("*") == name { known = true }
+        }
+        if !known {
+            message := f"a {typeName.view()} has no \"{name}\" (it takes: {allowed})"
+            report(&errors, path, message.view())
+        }
+    }
+    for prop in allowed.split(" ") {
+        if prop.endsWith("*") && view.get(prop.trimEndMatches("*")) is .none {
+            wanted := prop.trimEndMatches("*")
+            message := f"missing \"{wanted}\""
+            report(&errors, path, message.view())
+        }
+    }
+
+    tone := Tone.accent
+    toneName := stringProp(view, "tone", path, &errors)
+    if toneName.view().len() > 0usize {
+        match toneName.view() {
+            "accent" => { tone = .accent },
+            "neutral" => { tone = .neutral },
+            "success" => { tone = .success },
+            "warning" => { tone = .warning },
+            "danger" => { tone = .danger },
+            _ => {
+                at := f"{path}.tone"
+                report(&errors, at.view(), "must be accent, neutral, success, warning or danger")
+            },
+        }
+    }
+
+    action := stringProp(view, "action", path, &errors)
+    if action.view().len() > 0usize {
+        listed := false
+        for i in 0usize..actions.len() {
+            if actions[i] == action.view() { listed = true }
+        }
+        if !listed {
+            at := f"{path}.action"
+            message := f"\"{action.view()}\" is not an action of this app"
+            report(&errors, at.view(), message.view())
+        }
+    }
+
+    key := stringProp(view, "key", path, &errors)
+    if key.view().len() > 0usize {
+        for i in 0usize..doc.nodes.len() {
+            if doc.nodes[i].key.view() == key.view() {
+                at := f"{path}.key"
+                report(&errors, at.view(), "used by another node")
+                break
+            }
+        }
+    }
+
+    value := 0.0f32
+    if view.get("value") is .some(found) {
+        number := found.asF64() ?? -1.0
+        if number < 0.0 || number > 1.0 {
+            at := f"{path}.value"
+            report(&errors, at.view(), "must be a number from 0 to 1")
+        } else {
+            value = number.to(f32)
+        }
+    }
+
+    checked := false
+    if view.get("checked") is .some(found) {
+        checked = found.asBool() ?? {
+            at := f"{path}.checked"
+            report(&errors, at.view(), "must be true or false")
+            false
+        }
+    }
+
+    index := doc.nodes.len()
+    doc.nodes.push(UiDocNode.{
+        kind = kind,
+        text = stringProp(view, "text", path, &errors),
+        key = key,
+        action = action,
+        tone = tone,
+        value = value,
+        checked = checked,
+        children = Vec(usize).new(),
+    })
+
+    if view.get("children") is .some(list) {
+        if list.tag() != .array {
+            at := f"{path}.children"
+            report(&errors, at.view(), "must be an array")
+        } else {
+            for i in 0usize..list.len() {
+                child := list.at(i) ?? continue
+                at := f"{path}.children[{i}]"
+                if readNode(child, at.view(), depth + 1usize, actions, &doc, &errors) is .some(c) {
+                    doc.nodes[index].children.push(c)
+                }
+            }
+        }
+    }
+    return .some(index)
+}
+
+/// Reads a document. [`actions`] are the names its buttons may use.
+parseUiDoc :: fn(json: str, actions: []str) -> Result(UiDoc, Vec(UiDocError)) {
+    errors := Vec(UiDocError).new()
+    doc := UiDoc.{ nodes = Vec(UiDocNode).new() }
+    parsed := Document.parse(json)
+    match parsed {
+        .ok(tape) => {
+            _ = readNode(tape.root(), "$", 0usize, actions, &doc, &errors)
+        },
+        .err(e) => {
+            message := f"not valid JSON (byte {e.offset})"
+            report(&errors, "$", message.view())
+        },
+    }
+    if errors.len() > 0usize { return .err(errors) }
+    return .ok(doc)
+}
+
+@private(file)
+renderNode :: fn(doc: State(UiDoc), index: usize, prefix: str) {
+    th := activeTheme()
+    kind := doc.withRef { |d| d.nodes[index].kind }
+    label := doc.withRef { |d| String.from(d.nodes[index].text.view()) }
+    tone := doc.withRef { |d| d.nodes[index].tone }
+    count := doc.withRef { |d| d.nodes[index].children.len() }
+    key := f"{prefix}-{index}"
+    match kind {
+        .column => {
+            vstack(gap = 8.0, align = .stretch, key = key.view()) {
+                for i in 0usize..count {
+                    child := doc.withRef { |d| d.nodes[index].children[i] }
+                    renderNode(doc, child, prefix)
+                }
+            }
+        },
+        .row => {
+            hstack(gap = 8.0, align = .center, key = key.view()) {
+                for i in 0usize..count {
+                    child := doc.withRef { |d| d.nodes[index].children[i] }
+                    renderNode(doc, child, prefix)
+                }
+            }
+        },
+        .card => {
+            card(gap = 10.0, padding = Insets.all(14.0), elevation = .flat, key = key.view()) {
+                for i in 0usize..count {
+                    child := doc.withRef { |d| d.nodes[index].children[i] }
+                    renderNode(doc, child, prefix)
+                }
+            }
+        },
+        .heading => heading(label.view(), role = .headline),
+        .text => text(label.view(), role = .body),
+        .code => {
+            box(padding = Insets.all(10.0), style = .{ bg = .some(Paint.color(th.surfaceInset)), radius = th.controlRadius }, key = key.view()) {
+                text(label.view(), role = .footnote)
+            }
+        },
+        .badge => badge(label.view(), tone = tone),
+        .button => {
+            if button(label.view(), variant = .tonal, tone = tone, size = .sm, key = key.view()) {
+                doc.mutate { |inout d| d.fired = .some(index) }
+            }
+        },
+        .checkbox => {
+            initial := doc.withRef { |d| d.nodes[index].checked }
+            // the document holds the truth: a replaced document must not inherit the old one's tick
+            ticked := useState(initial, key = key.view())
+            if ticked.get() != initial { ticked.set(initial) }
+            checkbox(label.view(), ticked, key = key.view())
+            now := ticked.get()
+            if now != initial {
+                doc.mutate { |inout d| d.nodes[index].checked = now }
+            }
+        },
+        .progress => {
+            ratio := doc.withRef { |d| d.nodes[index].value }
+            name := if label.view().len() > 0usize { label.view() } else { "Progress" }
+            progressBar(ratio, label = name)
+        },
+        .divider => divider(),
+        .spacer => spacer(),
+    }
+}
+
+/// Draws [`doc`] inside a frame labelled [`source`], so it is never taken for the app's own controls, and returns
+/// the button pressed, if one was. [`key`] tells two documents on screen apart.
+renderDoc :: fn(doc: State(UiDoc), key: str = "uidoc", source: str = "Written by an agent") -> Option(UiDocEvent) {
+    count := doc.withRef { |d| d.nodes.len() }
+    if count > 0usize {
+        frame := f"{key}-frame"
+        card(gap = 10.0, padding = Insets.all(12.0), elevation = .flat, key = frame.view()) {
+            hstack(key = "label") { badge(source, tone = .neutral) }
+            renderNode(doc, 0usize, key)
+        }
+    }
+    fired := doc.withRef { |d| d.fired }
+    index := fired ?? return .none
+    doc.mutate { |inout d| d.fired = .none }
+    event := doc.withRef { |d|
+        checked := Vec(String).new()
+        for i in 0usize..d.nodes.len() {
+            if d.nodes[i].kind == .checkbox && d.nodes[i].checked {
+                checked.push(String.from(d.nodes[i].key.view()))
+            }
+        }
+        UiDocEvent.{ action = String.from(d.nodes[index].action.view()), checked = checked }
+    }
+    return .some(event)
+}
+
+// MARK: Tests
+
+#[test]
+`a document is read into nodes` :: fn() {
+    json := "{\"type\":\"card\",\"children\":[{\"type\":\"heading\",\"text\":\"Plan\"},{\"type\":\"checkbox\",\"text\":\"a\",\"key\":\"a\",\"checked\":true},{\"type\":\"button\",\"text\":\"Run\",\"action\":\"plan.run\"}]}"
+    actions := ["plan.run"]
+    match parseUiDoc(json, actions.asSlice()) {
+        .ok(doc) => {
+            assert(doc.nodes.len() == 4usize)
+            assert(doc.nodes[0usize].children.len() == 3usize)
+            assert(doc.nodes[2usize].checked)
+            assert(doc.nodes[3usize].action.view() == "plan.run")
+        },
+        .err(_) => assert(false),
+    }
+}
+
+#[test]
+`every mistake is reported with its path` :: fn() {
+    json := "{\"type\":\"column\",\"children\":[{\"type\":\"button\",\"text\":\"Go\",\"action\":\"rm.all\",\"color\":\"red\"},{\"type\":\"progress\",\"value\":2},{\"type\":\"video\"}]}"
+    actions := ["plan.run"]
+    match parseUiDoc(json, actions.asSlice()) {
+        .ok(_) => assert(false),
+        .err(errors) => {
+            assert(errors.len() == 4usize)
+            assert(errors[0usize].path.view() == "$.children[0]")
+            assert(errors[1usize].path.view() == "$.children[0].action")
+            assert(errors[2usize].path.view() == "$.children[1].value")
+            assert(errors[3usize].path.view() == "$.children[2]")
+        },
+    }
+}

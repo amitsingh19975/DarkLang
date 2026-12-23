@@ -137,7 +137,7 @@ diffCard :: fn(filePath: str, diffLines: move Vec(String), impact: str, state: D
         checks = checks,
         rawLines = rows,
         state = state,
-        showRaw = false,
+        collapsed = false,
     }
 }
 
@@ -199,15 +199,16 @@ scanGitDiffs :: fn(root: str) -> Vec(SemanticDiff) {
         count += 1usize
 
         // A new file has nothing to compare with, so it is compared with an empty one.
+        quoted := shellQuote(filePath.view())
         diffCmd := if xy0 == 63u8 {
-            f"git diff --no-index -- /dev/null \"{filePath.view()}\" 2>/dev/null"
+            f"git --literal-pathspecs diff --no-index -- /dev/null {quoted.view()} 2>/dev/null"
         } else {
-            f"git diff -- \"{filePath.view()}\" 2>/dev/null"
+            f"git --literal-pathspecs diff -- {quoted.view()} 2>/dev/null"
         }
         dRes := runShellSync(root, diffCmd.view())
         diffLines := collectLines(dRes.1.view(), maxLines = 120usize)
         if diffLines.len() == 0usize {
-            stagedCmd := f"git diff --cached -- \"{filePath.view()}\" 2>/dev/null"
+            stagedCmd := f"git --literal-pathspecs diff --cached -- {quoted.view()} 2>/dev/null"
             sRes := runShellSync(root, stagedCmd.view())
             diffLines = collectLines(sRes.1.view(), maxLines = 120usize)
         }
@@ -718,22 +719,67 @@ dispatchRun :: fn(
     )
 }
 
-stageFileInGit :: fn(app: State(CockpitState), showToast: State(bool), taskIdx: usize, diffIdx: usize) {
+/// Accepts (stages) the files at [`which`] of a task's changes, in one `git add`.
+stageFiles :: fn(app: State(CockpitState), showToast: State(bool), taskIdx: usize, in which: Vec(usize)) {
+    if which.len() == 0usize { return }
     root := app.withRef { |s| String.from(s.tasks[taskIdx].workDir.view()) }
-    filePath := app.withRef { |s| String.from(s.tasks[taskIdx].diffs[diffIdx].filePath.view()) }
-    cmd := f"git add -- \"{filePath.view()}\""
+    cmd := String.from("git --literal-pathspecs add --")
+    for i in 0usize..which.len() {
+        di := which[i]
+        quoted := app.withRef { |s| shellQuote(s.tasks[taskIdx].diffs[di].filePath.view()) }
+        cmd = f"{cmd.view()} {quoted.view()}"
+    }
+    res := runShellSync(root.view(), cmd.view())
+    if !res.0 {
+        triggerToast(app, showToast, "git add failed: check the file's status", tone = .danger)
+        return
+    }
+    for i in 0usize..which.len() {
+        di := which[i]
+        app.mutate { |inout s|
+            s.tasks[taskIdx].diffs[di].state = .accepted
+            s.tasks[taskIdx].diffs[di].collapsed = true
+            msg := f"Accepted {s.tasks[taskIdx].diffs[di].filePath.view()}"
+            pushTaskLog(&s.tasks[taskIdx], "git", "GIT", msg.view())
+        }
+    }
+}
+
+stageFileInGit :: fn(app: State(CockpitState), showToast: State(bool), taskIdx: usize, diffIdx: usize) {
+    which := Vec(usize).new()
+    which.push(diffIdx)
+    stageFiles(app, showToast, taskIdx, which)
+}
+
+/// Takes an accepted file back out of the index. Its contents on disk stay as they are.
+unstageFileInGit :: fn(app: State(CockpitState), showToast: State(bool), taskIdx: usize, diffIdx: usize) {
+    root := app.withRef { |s| String.from(s.tasks[taskIdx].workDir.view()) }
+    quoted := app.withRef { |s| shellQuote(s.tasks[taskIdx].diffs[diffIdx].filePath.view()) }
+    cmd := f"git --literal-pathspecs restore --staged -- {quoted.view()}"
     res := runShellSync(root.view(), cmd.view())
     if res.0 {
         app.mutate { |inout s|
-            s.tasks[taskIdx].diffs[diffIdx].state = .accepted
-            stMsg := f"Staged {filePath.view()} (git add)"
-            pushTaskLog(&s.tasks[taskIdx], "git", "GIT", stMsg.view())
+            s.tasks[taskIdx].diffs[diffIdx].state = .pending
+            s.tasks[taskIdx].diffs[diffIdx].collapsed = false
         }
-        msg := f"Staged {filePath.view()} via git add"
-        triggerToast(app, showToast, msg.view(), tone = .success)
     } else {
-        triggerToast(app, showToast, "git add failed — check file status", tone = .danger)
+        triggerToast(app, showToast, "Could not take the file out of the index", tone = .danger)
     }
+}
+
+/// Commits what has been accepted, and reads the working tree again.
+commitAccepted :: fn(app: State(CockpitState), showToast: State(bool), message: str) -> bool {
+    ti := app.withRef { |s| s.activeTaskIdx }
+    root := app.withRef { |s| String.from(s.tasks[ti].workDir.view()) }
+    quoted := shellQuote(message)
+    cmd := f"git commit -q -m {quoted.view()}"
+    res := runShellSync(root.view(), cmd.view())
+    if !res.0 {
+        triggerToast(app, showToast, "git commit failed", tone = .danger)
+        return false
+    }
+    refreshWorkspaceNow(app, showToast)
+    return true
 }
 
 openFileInCodeLens :: fn(app: State(CockpitState), showCodeLens: State(bool), relPath: str) {
@@ -1252,7 +1298,7 @@ copyDiffs :: fn(in diffs: Vec(SemanticDiff)) -> Vec(SemanticDiff) {
             checks = checks,
             rawLines = raw,
             state = diffs[i].state,
-            showRaw = diffs[i].showRaw,
+            collapsed = diffs[i].collapsed,
         })
     }
     return out

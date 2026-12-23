@@ -1,0 +1,89 @@
+//! A screen written as data (`std.ui.doc`): what an AI agent could send, drawn by the app's own widgets.
+//!
+//! Run with:
+//!   dark run ./examples/ui_doc
+
+use std.core.geom.{ Insets }
+use std.collections.vec.{ Vec }
+use std.core.base
+use std.string.{ String }
+use std.ui.{
+    Elevation,
+    State,
+    Tone,
+    UiDoc,
+    UiDocNode,
+    badge,
+    card,
+    heading,
+    parseUiDoc,
+    renderDoc,
+    runApp,
+    text,
+    useState,
+    useStateWith,
+    vstack,
+}
+
+/// What the agent sent.
+PLAN: const str = #"{
+  "type": "column",
+  "children": [
+    { "type": "heading", "text": "Plan: retry failed uploads" },
+    { "type": "text", "text": "Two files change. Uploads are retried three times with a growing delay." },
+    { "type": "row", "children": [
+      { "type": "badge", "text": "2 files", "tone": "neutral" },
+      { "type": "badge", "text": "12 tests pass", "tone": "success" },
+      { "type": "badge", "text": "No test for the timeout", "tone": "warning" }
+    ] },
+    { "type": "code", "text": "for attempt in 0..3 { try upload(file) }" },
+    { "type": "progress", "text": "Steps done", "value": 0.4 },
+    { "type": "checkbox", "text": "Also add a test for the timeout", "key": "timeout-test" },
+    { "type": "row", "children": [
+      { "type": "button", "text": "Go ahead", "action": "plan.approve" },
+      { "type": "button", "text": "Stop", "action": "plan.stop", "tone": "danger" }
+    ] }
+  ]
+}"#
+
+/// A document with mistakes, to show what the agent is told.
+BROKEN: const str = #"{ "type": "column", "children": [
+  { "type": "button", "text": "Accept all", "action": "git.push", "color": "red" },
+  { "type": "video" }
+] }"#
+
+app :: fn() {
+    actions := ["plan.approve", "plan.stop"]
+    said := useStateWith { String.from("Nothing pressed yet") }
+
+    vstack(gap = 14.0, padding = Insets.all(24.0), align = .stretch) {
+        // Read once: the document keeps what was ticked from one frame to the next.
+        doc := useStateWith(key = "plan") {
+            planActions := ["plan.approve", "plan.stop"]
+            parseUiDoc(PLAN, planActions.asSlice()) ?? UiDoc.{ nodes = Vec(UiDocNode).new() }
+        }
+        if renderDoc(doc, key = "plan") is .some(event) {
+            ticked := event.checked.len()
+            line := f"Pressed {event.action.view()}, {ticked} ticked"
+            said.set(String.from(line.view()))
+        }
+        said.withRef { |s| text(s.view(), role = .footnote) }
+
+        card(gap = 6.0, elevation = .flat, key = "errors") {
+            heading("A bad document is refused", size = 14.0)
+            match parseUiDoc(BROKEN, actions.asSlice()) {
+                .ok(_) => text("accepted"),
+                .err(errors) => {
+                    for i in 0usize..errors.len() {
+                        line := f"{errors[i].path.view()}: {errors[i].message.view()}"
+                        text(line.view(), role = .footnote)
+                    }
+                },
+            }
+        }
+    }
+}
+
+main :: fn() {
+    runApp(title = "std.ui.doc", width = 640u32, height = 860u32) { app() }
+}

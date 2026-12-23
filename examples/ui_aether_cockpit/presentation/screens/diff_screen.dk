@@ -1,32 +1,99 @@
-//! View 2 — Semantic Diff (Real Git Working Tree Hunks, git add Staging, Reject-to-Memory).
+//! View 2 — Review: every change with its code showing, accepted or rejected file by file or all at once, then committed.
 
 use std.core.geom.{ Insets }
-use std.gfx.color.{ Paint }
+use std.gfx.color.{ Color, Paint }
 use std.string.{ String }
 use std.ui.{
     Align,
-    ControlSize,
-    Elevation,
-    FontRole,
     State,
-    Tone,
-    Variant,
     activeTheme,
     badge,
     box,
     button,
     card,
-    divider,
     heading,
     hstack,
+    keyPressed,
     scrollView,
     spacer,
     text,
+    textField,
+    useState,
     vstack,
 }
 
-use .domain_models.{ CockpitState, DiffState, LogEntry, TaskStatus, pushTaskLog, triggerToast }
-use .data_workspace.{ openFileInCodeLens, refreshWorkspaceNow, stageFileInGit }
+use .domain_models.{ CockpitState }
+use .data_workspace.{
+    applyTask,
+    commitAccepted,
+    openFileInCodeLens,
+    refreshWorkspaceNow,
+    stageFileInGit,
+    stageFiles,
+    unstageFileInGit,
+}
+
+/// The changes not decided yet.
+pendingFiles :: fn(app: State(CockpitState), idx: usize) -> Vec(usize) {
+    found := Vec(usize).new()
+    n := app.withRef { |s| s.tasks[idx].diffs.len() }
+    for di in 0usize..n {
+        open := app.withRef { |s| s.tasks[idx].diffs[di].state == .pending }
+        if open { found.push(di) }
+    }
+    return found
+}
+
+/// The lines added (`sign` is `+`) or removed (`-`) by one change. The `+++`/`---` file names come before the first
+/// hunk and are not counted.
+countLines :: fn(app: State(CockpitState), idx: usize, di: usize, sign: str) -> i64 {
+    return app.withRef { |s|
+        total := 0i64
+        inHunk := false
+        for li in 0usize..s.tasks[idx].diffs[di].rawLines.len() {
+            line := s.tasks[idx].diffs[di].rawLines[li].view()
+            if line.startsWith("@@") {
+                inHunk = true
+            } else if inHunk && line.startsWith(sign) {
+                total += 1i64
+            }
+        }
+        total
+    }
+}
+
+/// The diff of one file as code: git's file headers left out, added and removed lines tinted.
+diffBody :: fn(app: State(CockpitState), idx: usize, di: usize) {
+    th := activeTheme()
+    count := app.withRef { |s| s.tasks[idx].diffs[di].rawLines.len() }
+    vstack(gap = 0.0, align = .stretch, style = .{ bg = .some(Paint.color(th.surfaceInset)), radius = th.controlRadius, padding = Insets.symmetric(0.0, 6.0) }) {
+        inHunk := false
+        for li in 0usize..count {
+            line := app.withRef { |s| String.from(s.tasks[idx].diffs[di].rawLines[li].view()) }
+            lv := line.view()
+            if lv.startsWith("@@") {
+                inHunk = true
+                str1 := f"hunk-{di}-{li}"
+                box(padding = Insets.symmetric(12.0, 4.0), key = str1.view()) {
+                    text(lv, role = .caption, color = .some(th.accent))
+                }
+            } else if inHunk {
+                added := lv.startsWith("+")
+                removed := lv.startsWith("-")
+                tint := if added { th.success.withAlpha(0.13) } else if removed { th.danger.withAlpha(0.13) } else { Color.transparent() }
+                                str2 := f"line-{di}-{li}"
+                box(padding = Insets.symmetric(12.0, 1.0), style = .{ bg = .some(Paint.color(tint)) }, key = str2.view()) {
+                    text(lv, role = .footnote)
+                }
+            }
+        }
+        if !inHunk {
+            box(padding = Insets.symmetric(12.0, 4.0)) {
+                text("No text to show: an empty or binary file.", role = .caption, muted = true)
+            }
+        }
+    }
+}
 
 semanticDiffView :: fn(
     app: State(CockpitState),
@@ -37,172 +104,139 @@ semanticDiffView :: fn(
 ) {
     th := activeTheme()
     idx := app.withRef { |s| s.activeTaskIdx }
-    diffCount := app.withRef { |s| s.tasks[idx].diffs.len() }
-    allAccepted := app.withRef { |s|
-        if s.tasks[idx].diffs.len() == 0usize {
-            false
-        } else {
-            ok := true
-            for di in 0usize..s.tasks[idx].diffs.len() {
-                if s.tasks[idx].diffs[di].state != .accepted {
-                    ok = false
-                }
-            }
-            ok
+    count := app.withRef { |s| s.tasks[idx].diffs.len() }
+    isCopy := app.withRef { |s| s.tasks[idx].base.view().len() > 0usize }
+    pending := pendingFiles(app, idx)
+    accepted := app.withRef { |s|
+        n := 0usize
+        for di in 0usize..s.tasks[idx].diffs.len() {
+            if s.tasks[idx].diffs[di].state == .accepted { n += 1usize }
         }
+        n
     }
-    taskVerified := app.withRef { |s| s.tasks[idx].status == .verified }
+    added := 0i64
+    removed := 0i64
+    for di in 0usize..count {
+        added += countLines(app, idx, di, "+")
+        removed += countLines(app, idx, di, "-")
+    }
+    message := useState(String.new(), key = "commit-message")
 
-    scrollView(gap = 12.0, flex = 1.0, key = "diff-scroll") {
-        // Emerald Accept & Squash Banner when all diffs accepted
-        if allAccepted {
-            box(
-                padding = Insets.symmetric(14.0, 10.0),
-                style = .{
-                    bg = .some(Paint.color(th.successSubtle)),
-                    borderColor = .some(th.success),
-                    borderWidth = 1.0,
-                    radius = th.cardRadius,
-                },
-            ) {
-                hstack(gap = 10.0, align = .center) {
-                    badge("ALL DIFFS STAGED", tone = .success)
-                    text(
-                        if taskVerified { "Verified and staged in git index." } else { "All modified files staged. Ready to mark Verified." },
-                        role = .subheadline,
-                        color = .some(th.success),
-                    )
-                    spacer()
-                    if !taskVerified {
-                        if button("Accept & Mark Verified", variant = .solid, tone = .success, size = .sm, key = "diff-squash") {
-                            app.mutate { |inout s|
-                                s.tasks[idx].status = .verified
-                                pushTaskLog(&s.tasks[idx], "git", "DONE", "All diffs staged and marked Verified")
-                            }
-                            triggerToast(app, showToast, "Marked task Verified!", tone = .success)
+    // ⌘↩ accepts the next undecided file, ⇧⌘↩ all of them.
+    if keyPressed(.enter, primary = true) && pending.len() > 0usize {
+        stageFileInGit(app, showToast, idx, pending[0usize])
+    }
+    if keyPressed(.enter, primary = true, shift = true) {
+        stageFiles(app, showToast, idx, pending)
+    }
+
+    vstack(gap = 0.0, align = .stretch, flex = 1.0) {
+        // What there is to decide, and the two things that finish it. Stays put while the code scrolls.
+        if count > 0usize {
+            hstack(gap = 10.0, align = .center, padding = Insets.symmetric(20.0, 10.0)) {
+                noun := if count == 1usize { "file" } else { "files" }
+                str3 := f"{count} {noun}"
+                heading(str3.view(), role = .headline)
+                str4 := f"+{added}"
+                text(str4.view(), role = .subheadline, color = .some(th.success))
+                str5 := f"−{removed}"
+                text(str5.view(), role = .subheadline, color = .some(th.danger))
+                str6 := f"{accepted} of {count} accepted"
+                text(str6.view(), role = .subheadline, muted = true)
+                spacer()
+                if pending.len() > 0usize {
+                    if button("Accept all", variant = .solid, tone = .success, size = .sm, key = "diff-accept-all") {
+                        stageFiles(app, showToast, idx, pending)
+                    }
+                }
+                if accepted > 0usize && !isCopy {
+                    textField(&message, placeholder = "Commit message", style = .{ width = .px(280.0) }, key = "commit-field")
+                    ready := message.withRef { |m| m.view().trim().len() > 0usize }
+                    str7 := f"Commit {accepted}"
+                    if button(str7.view(), variant = .solid, tone = .accent, size = .sm, disabled = !ready, key = "diff-commit") {
+                        msg := message.withRef { |m| String.from(m.view().trim()) }
+                        if commitAccepted(app, showToast, msg.view()) { message.set(String.new()) }
+                    }
+                }
+                if isCopy && pending.len() == 0usize && accepted > 0usize {
+                    if button("Apply to my checkout", variant = .solid, tone = .accent, size = .sm, key = "diff-apply") {
+                        applyTask(app, showToast, idx)
+                    }
+                }
+            }
+        }
+
+        scrollView(gap = 12.0, flex = 1.0, key = "diff-scroll", padding = Insets.symmetric(20.0, 12.0)) {
+            if count == 0usize {
+                card(gap = 8.0, padding = Insets.all(20.0), elevation = .flat) {
+                    hstack(align = .center) {
+                        heading("Nothing to review", role = .headline)
+                        spacer()
+                        if button("Refresh", variant = .tonal, tone = .accent, size = .sm, key = "diff-empty-sync") {
+                            refreshWorkspaceNow(app, showToast)
                         }
                     }
+                    text("Changes show up here as agents, or you, edit this repository.", role = .caption, muted = true)
                 }
             }
-        }
 
-        if diffCount == 0usize {
-            card(gap = 8.0, padding = Insets.all(20.0), elevation = .flat) {
-                hstack(align = .center) {
-                    heading("No changes to review", role = .headline)
-                    spacer()
-                    if button("Refresh", variant = .tonal, tone = .accent, size = .sm, key = "diff-empty-sync") {
-                        refreshWorkspaceNow(app, showToast)
-                    }
-                }
-                text("Spawn an agent or edit files in this repository, then click Refresh.", role = .caption, muted = true)
-            }
-        }
-
-        for di in 0usize..diffCount {
-            dFile := app.withRef { |s| String.from(s.tasks[idx].diffs[di].filePath.view()) }
-            dTitle := app.withRef { |s| String.from(s.tasks[idx].diffs[di].title.view()) }
-            dImpact := app.withRef { |s| String.from(s.tasks[idx].diffs[di].impact.view()) }
-            dRisk := app.withRef { |s| String.from(s.tasks[idx].diffs[di].risk.view()) }
-            dSummary := app.withRef { |s| String.from(s.tasks[idx].diffs[di].summary.view()) }
-            dState := app.withRef { |s| s.tasks[idx].diffs[di].state }
-            dShowRaw := app.withRef { |s| s.tasks[idx].diffs[di].showRaw }
-            checkCount := app.withRef { |s| s.tasks[idx].diffs[di].checks.len() }
-            rawCount := app.withRef { |s| s.tasks[idx].diffs[di].rawLines.len() }
-
-            borderCol := match dState {
-                .accepted => th.success,
-                .rejected => th.danger,
-                .pending => th.border,
-            }
-
-            card(
-                gap = 10.0,
-                padding = Insets.all(14.0),
-                elevation = .flat,
-                style = .{ borderColor = .some(borderCol), borderWidth = 1.0 },
-            ) {
-                hstack(gap = 8.0, align = .center) {
-                    heading(dTitle.view(), role = .headline)
-                    spacer()
-                    badge(dImpact.view(), tone = .accent)
-                    if dRisk.view() != "Low Risk" {
-                        badge("Large change", tone = .warning)
-                    }
-                    if dState == .accepted {
-                        badge("Staged", tone = .success)
-                    } else if dState == .rejected {
-                        badge("Rejected", tone = .danger)
-                    }
-                    openKey := f"diff-open-{idx}-{di}"
-                    if button("Open file", variant = .ghost, tone = .neutral, size = .sm, key = openKey.view()) {
-                        openFileInCodeLens(app, showCodeLens, dFile.view())
-                    }
-                    modeKey := f"diff-mode-{idx}-{di}"
-                    if button(
-                        if dShowRaw { "Hide diff" } else { "Show diff" },
-                        variant = .outline,
-                        tone = .neutral,
-                        size = .sm,
-                        key = modeKey.view(),
-                    ) {
-                        app.mutate { |inout s| s.tasks[idx].diffs[di].showRaw = !s.tasks[idx].diffs[di].showRaw }
-                    }
+            for di in 0usize..count {
+                path := app.withRef { |s| String.from(s.tasks[idx].diffs[di].filePath.view()) }
+                impact := app.withRef { |s| String.from(s.tasks[idx].diffs[di].impact.view()) }
+                large := app.withRef { |s| s.tasks[idx].diffs[di].risk.view() != "Low Risk" }
+                state := app.withRef { |s| s.tasks[idx].diffs[di].state }
+                collapsed := app.withRef { |s| s.tasks[idx].diffs[di].collapsed }
+                plus := countLines(app, idx, di, "+")
+                minus := countLines(app, idx, di, "-")
+                edge := match state {
+                    .accepted => th.success,
+                    .rejected => th.danger,
+                    .pending => th.border,
                 }
 
-                if !dShowRaw {
-                    text(dSummary.view(), role = .body)
-                } else {
-                    box(
-                        padding = Insets.all(10.0),
-                        style = .{
-                            bg = .some(Paint.color(th.surfaceInset)),
-                            borderColor = .some(th.border),
-                            borderWidth = 1.0,
-                            radius = th.controlRadius,
-                        },
-                    ) {
-                        vstack(gap = 2.0) {
-                            for li in 0usize..rawCount {
-                                line := app.withRef { |s| String.from(s.tasks[idx].diffs[di].rawLines[li].view()) }
-                                lv := line.view()
-                                lineCol := if lv.startsWith("+") && !lv.startsWith("+++") {
-                                    th.success
-                                } else if lv.startsWith("-") && !lv.startsWith("---") {
-                                    th.danger
-                                } else if lv.startsWith("@@") {
-                                    th.accent
-                                } else {
-                                    th.textMuted
+                str8 := f"file-{idx}-{di}"
+                card(gap = 10.0, padding = Insets.all(12.0), elevation = .flat, style = .{ borderColor = .some(edge), borderWidth = 1.0 }, key = str8.view()) {
+                    hstack(gap = 8.0, align = .center) {
+                        str9 := f"diff-fold-{idx}-{di}"
+                        if button(if collapsed { "▸" } else { "▾" }, variant = .ghost, tone = .neutral, size = .sm, key = str9.view(), a11y = .{ label = if collapsed { "Show the diff" } else { "Hide the diff" } }) {
+                            app.mutate { |inout s| s.tasks[idx].diffs[di].collapsed = !s.tasks[idx].diffs[di].collapsed }
+                        }
+                        heading(path.view(), role = .headline)
+                        str11 := f"+{plus}"
+                        text(str11.view(), role = .caption, color = .some(th.success))
+                        str12 := f"−{minus}"
+                        text(str12.view(), role = .caption, color = .some(th.danger))
+                        if impact.view() == "New File" { badge("New", tone = .accent) }
+                        if large { badge("Large change", tone = .warning) }
+                        if state == .rejected { badge("Rejected", tone = .danger) }
+                        spacer()
+                        str13 := f"diff-open-{idx}-{di}"
+                        if button("Open file", variant = .ghost, tone = .neutral, size = .sm, key = str13.view()) {
+                            openFileInCodeLens(app, showCodeLens, path.view())
+                        }
+                        if state == .accepted {
+                            str14 := f"diff-undo-{idx}-{di}"
+                            if button("Accepted ✓  Undo", variant = .tonal, tone = .success, size = .sm, key = str14.view()) {
+                                unstageFileInGit(app, showToast, idx, di)
+                            }
+                        } else {
+                            str15 := f"diff-rej-{idx}-{di}"
+                            if button("Reject…", variant = .tonal, tone = .danger, size = .sm, key = str15.view()) {
+                                app.mutate { |inout s|
+                                    s.pendingRejectTaskIdx = idx
+                                    s.pendingRejectDiffIdx = di
                                 }
-                                text(lv, role = .caption, color = .some(lineCol))
+                                rejectInput.set(String.from(""))
+                                showRejectModal.set(true)
+                            }
+                            str16 := f"diff-acc-{idx}-{di}"
+                            if button("Accept", variant = .solid, tone = .success, size = .sm, key = str16.view()) {
+                                stageFileInGit(app, showToast, idx, di)
                             }
                         }
                     }
-                }
-
-                divider()
-
-                hstack(gap = 8.0, align = .center) {
-                    rejectKey := f"diff-rej-{idx}-{di}"
-                    acceptKey := f"diff-acc-{idx}-{di}"
-                    spacer()
-                    if button("Reject…", variant = .tonal, tone = .danger, size = .sm, key = rejectKey.view()) {
-                        app.mutate { |inout s|
-                            s.pendingRejectTaskIdx = idx
-                            s.pendingRejectDiffIdx = di
-                        }
-                        rejectInput.set(String.from(""))
-                        showRejectModal.set(true)
-                    }
-                    if button(
-                        if dState == .accepted { "Staged ✓" } else { "Stage" },
-                        variant = if dState == .accepted { .tonal } else { .solid },
-                        tone = .success,
-                        size = .sm,
-                        key = acceptKey.view(),
-                    ) {
-                        stageFileInGit(app, showToast, idx, di)
+                    if !collapsed {
+                        diffBody(app, idx, di)
                     }
                 }
             }

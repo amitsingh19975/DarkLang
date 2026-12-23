@@ -611,7 +611,12 @@ extend UiFrame {
                 _ = session.scrollViewports.insert(self.nodes[i].id, self.layoutTree.rectOf(NodeId.{ raw = i.to(u32) }))
             }
             if self.nodes[i].recordMeasuredHeight {
-                _ = session.measuredRowHeights.insert(self.nodes[i].id, self.layoutTree.rectOf(NodeId.{ raw = i.to(u32) }).h)
+                measured := self.layoutTree.rectOf(NodeId.{ raw = i.to(u32) }).h
+                // Whatever was built from the old height (a dock's content inset) is built again.
+                if (session.measuredRowHeightOf(self.nodes[i].id) ?? 0.0f32) != measured {
+                    session.markDirty()
+                }
+                _ = session.measuredRowHeights.insert(self.nodes[i].id, measured)
             }
         }
 
@@ -1125,6 +1130,10 @@ extend UiFrame {
         }
 
         // Generic style background / shadow / border for containers.
+        // A card's corners are the theme's unless it says otherwise, for its border and shadow as for its fill.
+        if st.radius.isZero() && self.nodes[idx].kind == .card {
+            st.radius = th.cardRadius
+        }
         if st.shadow is .some(sh) {
             canvas.drawShadow(r, st.radius, sh)
         }
@@ -1737,8 +1746,12 @@ extend UiFrame {
                 if isFocused {
                     len := self.nodes[idx].label.len()
                     caretPos := session.caretOf(id, len).min(len)
-                    caret := layout.caretRect(if hasText { caretPos } else { 0usize }, 1.5)
-                    canvas.fillRect(caret.offset(origin), Paint.color(th.borderFocus))
+                    session.placeCaret(id, caretPos)
+                    selecting := hasText && session.selectionAnchorOf(id, caretPos).min(len) != caretPos
+                    if !selecting && session.caretShown() {
+                        caret := layout.caretRect(if hasText { caretPos } else { 0usize }, 2.0)
+                        canvas.fillRoundedRect(caret.offset(origin), CornerRadius.all(1.0), Paint.color(th.accent))
+                    }
                 }
                 canvas.popClip()
             },

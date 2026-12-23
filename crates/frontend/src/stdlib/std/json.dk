@@ -761,6 +761,19 @@ extend DocView {
         return 0usize
     }
 
+    /// The name of the [`index`]-th member of a JSON object.
+    keyAt :: fn(self, index: usize) -> Option(str) {
+        node := unsafe { self.doc.*.tape[self.idx] }
+        if node.tag != .object || index >= node.aux {
+            return .none
+        }
+        cur := self.idx + 1usize
+        for _ in 0usize..index {
+            cur = nextSiblingIdx(self.doc, cur + 1usize)
+        }
+        return nodeStr(self.doc, cur)
+    }
+
     /// Looks up field [`key`] in a JSON object, skipping nested subtrees in O(1).
     get :: fn(self, key: str) -> Option(DocView) {
         node := unsafe { self.doc.*.tape[self.idx] }

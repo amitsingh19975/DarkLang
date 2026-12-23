@@ -3,11 +3,27 @@
 
 use std.core.geom.vec
 use std.core.geom.{ Insets }
-use std.gfx.color.{ Color, CornerRadius, Paint, Shadow }
+use std.gfx.color.{ GlassStyle, Color, CornerRadius, Paint, Shadow }
 use std.gfx.layout.{ Align, Overflow }
 use std.gfx.text.{ FontWeight }
 use std.string.{ String }
+/// Frosted glass: what passes behind is blurred evenly and tinted, with no lens bending or bright rim.
+frostedGlass :: fn(tint: Color) -> GlassStyle = .{
+    blurRadius = 32.0,
+    ior = 1.0,
+    thickness = 0.0,
+    dispersion = 0.0,
+    rimWidth = 4.0,
+    saturation = 1.08,
+    specularIntensity = 0.10,
+    tint = tint,
+    tintOpacity = 0.68,
+    adaptiveLuminance = false,
+}
+
 use std.ui.{
+    withTheme,
+    blurBox,
     ControlSize,
     Elevation,
     FontRole,
@@ -99,152 +115,155 @@ agentComposer :: fn(
         if overBudget {
             text("Over budget: agent runs are paused until you raise the cap.", role = .caption, color = .some(th.warning))
         }
-        box(
-            padding = Insets.all(12.0),
-            style = .{
-                overflow = .visible,
-                bg = .some(Paint.color(th.surface)),
-                borderColor = .some(th.accent.withAlpha(0.55)),
-                borderWidth = 1.5,
-                radius = CornerRadius.all(30.0),
-                shadow = .some(Shadow.{ color = Color.black().withAlpha(0.45), blur = 32.0, spread = 0.0, offset = f32x2.new(0.0, 12.0) }),
-            },
-        ) {
-            vstack(gap = 6.0, style = .{ width = .percent(1.0), overflow = .visible }) {
-                // What goes to the agent along with the prompt.
-                if showContext.get() && !isShell {
-                    hstack(gap = 6.0, align = .center, style = .{ padding = Insets.symmetric(6.0, 2.0) }) {
-                        fileChip := f"@{targetFile.view()}  ×"
-                        if attachFile.get() && chip(fileChip.view(), selected = true, tone = .neutral, key = "cmp-ch-file") {
-                            attachFile.set(false)
-                        }
-                        diffChip := f"Changes ({dirtyCount})  ×"
-                        if attachDiff.get() && chip(diffChip.view(), selected = true, tone = .neutral, key = "cmp-ch-diff") {
-                            attachDiff.set(false)
-                        }
-                        if attachInv.get() && chip("Rules  ×", selected = true, tone = .neutral, key = "cmp-ch-inv") {
-                            attachInv.set(false)
-                        }
-                        if anyOff && button("+ Add all", variant = .ghost, tone = .neutral, size = .sm, key = "cmp-add-ctx") {
-                            attachFile.set(true)
-                            attachDiff.set(true)
-                            attachInv.set(true)
+        // The theme keeps its surfaces solid; this one floats over the conversation, so it blurs it.
+        withTheme(th.withGlassEnabled(true)) {
+            // Blurred, not solid: the conversation shows faintly as it passes behind.
+            blurBox(
+                padding = Insets.all(12.0),
+                style = .{
+                    overflow = .visible,
+                    glass = .some(frostedGlass(th.surface)),
+                    borderColor = .some(Color.white().withAlpha(0.10)),
+                    borderWidth = 1.0,
+                    radius = CornerRadius.all(30.0),
+                },
+            ) {
+                vstack(gap = 6.0, style = .{ width = .percent(1.0), overflow = .visible }) {
+                    // What goes to the agent along with the prompt.
+                    if showContext.get() && !isShell {
+                        hstack(gap = 6.0, align = .center, style = .{ padding = Insets.symmetric(6.0, 2.0) }) {
+                            fileChip := f"@{targetFile.view()}  ×"
+                            if attachFile.get() && chip(fileChip.view(), selected = true, tone = .neutral, key = "cmp-ch-file") {
+                                attachFile.set(false)
+                            }
+                            diffChip := f"Changes ({dirtyCount})  ×"
+                            if attachDiff.get() && chip(diffChip.view(), selected = true, tone = .neutral, key = "cmp-ch-diff") {
+                                attachDiff.set(false)
+                            }
+                            if attachInv.get() && chip("Rules  ×", selected = true, tone = .neutral, key = "cmp-ch-inv") {
+                                attachInv.set(false)
+                            }
+                            if anyOff && button("+ Add all", variant = .ghost, tone = .neutral, size = .sm, key = "cmp-add-ctx") {
+                                attachFile.set(true)
+                                attachDiff.set(true)
+                                attachInv.set(true)
+                            }
                         }
                     }
-                }
 
-                // Enter sends, Shift+Enter adds a line, a leading "/" lists commands.
-                textArea(
-                    steerInput,
-                    placeholder = if isShell { "Run a command, or type / for shortcuts" } else { "Ask anything, or type / for commands" },
-                    minHeight = 52.0,
-                    maxHeight = 160.0,
-                    submitOnEnter = true,
-                    style = .{
-                        width = .percent(1.0),
-                        bg = .some(Paint.color(th.surface)),
-                        borderColor = .some(Color.transparent()),
-                    },
-                    key = "steer-input",
-                )
-                entered := fieldSubmitted()
-                slash := steerInput.withRef { |s| s.view().startsWith("/") }
-                if slash {
-                    hstack(gap = 6.0, align = .center) {
-                        if button("/verify", variant = .tonal, tone = .accent, size = .sm, key = "sl-verify") {
-                            dispatchBackgroundCommand(app, showToast, idx, "Slash: /verify", "git status -s && git diff --stat")
-                            steerInput.set(String.from(""))
+                    // Enter sends, Shift+Enter adds a line, a leading "/" lists commands.
+                    textArea(
+                        steerInput,
+                        placeholder = if isShell { "Run a command, or type / for shortcuts" } else { "Ask anything, or type / for commands" },
+                        minHeight = 52.0,
+                        maxHeight = 160.0,
+                        submitOnEnter = true,
+                        style = .{
+                            width = .percent(1.0),
+                            bg = .some(Paint.color(Color.transparent())),
+                            borderColor = .some(Color.transparent()),
+                        },
+                        key = "steer-input",
+                    )
+                    entered := fieldSubmitted()
+                    slash := steerInput.withRef { |s| s.view().startsWith("/") }
+                    if slash {
+                        hstack(gap = 6.0, align = .center) {
+                            if button("/verify", variant = .tonal, tone = .accent, size = .sm, key = "sl-verify") {
+                                dispatchBackgroundCommand(app, showToast, idx, "Slash: /verify", "git status -s && git diff --stat")
+                                steerInput.set(String.from(""))
+                            }
+                            if button("/git-log", variant = .tonal, tone = .neutral, size = .sm, key = "sl-log") {
+                                dispatchBackgroundCommand(app, showToast, idx, "Slash: /git-log", "git log --oneline -n 10")
+                                steerInput.set(String.from(""))
+                            }
+                            if button("/check", variant = .tonal, tone = .neutral, size = .sm, key = "sl-check") {
+                                dispatchBackgroundCommand(app, showToast, idx, "Slash: /check", "git diff --check")
+                                steerInput.set(String.from(""))
+                            }
+                            if button("/branches", variant = .tonal, tone = .neutral, size = .sm, key = "sl-br") {
+                                dispatchBackgroundCommand(app, showToast, idx, "Slash: /branches", "git branch -v")
+                                steerInput.set(String.from(""))
+                            }
+                            spacer()
                         }
-                        if button("/git-log", variant = .tonal, tone = .neutral, size = .sm, key = "sl-log") {
-                            dispatchBackgroundCommand(app, showToast, idx, "Slash: /git-log", "git log --oneline -n 10")
-                            steerInput.set(String.from(""))
+                    }
+
+                    hstack(gap = 4.0, align = .center, style = .{ width = .percent(1.0), overflow = .visible }) {
+                        if !isShell {
+                            zstack(align = .center, style = .{ width = .px(34.0), height = .px(32.0), flexShrink = 0.0 }) {
+                                if button("", variant = if showContext.get() { .tonal } else { .ghost }, tone = .neutral, size = .sm, style = .{ width = .px(34.0) }, key = "cmp-attach", a11y = .{ label = "Attached context" }) {
+                                    showContext.update { |v| !v }
+                                }
+                                iconPath(Icons.attach(), size = 17.0, color = .some(th.textMuted), key = "cmp-attach-icon")
+                            }
                         }
-                        if button("/check", variant = .tonal, tone = .neutral, size = .sm, key = "sl-check") {
-                            dispatchBackgroundCommand(app, showToast, idx, "Slash: /check", "git diff --check")
-                            steerInput.set(String.from(""))
+                        box(style = .{ width = .px(132.0), flexShrink = 0.0, overflow = .visible }) {
+                            runners := ["Shell Command", "Claude Code", "Codex", "Gemini CLI"]
+                            picker("", runnerIdx, runners.asSlice(), variant = .ghost, width = 132.0, key = "cmp-runner-pk")
                         }
-                        if button("/branches", variant = .tonal, tone = .neutral, size = .sm, key = "sl-br") {
-                            dispatchBackgroundCommand(app, showToast, idx, "Slash: /branches", "git branch -v")
-                            steerInput.set(String.from(""))
+                        if !isShell {
+                            box(style = .{ width = .px(92.0), flexShrink = 0.0, overflow = .visible }) {
+                                modes := ["Build", "Plan", "Review"]
+                                picker("", modeIdx, modes.asSlice(), variant = .ghost, width = 92.0, key = "cmp-mode-pk")
+                            }
                         }
                         spacer()
-                    }
-                }
+                        tokBadge := f"{tokStr.view()} context"
+                        text(tokBadge.view(), role = .caption2, muted = true)
 
-                hstack(gap = 4.0, align = .center, style = .{ width = .percent(1.0), overflow = .visible }) {
-                    if !isShell {
-                        zstack(align = .center, style = .{ width = .px(34.0), height = .px(32.0), flexShrink = 0.0 }) {
-                            if button("", variant = if showContext.get() { .tonal } else { .ghost }, tone = .neutral, size = .sm, style = .{ width = .px(34.0) }, key = "cmp-attach", a11y = .{ label = "Attached context" }) {
-                                showContext.update { |v| !v }
-                            }
-                            iconPath(Icons.attach(), size = 17.0, color = .some(th.textMuted), key = "cmp-attach-icon")
-                        }
-                    }
-                    box(style = .{ width = .px(132.0), flexShrink = 0.0, overflow = .visible }) {
-                        runners := ["Shell Command", "Claude Code", "Codex", "Gemini CLI"]
-                        picker("", runnerIdx, runners.asSlice(), variant = .ghost, width = 132.0, key = "cmp-runner-pk")
-                    }
-                    if !isShell {
-                        box(style = .{ width = .px(92.0), flexShrink = 0.0, overflow = .visible }) {
-                            modes := ["Build", "Plan", "Review"]
-                            picker("", modeIdx, modes.asSlice(), variant = .ghost, width = 92.0, key = "cmp-mode-pk")
-                        }
-                    }
-                    spacer()
-                    tokBadge := f"{tokStr.view()} context"
-                    text(tokBadge.view(), role = .caption2, muted = true)
-
-                    empty := steerInput.withRef { |s| s.view().trim().len() == 0usize }
-                    clicked := button(
-                        if isRunning { "…" } else { "↑" },
-                        variant = .solid,
-                        tone = .accent,
-                        size = .md,
-                        disabled = empty || isRunning,
-                        style = .{ width = .px(34.0), height = .px(34.0), radius = CornerRadius.all(999.0) },
-                        key = "steer-send",
-                        a11y = .{ label = "Send" },
-                    )
-                    if (clicked || entered) && !empty && !isRunning {
-                raw := steerInput.withRef { |s| String.from(s.view().trim()) }
-                chosenRunner := modelNameFromIdx(runnerIdx.get())
-                isShell := chosenRunner == "Shell Command"
-                if !isShell && overBudget {
-                    triggerToast(app, showToast, "Over budget: raise the cap to run an agent", tone = .warning)
-                } else {
-                    if raw.view() == "/verify" {
-                        dispatchBackgroundCommand(app, showToast, idx, raw.view(), "git status -s && git diff --stat")
-                    } else if isShell {
-                        dispatchBackgroundCommand(app, showToast, idx, raw.view(), raw.view())
+                        empty := steerInput.withRef { |s| s.view().trim().len() == 0usize }
+                        clicked := button(
+                            if isRunning { "…" } else { "↑" },
+                            variant = .solid,
+                            tone = .accent,
+                            size = .md,
+                            disabled = empty || isRunning,
+                            style = .{ width = .px(34.0), height = .px(34.0), radius = CornerRadius.all(999.0) },
+                            key = "steer-send",
+                            a11y = .{ label = "Send" },
+                        )
+                        if (clicked || entered) && !empty && !isRunning {
+                    raw := steerInput.withRef { |s| String.from(s.view().trim()) }
+                    chosenRunner := modelNameFromIdx(runnerIdx.get())
+                    isShell := chosenRunner == "Shell Command"
+                    if !isShell && overBudget {
+                        triggerToast(app, showToast, "Over budget: raise the cap to run an agent", tone = .warning)
                     } else {
-                        fullPrompt := f"[{modeLabel(modeIdx.get())}] {raw.view()}"
-                        if attachFile.get() {
-                            fullPrompt.pushStr("\nFocus file: ")
-                            fullPrompt.pushStr(targetFile.view())
+                        if raw.view() == "/verify" {
+                            dispatchBackgroundCommand(app, showToast, idx, raw.view(), "git status -s && git diff --stat")
+                        } else if isShell {
+                            dispatchBackgroundCommand(app, showToast, idx, raw.view(), raw.view())
+                        } else {
+                            fullPrompt := f"[{modeLabel(modeIdx.get())}] {raw.view()}"
+                            if attachFile.get() {
+                                fullPrompt.pushStr("\nFocus file: ")
+                                fullPrompt.pushStr(targetFile.view())
+                            }
+                            if attachDiff.get() {
+                                fullPrompt.pushStr("\nTake the uncommitted changes (git diff) into account.")
+                            }
+                            if attachInv.get() {
+                                rule := app.withRef { |s| String.from(s.tasks[idx].invariant.view()) }
+                                fullPrompt.pushStr("\nRules: ")
+                                fullPrompt.pushStr(rule.view())
+                            }
+                            proposeContract(app, idx, chosenRunner, raw.view(), fullPrompt.view())
                         }
-                        if attachDiff.get() {
-                            fullPrompt.pushStr("\nTake the uncommitted changes (git diff) into account.")
-                        }
-                        if attachInv.get() {
-                            rule := app.withRef { |s| String.from(s.tasks[idx].invariant.view()) }
-                            fullPrompt.pushStr("\nRules: ")
-                            fullPrompt.pushStr(rule.view())
-                        }
-                        proposeContract(app, idx, chosenRunner, raw.view(), fullPrompt.view())
+                        steerInput.set(String.from(""))
                     }
-                    steerInput.set(String.from(""))
+                        }
+                    }
                 }
-                    }
+
+                // Where the run happens.
+                hstack(gap = 16.0, align = .center, style = .{ padding = Insets.symmetric(6.0, 2.0) }) {
+                    text("This Mac", role = .caption2, muted = true)
+                    text("Current checkout", role = .caption2, muted = true)
+                    spacer()
+                    text(branch.view(), role = .caption2, muted = true)
                 }
             }
-        }
-
-        // Where the run happens.
-        hstack(gap = 16.0, align = .center, style = .{ padding = Insets.symmetric(14.0, 4.0) }) {
-            text("This Mac", role = .caption2, muted = true)
-            text("Current checkout", role = .caption2, muted = true)
-            spacer()
-            text(branch.view(), role = .caption2, muted = true)
         }
     }
 }

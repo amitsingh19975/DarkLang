@@ -172,6 +172,31 @@ zstack :: fn(
     unsafe { f.*.popParent() }
 }
 
+/// [`body`] floating over the bottom of [`content`] (a composer, a toolbar of actions). Content runs behind it, and
+/// scroll views in it pad their end by the dock's height, so the last row scrolls clear. The dock takes the
+/// pointer: nothing behind it can be clicked through it. [`style`] sizes the dock; give [`body`] a blurred or
+/// glass surface so what passes behind stays quiet.
+bottomDock :: fn(key: str, content: inout fn(), style: Style = .{}, body: inout fn()) {
+    f := activeFrame()
+    s := activeSession()
+    zstack(flex = 1.0, style = .{ width = .percent(1.0) }) {
+        id := unsafe { f.*.nextId(key) }
+        height := unsafe { s.*.measuredRowHeightOf(id) } ?? 0.0f32
+        vstack(flex = 1.0, style = .{ width = .percent(1.0), overflow = .clip }) {
+            withContentInset(height) { content() }
+        }
+        vstack(align = .center, justify = .end, style = .{ width = .percent(1.0), height = .percent(1.0), overflow = .visible }) {
+            node := makeNode(id, .box, style, .{})
+            node.interactive = true
+            node.recordMeasuredHeight = true
+            idx := unsafe { f.*.pushNode(move node) }
+            unsafe { f.*.pushParent(idx) }
+            body()
+            unsafe { f.*.popParent() }
+        }
+    }
+}
+
 /// Uniform-column CSS Grid container (`DisplayMode.grid`).
 grid :: fn(
     columns: u32 = 2u32,

@@ -180,6 +180,7 @@ Every interactive `std.ui` component is driven by the 4-lane SIMD `AnimTrack` sp
 - Run the complete component gallery (including the **Icons** tab): `dark run ./examples/ui_components`
 - Run the Xcode-like responsive mobile + desktop preview: `dark run ./examples/ui_preview` (see [`docs/ui_responsive_preview.md`](./ui_responsive_preview.md) for adaptive components, `runPreview`, `std.fs_watch.FileWatcher`, and hot reload)
 - Capture deterministic screenshots and step animations from the CLI or tests: see [`docs/ui_inspector.md`](./ui_inspector.md) (`DARK_UI_INSPECT` & `UiInspector`).
+- Draw screens sent as JSON, for example by an AI agent: see [`docs/ui_documents.md`](./ui_documents.md) (`std.ui.doc`).
 
 ---
 
