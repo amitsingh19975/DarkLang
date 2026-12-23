@@ -257,10 +257,27 @@ fn hash_cgu_ops(
 ) -> u64 {
     use dark_lang_dil::parser::ir::dumper::{DumpOptions, Writer};
     let mut h = StreamingFnv1a::new();
-    h.update(b"dark-cgu-std-v2");
+    hash_codegen(&mut h, opts);
+    let mut op_buf = String::with_capacity(4096);
+    for (_, op_id) in ops {
+        op_buf.clear();
+        let _ = Writer::with_options(&mut op_buf, DumpOptions::default())
+            .write_op(&compiled.ctx, &compiled.module, *op_id);
+        hash_canonical_dil(&mut h, &op_buf);
+    }
+    h.0
+}
+
+/// What every cached object depends on beside its own contents: how it is generated, and by which compiler.
+fn hash_codegen(h: &mut StreamingFnv1a, opts: &AotOptions) {
+    h.update(b"dark-cgu-v3");
     h.update(&[opts.opt_level]);
     if let Some(t) = &opts.target {
         h.update(t.triple.llvm_string().as_bytes());
+    }
+    for arg in opts.llvm_args.iter().chain(&opts.cpu).chain(&opts.features) {
+        h.update(arg.as_bytes());
+        h.update(&[0]);
     }
     if let Ok(exe) = std::env::current_exe()
         && let Ok(meta) = std::fs::metadata(&exe)
@@ -272,14 +289,112 @@ fn hash_cgu_ops(
             h.update(&d.as_nanos().to_le_bytes());
         }
     }
-    let mut op_buf = String::with_capacity(4096);
-    for (_, op_id) in ops {
-        op_buf.clear();
-        let _ = Writer::with_options(&mut op_buf, DumpOptions::default())
-            .write_op(&compiled.ctx, &compiled.module, *op_id);
-        hash_canonical_dil(&mut h, &op_buf);
+}
+
+/// What the object of the linked bitcode is made from: the bitcode itself, and the functions the program declares
+/// without a body, since a bitcode file is linked in only when one of them is in it.
+fn hash_bitcode(compiled: &crate::frontend::Compiled, opts: &AotOptions) -> Result<u64, String> {
+    let mut h = StreamingFnv1a::new();
+    hash_codegen(&mut h, opts);
+    for path in &opts.bitcode_files {
+        let bytes = std::fs::read(path).map_err(|e| format!("failed to read LLVM bitcode `{path}`: {e}"))?;
+        h.update(&(bytes.len() as u64).to_le_bytes());
+        h.update(&bytes);
     }
-    h.0
+    let m = &compiled.module;
+    let mut declared: Vec<&str> = m
+        .block_ops(m.module_block())
+        .map(|op| m.op(op))
+        .filter(|op| op.sym_name.is_valid() && op.regions.iter().all(|&r| m.region(r).blocks.is_empty()))
+        .map(|op| m.get_ident(op.sym_name))
+        .collect();
+    declared.sort_unstable();
+    for name in declared {
+        h.update(name.as_bytes());
+        h.update(&[0]);
+    }
+    Ok(h.0)
+}
+
+/// How many units the program's own functions are compiled in.
+const APP_CGUS: usize = 16;
+
+/// Object files of units kept beside those the last build used.
+const KEPT_UNITS: usize = 256;
+
+/// The unit a function of the program is compiled in: by its name alone, so that it does not move when others come or go.
+fn app_unit(name: &str) -> usize {
+    let mut h = StreamingFnv1a::new();
+    h.update(name.as_bytes());
+    (h.0 % APP_CGUS as u64) as usize
+}
+
+/// Compiles each of `units` (the functions of one, and where its object goes) on as many threads as there are cores.
+fn compile_units(
+    compiled: &crate::frontend::Compiled,
+    units: &[(dark_lang_adt::map::FastSet<String>, PathBuf)],
+    opts: &AotOptions,
+) -> Result<(), String> {
+    let mut opts = opts.clone();
+    opts.bitcode_files.clear();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failed = std::sync::Mutex::new(None);
+    let work = || {
+        while let Some((functions, path)) = units.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            if let Err(e) = compile_unit(compiled, functions, path, &opts) {
+                *failed.lock().unwrap_or_else(|p| p.into_inner()) = Some(e);
+                return;
+            }
+        }
+    };
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(units.len());
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            std::thread::Builder::new()
+                .name("dark-codegen".to_owned())
+                .stack_size(64 << 20)
+                .spawn_scoped(scope, work)
+                .map_err(|e| format!("can't start a code generation thread: {e}"))?;
+        }
+        Ok::<(), String>(())
+    })?;
+    failed.into_inner().unwrap_or_else(|p| p.into_inner()).map_or(Ok(()), Err)
+}
+
+fn compile_unit(
+    compiled: &crate::frontend::Compiled,
+    functions: &dark_lang_adt::map::FastSet<String>,
+    path: &Path,
+    opts: &AotOptions,
+) -> Result<(), String> {
+    let context = crate::jit::context();
+    let mut module = crate::build::build_functions(&context, compiled, None, functions, false)?;
+    crate::jit::lower_with(&context, &mut module, false)?;
+    let artifacts = emit_native_from_llvm_dialect_ex(&module, &[], opts, false, false)?;
+    write_object(path, &artifacts.object_bytes)
+}
+
+/// Written beside and renamed: a build that is stopped leaves no half object under a name that is trusted.
+fn write_object(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let tmp = path.with_extension(format!("o.tmp.{}", std::process::id()));
+    std::fs::write(&tmp, bytes)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| format!("can't write {}: {e}", path.display()))
+}
+
+/// Removes the oldest unit objects past [`KEPT_UNITS`], never one in `used`.
+fn prune_units(dir: &Path, used: &[PathBuf]) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut old: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| !used.contains(p) && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("cgu_")))
+        .filter_map(|p| Some((std::fs::metadata(&p).and_then(|m| m.modified()).ok()?, p)))
+        .collect();
+    old.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in old.into_iter().skip(KEPT_UNITS) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 unsafe extern "C" {
@@ -363,9 +478,10 @@ pub fn compile_aot(program: &Program, opts: &AotOptions) -> Result<AotArtifacts,
             }
         }
 
-        // 2-CGU debug incremental path: split `std` functions into a content-addressed cached
-        // `cgu_std_<hash>.o` so edits to `app` only lower & codegen the tiny `app` CGU.
-        let use_two_cgu = effective_opts.opt_level == 0
+        // Debug incremental path: the program's functions are split into units that are compiled in parallel and cached
+        // by what is in them, one for `std` and `APP_CGUS` for the rest, so that an edit compiles again only the units
+        // it changed. The primary object has the data and the linked bitcode, and no function.
+        let use_cgus = effective_opts.opt_level == 0
             && effective_opts.emit_llvm.is_none()
             && effective_opts.emit_asm.is_none()
             && effective_opts.emit_obj.is_none()
@@ -374,74 +490,86 @@ pub fn compile_aot(program: &Program, opts: &AotOptions) -> Result<AotArtifacts,
             && effective_opts.cgu_cache_dir.is_some()
             && !effective_opts.cgu_std_symbols.is_empty();
 
-        if use_two_cgu {
+        if use_cgus {
             let std_allow: dark_lang_adt::map::FastSet<&str> =
                 effective_opts.cgu_std_symbols.iter().map(String::as_str).collect();
-            let mut std_set: dark_lang_adt::map::FastSet<String> = Default::default();
-            let mut app_set: dark_lang_adt::map::FastSet<String> = Default::default();
-            let mut std_ops: Vec<(String, dark_lang_dil::parser::ir::ids::OpId)> = Vec::new();
+            let mut std_count = 0usize;
+            let mut app_count = 0usize;
+            let mut units: Vec<Vec<(String, dark_lang_dil::parser::ir::ids::OpId)>> = vec![Vec::new(); APP_CGUS + 1];
             let m = &compiled.module;
             for op_id in m.block_ops(m.module_block()) {
                 let op = m.op(op_id);
-                if m.get_string(op.name) != "func.func"
-                    || !op.sym_name.is_valid()
+                if !op.sym_name.is_valid()
                     || !op.regions.iter().any(|&r| !m.region(r).blocks.is_empty())
                 {
                     continue;
                 }
                 let sym = m.get_ident(op.sym_name).to_owned();
                 if std_allow.contains(sym.as_str()) {
-                    std_ops.push((sym.clone(), op_id));
-                    std_set.insert(sym);
+                    std_count += 1;
+                    units[0].push((sym, op_id));
                 } else {
-                    app_set.insert(sym);
+                    app_count += 1;
+                    units[1 + app_unit(&sym)].push((sym, op_id));
                 }
             }
-            if std_set.len() >= 32 && !app_set.is_empty() {
-                std_ops.sort_by(|a, b| a.0.cmp(&b.0));
-                let cgu_hash = hash_cgu_ops(&compiled, &std_ops, &effective_opts);
+            if std_count >= 32 && app_count > 0 {
                 let cache_dir = effective_opts.cgu_cache_dir.as_ref().unwrap();
-                let cgu_std_path = cache_dir.join(format!("cgu_std_{cgu_hash:016x}.o"));
-                let mlir_ctx = crate::jit::context();
-                let std_hit = cgu_std_path.is_file();
-                let t_std = std::time::Instant::now();
-                if !std_hit {
-                    let mut std_mlir = crate::build::build_functions(&mlir_ctx, &compiled, None, &std_set, false)?;
-                    crate::jit::lower_with(&mlir_ctx, &mut std_mlir, false)?;
-                    let mut std_opts = effective_opts.clone();
-                    std_opts.bitcode_files.clear();
-                    let std_art = emit_native_from_llvm_dialect_ex(&std_mlir, &[], &std_opts, false, false)?;
-                    let _ = std::fs::create_dir_all(cache_dir);
-                    let tmp = cgu_std_path.with_extension(format!("o.tmp.{}", std::process::id()));
-                    if std::fs::write(&tmp, &std_art.object_bytes).is_ok() {
-                        let _ = std::fs::rename(&tmp, &cgu_std_path);
+                let _ = std::fs::create_dir_all(cache_dir);
+                let t_hash = std::time::Instant::now();
+                let mut objects = Vec::new();
+                let mut stale = Vec::new();
+                for (i, unit) in units.iter_mut().enumerate() {
+                    if unit.is_empty() {
+                        continue;
                     }
+                    unit.sort_by(|a, b| a.0.cmp(&b.0));
+                    let hash = hash_cgu_ops(&compiled, unit, &effective_opts);
+                    let kind = if i == 0 { "std" } else { "app" };
+                    let path = cache_dir.join(format!("cgu_{kind}_{hash:016x}.o"));
+                    if !path.is_file() {
+                        stale.push((unit.iter().map(|(n, _)| n.clone()).collect(), path.clone()));
+                    }
+                    objects.push(path);
                 }
-                let std_ms = t_std.elapsed().as_secs_f64() * 1000.0;
+                let hash_ms = t_hash.elapsed().as_secs_f64() * 1000.0;
 
-                let t_app_build = std::time::Instant::now();
-                let mut app_mlir = crate::build::build_functions(&mlir_ctx, &compiled, None, &app_set, false)?;
+                let t_units = std::time::Instant::now();
+                compile_units(&compiled, &stale, &effective_opts)?;
+                let units_ms = t_units.elapsed().as_secs_f64() * 1000.0;
+
+                let t_data = std::time::Instant::now();
+                let mlir_ctx = crate::jit::context();
+                let mut data_mlir = crate::build::build_functions(&mlir_ctx, &compiled, None, &Default::default(), false)?;
                 let globals = crate::build::static_data(&mlir_ctx, &compiled)?;
-                let app_build_ms = t_app_build.elapsed().as_secs_f64() * 1000.0;
-
-                let t_app_lower = std::time::Instant::now();
-                crate::jit::lower_with(&mlir_ctx, &mut app_mlir, false)?;
-                let app_lower_ms = t_app_lower.elapsed().as_secs_f64() * 1000.0;
-
-                let t_app_llvm = std::time::Instant::now();
-                let app_art = emit_native_from_llvm_dialect_ex(&app_mlir, &globals, &effective_opts, true, false)?;
-                let app_llvm_ms = t_app_llvm.elapsed().as_secs_f64() * 1000.0;
-
-                effective_opts.link_args.push(cgu_std_path.to_string_lossy().into_owned());
+                crate::jit::lower_with(&mlir_ctx, &mut data_mlir, false)?;
+                // the C and C++ bitcode in an object of its own: it is by far the slowest to generate, and seldom changes
+                if !effective_opts.bitcode_files.is_empty() {
+                    let hash = hash_bitcode(&compiled, &effective_opts)?;
+                    let path = cache_dir.join(format!("cgu_bc_{hash:016x}.o"));
+                    if !path.is_file() {
+                        let artifacts = emit_native_from_llvm_dialect_ex(&data_mlir, &[], &effective_opts, false, false)?;
+                        write_object(&path, &artifacts.object_bytes)?;
+                    }
+                    objects.push(path);
+                }
+                let mut data_opts = effective_opts.clone();
+                data_opts.bitcode_files.clear();
+                let data_art = emit_native_from_llvm_dialect_ex(&data_mlir, &globals, &data_opts, true, false)?;
                 if timing {
                     eprintln!(
-                        "[timing] aot(2-cgu): dil_passes={dil_ms:.1}ms std_cgu({} fns, {})={std_ms:.1}ms app_cgu({} fns: build={app_build_ms:.1}ms lower={app_lower_ms:.1}ms llvm={app_llvm_ms:.1}ms)",
-                        std_set.len(),
-                        if std_hit { "HIT" } else { "MISS" },
-                        app_set.len()
+                        "[timing] aot(cgu): dil_passes={dil_ms:.1}ms hash={hash_ms:.1}ms units({} of {} compiled)={units_ms:.1}ms data={:.1}ms",
+                        stale.len(),
+                        units.iter().filter(|u| !u.is_empty()).count(),
+                        t_data.elapsed().as_secs_f64() * 1000.0
                     );
                 }
-                app_art
+
+                prune_units(cache_dir, &objects);
+                for path in &objects {
+                    effective_opts.link_args.push(path.to_string_lossy().into_owned());
+                }
+                data_art
             } else {
                 let t_mlir_build = std::time::Instant::now();
                 let mlir_ctx = crate::jit::context();

@@ -208,11 +208,12 @@ where Send(A) && Move(A) && Send(work.Type) && Send(R) && Move(R) {
     // Spawn `Send`-only background thread.
     inVal := input
     workFn := work
-    _ = spawn(move {
+    thread := spawn(move {
         res := workFn(inVal)
         slot.*.push(move res)
         dispatcher.completeJob(jobId)
     })
+    unsafe { s.*.keepBgThread(jobId, move thread) }
 }
 
 // MARK: Declarative Background Task (useTask)
@@ -296,13 +297,15 @@ where Hash(D) && Send(D) && Move(D) && Send(work.Type) && Send(R) && Move(R) && 
 
         depVal := dep
         workFn := work
-        _ = spawn(move {
+        jobId := unsafe { s.*.newBgJob() }
+        thread := spawn(move {
             outVal := workFn(depVal, tok.clone())
             if !tok.isCancelled() {
                 inbox.*.push(TaskResult(R).{ generation = gen, value = outVal })
-                dispatcher.wake()
             }
+            dispatcher.completeJob(jobId)
         })
+        unsafe { s.*.keepBgThread(jobId, move thread) }
     }
 
     return match unsafe { slotPtr.*.value.state } {
@@ -376,4 +379,41 @@ runTaskTestView :: fn(inout st: TaskTestState) {
     assert(st.latestTask.*.load(.acquire) == 42i64)
     assert(st.latestChan.*.load(.acquire) == 99i64)
     assert(st.bgDoneVal.*.load(.acquire) == 15i64)
+}
+
+@private(file)
+runSlowJobView :: fn(started: inout Atomic(bool), release: Arc(Atomic(bool)), done: Arc(Atomic(bool))) {
+    if !started.swap(true, .acqRel) {
+        finished := done.clone()
+        spawnBg(
+            release.clone(),
+            work = { |gate: Arc(Atomic(bool))|
+                // bounded, so that a `spawnBg` that blocks fails the test instead of hanging it
+                for _ in 0usize..1000usize {
+                    if gate.*.load(.acquire) { return true }
+                    sleep(Duration.fromMillis(2u64))
+                }
+                return false
+            },
+            onDone = move { |released: bool| finished.*.store(released, .release) },
+        )
+    }
+}
+
+#[test]
+`spawnBg returns while its work is still running` :: fn() {
+    harness := UiHarness.new(80u32, 60u32, Theme.dark())
+    started := Atomic(bool).new(false)
+    release := Arc(Atomic(bool)).new(Atomic(bool).new(false))
+    done := Arc(Atomic(bool)).new(Atomic(bool).new(false))
+    harness.step { runSlowJobView(&started, release.clone(), done.clone()) }
+    // only reached before the work ends if the caller was not made to wait for it
+    release.*.store(true, .release)
+
+    for _ in 0usize..2000usize {
+        _ = harness.drainBackground { runSlowJobView(&started, release.clone(), done.clone()) }
+        if done.*.load(.acquire) { break }
+        sleep(Duration.fromMillis(2u64))
+    }
+    assert(done.*.load(.acquire))
 }

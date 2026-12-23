@@ -22,7 +22,7 @@ use std.ui.runtime.{ UiNode, activeFrame, animateForId, animatedVisibility, useS
 use std.ui.state.{ State, activeSession, activeTheme }
 use std.ui.style.{ Style }
 use std.ui.theme.{ ControlSize, DesignLanguage, Elevation, FontRole, Theme, Tone, Variant }
-use std.ui.widgets.{
+use std.ui.widgets.{ keyPressed,
     modalLayer,
     badge,
     box,
@@ -491,6 +491,8 @@ picker :: fn(
     selected: State(usize),
     items: []str,
     elevation: Elevation = .glass,
+    variant: Variant = .tonal,
+    width: f32 = 146.0,
     key: str = "",
 ) {
     th := activeTheme()
@@ -517,10 +519,10 @@ picker :: fn(
                 text(label, role = .body)
             }
             // SwiftUI-style trigger button with crisp vector up/down double chevron (`⌃⌄`).
-            zstack(align = .center, style = .{ width = .px(146.0), flexShrink = 0.0 }) {
+            zstack(align = .center, style = .{ width = .px(width), flexShrink = 0.0 }) {
                 if button(
                     curLabel,
-                    variant = .tonal,
+                    variant = variant,
                     tone = .neutral,
                     size = .sm,
                     style = .{
@@ -1701,6 +1703,13 @@ commandPalette :: fn(
 ) -> Option(usize) {
     th := activeTheme()
     picked: Option(usize) = .none
+    // The row the arrow keys are on, among those matching; typing starts again at the top.
+    cursor := useState(0usize, key = "cmd-cursor")
+    typed := useState(0usize, key = "cmd-typed")
+    if !open.get() {
+        cursor.set(0usize)
+        if unsafe { query.ptr.*.value.view().len() } > 0usize { query.set(String.from("")) }
+    }
     animatedVisibility(open.get(), anim = Animation.spatialFast(), key = key) { |prog|
         scrimAlpha := (0.42 * prog).clamp(0.0, 0.42)
         cardOpacity := (prog * 1.8).clamp(0.0, 1.0)
@@ -1736,10 +1745,30 @@ commandPalette :: fn(
                 divider()
                 vstack(gap = 2.0, style = .{ width = .percent(1.0) }) {
                     q := unsafe { query.ptr.*.value.view() }
+                    matches := 0usize
+                    for i in 0usize..commands.len() {
+                        if containsAsciiCI(commands[i], q) { matches += 1usize }
+                    }
+                    if typed.get() != q.len() {
+                        typed.set(q.len())
+                        cursor.set(0usize)
+                    }
+                    enter := false
+                    if matches > 0usize {
+                        if keyPressed(.down) { cursor.set((cursor.get() + 1usize) % matches) }
+                        if keyPressed(.up) { cursor.set((cursor.get() + matches - 1usize) % matches) }
+                        enter = keyPressed(.enter)
+                    }
+
                     shown := 0usize
                     for i in 0usize..commands.len() {
                         if containsAsciiCI(commands[i], q) {
+                            current := shown == cursor.get()
                             shown += 1usize
+                            if current && enter {
+                                picked = .some(i)
+                                open.set(false)
+                            }
                             zstack(
                                 align = .center,
                                 style = .{
@@ -1749,8 +1778,8 @@ commandPalette :: fn(
                             ) {
                                 if button(
                                     commands[i],
-                                    variant = .ghost,
-                                    tone = .neutral,
+                                    variant = if current { .tonal } else { .ghost },
+                                    tone = if current { .accent } else { .neutral },
                                     size = .sm,
                                     style = .{
                                         width = .percent(1.0),
@@ -1904,6 +1933,7 @@ extend Icons {
     sync :: fn() -> str = "M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z"
     moon :: fn() -> str = "M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.39 5.39 0 0 1-4.4 2.26 5.4 5.4 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z"
     add :: fn() -> str = "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"
+    attach :: fn() -> str = "M16.5 6v11.5a4 4 0 0 1-8 0V5a2.5 2.5 0 0 1 5 0v10.5a1 1 0 0 1-2 0V6H10v9.5a2.5 2.5 0 0 0 5 0V5a4 4 0 0 0-8 0v12.5a5.5 5.5 0 0 0 11 0V6h-1.5z"
     star :: fn() -> str = "M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"
     heart :: fn() -> str = "M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"
     bell :: fn() -> str = "M12 22c1.1 0 2-.9 2-2h-4a2 2 0 0 0 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"

@@ -187,6 +187,8 @@ pub(in crate::parser::passes) struct Tree<'t, 'a> {
     slots: AHashMap<(String, u32), Vec<OpId>>,
     /// The functions whose address is taken.
     taken: Vec<OpId>,
+    /// What each indirect call asked about so far reaches: finding it goes through every function whose address is taken.
+    indirect: std::cell::RefCell<AHashMap<OpId, Vec<OpId>>>,
     /// The functions a thread starts in: the context they make from what they are given is the one the spawn was checked for.
     entries: AHashSet<OpId>,
     /// The types of a chain of user data and of an erased view, when the module adds to a chain at all.
@@ -208,6 +210,7 @@ impl<'t, 'a> Tree<'t, 'a> {
             funcs: AHashMap::new(),
             slots: AHashMap::new(),
             taken: Vec::new(),
+            indirect: Default::default(),
             entries: AHashSet::new(),
             chain_types: None,
             scope: None,
@@ -303,9 +306,14 @@ impl<'t, 'a> Tree<'t, 'a> {
             "func.call_indirect" if self.owner(op).is_some_and(|f| self.threads.says(f, "resumes")) => (Vec::new(), 1),
             // (a call of what drops a closure environment reaches only such functions, and no other call does)
             "func.call_indirect" => {
+                if let Some(found) = self.indirect.borrow().get(&op) {
+                    return (found.clone(), 1);
+                }
                 let drops = self.attr(op, "env_drop").is_some();
                 let reached = self.taken.iter().copied().filter(|&t| self.attr(t, "env_drop").is_some() == drops && self.same_signature(op, t));
-                (reached.collect(), 1)
+                let reached: Vec<OpId> = reached.collect();
+                self.indirect.borrow_mut().insert(op, reached.clone());
+                (reached, 1)
             }
             "dyn.call" => {
                 let found = trait_of(self.ctx, self.module, op)

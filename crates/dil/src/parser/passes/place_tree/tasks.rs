@@ -66,6 +66,7 @@ pub(in crate::parser::passes) fn check_order(
     inferred: &OnceCell<place_infer::Inferred>,
 ) -> Vec<Finding> {
     let mut found = Vec::new();
+    let running = leaving_running(tree);
     let named = || inferred.get_or_init(|| place_infer::summarize(tree.module, tree.ctx, tree.threads));
     for func in tree.threads.functions() {
         let Some(function) = tree.funcs.get(&func) else { continue };
@@ -124,7 +125,7 @@ pub(in crate::parser::passes) fn check_order(
                 }
             }
             // after it: what the task was handed must not be reset while it may run
-            if !targets.iter().any(|&t| leaves_running(tree, t, &mut AHashSet::new())) {
+            if !targets.iter().any(|t| running.contains(t)) {
                 continue;
             }
             let handed: Vec<OpId> = tree.given(func, call).map_or_else(Vec::new, |g| {
@@ -134,7 +135,7 @@ pub(in crate::parser::passes) fn check_order(
                 continue;
             }
             let named = named();
-            let joins = joins_of(tree, func, call);
+            let joins = joins_of(tree, func, call, &running);
             for &later in &function.objects.ops {
                 // (after it was joined, on every path here, it no longer runs)
                 if joins.iter().any(|&join| function.objects.dom.properly_dominates(tree.module, join, later)) {
@@ -220,12 +221,12 @@ fn handle_of(tree: &Tree<'_, '_>, f: OpId, v: ValueId, spawn: OpId, depth: u32) 
 }
 
 /// The calls in `f` that return only when what the call `spawn` started has finished.
-fn joins_of(tree: &Tree<'_, '_>, f: OpId, spawn: OpId) -> Vec<OpId> {
+fn joins_of(tree: &Tree<'_, '_>, f: OpId, spawn: OpId, running: &AHashSet<OpId>) -> Vec<OpId> {
     if tree.targets(spawn).0.into_iter().any(|t| tree.region_of(t) == Some(Region::Detached)) {
         return Vec::new();
     }
     let function = &tree.funcs[&f];
-    let more = tree.threads.handed(spawn).into_iter().any(|e| leaves_running(tree, e, &mut AHashSet::new()));
+    let more = tree.threads.handed(spawn).into_iter().any(|e| running.contains(&e));
     if more || function.objects.may_come_before(spawn, spawn) {
         return Vec::new();
     }
@@ -237,22 +238,38 @@ fn joins_of(tree: &Tree<'_, '_>, f: OpId, spawn: OpId) -> Vec<OpId> {
     function.objects.ops.iter().copied().filter(joins).collect()
 }
 
-/// Whether `f` may return with a region it started still running: it starts one, or calls what does, and is not a scope.
-fn leaves_running(tree: &Tree<'_, '_>, f: OpId, seen: &mut AHashSet<OpId>) -> bool {
-    if let Some(region) = tree.region_of(f) {
-        return matches!(region, Region::Unordered | Region::Detached)
-            || tree.threads.says(f, "joins_thread")
-            || !tree.threads.says(f, "joins_tasks");
+/// The functions that may return with a region they started still running: each starts one, or calls one that does, and
+/// is not a scope. Worked out for all of them at once, so that no call site walks the call graph again.
+fn leaving_running(tree: &Tree<'_, '_>) -> AHashSet<OpId> {
+    let mut running = AHashSet::new();
+    let mut callers: AHashMap<OpId, Vec<OpId>> = AHashMap::new();
+    let mut work = Vec::new();
+    // (every function: what starts a region is often a declaration with no body)
+    for f in tree.threads.functions() {
+        if let Some(region) = tree.region_of(f) {
+            if matches!(region, Region::Unordered | Region::Detached)
+                || tree.threads.says(f, "joins_thread")
+                || !tree.threads.says(f, "joins_tasks")
+            {
+                work.push(f);
+            }
+        } else if !tree.threads.says(f, "joins_tasks")
+            && let Some(function) = tree.funcs.get(&f)
+        {
+            for &op in &function.objects.ops {
+                for t in tree.targets(op).0 {
+                    callers.entry(t).or_default().push(f);
+                }
+            }
+        }
     }
-    if tree.threads.says(f, "joins_tasks") || !seen.insert(f) {
-        return false;
+    // (a region says it of itself, whatever it calls)
+    while let Some(f) = work.pop() {
+        if running.insert(f) {
+            work.extend(callers.get(&f).into_iter().flatten().copied());
+        }
     }
-    let Some(function) = tree.funcs.get(&f) else { return false };
-    function
-        .objects
-        .ops
-        .iter()
-        .any(|&op| tree.targets(op).0.into_iter().any(|t| leaves_running(tree, t, seen)))
+    running
 }
 
 fn points(ctx: &Context, ty: TypeId, depth: u32) -> bool {

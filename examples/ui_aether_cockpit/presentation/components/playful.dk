@@ -1,0 +1,92 @@
+//! The playful look: the candy palette, coloured task blobs, pills and suggestion cards.
+//! The play is in colour and shape; motion is kept for showing what changed or what can be pressed.
+
+use std.core.geom.{ Insets }
+use std.gfx.color.{ Color, CornerRadius, Paint }
+use std.gfx.layout.{ Align, Justify }
+use std.gfx.text.{ FontWeight }
+use std.string.{ String }
+use std.ui.{ Animation, Density, Theme, ThemeMode, activeTheme, box, gestureArea, hstack, text, useAnimate, useState }
+
+/// Deep plum surfaces with a violet accent, soft corners.
+playfulTheme :: fn() -> Theme {
+    th := Theme.fromSeed(Color.hex(0x8B5CF6u32), ThemeMode.dark, Density.compact)
+    th.bg = Color.hex(0x16111Fu32)
+    th.surface = Color.hex(0x251E38u32)
+    th.surfaceInset = Color.hex(0x1C1629u32)
+    th.surfaceHover = Color.hex(0x30274Au32)
+    th.surfaceActive = Color.hex(0x3B3059u32)
+    th.border = Color.hex(0x3A3056u32)
+    th.text = Color.hex(0xF5F1FFu32)
+    th.textMuted = Color.hex(0xA99FC6u32)
+    th.accent = Color.hex(0x8B5CF6u32)
+    th.accentText = Color.white()
+    th.success = Color.hex(0x3DDC97u32)
+    th.warning = Color.hex(0xFFC857u32)
+    th.danger = Color.hex(0xFF6B81u32)
+    th.controlRadius = .all(14.0)
+    th.cardRadius = .all(22.0)
+    // solid dialogs and menus: text behind frosted glass competes with the text on it
+    th.glassEnabled = false
+    return th
+}
+
+/// One of six candy colours; the same index always gets the same one.
+candy :: fn(index: usize) -> Color = match index % 6usize {
+    0usize => Color.hex(0xFF7AC6u32),
+    1usize => Color.hex(0xFFC857u32),
+    2usize => Color.hex(0x3DDC97u32),
+    3usize => Color.hex(0x5CC8FFu32),
+    4usize => Color.hex(0xFF8A65u32),
+    _ => Color.hex(0xB794FFu32),
+}
+
+/// A round coloured token carrying one mark.
+blob :: fn(mark: str, color: Color, size: f32 = 30.0) {
+    box(
+        style = .{
+            width = .px(size),
+            height = .px(size),
+            flexShrink = 0.0,
+            alignItems = .center,
+            justifyContent = .center,
+            bg = .some(Paint.color(color)),
+            radius = .all(size * 0.38),
+        },
+    ) {
+        text(mark, role = .subheadline, weight = .some(FontWeight.BOLD), color = .some(Color.hex(0x1B1230u32)))
+    }
+}
+
+/// A status word on a soft wash of its own colour.
+pill :: fn(label: str, color: Color) {
+    box(
+        padding = Insets.symmetric(9.0, 3.0),
+        style = .{ flexShrink = 0.0, bg = .some(Paint.color(color.withAlpha(0.18))), radius = .all(999.0) },
+    ) {
+        text(label, role = .caption2, weight = .some(FontWeight.BOLD), color = .some(color))
+    }
+}
+
+/// A suggestion card. It moves only while pressed, to show that it is a button: nothing here
+/// animates on its own. Returns `true` when it is tapped.
+ideaCard :: fn(mark: str, label: str, color: Color, key: str) -> bool {
+    th := activeTheme()
+    scaleKey := f"{key}-scale"
+    heldKey := f"{key}-held"
+    held := useState(false, key = heldKey.view())
+    scale := useAnimate(if held.get() { 0.95f32 } else { 1.0f32 }, anim = Animation.spatialFast(), key = scaleKey.view())
+    g := gestureArea(key = key, a11y = .{ label = label }) {
+        box(
+            padding = Insets.symmetric(14.0, 12.0),
+            style = .{ scale = scale, bg = .some(Paint.color(th.surface)), radius = .all(18.0) },
+        ) {
+            hstack(gap = 12.0, align = .center) {
+                blob(mark, color)
+                text(label, role = .subheadline, weight = .some(FontWeight.MEDIUM))
+            }
+        }
+    }
+    held.set(g.isHeld())
+    return g.gesture == .tap
+}

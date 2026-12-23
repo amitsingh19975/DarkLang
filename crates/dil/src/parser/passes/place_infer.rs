@@ -11,7 +11,7 @@
 //! what it holds **at which byte offset**, so holding an allocator is not being it: resetting an arena does not reset what
 //! backs it, while taking through the arena does take from that.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
 use ahash::{AHashMap, AHashSet};
 use smallvec::SmallVec;
@@ -47,7 +47,7 @@ pub(crate) enum Root {
     Param(usize),
     /// An allocator of the context: 0 the default one, 1 the temporary one.
     Context(usize),
-    Global(String),
+    Global(Arc<str>),
     /// A local slot, or what a call made: its op.
     Made(OpId),
     Unknown,
@@ -105,10 +105,89 @@ impl Name {
     }
 }
 
-type Names = BTreeSet<Name>;
+/// A set kept as a sorted vector. There are very many of these and nearly all hold a name or two, where a tree costs an
+/// allocation to make, a walk to drop and more of both to copy.
+#[derive(Clone, PartialEq, Eq)]
+struct Set<T>(Vec<T>);
+
+impl<T> Default for Set<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<T: Ord> Set<T> {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    /// Says whether it was not there.
+    fn insert(&mut self, value: T) -> bool {
+        match self.0.binary_search(&value) {
+            Ok(_) => false,
+            Err(at) => {
+                self.0.insert(at, value);
+                true
+            }
+        }
+    }
+
+    fn extend(&mut self, from: impl IntoIterator<Item = T>) {
+        for value in from {
+            self.insert(value);
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn iter(&self) -> std::slice::Iter<'_, T> {
+        self.0.iter()
+    }
+}
+
+impl<T: Ord> FromIterator<T> for Set<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(from: I) -> Self {
+        let mut all: Vec<T> = from.into_iter().collect();
+        all.sort_unstable();
+        all.dedup();
+        Self(all)
+    }
+}
+
+impl<T: Ord, const N: usize> From<[T; N]> for Set<T> {
+    fn from(values: [T; N]) -> Self {
+        values.into_iter().collect()
+    }
+}
+
+impl<T> IntoIterator for Set<T> {
+    type Item = T;
+    type IntoIter = std::vec::IntoIter<T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a Set<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+type Names = Set<Name>;
 
 /// What a value points to, by the byte offset in it that does.
-type Held = BTreeSet<(usize, Name)>;
+type Held = Set<(usize, Name)>;
 
 fn add(into: &mut Names, from: &Names) -> bool {
     let before = into.len();
@@ -169,7 +248,14 @@ struct Summary {
 
 /// Where, at what offset, what is put, and whether what is put can be a view (a slice, a `Dyn` handle, or what holds one):
 /// only that is kept by a container as a borrow. Bytes and raw pointers copied about are not.
-type Writes = BTreeSet<(Name, usize, Name, bool)>;
+type Writes = Set<(Name, usize, Name, bool)>;
+
+type Memory = BTreeMap<(OpId, SmallVec<[Step; 4]>), Names>;
+
+/// What was put in the slot `slot`, by path: a range of the map, so that looking at one slot does not walk them all.
+fn in_slot(memory: &Memory, slot: OpId) -> impl Iterator<Item = (&(OpId, SmallVec<[Step; 4]>), &Names)> {
+    memory.range((slot, SmallVec::new())..).take_while(move |(k, _)| k.0 == slot)
+}
 
 struct Function<'t, 'a> {
     op: OpId,
@@ -177,7 +263,7 @@ struct Function<'t, 'a> {
     params: Vec<ValueId>,
     values: AHashMap<ValueId, Held>,
     /// What was put in each local slot, by the slot and the path into it.
-    memory: BTreeMap<(OpId, SmallVec<[Step; 4]>), Names>,
+    memory: Memory,
     writes: Writes,
     /// Which value a context holds at an op: finding it goes through the whole function, and never changes.
     handles: std::cell::RefCell<AHashMap<(ValueId, usize, OpId), Option<ValueId>>>,
@@ -291,7 +377,7 @@ impl Naming<'_, '_> {
             };
             // one of ours: what was put there
             let mut found = false;
-            for ((_, path), held) in f.memory.iter().filter(|(k, _)| k.0 == slot) {
+            for ((_, path), held) in in_slot(&f.memory, slot) {
                 if let Some(at) = past(&name.path, path).filter(|&at| at < size) {
                     found = true;
                     hold(&mut out, held.iter().map(|n| (at, n.clone())));
@@ -378,12 +464,10 @@ impl Naming<'_, '_> {
                     for n in &names {
                         match n.root {
                             Root::Made(slot) => {
-                                let found: Vec<&Names> =
-                                    f.memory.iter().filter(|(k, _)| k.0 == slot && k.1 == n.path).map(|x| x.1).collect();
-                                if found.is_empty() {
-                                    out.insert(Name::unknown());
+                                match f.memory.get(&(slot, n.path.clone())) {
+                                    Some(held) => _ = add(&mut out, held),
+                                    None => _ = out.insert(Name::unknown()),
                                 }
-                                found.into_iter().for_each(|held| _ = add(&mut out, held));
                             }
                             _ => _ = out.insert(n.then(Step::Deref)),
                         }
@@ -419,7 +503,7 @@ impl Naming<'_, '_> {
             };
             for (at, what) in held {
                 // past too many places in one slot, the rest is the slot's as a whole
-                let many = f.memory.range((slot, SmallVec::new())..).take_while(|(k, _)| k.0 == slot).take(MANY).count() == MANY;
+                let many = in_slot(&f.memory, slot).take(MANY).count() == MANY;
                 let path = if many { SmallVec::new() } else { name.then(Step::Field(*at)).path };
                 let have = f.memory.entry((slot, path)).or_default();
                 let what = if have.len() >= MANY { Name::of(what.root.clone()) } else { what.clone() };
@@ -468,7 +552,7 @@ impl Naming<'_, '_> {
                                 continue;
                             }
                             let name = self.module.get_ident(self.module.op(global).sym_name).to_owned();
-                            Held::from([(0, Name::of(Root::Global(name)))])
+                            Held::from([(0, Name::of(Root::Global(name.into())))])
                         }
                         None => Held::from([(0, Name::unknown())]),
                     },
@@ -592,7 +676,7 @@ impl Naming<'_, '_> {
                     for name in &source {
                         match name.root {
                             Root::Made(slot) => {
-                                for ((_, path), what) in f.memory.iter().filter(|(k, _)| k.0 == slot) {
+                                for ((_, path), what) in in_slot(&f.memory, slot) {
                                     if let Some(at) = past(&name.path, path) {
                                         hold(&mut held, what.iter().map(|n| (at, n.clone())));
                                     }
@@ -699,10 +783,10 @@ impl Naming<'_, '_> {
                     // what the callees put into what they were handed is there now; one that cannot be seen may put anything
                     let unseen = called.is_empty() || called.iter().any(|t| self.words.get(t).is_none_or(|w| w.unseen));
                     for &t in called.iter() {
-                        let writes = self.summaries.get(&t).map(|s| s.writes.clone()).unwrap_or_default();
-                        for (to, at, what, view) in writes {
-                            let into = self.substitute(f, op, skip, &to);
-                            let what: Held = self.substitute(f, op, skip, &what).into_iter().map(|n| (at, n)).collect();
+                        let Some(summary) = self.summaries.get(&t) else { continue };
+                        for &(ref to, at, ref what, view) in &summary.writes {
+                            let into = self.substitute(f, op, skip, to);
+                            let what: Held = self.substitute(f, op, skip, what).into_iter().map(|n| (at, n)).collect();
                             changed |= Self::put(f, &into, &what, view);
                         }
                     }
@@ -876,6 +960,43 @@ pub(crate) fn infer(module: &Module, ctx: &Context) -> Inferred {
     summarize(module, ctx, &threads)
 }
 
+/// The positions in `functions`, each after those it calls, but for calls that go round in a cycle.
+fn callees_first(functions: &[Function<'_, '_>], calls: &AHashMap<OpId, Call>) -> Vec<usize> {
+    let position: AHashMap<OpId, usize> = functions.iter().enumerate().map(|(i, f)| (f.op, i)).collect();
+    let callees: Vec<Vec<usize>> = functions
+        .iter()
+        .map(|f| {
+            f.objects
+                .ops
+                .iter()
+                .filter_map(|op| calls.get(op))
+                .flat_map(|call| call.targets.iter().filter_map(|t| position.get(t).copied()))
+                .collect()
+        })
+        .collect();
+    let mut order = Vec::with_capacity(functions.len());
+    let mut seen = vec![false; functions.len()];
+    let mut stack = Vec::new();
+    for root in 0..functions.len() {
+        if std::mem::replace(&mut seen[root], true) {
+            continue;
+        }
+        stack.push((root, 0));
+        while let Some((at, next)) = stack.pop() {
+            match callees[at].get(next) {
+                Some(&callee) => {
+                    stack.push((at, next + 1));
+                    if !std::mem::replace(&mut seen[callee], true) {
+                        stack.push((callee, 0));
+                    }
+                }
+                None => order.push(at),
+            }
+        }
+    }
+    order
+}
+
 pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -> Inferred {
     let targets = Targets::new(module, ctx, threads);
     let mut naming =
@@ -979,13 +1100,15 @@ pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -
             }
         }
     }
+    let order = callees_first(&functions, &naming.calls);
     let mut stale = vec![true; functions.len()];
     for _ in 0..64 {
         let mut changed = false;
-        for (i, f) in functions.iter_mut().enumerate() {
+        for &i in &order {
             if !std::mem::replace(&mut stale[i], false) {
                 continue;
             }
+            let f = &mut functions[i];
             // (every set is bounded, so it settles; the count is a guard against one that is not)
             for _ in 0..64 {
                 if !naming.derive(f) {

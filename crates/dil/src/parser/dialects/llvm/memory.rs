@@ -969,22 +969,36 @@ pub(crate) fn data_of(
 
 // MARK: MLIR
 
-/// Whether anything of the module takes the address of the global `name` (`llvm.mlir.addressof`), or names it in the table of another: one that nothing uses is not told to
-/// LLVM, and costs no module a copy of what it holds.
-fn told(ctx: &Context, module: &Module, name: &str) -> bool {
-    let names = |path: &[dark_lang_common::value_store::IdentifierId]| path.iter().map(|&id| module.get_ident(id)).collect::<Vec<_>>().join("::") == name;
-    module.ops.iter().any(|(_, o)| {
-        let addressof = module.get_string(o.name) == ADDRESSOF
-            && matches!(attr(ctx, module, o, "global_name"), Some(AttrValue::SymbolRef(path, _)) if names(path));
+/// The globals something of the module takes the address of (`llvm.mlir.addressof`), or names in the table of another: one that nothing uses is not told to LLVM, and
+/// costs no module a copy of what it holds. One walk of the module for all of them: a walk each is the square of its size.
+fn named_globals(ctx: &Context, module: &Module) -> ahash::AHashSet<String> {
+    let joined = |path: &[dark_lang_common::value_store::IdentifierId]| path.iter().map(|&id| module.get_ident(id)).collect::<Vec<_>>().join("::");
+    let symbol = module.attr_key("symbol");
+    let mut named = ahash::AHashSet::new();
+    for (_, o) in module.ops.iter() {
+        let op = module.get_string(o.name);
+        if op == ADDRESSOF
+            && let Some(AttrValue::SymbolRef(path, _)) = attr(ctx, module, o, "global_name")
+        {
+            named.insert(joined(path));
+        }
         // (the `relocs` of another global)
-        let relocated = module.get_string(o.name) == GLOBAL
-            && matches!(attr(ctx, module, o, "relocs"), Some(AttrValue::List(items, _)) if items.iter().any(|i| {
-                let AttrValue::Dict(entries, _) = i else { return false };
-                let key = module.attr_key("symbol");
-                entries.iter().any(|(k, v)| *k == key && matches!(ctx.get_attr(*v), Some(AttrValue::SymbolRef(path, _)) if names(path)))
-            }));
-        addressof || relocated
-    })
+        if op == GLOBAL
+            && let Some(AttrValue::List(items, _)) = attr(ctx, module, o, "relocs")
+        {
+            for i in items.iter() {
+                let AttrValue::Dict(entries, _) = i else { continue };
+                for (k, v) in entries.iter() {
+                    if *k == symbol
+                        && let Some(AttrValue::SymbolRef(path, _)) = ctx.get_attr(*v)
+                    {
+                        named.insert(joined(path));
+                    }
+                }
+            }
+        }
+    }
+    named
 }
 
 /// A constant of at most this many bytes is told to LLVM (a bigger one is only declared: the size of every module that uses it is what a lookup is worth).
@@ -1523,7 +1537,7 @@ pub(super) fn mlir_convert(
             // ...and says what a constant holds, when it can, so that LLVM reads it: a load from the table with a known index is the function it names, and the
             // call through it is a call of that function (devirtualized, inlined). `available_externally` is a definition that is not emitted: the address is the runtime's
             if data.constant && !data.thread_local {
-                if let Some((array, body)) = global_initializer(ctx, module, op, &data).filter(|_| !data.relocs.is_empty() && told(ctx, module, &data.name)) {
+                if let Some((array, body)) = global_initializer(ctx, module, op, &data).filter(|_| !data.relocs.is_empty() && emit.named.get_or_init(|| named_globals(ctx, module)).contains(&data.name)) {
                     let attrs = vec![
                         ("sym_name", MlirAttr::Str(data.name.clone())),
                         ("global_type", MlirAttr::Type(array)),
@@ -1537,7 +1551,7 @@ pub(super) fn mlir_convert(
             }
             let byte = ctx.intern_type(Type::Integer(8));
             // a constant table of plain data is told too (its bytes), so a load of an element at a known index is a number to LLVM, and a `switch`-like lookup folds
-            if data.constant && !data.thread_local && data.relocs.is_empty() && !data.bytes.is_empty() && data.bytes.len() <= TOLD_LIMIT && told(ctx, module, &data.name) {
+            if data.constant && !data.thread_local && data.relocs.is_empty() && !data.bytes.is_empty() && data.bytes.len() <= TOLD_LIMIT && emit.named.get_or_init(|| named_globals(ctx, module)).contains(&data.name) {
                 let bytes = ctx.intern_type(Type::Array { elem: byte, len: crate::parser::ir::types::Dim::Fixed(data.bytes.len() as u64) });
                 let attrs = vec![
                     ("sym_name", MlirAttr::Str(data.name.clone())),

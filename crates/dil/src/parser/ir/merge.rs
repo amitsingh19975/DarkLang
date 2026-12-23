@@ -323,6 +323,7 @@ impl Module {
             instances: self.instances.clone(),
             keys: self.keys,
             shard_hints: None,
+            ownership_checked: self.ownership_checked,
         }
     }
 

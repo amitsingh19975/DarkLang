@@ -23,6 +23,7 @@ use std.ui.{
     activeTheme,
     dockSpace,
     hstack,
+    keyPressed,
     panel,
     runApp,
     toast,
@@ -38,18 +39,19 @@ use std.ui.{
 }
 
 use .ui_canvas.{ infiniteCanvasView }
-use .ui_cockpit.{ activeTaskHeader, cockpitView }
+use .ui_cockpit.{ chatHeader, chatView }
 use .ui_diff.{ semanticDiffView }
 use .ui_hygiene.{ contextHygieneView }
 use .ui_inspector.{ sandboxInspectorBody }
 use .ui_modals.{ codeLensOverlay, cockpitCommandPalette, rejectReasonModal, spawnAgentModal }
-use .ui_task_rail.{ taskBoardRail }
-use .ui_top_bar.{ topCommandBar }
-use .data_workspace.{ makeInitialCockpitState, openCockpitPrefs }
+use .ui_sidebar.{ openNextWaiting, sidebar }
+use .ui_playful.{ playfulTheme }
+use .data_workspace.{ makeInitialCockpitState, openCockpitPrefs, openFileInCodeLens, refreshWorkspaceNow }
+use .domain_models.{ totalSessionSpend }
 
 main :: fn() {
     runApp(
-        title = "Aether Cockpit — AI Coding Agent Control Plane",
+        title = "Aether Cockpit",
         width = 1380u32,
         height = 860u32,
     ) {
@@ -59,7 +61,6 @@ main :: fn() {
             openCockpitPrefs(root.view())
         }
         viewIdx := useState(0usize, key = "view-idx")
-        filterIdx := useState(0usize, key = "flt-idx")
 
         // Persisted Preferences via `std.db.Prefs` + `usePrefsValue` (auto-saved to .aether/prefs.db!)
         budgetCapCents := prefsState.withMut { |inout p| usePrefsValue(&p, "budget_cap_cents", 300i64, key = "pref-cap-cents") }
@@ -76,13 +77,20 @@ main :: fn() {
 
         // Dockable, floatable & OS-window-detachable Sandbox Inspector
         inspectorPanel := usePanel(
-            title = "Sandbox Inspector",
+            title = "Inspector",
             initial = .docked(.right),
-            dockSize = 310.0,
+            dockSize = 300.0,
             floatRect = Rect.new(980.0, 90.0, 340.0, 560.0),
             detachable = true,
             key = "panel-sandbox-inspector",
         )
+
+        // The inspector starts closed: the conversation is the screen.
+        started := useState(false, key = "started")
+        if !started.get() {
+            inspectorPanel.hide()
+            started.set(true)
+        }
 
         // Interactive Input & Modal States
         steerInput := useStateWith(key = "steer-str") { String.from("") }
@@ -102,42 +110,52 @@ main :: fn() {
         cmdQuery := useStateWith(key = "cmd-query") { String.from("") }
         showToast := useState(false, key = "show-toast")
 
-        curTheme := Theme.fromSeed(Color.hex(0x6366F1u32), ThemeMode.dark, Density.compact)
+        curTheme := playfulTheme()
+
+        overBudget := app.withRef { |s| totalSessionSpend(s) } > budgetCap.get()
+
+        // App shortcuts, off while a dialog owns the keyboard.
+        if !(showSpawn.get() || showReject.get() || showCodeLens.get() || showCmd.get()) {
+            if keyPressed(.k, primary = true) { showCmd.set(true) }
+            if keyPressed(.j, primary = true) { openNextWaiting(app, viewIdx) }
+            if keyPressed(.n, primary = true) { showSpawn.set(true) }
+            if keyPressed(.r, primary = true) { refreshWorkspaceNow(app, showToast) }
+            if keyPressed(.i, primary = true) {
+                if inspectorPanel.isVisible() { inspectorPanel.hide() } else { inspectorPanel.show() }
+            }
+            if keyPressed(.e, primary = true) {
+                path := app.withRef { |s| String.from(s.tasks[s.activeTaskIdx].file.view()) }
+                openFileInCodeLens(app, showCodeLens, path.view())
+            }
+            if keyPressed(.num1, primary = true) { viewIdx.set(0usize) }
+            if keyPressed(.num2, primary = true) { viewIdx.set(1usize) }
+            if keyPressed(.num3, primary = true) { viewIdx.set(2usize) }
+            if keyPressed(.num4, primary = true) { viewIdx.set(3usize) }
+        }
 
         withTheme(curTheme) {
             th := activeTheme()
             zstack(flex = 1.0, style = .{ bg = .some(Paint.color(th.bg)) }) {
-                vstack(gap = 10.0, padding = Insets.all(10.0), flex = 1.0) {
-                    topCommandBar(
-                        app,
-                        viewIdx,
-                        budgetCap,
-                        inspectorPanel,
-                        showCmd,
-                        showToast,
-                    )
+                hstack(gap = 0.0, align = .stretch, style = .{ width = .percent(1.0), height = .percent(1.0) }) {
+                    sidebar(app, viewIdx, budgetCap, inspectorPanel, showSpawn, showCmd)
 
                     dockSpace(flex = 1.0, key = "aether-dock") {
-                        workspace(gap = 10.0, flex = 1.0) {
-                            hstack(gap = 10.0, flex = 1.0, align = .stretch) {
-                                taskBoardRail(app, filterIdx, showSpawn)
+                        workspace(gap = 0.0, flex = 1.0) {
+                            vstack(gap = 0.0, flex = 1.0) {
+                                chatHeader(app, viewIdx, inspectorPanel, showCodeLens)
 
-                                vstack(gap = 10.0, flex = 1.0) {
-                                    activeTaskHeader(app, showCodeLens)
-
-                                    routeKey := match viewIdx.get() {
-                                        1usize => "diff",
-                                        2usize => "hygiene",
-                                        3usize => "canvas",
-                                        _ => "cockpit",
-                                    }
-                                    viewTransition(routeKey, anim = Animation.effectsFast(), key = "aether-route") {
-                                        match viewIdx.get() {
-                                            1usize => semanticDiffView(app, showReject, rejectReason, showCodeLens, showToast),
-                                            2usize => contextHygieneView(app, ctxMod0, ctxMod1, ctxMod2, ctxMod3, ctxMod4, showToast),
-                                            3usize => infiniteCanvasView(app, showToast),
-                                            _ => cockpitView(app, viewIdx, steerInput, showCodeLens, showToast),
-                                        }
+                                routeKey := match viewIdx.get() {
+                                    1usize => "diff",
+                                    2usize => "hygiene",
+                                    3usize => "canvas",
+                                    _ => "chat",
+                                }
+                                viewTransition(routeKey, anim = Animation.effectsFast(), key = "aether-route") {
+                                    match viewIdx.get() {
+                                        1usize => semanticDiffView(app, showReject, rejectReason, showCodeLens, showToast),
+                                        2usize => contextHygieneView(app, ctxMod0, ctxMod1, ctxMod2, ctxMod3, ctxMod4, showToast),
+                                        3usize => infiniteCanvasView(app, showToast),
+                                        _ => chatView(app, viewIdx, steerInput, showToast, overBudget),
                                     }
                                 }
                             }
@@ -152,7 +170,7 @@ main :: fn() {
                 // Floating Liquid Glass Toast
                 tMsg := app.withRef { |s| String.from(s.toastMsg.view()) }
                 tTone := app.withRef { |s| s.toastTone }
-                vstack(justify = .end, align = .end, style = .{ width = .percent(1.0), height = .percent(1.0), padding = Insets.all(18.0) }) {
+                vstack(justify = .start, align = .center, style = .{ width = .percent(1.0), height = .percent(1.0), padding = Insets.{ top = 56.0, right = 18.0, bottom = 18.0, left = 18.0 } }) {
                     toast(showToast, tMsg.view(), tone = tTone, key = "aether-toast")
                 }
 
@@ -164,7 +182,6 @@ main :: fn() {
                     spawnModelIdx,
                     spawnBudgetIdx,
                     spawnInvariant,
-                    filterIdx,
                     showToast,
                 )
                 rejectReasonModal(app, showReject, rejectReason, showToast)

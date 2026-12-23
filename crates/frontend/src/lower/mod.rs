@@ -662,7 +662,7 @@ impl LowerSession {
         if let Some(default) = &context {
             let roots = named_roots.iter().map(|(_, name)| name.clone()).collect();
             let pass = dil_context::ThreadContextPass { roots, default: default.clone(), ambient: self.reuse };
-            check_before_split(&built, pass, &s.consumer).map_err(LowerStop::Fail)?;
+            built.module.ownership_checked = check_before_split(&built, pass, &s.consumer).map_err(LowerStop::Fail)?;
         }
         coro_split(&mut built, &s.consumer).map_err(LowerStop::Fail)?;
         if let Some(default) = context {
@@ -821,14 +821,14 @@ fn gpu_schedule(built: &mut Built, consumer: &Arc<dyn Consumer>) -> Result<(), S
 
 /// Checks ownership, loans and regions while coroutines are whole: split, a coroutine's values and its context live in its frame,
 /// which the checker does not follow. Done on a copy, threaded as the program itself will be.
-fn check_before_split(built: &Built, pass: dil_context::ThreadContextPass, consumer: &Arc<dyn Consumer>) -> Result<(), String> {
+fn check_before_split(built: &Built, pass: dil_context::ThreadContextPass, consumer: &Arc<dyn Consumer>) -> Result<bool, String> {
     // the async runtime's hooks are there when functions may be split to suspend; a generator says `coro.yield`
     let suspends = built.module.ops.iter().any(|(_, op)| {
         let name = built.module.get_string(op.name);
         name == "coro.yield" || (name == "func.func" && built.module.get_ident(op.sym_name) == "dark_async_push_frame")
     });
     if !suspends || pass.ambient {
-        return Ok(());
+        return Ok(false);
     }
     let mut module = built.module.clone();
     let codes = dark_lang_diagnostics::code_registry();
@@ -837,7 +837,7 @@ fn check_before_split(built: &Built, pass: dil_context::ThreadContextPass, consu
     manager.add(dark_lang_dil::parser::passes::OwnershipVerifyPass::default());
     manager
         .run(&built.ctx, &mut module, consumer, &codes)
-        .map(|_| ())
+        .map(|_| true)
         .map_err(|_| "a thread or task is started with a context it may not be given".to_owned())
 }
 

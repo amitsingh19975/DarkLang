@@ -1,0 +1,28 @@
+//! Running a shell command and reading what it printed.
+
+use std.process.{ Command }
+use std.string.{ String }
+
+runShellSync :: fn(dir: str, cmdStr: str) -> (bool, String, String) {
+    cmd := Command.new("/bin/sh")
+    cmd.arg("-c")
+    cmd.arg(cmdStr)
+    if dir.len() > 0usize {
+        cmd.currentDir(dir)
+    }
+    return match cmd.output() {
+        .ok(out) => {
+            ok := out.status.success()
+            so := match out.stdoutString() { .ok(s) => s, .err(_) => String.from("") }
+            se := match out.stderrString() { .ok(s) => s, .err(_) => String.from("") }
+            (ok, so, se)
+        },
+        .err(_) => (false, String.from(""), String.from("Failed to spawn /bin/sh")),
+    }
+}
+
+/// Quotes [`text`] so the shell passes it through as one argument, unexpanded.
+shellQuote :: fn(text: str) -> String {
+    inner := text.replace("'", "'\\''")
+    return f"'{inner.view()}'"
+}

@@ -1,0 +1,223 @@
+//! Proof the agent cannot write for itself: the editor snapshots the files, runs the agent,
+//! then runs the checks of the approved contract and compares what changed with what was
+//! allowed. The contract lives in the editor's memory, so the agent cannot edit it.
+//! It can edit what a check runs (tests, build files), so those changes are reported.
+
+use std.collections.vec.{ Vec }
+use std.core.assert.{ assert }
+use std.core.test.{ test }
+fs :: use std.fs
+use std.string.{ String }
+use std.ui.{ Tone }
+
+use .domain_models.{ EvidenceLine, Proof }
+use .data_shell.{ runShellSync }
+
+/// The checks a project of this kind is normally held to, one command per line.
+detectChecks :: fn(root: str) -> String {
+    out := String.from("git diff --check")
+    cargo := f"{root}/Cargo.toml"
+    npm := f"{root}/package.json"
+    goMod := f"{root}/go.mod"
+    python := f"{root}/pyproject.toml"
+    darkBuild := f"{root}/build.dk"
+    if fs.exists(cargo.view()) { out.pushStr("\ncargo test") }
+    if fs.exists(npm.view()) { out.pushStr("\nnpm test") }
+    if fs.exists(goMod.view()) { out.pushStr("\ngo test ./...") }
+    if fs.exists(python.view()) { out.pushStr("\npython3 -m pytest -q") }
+    if fs.exists(darkBuild.view()) { out.pushStr("\ndark test") }
+    return out
+}
+
+/// Whether [`path`] is a test or decides how checks run, so that changing it can make a
+/// check pass without the code being right.
+isGuardFile :: fn(path: str) -> bool {
+    return path.contains("test") || path.contains(".spec.") || path.startsWith(".github/")
+        || path.endsWith("Makefile") || path.endsWith("package.json") || path.endsWith("Cargo.toml")
+        || path.endsWith("build.dk") || path.endsWith("pyproject.toml") || path.endsWith("go.mod")
+}
+
+/// Whether [`path`] is inside one of the comma-separated [`touches`]. No entry allows all.
+isAllowed :: fn(path: str, touches: str) -> bool {
+    listed := false
+    for part in touches.split(",") {
+        prefix := part.trim()
+        if prefix.len() == 0usize { continue }
+        listed = true
+        if path == prefix { return true }
+        dir := if prefix.endsWith("/") { String.from(prefix) } else { f"{prefix}/" }
+        if path.startsWith(dir.view()) { return true }
+    }
+    return !listed
+}
+
+/// The paths whose content differs between two snapshots of `hash path` lines.
+changedBetween :: fn(before: str, after: str) -> Vec(String) {
+    changed := Vec(String).new()
+    for line in after.lines() {
+        if !hasLine(before, line) {
+            changed.push(String.from(pathOf(line)))
+        }
+    }
+    // Put back to the committed content: no longer listed, but changed by the run.
+    for line in before.lines() {
+        if !hasPath(after, pathOf(line)) {
+            changed.push(String.from(pathOf(line)))
+        }
+    }
+    return changed
+}
+
+@private(file)
+pathOf :: fn(line: str) -> str {
+    cut := line.find(" ") ?? return line
+    return unsafe { str.fromBytesUnchecked(line.asBytes()[cut + 1usize..line.len()]) }
+}
+
+@private(file)
+hasLine :: fn(snapshot: str, wanted: str) -> bool {
+    for line in snapshot.lines() {
+        if line == wanted { return true }
+    }
+    return false
+}
+
+@private(file)
+hasPath :: fn(snapshot: str, path: str) -> bool {
+    for line in snapshot.lines() {
+        if pathOf(line) == path { return true }
+    }
+    return false
+}
+
+/// The commit the run starts from: the empty tree before the first commit, and nothing
+/// outside a repository.
+baseCommit :: fn(root: str) -> String {
+    res := runShellSync(root, "git rev-parse -q --verify HEAD || git hash-object -t tree /dev/null")
+    return if res.0 { String.from(res.1.view().trim()) } else { String.new() }
+}
+
+/// One `hash path` line per file that differs from [`base`], the untracked ones included.
+snapshot :: fn(root: str, base: str) -> String {
+    cmd := f"{{ git -c core.quotepath=off diff --name-only {base}; git -c core.quotepath=off ls-files --others --exclude-standard | grep -Ev '(^|/)(build|target|node_modules|[.]aether|[.]claude)/'; }} | sort -u | while IFS= read -r f; do if [ -f \"$f\" ]; then printf '%s %s\\n' \"$(git hash-object -- \"$f\")\" \"$f\"; else printf 'gone %s\\n' \"$f\"; fi; done"
+    res := runShellSync(root, cmd.view())
+    return String.from(res.1.view())
+}
+
+@private(file)
+line :: fn(inout proof: Proof, tone: Tone, text: str) {
+    proof.lines.push(EvidenceLine.{ tone = tone, text = String.from(text) })
+}
+
+/// The last lines of what a failed check printed, where the reason usually is.
+@private(file)
+tail :: fn(text: str) -> String {
+    all := Vec(String).new()
+    for l in text.lines() {
+        if l.trim().len() > 0usize { all.push(String.from(l)) }
+    }
+    out := String.new()
+    start := if all.len() > 4usize { all.len() - 4usize } else { 0usize }
+    for i in start..all.len() {
+        if out.view().len() > 0usize { out.pushStr("\n") }
+        out.pushStr(all[i].view())
+    }
+    return out
+}
+
+/// Runs the checks and judges the change. [`base`] and [`before`] are from before the run;
+/// the files are compared first, so that what a check itself writes does not count.
+verify :: fn(root: str, base: str, before: str, checks: str, touches: str, confirm: str) -> Proof {
+    proof := Proof.{ verdict = String.new(), tone = .neutral, lines = Vec(EvidenceLine).new() }
+    failed := 0usize
+    ran := 0usize
+    flags := 0usize
+
+    after := if base.len() > 0usize { snapshot(root, base) } else { String.new() }
+
+    for raw in checks.lines() {
+        cmd := raw.trim()
+        if cmd.len() == 0usize { continue }
+        ran += 1usize
+        res := runShellSync(root, cmd)
+        if res.0 {
+            msg := f"✓ {cmd}"
+            line(&proof, .success, msg.view())
+        } else {
+            failed += 1usize
+            msg := f"× {cmd}"
+            line(&proof, .danger, msg.view())
+            both := f"{res.1.view()}\n{res.2.view()}"
+            why := tail(both.view())
+            if why.view().len() > 0usize { line(&proof, .neutral, why.view()) }
+        }
+    }
+
+    if base.len() == 0usize {
+        flags += 1usize
+        line(&proof, .warning, "Not a git repository: cannot tell which files changed")
+    } else {
+        changed := changedBetween(before, after.view())
+        total := f"{changed.len()} file(s) changed by this run"
+        line(&proof, .neutral, total.view())
+        for i in 0usize..changed.len() {
+            path := changed[i].view()
+            if !isAllowed(path, touches) {
+                flags += 1usize
+                msg := f"Outside what you allowed: {path}"
+                line(&proof, .danger, msg.view())
+            }
+            if isGuardFile(path) {
+                flags += 1usize
+                msg := f"Changes a test or how checks run: {path}"
+                line(&proof, .warning, msg.view())
+            }
+        }
+    }
+
+    for raw in confirm.lines() {
+        item := raw.trim()
+        if item.len() == 0usize { continue }
+        msg := f"For you to check: {item}"
+        line(&proof, .warning, msg.view())
+    }
+
+    if failed > 0usize {
+        proof.verdict = f"{failed} of {ran} checks failed"
+        proof.tone = .danger
+    } else if ran == 0usize {
+        proof.verdict = String.from("Unverified: no checks were run")
+        proof.tone = .warning
+    } else if flags > 0usize {
+        proof.verdict = String.from("Checks passed, but look at the warnings")
+        proof.tone = .warning
+    } else {
+        proof.verdict = f"{ran} of {ran} checks passed"
+        proof.tone = .success
+    }
+    return proof
+}
+
+#[test]
+`touches limits a change to the listed paths` :: fn() {
+    assert(isAllowed("src/a.rs", ""))
+    assert(isAllowed("src/a.rs", "docs, src"))
+    assert(isAllowed("README.md", "README.md"))
+    assert(!isAllowed("srcs/a.rs", "src"))
+}
+
+#[test]
+`tests and build files are guard files` :: fn() {
+    assert(isGuardFile("tests/a.rs"))
+    assert(isGuardFile("web/package.json"))
+    assert(!isGuardFile("src/main.rs"))
+}
+
+#[test]
+`a run's changes are what differs between the snapshots` :: fn() {
+    changed := changedBetween("aaa keep\nbbb edit\nccc reverted", "aaa keep\nddd edit\neee new file")
+    assert(changed.len() == 3usize)
+    assert(changed[0].view() == "edit")
+    assert(changed[1].view() == "new file")
+    assert(changed[2].view() == "reverted")
+}

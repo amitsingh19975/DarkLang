@@ -38,7 +38,7 @@ sandboxInspectorBody :: fn(
 ) {
     th := activeTheme()
     idx := app.withRef { |s| s.activeTaskIdx }
-    root := app.withRef { |s| String.from(s.workspaceRoot.view()) }
+    root := app.withRef { |s| String.from(s.tasks[idx].workDir.view()) }
     branch := app.withRef { |s| String.from(s.tasks[idx].branch.view()) }
     dirty := app.withRef { |s| s.dirtyFileCount }
     targetFile := app.withRef { |s| String.from(s.tasks[idx].file.view()) }
@@ -62,8 +62,9 @@ sandboxInspectorBody :: fn(
                     badge("LIVE", tone = .success)
                 }
                 hstack(gap = 6.0, align = .center) {
-                    text(root.view(), role = .caption2, color = .some(th.accent), singleLine = true)
-                    spacer()
+                    box(style = .{ flexGrow = 1.0, flexShrink = 1.0, width = .px(0.0), overflow = .clip }) {
+                        text(root.view(), role = .caption2, color = .some(th.accent), singleLine = true)
+                    }
                     if button("Copy", variant = .ghost, tone = .neutral, size = .sm, key = "copy-path-btn") {
                         ok := copyToClipboard(root.view())
                         if ok {
@@ -107,18 +108,18 @@ sandboxInspectorBody :: fn(
         }
 
         // On-Demand Code Lens Launcher (reads real file from disk!)
-        if button("</>  Open Code Lens   ⌥E", variant = .tonal, tone = .accent, size = .md, style = .{ width = .percent(1.0) }, key = "insp-codelens") {
+        if button("Open file   ⌘E", variant = .tonal, tone = .accent, size = .md, style = .{ width = .percent(1.0) }, key = "insp-codelens") {
             openFileInCodeLens(app, showCodeLens, targetFile.view())
         }
 
         // Color-Coded Live Process & Sandbox Logs
         vstack(gap = 6.0) {
             hstack(align = .center) {
-                text("LIVE SANDBOX LOGS", role = .caption2, weight = .some(FontWeight.SEMIBOLD), muted = true)
+                text("LOGS", role = .caption2, weight = .some(FontWeight.SEMIBOLD), muted = true)
                 spacer()
                 if button("Clear", variant = .ghost, tone = .neutral, size = .sm, key = "clear-logs-btn") {
                     app.mutate { |inout s| clearTaskLogs(&s.tasks[idx]) }
-                    triggerToast(app, showToast, "Sandbox logs cleared", tone = .neutral)
+                    triggerToast(app, showToast, "Logs cleared", tone = .neutral)
                 }
             }
             box(

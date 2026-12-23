@@ -56,6 +56,7 @@ use std.window.platform.{ NativeWindow }
 use.syntax std.core.syntax
 
 use.export std.window.types.{
+    CursorShape,
     Event,
     Key,
     KeyboardKind,
@@ -79,6 +80,8 @@ HeadlessWindow :: struct {
     open: bool,
     events: Vec(Event),
     eventHead: usize,
+    /// The last shape asked for, for tests.
+    cursor: CursorShape,
 }
 
 extend HeadlessWindow {
@@ -92,6 +95,7 @@ extend HeadlessWindow {
         open = false,
         events = .new(),
         eventHead = 0usize,
+        cursor = .arrow,
     }
 
     open :: fn(config: WindowConfig) -> Result(Self, WindowError) {
@@ -107,11 +111,16 @@ extend HeadlessWindow {
             open = true,
             events = .new(),
             eventHead = 0usize,
+            cursor = .arrow,
         })
     }
 
     setTitle :: fn(inout self, title: str) {
         self.title = String.from(title)
+    }
+
+    setCursor :: fn(inout self, shape: CursorShape) {
+        self.cursor = shape
     }
 
     pushEvent :: fn(inout self, ev: move Event) {
@@ -243,6 +252,15 @@ extend Window {
             self.headlessWin.setTitle(title)
         } else {
             self.native.setTitle(title)
+        }
+    }
+
+    /// Sets the pointer's shape while it is over this window. Call it after polling events: the system resets it.
+    setCursor :: fn(inout self, shape: CursorShape) {
+        if self.isHeadless {
+            self.headlessWin.setCursor(shape)
+        } else {
+            self.native.setCursor(shape)
         }
     }
 

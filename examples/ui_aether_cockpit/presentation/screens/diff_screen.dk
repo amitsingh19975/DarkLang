@@ -26,7 +26,7 @@ use std.ui.{
 }
 
 use .domain_models.{ CockpitState, DiffState, LogEntry, TaskStatus, pushTaskLog, triggerToast }
-use .data_workspace.{ dispatchBackgroundCommand, openFileInCodeLens, refreshWorkspaceNow, stageFileInGit }
+use .data_workspace.{ openFileInCodeLens, refreshWorkspaceNow, stageFileInGit }
 
 semanticDiffView :: fn(
     app: State(CockpitState),
@@ -89,13 +89,13 @@ semanticDiffView :: fn(
         if diffCount == 0usize {
             card(gap = 8.0, padding = Insets.all(20.0), elevation = .flat) {
                 hstack(align = .center) {
-                    heading("Working Tree Clean — No Uncommitted Diffs", role = .headline)
+                    heading("No changes to review", role = .headline)
                     spacer()
-                    if button("Sync Git", variant = .tonal, tone = .accent, size = .sm, key = "diff-empty-sync") {
+                    if button("Refresh", variant = .tonal, tone = .accent, size = .sm, key = "diff-empty-sync") {
                         refreshWorkspaceNow(app, showToast)
                     }
                 }
-                text("Spawn an agent or edit files in this repository, then click Sync Git to inspect live diffs here.", role = .caption, muted = true)
+                text("Spawn an agent or edit files in this repository, then click Refresh.", role = .caption, muted = true)
             }
         }
 
@@ -126,19 +126,21 @@ semanticDiffView :: fn(
                     heading(dTitle.view(), role = .headline)
                     spacer()
                     badge(dImpact.view(), tone = .accent)
-                    badge(dRisk.view(), tone = .success)
+                    if dRisk.view() != "Low Risk" {
+                        badge("Large change", tone = .warning)
+                    }
                     if dState == .accepted {
                         badge("Staged", tone = .success)
                     } else if dState == .rejected {
                         badge("Rejected", tone = .danger)
                     }
                     openKey := f"diff-open-{idx}-{di}"
-                    if button("Open File", variant = .ghost, tone = .neutral, size = .sm, key = openKey.view()) {
+                    if button("Open file", variant = .ghost, tone = .neutral, size = .sm, key = openKey.view()) {
                         openFileInCodeLens(app, showCodeLens, dFile.view())
                     }
                     modeKey := f"diff-mode-{idx}-{di}"
                     if button(
-                        if dShowRaw { "Summary" } else { "Raw Diff" },
+                        if dShowRaw { "Hide diff" } else { "Show diff" },
                         variant = .outline,
                         tone = .neutral,
                         size = .sm,
@@ -179,29 +181,13 @@ semanticDiffView :: fn(
                     }
                 }
 
-                // Runtime Verification Badges
-                hstack(gap = 8.0, align = .center) {
-                    for ci in 0usize..checkCount {
-                        cLbl := app.withRef { |s| String.from(s.tasks[idx].diffs[di].checks[ci].label.view()) }
-                        cVal := app.withRef { |s| String.from(s.tasks[idx].diffs[di].checks[ci].value.view()) }
-                        pillStr := f"{cLbl.view()}: {cVal.view()}"
-                        badge(pillStr.view(), tone = .success)
-                    }
-                }
-
                 divider()
 
                 hstack(gap = 8.0, align = .center) {
-                    rerunKey := f"diff-rerun-{idx}-{di}"
                     rejectKey := f"diff-rej-{idx}-{di}"
                     acceptKey := f"diff-acc-{idx}-{di}"
-                    if button("Re-run Diff Stat", variant = .outline, tone = .neutral, size = .sm, key = rerunKey.view()) {
-                        cmd := f"git diff --stat -- \"{dFile.view()}\""
-                        lbl := f"Verify {dFile.view()}"
-                        dispatchBackgroundCommand(app, showToast, idx, lbl.view(), cmd.view())
-                    }
                     spacer()
-                    if button("Reject", variant = .tonal, tone = .danger, size = .sm, key = rejectKey.view()) {
+                    if button("Reject…", variant = .tonal, tone = .danger, size = .sm, key = rejectKey.view()) {
                         app.mutate { |inout s|
                             s.pendingRejectTaskIdx = idx
                             s.pendingRejectDiffIdx = di
@@ -210,7 +196,7 @@ semanticDiffView :: fn(
                         showRejectModal.set(true)
                     }
                     if button(
-                        if dState == .accepted { "Staged ✓" } else { "Accept (git add)" },
+                        if dState == .accepted { "Staged ✓" } else { "Stage" },
                         variant = if dState == .accepted { .tonal } else { .solid },
                         tone = .success,
                         size = .sm,

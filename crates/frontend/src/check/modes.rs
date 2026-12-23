@@ -1193,6 +1193,82 @@ impl<'a> Checker<'a> {
         (!linear && self.places().is_part(subject)).then_some(Borrowed::Part)
     }
 
+    /// Whether `decl` names a parameter of a closure or inline `fn` that is only lent to it: the caller keeps the value
+    /// and drops it, so the body can't take it. `move` and `out` parameters are the body's own.
+    fn is_borrowed_closure_param(&self, decl: NodeId) -> bool {
+        let t = self.tree;
+        let mode_node = match t.kind(decl) {
+            K::Param | K::VariadicParam if !self.param_nodes.contains(&decl) => t.child(decl, 1),
+            K::PatBind => {
+                // a binding of the pattern in `|...|`, not one a `match` or a `:=` makes
+                // the tree is in post order: the first later nodes that reach back to `decl` are its ancestors
+                let ancestors = (decl.index() + 1..=self.walk.end)
+                    .map(|i| NodeId::new(i as i32))
+                    .filter(|&n| super::first(t, n).index() <= decl.index());
+                let mut in_closure_params = false;
+                for p in ancestors {
+                    match t.kind(p) {
+                        K::ClosureParam => {
+                            in_closure_params = true;
+                            break;
+                        }
+                        K::Closure | K::Block | K::Fn => break,
+                        _ => {}
+                    }
+                }
+                if !in_closure_params {
+                    return false;
+                }
+                t.child(decl, 0)
+            }
+            _ => return false,
+        };
+        if t.kind(mode_node) != K::Mode {
+            return true;
+        }
+        let Some(mode) = t.token(mode_node).map(|m| self.tokens.get_identifier(m)) else {
+            return true;
+        };
+        mode != self.s.common.move_ && mode != self.s.common.out
+    }
+
+    /// The closure body from `lo` to `hi` moves `expr`: refused when that is (part of) a parameter only lent to it.
+    fn check_lent_move(&mut self, expr: NodeId, lo: usize, hi: usize) {
+        let t = self.tree;
+        let mut inner = expr;
+        while matches!(t.kind(inner), K::Paren | K::Ascribe) {
+            inner = t.child(inner, 0);
+        }
+        // a view of the value only reads it
+        if self.side.view_coerce(expr).is_some() || self.side.view_coerce(inner).is_some() {
+            return;
+        }
+        if !self.expr_type(inner).is_some_and(|ty| self.needs_owned_move(ty)) {
+            return;
+        }
+        let mut root = inner;
+        while matches!(t.kind(root), K::Paren | K::Member | K::Index) {
+            root = t.child(root, 0);
+        }
+        let name = if let Some(&super::PosOwner::Block { index, .. }) = self.walk.pos_owners.get(&root) {
+            Some(format!("${index}"))
+        } else {
+            self.resolve_decl_for_capture(root)
+                .map(|(decl, _, _)| decl)
+                .filter(|&d| d.index() >= lo && d.index() <= hi && self.is_borrowed_closure_param(d))
+                .map(|d| self.decl_name(d))
+        };
+        if let Some(name) = name {
+            self.lent_move_error(expr, &name);
+        }
+    }
+
+    fn lent_move_error(&mut self, at: NodeId, name: &str) {
+        let err = Problem::BadArgMode(format!("cannot move out of borrowed parameter `{name}`"))
+            .help("its caller keeps the value: call `.clone()` if the type implements `Clone`");
+        self.mode_error(at, err);
+    }
+
     fn places(&self) -> Places<'_> {
         Places { s: self.s, tree: self.tree, tokens: self.tokens, side: &self.side, header: self.header }
     }
@@ -3877,6 +3953,27 @@ impl<'a> Checker<'a> {
                 closures,
             );
         }
+        // the closure's value is moved out to its caller
+        let gives_owned = self.side.ty(c).or_else(|| self.side.ty(inner)).is_some_and(|ty| {
+            let (Type::Fn { result, .. } | Type::SomeFn { result, .. }) = self.s.types.get(ty) else {
+                return false;
+            };
+            self.needs_owned_move(*result)
+        });
+        if gives_owned {
+            let mut tail = body_node;
+            loop {
+                tail = match t.kind(tail) {
+                    K::Block => {
+                        let Some(last) = t.nodes(tail).last() else { break };
+                        last
+                    }
+                    K::ExprBody => t.child(tail, 0),
+                    _ => break,
+                };
+            }
+            self.check_lent_move(tail, lo, hi);
+        }
         self.record_closure_captures(c, inner, &summary, false);
         closures.summaries.insert(c, summary.clone());
         if c != inner {
@@ -4349,6 +4446,7 @@ impl<'a> Checker<'a> {
                                         continue;
                                     }
                                 }
+                                self.check_lent_move(inner, lo, hi);
                                 self.scan_closure_body(
                                     inner,
                                     lo,
@@ -4486,6 +4584,7 @@ impl<'a> Checker<'a> {
                                     continue;
                                 }
                             }
+                            self.check_lent_move(inner, lo, hi);
                             self.scan_closure_body(
                                 inner,
                                 lo,
@@ -4825,6 +4924,7 @@ impl<'a> Checker<'a> {
                 return;
             }
         }
+        self.check_lent_move(inner, lo, hi);
         self.scan_closure_body(
             expr,
             lo,
@@ -4915,6 +5015,10 @@ impl<'a> Checker<'a> {
         summary: &mut ClosureSummary,
         outer_state: &mut ModeState,
     ) {
+        if moved_non_copy && !explicit_items.contains_key(&decl) && self.is_borrowed_closure_param(decl) {
+            let name = self.decl_name(decl);
+            self.lent_move_error(use_node, &name);
+        }
         // Explicit `K::CaptureItem` bound in this closure's own `[...]` list:
         if let Some(&(cap_kind, _, _)) = explicit_items.get(&decl) {
             if mutated {

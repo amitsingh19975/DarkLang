@@ -94,6 +94,13 @@ extend Modifiers: PartialEq {
 
 extend Modifiers: Eq {}
 
+/// The pointer's shape over a window.
+CursorShape :: enum {
+    arrow,
+    /// The I-beam shown over text that can be selected.
+    text,
+}
+
 /// Pointer button identifier.
 MouseButton :: enum {
     left,

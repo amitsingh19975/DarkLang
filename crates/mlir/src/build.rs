@@ -33,6 +33,7 @@ use dark_lang_dil::parser::{
         types::{Dim, FloatKind, Type as DilType, VecDim},
     },
     passes::to_mlir::{Disposition, classify, fallback_copy, leftovers},
+    ir::mlir::NamedGlobals,
 };
 use dark_lang_dil::vm::ffi::Signature;
 use melior::{
@@ -358,7 +359,7 @@ pub fn build_rebet<'c>(
                     .any(|&r| !compiled.module.region(r).blocks.is_empty())
         })
         .ok_or_else(|| format!("no function {}", speculation.function))?;
-    if !leftovers(&compiled.ctx, &compiled.module, op).is_empty() {
+    if !leftovers(&compiled.ctx, &compiled.module, op, &Default::default()).is_empty() {
         return Err("a function with ops that need a lowering first".into());
     }
     let spec_prep = prepare_spec_module(compiled, speculation);
@@ -526,6 +527,7 @@ fn build_impl_data<'c>(
     let mut errors = Vec::new();
     let mut main = Builder::new(context, &compiled.module, &compiled.ctx);
     main.partial = only.is_some();
+    let named = main.named.clone();
     main.aliases = inlines
         .iter()
         .map(|n| (n.name.clone(), n.copy_name()))
@@ -554,7 +556,7 @@ fn build_impl_data<'c>(
             }
             main.reset();
         } else if !own_name.is_empty() && copy.is_some() && is_function(op) {
-            if leftovers(&compiled.ctx, &compiled.module, op).is_empty() {
+            if leftovers(&compiled.ctx, &compiled.module, op, &named).is_empty() {
                 // (a copy that is a function of its own keeps its calls of itself: they go to the copy, not to the function it replaces)
                 let private = !copy.is_some_and(|c| c.public);
                 let alias = if private { main.aliases.remove(own_name) } else { None };
@@ -603,7 +605,7 @@ fn build_impl_data<'c>(
         if is_function(op) && !wanted(op) {
             // defined by a module added earlier: only declared here
             main.declare_only = true;
-            let placed = if leftovers(&compiled.ctx, &compiled.module, op).is_empty() {
+            let placed = if leftovers(&compiled.ctx, &compiled.module, op, &named).is_empty() {
                 main.place(op, &body).map(|_| ())
             } else {
                 // a function with no MLIR form (`wasmssa.func`, `spirv.func`) is declared as what it is lowered to
@@ -627,7 +629,7 @@ fn build_impl_data<'c>(
             }
             continue;
         }
-        if leftovers(&compiled.ctx, &compiled.module, op).is_empty() {
+        if leftovers(&compiled.ctx, &compiled.module, op, &named).is_empty() {
             // an op that defines no symbol (a top-level operation of some dialect) has no name to match
             let name = if compiled.module.op(op).defines_symbol() {
                 compiled.module.get_ident(compiled.module.op(op).sym_name)
@@ -1005,7 +1007,7 @@ fn build_osr_with<'c>(
         if ours.op(op).sym_name.is_valid() {
             let own_name = ours.get_ident(ours.op(op).sym_name);
             if let Some(copy) = inlines.iter().find(|n| n.name == own_name) {
-                if leftovers(dil, ours, op).is_empty() {
+                if leftovers(dil, ours, op, &Default::default()).is_empty() {
                     let alias = main.aliases.remove(own_name);
                     main.rename = Some(copy.copy_name());
                     main.private_next = !copy.public;
@@ -1165,6 +1167,8 @@ struct Builder<'c, 'm> {
     declare_only: bool,
     /// The helpers the converted ops call (`vm::emu`), to be declared.
     helpers: Vec<String>,
+    /// What `ours` says of its globals: found once for all of its ops.
+    named: NamedGlobals,
     /// The static data the converted ops defined (for the shared runtime).
     data: Vec<dark_lang_dil::parser::ir::mlir::MlirData>,
     /// The line (1 based) of the source the op being built was written on, 0 when it has no place in it: every MLIR op gets it as its location, which
@@ -1243,6 +1247,7 @@ impl<'c, 'm> Builder<'c, 'm> {
             blocks: FastMap::default(),
             declare_only: false,
             helpers: Vec::new(),
+            named: NamedGlobals::default(),
             data: Vec::new(),
             line: 0,
             spec_args: None,
@@ -2021,7 +2026,7 @@ impl<'c, 'm> Builder<'c, 'm> {
             self.ours.get_string(self.ours.op(id).name),
         );
         if let Some(d) = self.dialect(dialect) {
-            match classify(&d, self.dil, self.ours, id) {
+            match classify(&d, self.dil, self.ours, id, &self.named) {
                 Disposition::Converted(emit) => return self.place_emitted(id, &emit, block),
                 Disposition::Failed(why) => return Err(format!("{name}: {why}")),
                 Disposition::Left => {

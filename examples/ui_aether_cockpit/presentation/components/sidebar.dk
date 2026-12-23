@@ -1,0 +1,201 @@
+//! Left sidebar: new task, search, the task list, the other views and the budget.
+
+use std.core.geom.{ Insets }
+use std.gfx.color.{ Paint }
+use std.gfx.layout.{ Align, Overflow }
+use std.gfx.text.{ FontWeight }
+use std.string.{ String }
+use std.ui.{
+    PanelHandle,
+    State,
+    activeTheme,
+    box,
+    button,
+    gestureArea,
+    hstack,
+    scrollView,
+    spacer,
+    text,
+    vstack,
+}
+
+use .ui_playful.{ blob, candy, pill }
+use .domain_models.{ CockpitState, attentionQueue, fmtDollars, totalSessionSpend }
+
+/// The first letter or digit of a title, for its blob.
+initial :: fn(title: str) -> str {
+    for i in 0usize..title.len() {
+        // a byte inside a longer character has no one-byte slice
+        if title.get(i, i + 1usize) is .some(c) {
+            if c != " " && c != "-" && c != "/" && c != "." && c != "\"" { return c }
+        }
+    }
+    return "•"
+}
+
+/// A full-width, left-aligned row that looks like a list entry.
+navRow :: fn(label: str, selected: bool, key: str) -> bool = button(
+    label,
+    variant = if selected { .tonal } else { .ghost },
+    tone = .neutral,
+    size = .sm,
+    style = .{ width = .percent(1.0), alignItems = .start, padding = Insets.symmetric(10.0, 6.0) },
+    key = key,
+)
+
+/// Moves to the most urgent thing waiting, other than the task on screen when there is one.
+openNextWaiting :: fn(app: State(CockpitState), viewIdx: State(usize)) {
+    queue := app.withRef { |s| attentionQueue(&s) }
+    if queue.len() == 0usize { return }
+    active := app.withRef { |s| s.activeTaskIdx }
+    next := queue[0].taskIdx
+    for i in 0usize..queue.len() {
+        if queue[i].taskIdx != active {
+            next = queue[i].taskIdx
+            break
+        }
+    }
+    app.mutate { |inout s| s.activeTaskIdx = next }
+    viewIdx.set(0usize)
+}
+
+/// What is waiting on you, the most urgent first. A click opens it; ✓ takes it off the list.
+attentionSection :: fn(app: State(CockpitState), viewIdx: State(usize)) {
+    th := activeTheme()
+    queue := app.withRef { |s| attentionQueue(&s) }
+    if queue.len() == 0usize { return }
+    head := f"Needs you · {queue.len()}    ⌘J"
+    box(padding = Insets.{ top = 14.0, right = 10.0, bottom = 4.0, left = 10.0 }) {
+        text(head.view(), role = .caption2, muted = true)
+    }
+    for i in 0usize..queue.len().min(5usize) {
+        ti := queue[i].taskIdx
+        title := app.withRef { |s| String.from(s.tasks[ti].title.view()) }
+        rowKey := f"attention-{ti}"
+        doneKey := f"attention-done-{ti}"
+        hstack(gap = 4.0, align = .center) {
+            box(style = .{ flexGrow = 1.0, width = .px(0.0) }) {
+                g := gestureArea(key = rowKey.view()) {
+                    box(padding = Insets.symmetric(10.0, 6.0)) {
+                        vstack(gap = 2.0) {
+                            text(queue[i].reason.view(), role = .caption, weight = .some(FontWeight.SEMIBOLD), color = .some(th.toneColor(queue[i].tone)))
+                            text(title.view(), role = .caption2, muted = true, singleLine = true)
+                        }
+                    }
+                }
+                if g.gesture == .tap {
+                    app.mutate { |inout s| s.activeTaskIdx = ti }
+                    viewIdx.set(0usize)
+                }
+            }
+            if button("✓", variant = .ghost, tone = .neutral, size = .sm, key = doneKey.view(), a11y = .{ label = "Dismiss" }) {
+                app.mutate { |inout s|
+                    s.tasks[ti].reviewed = true
+                    // dismissing a contract that was never agreed drops the request
+                    if s.draft.taskIdx == ti { s.draft.active = false }
+                }
+            }
+        }
+    }
+}
+
+sidebar :: fn(
+    app: State(CockpitState),
+    viewIdx: State(usize),
+    budgetCap: State(f32),
+    inspector: PanelHandle,
+    showSpawn: State(bool),
+    showCmd: State(bool),
+) {
+    th := activeTheme()
+    repo := app.withRef { |s| String.from(s.repoName.view()) }
+    spend := app.withRef { |s| totalSessionSpend(s) }
+    taskCount := app.withRef { |s| s.tasks.len() }
+    activeIdx := app.withRef { |s| s.activeTaskIdx }
+    cap := budgetCap.get()
+
+    box(
+        padding = Insets.all(10.0),
+        style = .{ width = .px(264.0), flexShrink = 0.0, bg = .some(Paint.color(th.surfaceInset)) },
+    ) {
+        vstack(gap = 4.0, style = .{ height = .percent(1.0) }) {
+            hstack(gap = 10.0, align = .center, style = .{ padding = Insets.symmetric(6.0, 4.0) }) {
+                blob("A", candy(0usize))
+                text("Aether", role = .headline, weight = .some(FontWeight.BOLD))
+            }
+            if button("+  New task", variant = .solid, tone = .accent, size = .md, style = .{ width = .percent(1.0), radius = .all(999.0) }, key = "side-new", a11y = .{ label = "New task" }) {
+                showSpawn.set(true)
+            }
+            if navRow("Search    ⌘K", false, "side-search") {
+                showCmd.set(true)
+            }
+
+            attentionSection(app, viewIdx)
+
+            box(padding = Insets.{ top = 14.0, right = 10.0, bottom = 4.0, left = 10.0 }) {
+                text(repo.view(), role = .caption2, muted = true)
+            }
+            scrollView(gap = 2.0, flex = 1.0, key = "side-tasks") {
+                // the newest task first
+                for back in 0usize..taskCount {
+                    i := taskCount - 1usize - back
+                    closed := app.withRef { |s| s.tasks[i].closed }
+                    if closed { continue }
+                    title := app.withRef { |s| String.from(s.tasks[i].title.view()) }
+                    branch := app.withRef { |s| String.from(s.tasks[i].branch.view()) }
+                    status := app.withRef { |s| s.tasks[i].status }
+                    selected := i == activeIdx
+                    rowKey := f"side-task-{i}"
+                    g := gestureArea(key = rowKey.view()) {
+                        box(
+                            padding = Insets.symmetric(10.0, 8.0),
+                            style = .{
+                                bg = .some(Paint.color(if selected { th.surface } else { th.surfaceInset })),
+                                radius = .all(16.0),
+                            },
+                        ) {
+                            hstack(gap = 10.0, align = .center) {
+                                blob(initial(title.view()), candy(i))
+                                box(style = .{ flexGrow = 1.0, width = .px(0.0), overflow = .clip }) {
+                                    vstack(gap = 3.0) {
+                                        text(title.view(), role = .subheadline, weight = .some(FontWeight.MEDIUM), singleLine = true)
+                                        text(branch.view(), role = .caption2, muted = true, singleLine = true)
+                                    }
+                                }
+                                pill(status.label(), th.toneColor(status.tone()))
+                            }
+                        }
+                    }
+                    if g.gesture == .tap {
+                        app.mutate { |inout s| s.activeTaskIdx = i }
+                        viewIdx.set(0usize)
+                    }
+                }
+            }
+
+            if navRow("Context", viewIdx.get() == 2usize, "side-context") {
+                viewIdx.set(2usize)
+            }
+            if navRow("Canvas", viewIdx.get() == 3usize, "side-canvas") {
+                viewIdx.set(3usize)
+            }
+            if navRow("Inspector    ⌘I", inspector.isVisible(), "side-inspector") {
+                if inspector.isVisible() { inspector.hide() } else { inspector.show() }
+            }
+
+            spentStr := fmtDollars(spend)
+            capStr := fmtDollars(cap)
+            budget := f"{spentStr.view()} of {capStr.view()}"
+            hstack(gap = 2.0, align = .center, style = .{ padding = Insets.symmetric(10.0, 2.0) }) {
+                text(budget.view(), role = .caption2, color = .some(if spend > cap { th.warning } else { th.textMuted }))
+                spacer()
+                if button("−", variant = .ghost, tone = .neutral, size = .sm, disabled = cap <= 1.0, key = "cap-down", a11y = .{ label = "Lower budget" }) {
+                    budgetCap.set((cap - 0.5).max(1.0))
+                }
+                if button("+", variant = .ghost, tone = .neutral, size = .sm, disabled = cap >= 6.0, key = "cap-up", a11y = .{ label = "Raise budget" }) {
+                    budgetCap.set((cap + 0.5).min(6.0))
+                }
+            }
+        }
+    }
+}

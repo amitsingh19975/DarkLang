@@ -46,6 +46,14 @@ keys! {
     res_attrs = "res_attrs",
     callee = "callee",
     generics = "generics",
+    // what the ownership and allocator checks read off every function and call
+    semantics = "semantics",
+    env_drop = "env_drop",
+    loans = "loans",
+    global_name = "global_name",
+    constant = "constant",
+    coro_resume = "coro.resume",
+    vtable_trait = "vtable_trait",
     // constants and comparisons (arith)
     value = "value",
     predicate = "predicate",

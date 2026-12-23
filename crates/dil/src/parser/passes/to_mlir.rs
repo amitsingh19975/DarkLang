@@ -23,7 +23,7 @@ use crate::parser::{
         context::Context,
         dialect::reg::ArcDialect,
         ids::OpId,
-        mlir::{MlirAttr, MlirAttrs, MlirEmit},
+        mlir::{MlirAttr, MlirAttrs, MlirEmit, NamedGlobals},
         module::Module,
     },
     pass::{Effect, Pass, PassCx, PassFailure, PassResult},
@@ -42,8 +42,8 @@ pub enum Disposition {
 }
 
 /// Asks the dialect of `op` what MLIR gets in its place.
-pub fn classify(dialect: &ArcDialect, ctx: &Context, module: &Module, op: OpId) -> Disposition {
-    let mut emit = MlirEmit::default();
+pub fn classify(dialect: &ArcDialect, ctx: &Context, module: &Module, op: OpId, named: &NamedGlobals) -> Disposition {
+    let mut emit = MlirEmit { named: named.clone(), ..MlirEmit::default() };
     match dialect.mlir_convert(ctx, module, op, &mut emit) {
         Err(why) => Disposition::Failed(why),
         Ok(true) => Disposition::Converted(emit),
@@ -75,7 +75,7 @@ pub fn visit(module: &Module, root: OpId, f: &mut dyn FnMut(OpId) -> bool) {
 }
 
 /// The ops under `root` with no MLIR form: `(op, dialect name, op name)`.
-pub fn leftovers(ctx: &Context, module: &Module, root: OpId) -> Vec<(OpId, &'static str, String)> {
+pub fn leftovers(ctx: &Context, module: &Module, root: OpId, named: &NamedGlobals) -> Vec<(OpId, &'static str, String)> {
     let mut dialects: AHashMap<crate::parser::ir::dialect::reg::DialectId, Option<ArcDialect>> =
         AHashMap::new();
     let mut out = Vec::new();
@@ -88,7 +88,7 @@ pub fn leftovers(ctx: &Context, module: &Module, root: OpId) -> Vec<(OpId, &'sta
         else {
             return true;
         };
-        match classify(&d, ctx, module, op) {
+        match classify(&d, ctx, module, op, named) {
             Disposition::Left => {
                 out.push((
                     op,
@@ -149,6 +149,7 @@ impl Pass for CheckMlirPass {
         let mut failed = false;
         let mut dialects: AHashMap<crate::parser::ir::dialect::reg::DialectId, Option<ArcDialect>> =
             AHashMap::new();
+        let named = NamedGlobals::default();
         visit(module, target, &mut |op| {
             let id = module.op(op).dialect;
             let Some(d) = dialects
@@ -159,7 +160,7 @@ impl Pass for CheckMlirPass {
                 return true;
             };
             let name = module.get_string(module.op(op).name);
-            match classify(&d, &ctx, module, op) {
+            match classify(&d, &ctx, module, op, &named) {
                 Disposition::Failed(why) => {
                     cx.diagnostics()
                         .error_at(op, MlirConvertFailed::diag(name, &why));
@@ -225,7 +226,8 @@ impl Pass for MlirFallbackPass {
         let ctx = cx.ctx_shared();
         let dialects: Vec<ArcDialect> = ctx.registry.read().dialects().to_vec();
         for _ in 0..MAX_ROUNDS {
-            let left = leftovers(&ctx, cx.module(), target);
+            // (a new one each round: the lowering changes the module)
+            let left = leftovers(&ctx, cx.module(), target, &NamedGlobals::default());
             if left.is_empty() {
                 return Ok(());
             }
@@ -257,7 +259,7 @@ impl Pass for MlirFallbackPass {
                 break;
             }
         }
-        for (op, _, name) in leftovers(&ctx, cx.module(), target) {
+        for (op, _, name) in leftovers(&ctx, cx.module(), target, &NamedGlobals::default()) {
             cx.diagnostics().error_at(
                 op,
                 NoLowering::diag(&name, "an MLIR op, or a lowering to one"),
@@ -475,7 +477,7 @@ mod tests {
             .write_module(&c.ctx, &c.module)
             .unwrap();
         assert_eq!(after, before);
-        assert!(leftovers(&c.ctx, &copy, root).is_empty());
+        assert!(leftovers(&c.ctx, &copy, root, &Default::default()).is_empty());
         let names: Vec<_> = ops_under(&copy, root)
             .into_iter()
             .map(|o| copy.get_string(copy.op(o).name))

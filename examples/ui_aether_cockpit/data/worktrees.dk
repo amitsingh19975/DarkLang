@@ -1,0 +1,165 @@
+//! A separate copy of the repository per task, as a git worktree, so that runs cannot step
+//! on each other, and the merge that brings one back into your checkout.
+
+use std.collections.vec.{ Vec }
+use std.core.option.{ Option }
+use std.core.str.{ str }
+use std.core.assert.{ assert }
+use std.core.test.{ test }
+fs :: use std.fs
+use std.string.{ String }
+
+use .data_history.{ filesBetween, restoreRun, takeSnapshot }
+use .data_shell.{ runShellSync, shellQuote }
+
+/// A task's copy of the repository.
+TaskCopy :: struct {
+    dir: String,
+    branch: String,
+    /// The tree its changes are counted from: where it started, or what was applied last.
+    base: String,
+    title: String,
+}
+
+/// What an attempt to merge a copy back did.
+Applied :: struct {
+    /// Empty on success. Otherwise why, and your files were left as they were.
+    error: String,
+    /// Your checkout before and after.
+    before: String,
+    after: String,
+    files: Vec(String),
+}
+
+@private(file)
+output :: fn(root: str, cmd: str) -> String {
+    res := runShellSync(root, cmd)
+    return if res.0 { String.from(res.1.view().trim()) } else { String.new() }
+}
+
+/// Keeps `base` across restarts. The ref stops git from discarding the tree.
+rememberBase :: fn(root: str, branch: str, base: str) {
+    cmd := f"git config branch.{branch}.aetherbase {base} && git update-ref refs/aether/base/{branch} {base}"
+    _ = runShellSync(root, cmd.view())
+}
+
+/// Makes a copy of the last commit on a new branch `aether/<name>`, outside the repository
+/// so that the checks and searches run in your checkout do not see it.
+createCopy :: fn(root: str, name: str, title: str) -> Option(TaskCopy) {
+    r := shellQuote(root)
+    homeCmd := f"printf '%s/.aether/worktrees/%s-%s' \"$HOME\" \"$(basename {r.view()})\" \"$(printf %s {r.view()} | cksum | cut -d' ' -f1)\""
+    home := output(root, homeCmd.view())
+    base := output(root, "git rev-parse -q --verify 'HEAD^{tree}'")
+    if home.view().len() == 0usize || base.view().len() == 0usize { return .none }
+    branch := f"aether/{name}"
+    dir := f"{home.view()}/{name}"
+    quoted := shellQuote(dir.view())
+    add := f"git worktree add -q -b {branch.view()} {quoted.view()} HEAD"
+    if !runShellSync(root, add.view()).0 { return .none }
+    t := shellQuote(title)
+    describe := f"git config branch.{branch.view()}.description {t.view()}"
+    _ = runShellSync(root, describe.view())
+    rememberBase(root, branch.view(), base.view())
+    // the path as git reports it, with links resolved
+    real := output(dir.view(), "git rev-parse --show-toplevel")
+    return .some(TaskCopy.{ dir = real, branch = branch, base = base, title = String.from(title) })
+}
+
+/// The copies made earlier that are still on disk.
+listCopies :: fn(root: str) -> Vec(TaskCopy) {
+    out := Vec(TaskCopy).new()
+    res := runShellSync(root, "git worktree list --porcelain")
+    dir := String.new()
+    for line in res.1.view().lines() {
+        if line.startsWith("worktree ") {
+            dir = String.from(unsafe { str.fromBytesUnchecked(line.asBytes()[9usize..line.len()]) })
+        } else if line.startsWith("branch refs/heads/aether/") {
+            branch := String.from(unsafe { str.fromBytesUnchecked(line.asBytes()[18usize..line.len()]) })
+            b := branch.view()
+            baseCmd := f"git cat-file -e \"$(git config branch.{b}.aetherbase)^{{tree}}\" 2>/dev/null && git config branch.{b}.aetherbase || git rev-parse \"$(git merge-base HEAD {b})^{{tree}}\""
+            base := output(root, baseCmd.view())
+            titleCmd := f"git config branch.{b}.description"
+            title := output(root, titleCmd.view())
+            if base.view().len() == 0usize || !fs.exists(dir.view()) { continue }
+            if title.view().len() == 0usize { title = String.from(b) }
+            out.push(TaskCopy.{ dir = String.from(dir.view()), branch = branch, base = base, title = title })
+        }
+    }
+    return out
+}
+
+/// Merges what changed from `base` to the copy's tree `theirs` into the checkout at `root`.
+/// Your own edits are kept, also in the same file, unless they touch the same lines: then
+/// nothing at all is changed. The index, your branch and your commits are not touched.
+applyCopy :: fn(root: str, base: str, theirs: str) -> Applied {
+    result := Applied.{ error = String.new(), before = takeSnapshot(root), after = String.new(), files = Vec(String).new() }
+    if result.before.view().len() == 0usize || theirs.len() == 0usize {
+        result.error = String.from("Could not read the files to merge")
+        return result
+    }
+    cmd := f"git -c core.quotepath=off merge-tree --write-tree --no-messages --name-only --merge-base={base} {result.before.view()} {theirs}"
+    res := runShellSync(root, cmd.view())
+    clashing := String.new()
+    first := true
+    for line in res.1.view().lines() {
+        if first {
+            result.after = String.from(line)
+            first = false
+        } else if line.len() > 0usize {
+            if clashing.view().len() > 0usize { clashing.pushStr(", ") }
+            clashing.pushStr(line)
+        }
+    }
+    if !res.0 {
+        result.error = if clashing.view().len() > 0usize {
+            f"Nothing changed: you and this task edited the same lines in {clashing.view()}"
+        } else {
+            f"Could not merge: {res.2.view().trim()}"
+        }
+        return result
+    }
+    result.files = filesBetween(root, result.before.view(), result.after.view())
+    result.error = restoreRun(root, result.before.view(), result.after.view(), &result.files)
+    return result
+}
+
+/// Deletes a copy. The branch goes too unless it holds commits of its own.
+removeCopy :: fn(root: str, dir: str, branch: str) -> bool {
+    d := shellQuote(dir)
+    cmd := f"git worktree remove --force {d.view()}"
+    if !runShellSync(root, cmd.view()).0 { return false }
+    drop := f"git branch -d {branch}; git update-ref -d refs/aether/base/{branch}"
+    _ = runShellSync(root, drop.view())
+    return true
+}
+
+#[test]
+`copies merge back without losing edits, and refuse a clash` :: fn() {
+    made := runShellSync("", "d=$(mktemp -d) && cd \"$d\" && git init -q && printf 'a\\nb\\nc\\nd\\ne\\nf\\ng\\n' > f.txt && git add -A && git -c user.name=t -c user.email=t@t commit -qm init && git rev-parse --show-toplevel")
+    root := String.from(made.1.view().trim())
+    assert(made.0)
+    one := createCopy(root.view(), "one", "first") ?? return assert(false)
+    two := createCopy(root.view(), "two", "second") ?? return assert(false)
+    assert(listCopies(root.view()).len() == 2usize)
+
+    _ = runShellSync(one.dir.view(), "sed -i.bak 's/^a$/A/' f.txt && rm f.txt.bak && printf new > n.txt")
+    _ = runShellSync(two.dir.view(), "sed -i.bak 's/^a$/Z/' f.txt && rm f.txt.bak")
+    // your own uncommitted edit, far from the task's
+    _ = runShellSync(root.view(), "sed -i.bak 's/^g$/G/' f.txt && rm f.txt.bak")
+
+    tree := takeSnapshot(one.dir.view())
+    first := applyCopy(root.view(), one.base.view(), tree.view())
+    assert(first.error.view() == "")
+    assert(first.files.len() == 2usize)
+    assert(runShellSync(root.view(), "cat f.txt n.txt; git diff --cached --name-only").1.view() == "A\nb\nc\nd\ne\nf\nG\nnew")
+
+    other := takeSnapshot(two.dir.view())
+    second := applyCopy(root.view(), two.base.view(), other.view())
+    assert(second.error.view().contains("f.txt"))
+    assert(runShellSync(root.view(), "cat f.txt").1.view() == "A\nb\nc\nd\ne\nf\nG\n")
+
+    assert(removeCopy(root.view(), one.dir.view(), one.branch.view()))
+    assert(removeCopy(root.view(), two.dir.view(), two.branch.view()))
+    assert(listCopies(root.view()).len() == 0usize)
+    _ = fs.removeDirAll(root.view())
+}

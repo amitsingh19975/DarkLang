@@ -15,6 +15,7 @@ use std.allocator
 use std.allocator.{ Align }
 use std.context.{ context }
 use std.time.{ Stopwatch }
+use std.io.{ eprint, eprintln, stderr }
 cli :: use std.cli
 use std.cli.{ Field }
 use std.path.{ Path }
@@ -1455,6 +1456,98 @@ compileArtifact :: fn(
     )
 }
 
+/// What a build shows on stderr while it runs: what is being built, a line for each phase with the time it took, and
+/// the total. A terminal also gets a spinner naming the phase that is running; a pipe gets the finished lines alone.
+@private(file)
+BuildProgress :: struct {
+    name: String,
+    total: Stopwatch,
+    phase: Stopwatch,
+    /// The phase that is running; empty before the first.
+    running: String,
+    frame: usize,
+    caps: term.Capabilities,
+}
+
+/// The compiler's phases as they are worth timing apart: a declaration is type checked when lowering first asks for
+/// it, so those two are one stage.
+@private(file)
+stageName :: fn(p: BuildPhase) -> str {
+    match p {
+        .lexing => return "reading",
+        .parsing => return "reading",
+        .declaring => return "reading",
+        .checking => return "checking",
+        .lowering => return "checking",
+        .codegen => return "codegen",
+        .linking => return "linking",
+    }
+}
+
+extend BuildProgress {
+    start :: fn(artifact: Artifact, checkOnly: bool, documenting: bool) -> Self {
+        verb := if checkOnly { "Checking" } else if documenting { "Documenting" } else { "Compiling" }
+        how := if artifact.options.mode == .release { "release" } else if artifact.options.mode == .debug { "debug" } else { "profile" }
+        line := f"{verb} {artifact.name} ({how}) {artifact.entry}"
+        eprintln(line.view())
+        return .{
+            name = String.from(artifact.name),
+            total = Stopwatch.start(),
+            phase = Stopwatch.start(),
+            running = String.new(),
+            frame = 0usize,
+            caps = term.stderrCaps(),
+        }
+    }
+
+    enter :: fn(inout self, label: str) {
+        if self.running.view() == label {
+            return
+        }
+        self.close()
+        self.running = String.from(label)
+        self.phase = Stopwatch.start()
+        self.spin()
+    }
+
+    /// Redraws the running phase. The cursor is left at the start of the line, so that a diagnostic the compiler
+    /// prints meanwhile writes over it instead of following it.
+    spin :: fn(inout self) {
+        if !self.caps.isTty || self.running.isEmpty() {
+            return
+        }
+        glyphs := ["|", "/", "-", "\\"]
+        line := f"  {glyphs[self.frame % 4usize]} {self.running.view()} {self.phase.elapsed()}"
+        self.frame += 1usize
+        sink := stderr()
+        term.clearLine(&sink, self.caps)
+        eprint(line.view())
+        eprint("\r")
+    }
+
+    /// Prints the line of the phase that is running, when one is.
+    close :: fn(inout self) {
+        if self.running.isEmpty() {
+            return
+        }
+        sink := stderr()
+        term.clearLine(&sink, self.caps)
+        line := f"  {self.running.view():<10} {self.phase.elapsed()}"
+        eprintln(line.view())
+        self.running = String.new()
+    }
+
+    finish :: fn(inout self, ok: bool) {
+        self.close()
+        line := if ok {
+            f"Finished {self.name.view()} in {self.total.elapsed()}"
+        } else {
+            f"Failed {self.name.view()} after {self.total.elapsed()}"
+        }
+        eprintln(line.view())
+    }
+}
+
 /// Compiles [`artifact`] applying [`pkg`] (preludes, sources, dependencies, defines, links) by borrow.
 compileArtifactWithPkg :: fn(
     artifact: Artifact,
@@ -1528,17 +1621,6 @@ compileArtifactWithPkg :: fn(
         ""
     } else { artifact.rootDir }
 
-    hasSubscribers := eventHooks.len() > 0
-    for i in 0..plugins.len() {
-        if plugins[i].events().len() > 0 {
-            hasSubscribers = true
-            break
-        }
-    }
-    if !hasSubscribers {
-        return job.compile(artifact.kind, srcPath.view(), sourcesDir, outputPath)
-    }
-
     for i in 0..plugins.len() {
         evs := plugins[i].events()
         if evs.len() > 0 {
@@ -1548,10 +1630,13 @@ compileArtifactWithPkg :: fn(
     for i in 0..eventHooks.len() {
         job.subscribe(eventHooks[i].events.asSlice())
     }
+    progress := BuildProgress.start(artifact, opts.checkOnly, doc is .some(_))
     job.startCompile(artifact.kind, srcPath.view(), sourcesDir, outputPath)
     for {
-        ev := job.nextEvent(200)
+        ev := job.nextEvent(100)
         match ev {
+            .phase((p, _)) => progress.enter(stageName(p)),
+            .tick => progress.spin(),
             .declared(_) => {
                 finalChange := Change.keep
                 // Phase 1: read-only plugins (`!mutatesAst()`)
@@ -1583,6 +1668,7 @@ compileArtifactWithPkg :: fn(
                 job.reply(finalChange)
             },
             .done(rc) => {
+                progress.finish(rc == 0)
                 return rc == 0
             },
             _ => {},

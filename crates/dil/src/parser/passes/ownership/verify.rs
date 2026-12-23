@@ -65,6 +65,9 @@ impl Pass for OwnershipVerifyPass {
     }
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
+        if !self.instances && !self.explain && cx.module().ownership_checked {
+            return Ok(());
+        }
         if self.instances && cx.module().instances.is_empty() {
             return Ok(());
         }

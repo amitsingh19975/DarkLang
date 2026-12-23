@@ -26,7 +26,10 @@ use std.gfx.color.{ CornerRadius }
 use std.string.{ String }
 use std.sync.arc.{ Arc }
 use std.sync.mpsc.{ MpscQueue }
+use std.thread.{ JoinHandle }
+use std.time.{ Instant }
 use std.ui.a11y.{ A11yLive, A11yTree, UiId }
+use std.window.types.{ CursorShape }
 use std.ui.anim.{ AnimTrack, Animatable, Animation, TransitionSnapshot }
 use std.ui.theme.{ Theme }
 use.syntax std.core.syntax
@@ -390,6 +393,19 @@ ModalEntry :: struct {
     returnFocus: Option(UiId),
 }
 
+/// A selection being made with the pointer.
+TextPointer :: struct: Copy {
+    id: UiId,
+    /// Where the button went down, and where the pointer is now.
+    press: f32x2,
+    at: f32x2,
+    /// 1 places the caret, 2 takes words, 3 takes everything.
+    clicks: u8,
+    /// `Shift`+click: keep the anchor the selection had.
+    extend: bool,
+    released: bool,
+}
+
 /// Long-lived UI session stored in `context.user` (`Ptr(UiSession)`).
 ///
 /// Explicitly `: ~Send, ~Sync` to enforce UI-thread affinity at compile time.
@@ -412,6 +428,8 @@ UiSession :: struct: ~Send, ~Sync {
     activeId: Option(UiId) = .none,
     /// Widget currently holding keyboard & a11y focus.
     focusedId: Option(UiId) = .none,
+    /// The `key` of a text field that takes the focus when it is next composed; empty for none.
+    focusRequest: String = String.new(),
     /// CSS `:focus-visible` flag: `true` when focus was moved via keyboard or a11y, `false` on pointer/touch.
     focusVisible: bool = false,
     /// The modal layers shown, in the order they opened.
@@ -420,6 +438,14 @@ UiSession :: struct: ~Send, ~Sync {
     pointerPos: f32x2 = [0.0, 0.0],
     /// `true` while the primary mouse button or primary touch is pressed.
     pointerDown: bool = false,
+    /// What the pointer should look like where it is.
+    cursorShape: CursorShape = .arrow,
+    /// A press on text whose selection the next paint works out, where the glyph positions are known.
+    textPointer: Option(TextPointer) = .none,
+    /// The last press on text, to count double and triple clicks.
+    lastTextPress: Option((UiId, Instant, f32x2, u8)) = .none,
+    /// The plain text (not a text field) that holds a selection.
+    textSelection: Option(UiId) = .none,
     /// Horizontal pointer-to-thumb-center offset captured when pressing directly on a slider thumb.
     sliderGrabOffset: f32 = 0.0,
     /// Current logical viewport size of the active window being rendered.
@@ -500,6 +526,9 @@ UiSession :: struct: ~Send, ~Sync {
     nextBgJobId: u64 = 1u64,
     /// UI-thread completion callbacks for in-flight `spawnBg` jobs (never leave the UI thread!).
     bgCallbacks: Dict(u64, UiCallback) = .new(),
+    /// The threads of jobs still running, by job id. Dropping a handle waits for its thread, so it is
+    /// kept here until the job says it is done: dropping it any earlier would block the UI thread.
+    bgThreads: Dict(u64, JoinHandle(())) = .new(),
 }
 
 extend UiSession {
@@ -582,20 +611,45 @@ extend UiSession {
         return id
     }
 
+    /// A new id for a background job, without a completion callback.
+    newBgJob :: fn(inout self) -> u64 {
+        id := self.nextBgJobId
+        self.nextBgJobId += 1u64
+        return id
+    }
+
+    /// Keeps the thread of job [`jobId`] until [`UiDispatcher.completeJob`] is drained.
+    keepBgThread :: fn(inout self, jobId: u64, handle: move JoinHandle(())) {
+        _ = self.bgThreads.insert(jobId, move handle)
+    }
+
+    /// Whether any background job has yet to finish.
+    hasBgJobs :: fn(in self) -> bool = self.bgThreads.len() > 0usize
+
     /// Drains all background callbacks, completed `spawnBg` jobs, and wakeups on the UI thread.
+    /// The callbacks run with this session active, so one can start further background work.
     ///
     /// Returns `true` if any background work woke the UI or ran a callback.
     drainDispatcher :: fn(inout self) -> bool {
+        selfPtr := Ptr.of(self)
         woke := self.dispatcherHandle.dirtyFlag.*.swap(false, .acqRel)
-        ranAny := false
-        while self.dispatcherHandle.queue.*.tryPop() is .some(inout cb) {
-            cb.run()
-            ranAny = true
-        }
-        while self.dispatcherHandle.completedJobs.*.tryPop() is .some(jobId) {
-            if self.bgCallbacks.remove(jobId) is .some(inout cb) {
-                cb.run()
-                ranAny = true
+        // the callbacks take the session from `context`, so nothing else touches `self` while they run
+        ranAny := unsafe {
+            withSession(&selfPtr.*) {
+                ran := false
+                while selfPtr.*.dispatcherHandle.queue.*.tryPop() is .some(inout cb) {
+                    cb.run()
+                    ran = true
+                }
+                while selfPtr.*.dispatcherHandle.completedJobs.*.tryPop() is .some(jobId) {
+                    // the thread has nothing left to do, so dropping its handle does not wait
+                    _ = selfPtr.*.bgThreads.remove(jobId)
+                    if selfPtr.*.bgCallbacks.remove(jobId) is .some(inout cb) {
+                        cb.run()
+                        ran = true
+                    }
+                }
+                ran
             }
         }
         if woke || ranAny {
@@ -1318,4 +1372,11 @@ withContentInset :: fn(bottom: f32, body: inout fn()) {
     session.markRendered()
     session.sweepUnmounted()
     assert(uFlag.*.load(.acquire))
+
+    // a posted callback finds the session, so it can start more work
+    found := Arc(Atomic(bool)).new(Atomic(bool).new(false))
+    f3 := found.clone()
+    assert(disp.post(move { f3.*.store(activeTheme().bg == Theme.dark().bg, .release) }))
+    assert(session.drainDispatcher())
+    assert(found.*.load(.acquire))
 }

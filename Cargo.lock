@@ -596,6 +596,7 @@ dependencies = [
  "dark-lang-features",
  "dark-lang-frontend",
  "dark-lang-mlir",
+ "wide",
 ]
 
 [[package]]

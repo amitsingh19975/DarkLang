@@ -1472,7 +1472,7 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => raw_event_value(arena, 4, 0, 0, 0, false, 0, ""),
             Ok(HostEvent::Done(status)) => raw_event_value(arena, 0, 0, 0, i64::from(status), false, 0, ""),
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => raw_event_value(arena, 0, 0, 0, 0, false, 0, ""),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => raw_event_value(arena, 0, 0, 0, 1, false, 0, ""),
         })
     })?;
 
@@ -1612,7 +1612,8 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
         let state_bg = state.clone();
         let base_bg = base.clone();
         let lib_bg = lib_for_start.clone();
-        std::thread::spawn(move || {
+        let compile_thread = std::thread::Builder::new().name("dark-compile".to_owned()).stack_size(64 << 20);
+        let spawned = compile_thread.spawn(move || {
             let ok = match compile::compile_artifact_in_process(
                 &cfg,
                 &base_bg,
@@ -1635,6 +1636,7 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
             }
             let _ = tx.send(HostEvent::Done(if ok { 0 } else { 1 }));
         });
+        spawned.map_err(|e| format!("can't start the compiler thread: {e}"))?;
         Ok(Value::Int(0))
     })?;
 

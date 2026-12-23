@@ -198,7 +198,13 @@ pub struct MlirEmit {
     pub helpers: Vec<String>,
     /// Data the converted op defines, which the shared runtime holds (the emitted ops only refer to it by symbol).
     pub data: Vec<MlirData>,
+    /// What the whole module says about its globals, shared by the conversion of every op of one module.
+    pub named: NamedGlobals,
 }
+
+/// The globals a module names somewhere (takes the address of, or puts in another's table), found once when first asked.
+/// One is for one module that is not changed while it is converted.
+pub type NamedGlobals = std::sync::Arc<std::sync::OnceLock<ahash::AHashSet<String>>>;
 
 /// A block of static data an op defines.
 #[derive(Debug, Clone, PartialEq, Eq)]

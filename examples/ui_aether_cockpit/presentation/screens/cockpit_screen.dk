@@ -1,220 +1,386 @@
-//! View 1 — Orchestration Cockpit (Pinned Invariants, Live Architectural Plan, Real Steering Bar).
+//! The conversation: header, what was asked and answered, the changes, and the composer.
 
 use std.core.geom.{ Insets }
+use std.core.option.{ Option }
 use std.gfx.color.{ CornerRadius, Paint }
-use std.gfx.layout.{ Align, Overflow }
+use std.gfx.layout.{ Align, Justify, Overflow }
 use std.gfx.text.{ FontWeight }
 use std.string.{ String }
 use std.ui.{
-    ControlSize,
-    Elevation,
-    FontRole,
-    Icons,
+    PanelHandle,
     State,
-    Tone,
-    Variant,
+    activeSession,
     activeTheme,
-    badge,
+    loadingIndicator,
     box,
     button,
-    card,
     divider,
+    fieldSubmitted,
+    focusField,
     heading,
     hstack,
-    iconPath,
+    keyPressed,
     scrollView,
     spacer,
     text,
+    textArea,
+    useState,
     textField,
+    useStateWith,
     vstack,
 }
 
-use .domain_models.{ CockpitState, StepStatus, fmtDollars }
-use .data_workspace.{ dispatchBackgroundCommand, openFileInCodeLens }
+use .ui_playful.{ blob, candy, ideaCard, pill }
+use .domain_models.{ CockpitState, StepStatus, runThatChanged }
+use .data_workspace.{ applyTask, approveContract, openFileInCodeLens, removeTaskCopy, toggleRun }
+use .data_verify.{ detectChecks }
 use .ui_composer.{ agentComposer }
 
-activeTaskHeader :: fn(app: State(CockpitState), showCodeLens: State(bool)) {
+chatHeader :: fn(
+    app: State(CockpitState),
+    viewIdx: State(usize),
+    inspector: PanelHandle,
+    showCodeLens: State(bool),
+) {
+    idx := app.withRef { |s| s.activeTaskIdx }
+    repo := app.withRef { |s| String.from(s.repoName.view()) }
+    title := app.withRef { |s| String.from(s.tasks[idx].title.view()) }
+    file := app.withRef { |s| String.from(s.tasks[idx].file.view()) }
+    changes := app.withRef { |s| s.tasks[idx].diffs.len() }
+    crumb := f"{repo.view()} /"
+
+    box(padding = Insets.symmetric(18.0, 10.0), style = .{ flexShrink = 0.0 }) {
+        hstack(gap = 8.0, align = .center) {
+            text(crumb.view(), role = .subheadline, muted = true)
+            text(title.view(), role = .subheadline, weight = .some(FontWeight.SEMIBOLD), singleLine = true)
+            isCopy := app.withRef { |s| s.tasks[idx].base.view().len() > 0usize }
+            if isCopy {
+                text("in its own copy", role = .caption2, muted = true)
+            }
+            spacer()
+            if viewIdx.get() != 0usize {
+                if button("Chat", variant = .ghost, tone = .neutral, size = .sm, key = "hdr-chat") {
+                    viewIdx.set(0usize)
+                }
+            }
+            if button("Open file", variant = .ghost, tone = .neutral, size = .sm, key = "hdr-open") {
+                openFileInCodeLens(app, showCodeLens, file.view())
+            }
+            changesLabel := f"Changes {changes}"
+            if button(changesLabel.view(), variant = if viewIdx.get() == 1usize { .tonal } else { .ghost }, tone = .neutral, size = .sm, key = "hdr-changes") {
+                viewIdx.set(if viewIdx.get() == 1usize { 0usize } else { 1usize })
+            }
+        }
+    }
+    divider()
+}
+
+/// One request and its reply.
+turn :: fn(app: State(CockpitState), viewIdx: State(usize), showToast: State(bool), si: usize, asked: str, reply: str, status: StepStatus) {
+    th := activeTheme()
+    hstack(justify = .end) {
+        box(
+            padding = Insets.symmetric(16.0, 10.0),
+            style = .{
+                maxWidth = 520.0,
+                bg = .some(Paint.color(th.accent)),
+                radius = CornerRadius.{ tl = 22.0, tr = 22.0, br = 6.0, bl = 22.0 },
+            },
+        ) {
+            text(asked, role = .body, color = .some(th.accentText))
+        }
+    }
+    if status == .running {
+        spin := f"turn-spin-{si}"
+        working("Working…", spin.view())
+    } else {
+        hstack {
+            pill(if status == .paused { "✕  Failed" } else { "✓  Done" }, if status == .paused { th.danger } else { th.success })
+        }
+    }
+    if reply.len() > 0usize {
+        text(reply, role = .body)
+    }
+    proofCard(app, viewIdx, si)
+    runRow(app, showToast, si)
+}
+
+/// What the run of this turn did to the files, and the way back.
+runRow :: fn(app: State(CockpitState), showToast: State(bool), si: usize) {
     th := activeTheme()
     idx := app.withRef { |s| s.activeTaskIdx }
-    status := app.withRef { |s| s.tasks[idx].status }
-    title := app.withRef { |s| String.from(s.tasks[idx].title.view()) }
-    model := app.withRef { |s| String.from(s.tasks[idx].model.view()) }
-    port := app.withRef { |s| s.tasks[idx].port }
-    branch := app.withRef { |s| String.from(s.tasks[idx].branch.view()) }
-    tok := app.withRef { |s| String.from(s.tasks[idx].tokens.view()) }
-    cost := app.withRef { |s| s.tasks[idx].cost }
-    targetFile := app.withRef { |s| String.from(s.tasks[idx].file.view()) }
-    costStr := fmtDollars(cost)
-    envStr := f":{port} · {branch.view()}"
-    tokStr := f"{tok.view()} tok · {costStr.view()}"
-
-    card(
-        gap = 0.0,
-        padding = Insets.symmetric(14.0, 9.0),
-        elevation = .flat,
-        style = .{ flexShrink = 0.0 },
-    ) {
-        hstack(gap = 10.0, align = .center) {
-            badge(status.label(), tone = status.tone())
-            heading(title.view(), role = .headline)
-            badge(model.view(), tone = .neutral)
-            spacer()
-            box(
-                padding = Insets.symmetric(8.0, 3.0),
-                style = .{
-                    bg = .some(Paint.color(th.surfaceInset)),
-                    borderColor = .some(th.border),
-                    borderWidth = 1.0,
-                    radius = CornerRadius.all(6.0),
-                },
-            ) {
-                text(envStr.view(), role = .caption2)
+    found := app.withRef { |s|
+        at: Option(usize) = .none
+        for r in 0usize..s.runs.len() {
+            if s.runs[r].taskIdx == idx && s.runs[r].stepIdx == si { at = .some(r) }
+        }
+        at
+    }
+    ri := found ?? return
+    files := app.withRef { |s| s.runs[ri].files.len() }
+    undone := app.withRef { |s| s.runs[ri].undone }
+    overlapped := app.withRef { |s| s.runs[ri].overlapped }
+    committed := app.withRef { |s| s.runs[ri].committed }
+    noun := if files == 1usize { "file" } else { "files" }
+    label := if undone { f"Undone: {files} {noun} put back" } else { f"This run changed {files} {noun}" }
+    hstack(gap = 8.0, align = .center) {
+        text(label.view(), role = .caption, muted = true)
+        if overlapped {
+            text("Another run changed files at the same time, so it cannot be undone alone.", role = .caption2, color = .some(th.warning))
+        } else {
+            if committed {
+                text("It also made commits, which stay.", role = .caption2, color = .some(th.warning))
             }
-            text(tokStr.view(), role = .caption, muted = true)
-            if button("Code Lens", variant = .outline, tone = .neutral, size = .sm, key = "hdr-codelens") {
-                openFileInCodeLens(app, showCodeLens, targetFile.view())
+            spacer()
+            key := f"run-toggle-{ri}"
+            action := if undone { "Redo" } else { "Undo" }
+            waiting := app.withRef { |s| s.busyOp.view().len() > 0usize }
+            if button(action, variant = .ghost, tone = .neutral, size = .sm, disabled = waiting, key = key.view()) {
+                toggleRun(app, showToast, ri)
             }
         }
     }
 }
 
-cockpitView :: fn(
-    app: State(CockpitState),
-    viewIdx: State(usize),
-    steerInput: State(String),
-    showCodeLens: State(bool),
-    showToast: State(bool),
-) {
+/// A spinner and what it is waiting for. It asks for frames for as long as it is shown.
+working :: fn(label: str, key: str) {
+    session := activeSession()
+    phase := unsafe {
+        session.*.requestTicks(0.2)
+        session.*.scrollClock
+    }
+    hstack(gap = 8.0, align = .center) {
+        loadingIndicator(variant = .spinner, size = 20.0, phase = phase, key = key)
+        text(label, role = .caption, muted = true)
+    }
+}
+
+/// What the editor checked itself, apart from what the agent said.
+proofCard :: fn(app: State(CockpitState), viewIdx: State(usize), si: usize) {
     th := activeTheme()
     idx := app.withRef { |s| s.activeTaskIdx }
-    invariant := app.withRef { |s| String.from(s.tasks[idx].invariant.view()) }
-    specNote := app.withRef { |s| String.from(s.tasks[idx].specNote.view()) }
-    model := app.withRef { |s| String.from(s.tasks[idx].model.view()) }
-    targetFile := app.withRef { |s| String.from(s.tasks[idx].file.view()) }
-    stepCount := app.withRef { |s| s.tasks[idx].steps.len() }
-    diffCount := app.withRef { |s| s.tasks[idx].diffs.len() }
+    verdict := app.withRef { |s| String.from(s.tasks[idx].steps[si].proof.verdict.view()) }
+    if verdict.view().len() == 0usize { return }
+    tone := app.withRef { |s| s.tasks[idx].steps[si].proof.tone }
+    count := app.withRef { |s| s.tasks[idx].steps[si].proof.lines.len() }
 
-    vstack(gap = 10.0, flex = 1.0) {
-        scrollView(gap = 12.0, flex = 1.0, key = "cockpit-scroll") {
-            // Pinned Invariants & Spec Card
-            box(
-                style = .{
-                    bg = .some(Paint.color(th.accentSubtle)),
-                    borderColor = .some(th.accent),
-                    borderWidth = 1.0,
-                    radius = th.cardRadius,
-                    overflow = .clip,
-                },
-            ) {
-                hstack(gap = 0.0, align = .stretch) {
-                    box(style = .{ width = .px(4.0), bg = .some(Paint.color(th.accent)) }) {}
-                    vstack(gap = 5.0, padding = Insets.all(13.0), flex = 1.0) {
-                        hstack(align = .center, gap = 8.0) {
-                            badge("PINNED INVARIANTS & SPEC", tone = .accent)
-                            spacer()
-                            text("Locked · Never buried in chat", role = .caption2, color = .some(th.accent))
-                        }
-                        text(invariant.view(), role = .body, weight = .some(FontWeight.MEDIUM))
-                        text(specNote.view(), role = .caption, muted = true)
-                    }
-                }
+    box(padding = Insets.all(16.0), style = .{ bg = .some(Paint.color(th.toneColor(tone).withAlpha(0.035))), borderColor = .some(th.toneColor(tone).withAlpha(0.55)), borderWidth = 1.5, radius = .all(22.0) }) {
+        vstack(gap = 6.0) {
+            text(verdict.view(), role = .subheadline, weight = .some(FontWeight.SEMIBOLD), color = .some(th.toneColor(tone)))
+            for li in 0usize..count {
+                lineText := app.withRef { |s| String.from(s.tasks[idx].steps[si].proof.lines[li].text.view()) }
+                lineTone := app.withRef { |s| s.tasks[idx].steps[si].proof.lines[li].tone }
+                color := if lineTone == .neutral { th.textMuted } else { th.toneColor(lineTone) }
+                text(lineText.view(), role = .caption, color = .some(color))
             }
-
-            // Live Architectural Plan Vertical Timeline
-            card(gap = 10.0, padding = Insets.all(14.0), elevation = .flat) {
-                hstack(align = .center) {
-                    heading("Live Execution & Plan Timeline", role = .headline)
-                    spacer()
-                    stepBadge := f"{stepCount} steps"
-                    badge(stepBadge.view(), tone = .neutral)
-                }
-                divider()
-
-                vstack(gap = 8.0) {
-                    for si in 0usize..stepCount {
-                        st := app.withRef { |s| s.tasks[idx].steps[si].status }
-                        sTitle := app.withRef { |s| String.from(s.tasks[idx].steps[si].title.view()) }
-                        sDetail := app.withRef { |s| String.from(s.tasks[idx].steps[si].detail.view()) }
-                        sTime := app.withRef { |s| String.from(s.tasks[idx].steps[si].time.view()) }
-                        dotCol := th.toneColor(st.tone())
-
-                        hstack(gap = 12.0, align = .start) {
-                            vstack(
-                                gap = 0.0,
-                                align = .center,
-                                style = .{
-                                    width = .px(18.0),
-                                    padding = Insets.{ top = 4.0, right = 0.0, bottom = 0.0, left = 0.0 },
-                                },
-                            ) {
-                                box(
-                                    style = .{
-                                        width = .px(10.0),
-                                        height = .px(10.0),
-                                        bg = .some(Paint.color(dotCol)),
-                                        radius = CornerRadius.all(999.0),
-                                    },
-                                ) {}
-                                if si + 1usize < stepCount {
-                                    box(
-                                        style = .{
-                                            width = .px(2.0),
-                                            height = .px(30.0),
-                                            bg = .some(Paint.color(th.border)),
-                                            margin = Insets.{ top = 4.0, right = 0.0, bottom = 0.0, left = 0.0 },
-                                        },
-                                    ) {}
-                                }
-                            }
-
-                            box(
-                                padding = Insets.all(10.0),
-                                style = .{
-                                    flexGrow = 1.0,
-                                    bg = .some(Paint.color(th.surfaceInset)),
-                                    borderColor = .some(if st == .running || st == .review { dotCol } else { th.border }),
-                                    borderWidth = 1.0,
-                                    radius = th.controlRadius,
-                                },
-                            ) {
-                                vstack(gap = 3.0) {
-                                    hstack(gap = 8.0, align = .center) {
-                                        text(sTitle.view(), role = .subheadline, weight = .some(FontWeight.SEMIBOLD))
-                                        spacer()
-                                        badge(st.label(), tone = st.tone())
-                                        text(sTime.view(), role = .caption2, muted = true)
-                                    }
-                                    text(sDetail.view(), role = .caption, muted = true)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Quick Actions Row
-            hstack(gap = 8.0, align = .center) {
-                diffBtnLabel := f"Inspect Semantic Diff ({diffCount})"
-                if button(diffBtnLabel.view(), variant = .solid, tone = .accent, size = .sm, key = "qa-diff") {
-                    viewIdx.set(1usize)
-                }
-                if button("Context Hygiene", variant = .tonal, tone = .accent, size = .sm, key = "qa-hyg") {
-                    viewIdx.set(2usize)
-                }
-                if button("Infinite Canvas", variant = .outline, tone = .neutral, size = .sm, key = "qa-canv") {
-                    viewIdx.set(3usize)
-                }
-                if button("Run git status", variant = .outline, tone = .neutral, size = .sm, key = "qa-git") {
-                    dispatchBackgroundCommand(app, showToast, idx, "Verify working tree", "git status -s && git diff --stat")
-                }
+            hstack(align = .center) {
+                text("Run by the editor, not reported by the agent.", role = .caption2, muted = true)
                 spacer()
-                if button("Code Lens", variant = .ghost, tone = .neutral, size = .sm, key = "qa-lens") {
-                    openFileInCodeLens(app, showCodeLens, targetFile.view())
+                reviewKey := f"proof-review-{si}"
+                if button("Review changes", variant = .tonal, tone = .neutral, size = .sm, key = reviewKey.view()) {
+                    viewIdx.set(1usize)
                 }
             }
         }
+    }
+}
 
-        // Bottom Modern AI Coding Agent Composer (Antigravity / Claude / T3 Code style)
-        agentComposer(app, steerInput, showCodeLens, showToast)
+/// The files the task has changed, with the way to review them and, for a task working in
+/// its own copy, to bring them into your checkout.
+changesCard :: fn(app: State(CockpitState), viewIdx: State(usize), showToast: State(bool)) {
+    th := activeTheme()
+    idx := app.withRef { |s| s.activeTaskIdx }
+    count := app.withRef { |s| s.tasks[idx].diffs.len() }
+    isCopy := app.withRef { |s| s.tasks[idx].base.view().len() > 0usize }
+    if count == 0usize {
+        if isCopy {
+            hstack(gap = 8.0, align = .center) {
+                text("Nothing left to apply from this task's copy.", role = .caption, muted = true)
+                spacer()
+                waiting := app.withRef { |s| s.busyOp.view().len() > 0usize }
+                if button("Remove copy", variant = .ghost, tone = .neutral, size = .sm, disabled = waiting, key = "copy-remove") {
+                    removeTaskCopy(app, showToast, idx)
+                }
+            }
+        }
+        return
+    }
+    noun := if count == 1usize { "file" } else { "files" }
+    head := if isCopy { f"{count} {noun} changed in this copy" } else { f"{count} {noun} changed" }
+
+    box(style = .{ bg = .some(Paint.color(th.surfaceInset)), borderColor = .some(th.border), borderWidth = 1.0, radius = .all(22.0), overflow = .clip }) {
+        vstack(gap = 0.0) {
+            box(padding = Insets.symmetric(14.0, 10.0)) {
+                hstack(align = .center) {
+                    text(head.view(), role = .subheadline, weight = .some(FontWeight.SEMIBOLD))
+                    spacer()
+                    if button("Review", variant = if isCopy { .tonal } else { .solid }, tone = if isCopy { .neutral } else { .accent }, size = .sm, key = "card-review") {
+                        viewIdx.set(1usize)
+                    }
+                    if isCopy {
+                        box(padding = Insets.{ top = 0.0, right = 0.0, bottom = 0.0, left = 8.0 }) {
+                            waiting := app.withRef { |s| s.busyOp.view().len() > 0usize }
+                            if button("Apply to my checkout", variant = .solid, tone = .accent, size = .sm, disabled = waiting, key = "card-apply") {
+                                applyTask(app, showToast, idx)
+                            }
+                        }
+                    }
+                }
+            }
+            allKey := f"card-all-{idx}"
+            showAll := useState(false, key = allKey.view())
+            shown := if showAll.get() { count } else { count.min(5usize) }
+            for di in 0usize..shown {
+                path := app.withRef { |s| String.from(s.tasks[idx].diffs[di].filePath.view()) }
+                delta := app.withRef { |s| String.from(s.tasks[idx].diffs[di].summary.view()) }
+                divider()
+                box(padding = Insets.symmetric(14.0, 10.0)) {
+                    hstack(align = .center) {
+                        text(path.view(), role = .caption, singleLine = true)
+                        by := app.withRef { |s|
+                            match runThatChanged(&s, s.tasks[idx].workDir.view(), path.view()) {
+                                .some(r) => f"{s.runs[r].runner}: {s.runs[r].request}",
+                                .none => String.new(),
+                            }
+                        }
+                        box(style = .{ flexGrow = 1.0, width = .px(0.0), padding = Insets.symmetric(10.0, 0.0), overflow = .clip }) {
+                            text(by.view(), role = .caption2, muted = true, singleLine = true)
+                        }
+                        text(delta.view(), role = .caption, muted = true)
+                    }
+                }
+            }
+            if count > 5usize {
+                divider()
+                more := if showAll.get() { String.from("Show fewer") } else { f"Show all {count} files" }
+                if button(more.view(), variant = .ghost, tone = .neutral, size = .sm, style = .{ width = .percent(1.0) }, key = "card-more") {
+                    showAll.update { |v| !v }
+                }
+            }
+        }
+    }
+}
+
+/// The contract to agree before an agent starts. It takes the composer's place.
+contractCard :: fn(app: State(CockpitState), steerInput: State(String), showToast: State(bool), overBudget: bool) {
+    th := activeTheme()
+    id := app.withRef { |s| s.draft.id }
+    runner := app.withRef { |s| String.from(s.draft.runner.view()) }
+    request := app.withRef { |s| String.from(s.draft.request.view()) }
+    checksKey := f"contract-checks-{id}"
+    touchesKey := f"contract-touches-{id}"
+    confirmKey := f"contract-confirm-{id}"
+    checks := useStateWith(key = checksKey.view()) {
+        root := app.withRef { |s| String.from(s.tasks[s.draft.taskIdx].workDir.view()) }
+        detectChecks(root.view())
+    }
+    touches := useStateWith(key = touchesKey.view()) { String.from("") }
+    confirm := useStateWith(key = confirmKey.view()) { String.from("") }
+    title := f"Before {runner.view()} starts, agree what counts as done"
+
+    box(
+        padding = Insets.all(16.0),
+        style = .{
+            bg = .some(Paint.color(th.surface)),
+            borderColor = .some(th.accent),
+            borderWidth = 1.0,
+            radius = .all(26.0),
+        },
+    ) {
+        vstack(gap = 8.0) {
+            text(title.view(), role = .subheadline, weight = .some(FontWeight.SEMIBOLD))
+            text(request.view(), role = .body)
+
+            text("Must pass (one command per line)", role = .caption2, muted = true)
+            textArea(checks, placeholder = "No checks: the result will be unverified", minHeight = 56.0, maxHeight = 110.0, key = "contract-checks")
+            approve := fieldSubmitted()
+
+            text("May change (paths, comma separated; empty means anywhere)", role = .caption2, muted = true)
+            textField(touches, placeholder = "src/, docs/", key = "contract-touches")
+            approve = fieldSubmitted() || approve
+
+            text("You will check yourself (one per line, optional)", role = .caption2, muted = true)
+            textField(confirm, placeholder = "The empty state still reads well", key = "contract-confirm")
+            approve = fieldSubmitted() || approve
+
+            hstack(gap = 8.0, align = .center) {
+                if overBudget {
+                    text("Over budget: raise the cap first.", role = .caption, color = .some(th.warning))
+                }
+                spacer()
+                cancel := button("Cancel", variant = .ghost, tone = .neutral, size = .sm, key = "contract-cancel")
+                if cancel || keyPressed(.escape) {
+                    app.mutate { |inout s| s.draft.active = false }
+                    steerInput.set(String.from(request.view()))
+                }
+                run := button("Approve and run", variant = .solid, tone = .accent, size = .sm, disabled = overBudget, key = "contract-run")
+                if (run || approve) && !overBudget {
+                    c := checks.withRef { |v| String.from(v.view()) }
+                    t := touches.withRef { |v| String.from(v.view()) }
+                    y := confirm.withRef { |v| String.from(v.view()) }
+                    approveContract(app, showToast, c.view(), t.view(), y.view())
+                }
+            }
+        }
+    }
+}
+
+chatView :: fn(
+    app: State(CockpitState),
+    viewIdx: State(usize),
+    steerInput: State(String),
+    showToast: State(bool),
+    overBudget: bool,
+) {
+    idx := app.withRef { |s| s.activeTaskIdx }
+    stepCount := app.withRef { |s| s.tasks[idx].steps.len() }
+
+    vstack(gap = 0.0, flex = 1.0, align = .center) {
+        scrollView(flex = 1.0, key = "chat-scroll", style = .{ width = .percent(1.0) }) {
+            vstack(align = .center, style = .{ width = .percent(1.0) }) {
+                vstack(gap = 16.0, style = .{ width = .percent(1.0), maxWidth = 768.0, padding = Insets.symmetric(20.0, 24.0) }) {
+                    if stepCount == 0usize {
+                        hstack(gap = 8.0) {
+                            blob("+", candy(5usize), size = 44.0)
+                        }
+                        heading("What should we build?", role = .headline)
+                        text("Pick an idea or type your own. Replies and command output show up here.", role = .body, muted = true)
+                        if ideaCard("✓", "Fix a failing test", candy(2usize), "idea-test") {
+                            steerInput.set(String.from("Find the failing test and fix it"))
+                            focusField("steer-input")
+                        }
+                        if ideaCard("?", "Explain this repo", candy(3usize), "idea-explain") {
+                            steerInput.set(String.from("Explain how this repository is laid out"))
+                            focusField("steer-input")
+                        }
+                        if ideaCard("¶", "Tidy up the README", candy(1usize), "idea-readme") {
+                            steerInput.set(String.from("Tidy up the README"))
+                            focusField("steer-input")
+                        }
+                    }
+                    for si in 0usize..stepCount {
+                        asked := app.withRef { |s| String.from(s.tasks[idx].steps[si].title.view()) }
+                        reply := app.withRef { |s| String.from(s.tasks[idx].steps[si].output.view()) }
+                        status := app.withRef { |s| s.tasks[idx].steps[si].status }
+                        turn(app, viewIdx, showToast, si, asked.view(), reply.view(), status)
+                    }
+                    changesCard(app, viewIdx, showToast)
+                }
+            }
+        }
+        box(style = .{ width = .percent(1.0), maxWidth = 768.0, flexShrink = 0.0, padding = Insets.{ top = 0.0, right = 20.0, bottom = 8.0, left = 20.0 }, overflow = .visible }) {
+            busyOp := app.withRef { |s| String.from(s.busyOp.view()) }
+            if busyOp.view().len() > 0usize {
+                box(padding = Insets.symmetric(4.0, 6.0)) {
+                    working(busyOp.view(), "git-spin")
+                }
+            }
+            drafting := app.withRef { |s| s.draft.active }
+            if drafting {
+                contractCard(app, steerInput, showToast, overBudget)
+            } else {
+                agentComposer(app, steerInput, showToast, overBudget)
+            }
+        }
     }
 }

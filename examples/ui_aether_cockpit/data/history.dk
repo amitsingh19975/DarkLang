@@ -1,0 +1,132 @@
+//! What each run did to the files, so that it can be told apart and undone.
+//!
+//! A snapshot is a git tree of the whole working tree, written through a private copy of the
+//! index: your staged changes, branch and files are not touched. Undo restores only files
+//! that still hold exactly what the run left in them, so later work is never overwritten.
+
+use std.collections.vec.{ Vec }
+use std.core.assert.{ assert }
+use std.core.test.{ test }
+fs :: use std.fs
+use std.string.{ String }
+
+use .data_shell.{ runShellSync, shellQuote }
+
+/// The tree of the working tree as it is now, or empty outside a repository.
+takeSnapshot :: fn(root: str) -> String {
+    cmd := "d=$(mktemp -d) || exit 1; i=$(git rev-parse --git-path index) || exit 1; if [ -f \"$i\" ]; then cp \"$i\" \"$d/index\"; fi; GIT_INDEX_FILE=\"$d/index\" git add -A -- . ':(exclude,glob)**/build/**' ':(exclude,glob)**/target/**' ':(exclude,glob)**/node_modules/**' ':(exclude,glob)**/.aether/**' ':(exclude,glob)**/.claude/**' >/dev/null 2>&1; s=$?; if [ $s -eq 0 ]; then GIT_INDEX_FILE=\"$d/index\" git write-tree; s=$?; fi; rm -rf \"$d\"; exit $s"
+    res := runShellSync(root, cmd)
+    return if res.0 { String.from(res.1.view().trim()) } else { String.new() }
+}
+
+/// The commit checked out, or empty before the first one.
+headCommit :: fn(root: str) -> String {
+    res := runShellSync(root, "git rev-parse -q --verify HEAD")
+    return if res.0 { String.from(res.1.view().trim()) } else { String.new() }
+}
+
+/// The paths that differ between two snapshots.
+filesBetween :: fn(root: str, before: str, after: str) -> Vec(String) {
+    out := Vec(String).new()
+    if before.len() == 0usize || after.len() == 0usize || before == after { return out }
+    cmd := f"git -c core.quotepath=off diff-tree -r --no-renames --name-only {before} {after}"
+    res := runShellSync(root, cmd.view())
+    for line in res.1.view().lines() {
+        if line.len() > 0usize { out.push(String.from(line)) }
+    }
+    return out
+}
+
+/// What `path` holds in snapshot `tree`: a blob hash, or `none`.
+@private(file)
+recorded :: fn(root: str, tree: str, path: str) -> String {
+    spec := f"{tree}:{path}"
+    quoted := shellQuote(spec.view())
+    cmd := f"git rev-parse -q --verify {quoted.view()} || echo none"
+    res := runShellSync(root, cmd.view())
+    return String.from(res.1.view().trim())
+}
+
+/// What `path` holds on disk now, in the same terms as `recorded`.
+@private(file)
+present :: fn(root: str, path: str) -> String {
+    p := shellQuote(path)
+    cmd := f"if [ -L {p.view()} ]; then printf %s \"$(readlink {p.view()})\" | git hash-object --stdin; elif [ -f {p.view()} ]; then git hash-object -- {p.view()}; elif [ -e {p.view()} ]; then echo other; else echo none; fi"
+    res := runShellSync(root, cmd.view())
+    return String.from(res.1.view().trim())
+}
+
+/// Puts [`files`] back from what they were in [`to`], if every one of them still holds what
+/// it did in [`from`]. Returns the empty string, or why nothing (or not all) was changed.
+/// Redo is the same call with the two snapshots swapped.
+restoreRun :: fn(root: str, from: str, to: str, in files: Vec(String)) -> String {
+    edited := String.new()
+    for i in 0usize..files.len() {
+        path := files[i].view()
+        // git writes a name with quotes or line breaks in escaped form, which is not the file's name
+        if path.startsWith("\"") {
+            return f"Cannot undo: unusual file name {path}"
+        }
+        was := recorded(root, from, path)
+        now := present(root, path)
+        if now.view() != was.view() {
+            if edited.view().len() > 0usize { edited.pushStr(", ") }
+            edited.pushStr(path)
+        }
+    }
+    if edited.view().len() > 0usize {
+        return f"Nothing changed: edited since: {edited.view()}"
+    }
+
+    failed := String.new()
+    // removals first, so that a file can take the place of a directory the run made
+    for pass in 0usize..2usize {
+        for i in 0usize..files.len() {
+            path := files[i].view()
+            target := recorded(root, to, path)
+            removes := target.view() == "none"
+            if removes != (pass == 0usize) { continue }
+            p := shellQuote(path)
+            cmd := if removes {
+                f"rm -f -- {p.view()}"
+            } else {
+                f"git --literal-pathspecs restore --source={to} --worktree -- {p.view()}"
+            }
+            if !runShellSync(root, cmd.view()).0 {
+                if failed.view().len() > 0usize { failed.pushStr(", ") }
+                failed.pushStr(path)
+            }
+        }
+    }
+    if failed.view().len() > 0usize {
+        return f"Could not restore: {failed.view()}"
+    }
+    return String.new()
+}
+
+#[test]
+`undo and redo put a run's files back and leave later edits alone` :: fn() {
+    made := runShellSync("", "d=$(mktemp -d) && cd \"$d\" && git init -q && printf one > a.txt && printf keep > 'b c.txt' && git add -A && git -c user.name=t -c user.email=t@t commit -qm init && printf staged > s.txt && git add s.txt && pwd")
+    root := String.from(made.1.view().trim())
+    assert(made.0 && root.view().len() > 0usize)
+
+    before := takeSnapshot(root.view())
+    _ = runShellSync(root.view(), "printf two > a.txt; rm 'b c.txt'; printf new > n.txt; mkdir -p build && printf x > build/o")
+    after := takeSnapshot(root.view())
+    files := filesBetween(root.view(), before.view(), after.view())
+    assert(files.len() == 3usize)
+
+    assert(restoreRun(root.view(), after.view(), before.view(), &files).view() == "")
+    state := runShellSync(root.view(), "cat a.txt 'b c.txt'; ls n.txt 2>/dev/null; git diff --cached --name-only")
+    assert(state.1.view().trim() == "onekeeps.txt")
+
+    assert(restoreRun(root.view(), before.view(), after.view(), &files).view() == "")
+    assert(runShellSync(root.view(), "cat a.txt n.txt").1.view() == "twonew")
+
+    // a later edit blocks the whole undo
+    _ = runShellSync(root.view(), "printf mine > n.txt")
+    why := restoreRun(root.view(), after.view(), before.view(), &files)
+    assert(why.view().contains("n.txt"))
+    assert(runShellSync(root.view(), "cat a.txt n.txt").1.view() == "twomine")
+    _ = fs.removeDirAll(root.view())
+}

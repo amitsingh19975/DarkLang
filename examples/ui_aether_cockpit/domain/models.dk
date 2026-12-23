@@ -1,6 +1,7 @@
 //! Domain models, state structures, and formatting utilities for Aether Cockpit.
 
 use std.collections.vec.{ Vec }
+use std.core.option.{ Option }
 use std.db.{ col, table }
 use std.string.{ String }
 use std.ui.{ State, Tone }
@@ -32,22 +33,22 @@ TaskStatus :: enum {
     needsReview,
     running,
     verified,
-    pausedByBudget,
+    failed,
 }
 
 extend TaskStatus {
     label :: fn(self) -> str = match self {
-        .needsReview => "Needs Review",
-        .running => "Running",
-        .verified => "Verified",
-        .pausedByBudget => "Paused by Budget",
+        .needsReview => "Needs you",
+        .running => "Working",
+        .verified => "Done",
+        .failed => "Failed",
     }
 
     tone :: fn(self) -> Tone = match self {
         .needsReview => .warning,
         .running => .accent,
         .verified => .success,
-        .pausedByBudget => .danger,
+        .failed => .danger,
     }
 }
 
@@ -85,11 +86,37 @@ DiffState :: enum {
 
 // MARK: Core Records
 
+EvidenceLine :: struct {
+    tone: Tone,
+    text: String,
+}
+
+/// What the editor found out about a run by itself.
+Proof :: struct {
+    /// Empty when the run had no contract.
+    verdict: String,
+    tone: Tone,
+    lines: Vec(EvidenceLine),
+}
+
+/// An agent request waiting for the user to agree what counts as done.
+Draft :: struct {
+    id: i64,
+    active: bool,
+    taskIdx: usize,
+    runner: String,
+    request: String,
+    prompt: String,
+}
+
 PlanStep :: struct {
+    proof: Proof,
     title: String,
     detail: String,
     status: StepStatus,
     time: String,
+    /// What the command printed, shown as the reply.
+    output: String,
 }
 
 DiffCheck :: struct {
@@ -134,6 +161,13 @@ AgentTask :: struct {
     steps: Vec(PlanStep),
     diffs: Vec(SemanticDiff),
     logs: Vec(LogEntry),
+    /// The user has dealt with the last result, so it is off the queue.
+    reviewed: bool = false,
+    /// Set when the task works in its own copy of the repository (`workDir`): the tree its
+    /// changes are counted from.
+    base: String = .new(),
+    /// Its copy was removed, so it is off the list.
+    closed: bool = false,
 }
 
 ContextModuleMeta :: struct {
@@ -176,7 +210,48 @@ CanvasNode :: struct {
     tone: Tone,
 }
 
+/// What one run did to the files.
+RunRecord :: struct {
+    id: i64,
+    taskIdx: usize,
+    stepIdx: usize,
+    runner: String,
+    request: String,
+    /// Snapshots of the working tree before and after.
+    before: String,
+    after: String,
+    files: Vec(String),
+    /// Another run changed files at the same time, so this one's cannot be told apart.
+    overlapped: bool = false,
+    committed: bool = false,
+    undone: bool = false,
+    /// The folder whose files changed.
+    dir: String = .new(),
+    /// For a merge from a task's copy: that task, and its base before and after.
+    source: Option(usize) = .none,
+    baseBefore: String = .new(),
+    baseAfter: String = .new(),
+}
+
+/// A run that was started, to tell whether two worked on one folder at once.
+RunStart :: struct {
+    dir: String,
+    done: bool = false,
+}
+
+/// Something waiting on the user.
+Attention :: struct {
+    taskIdx: usize,
+    reason: String,
+    tone: Tone,
+}
+
 CockpitState :: struct {
+    runs: Vec(RunRecord),
+    starts: Vec(RunStart),
+    /// The git work going on in the background, or empty. It holds off other changes to files.
+    busyOp: String,
+    draft: Draft,
     workspaceRoot: String,
     repoName: String,
     gitBranch: String,
@@ -232,7 +307,7 @@ makeDefaultCanvasNodes :: fn(
         kind = String.from("AGENT RUN"),
         title = String.from(activeTask),
         subtitle = String.from("Background OS Process · ACP"),
-        detail = String.from("Streams live stdout/stderr directly into Sandbox Inspector."),
+        detail = String.from("Streams live stdout/stderr directly into the Inspector."),
         x = 104.0,
         y = 212.0,
         w = 266.0,
@@ -265,26 +340,120 @@ clearTaskLogs :: fn(inout task: AgentTask) {
     task.logs.clear()
 }
 
+noProof :: fn() -> Proof = .{
+    verdict = String.new(),
+    tone = .neutral,
+    lines = Vec(EvidenceLine).new(),
+}
+
+noDraft :: fn() -> Draft = .{
+    id = 0i64,
+    active = false,
+    taskIdx = 0usize,
+    runner = String.new(),
+    request = String.new(),
+    prompt = String.new(),
+}
+
 pushTaskStep :: fn(inout task: AgentTask, title: str, detail: str, status: StepStatus, time: str) {
     task.steps.push(PlanStep.{
         title = String.from(title),
         detail = String.from(detail),
         status = status,
         time = String.from(time),
+        output = String.new(),
+        proof = noProof(),
     })
 }
 
-updateLastStep :: fn(inout task: AgentTask, ok: bool) {
-    if task.steps.len() > 0usize {
-        last := task.steps.len() - 1usize
-        task.steps[last].status = if ok { StepStatus.done } else { StepStatus.paused }
-        task.steps[last].time = if ok { String.from("ok") } else { String.from("err") }
-        task.steps[last].detail = if ok {
-            String.from("Completed with exit code 0.")
-        } else {
-            String.from("Exited with non-zero status — check Sandbox Logs.")
+/// Records how the run of step [`si`] ended.
+finishStep :: fn(inout task: AgentTask, si: usize, ok: bool, output: str) {
+    if si >= task.steps.len() { return }
+    task.steps[si].output = String.from(output)
+    task.steps[si].status = if ok { StepStatus.done } else { StepStatus.paused }
+    task.steps[si].time = if ok { String.from("ok") } else { String.from("err") }
+    task.steps[si].detail = if ok {
+        String.from("Completed with exit code 0.")
+    } else {
+        String.from("Exited with non-zero status — check the Inspector logs.")
+    }
+}
+
+setProof :: fn(inout task: AgentTask, si: usize, in proof: Proof) {
+    if si >= task.steps.len() { return }
+    lines := Vec(EvidenceLine).new()
+    for i in 0usize..proof.lines.len() {
+        lines.push(EvidenceLine.{ tone = proof.lines[i].tone, text = String.from(proof.lines[i].text.view()) })
+    }
+    task.steps[si].proof = Proof.{
+        verdict = String.from(proof.verdict.view()),
+        tone = proof.tone,
+        lines = lines,
+    }
+}
+
+// MARK: Attention Queue
+
+/// Why task [`ti`] is waiting on the user and how urgent it is (0 first), if it is.
+@private(file)
+waiting :: fn(in st: CockpitState, ti: usize) -> Option((usize, Attention)) {
+    if st.tasks[ti].closed { return .none }
+    if st.draft.active && st.draft.taskIdx == ti {
+        return .some((1usize, Attention.{ taskIdx = ti, reason = String.from("Agree the contract"), tone = .accent }))
+    }
+    status := st.tasks[ti].status
+    if status == .running || st.tasks[ti].reviewed { return .none }
+    last := st.tasks[ti].steps.len()
+    proofTone := if last > 0usize && st.tasks[ti].steps[last - 1usize].proof.verdict.view().len() > 0usize {
+        st.tasks[ti].steps[last - 1usize].proof.tone
+    } else {
+        Tone.neutral
+    }
+    if status == .failed || proofTone == .danger {
+        why := if proofTone == .danger { String.from("Checks failed") } else { String.from("Run failed") }
+        return .some((0usize, Attention.{ taskIdx = ti, reason = why, tone = .danger }))
+    }
+    if proofTone == .warning {
+        return .some((2usize, Attention.{ taskIdx = ti, reason = String.from("Check the warnings"), tone = .warning }))
+    }
+    if status == .needsReview {
+        return .some((3usize, Attention.{ taskIdx = ti, reason = String.from("Review the changes"), tone = .warning }))
+    }
+    return .none
+}
+
+/// What is waiting on the user, the most urgent first.
+attentionQueue :: fn(in st: CockpitState) -> Vec(Attention) {
+    out := Vec(Attention).new()
+    for rank in 0usize..4usize {
+        for ti in 0usize..st.tasks.len() {
+            if waiting(&st, ti) is .some(found) && found.0 == rank {
+                out.push(Attention.{ taskIdx = ti, reason = String.from(found.1.reason.view()), tone = found.1.tone })
+            }
         }
     }
+    return out
+}
+
+/// Whether something is running in [`dir`].
+isBusy :: fn(in st: CockpitState, dir: str) -> bool {
+    for i in 0usize..st.starts.len() {
+        if !st.starts[i].done && st.starts[i].dir.view() == dir { return true }
+    }
+    return false
+}
+
+/// The last run that changed [`path`] in [`dir`] and still stands.
+runThatChanged :: fn(in st: CockpitState, dir: str, path: str) -> Option(usize) {
+    i := st.runs.len()
+    while i > 0usize {
+        i -= 1usize
+        if st.runs[i].undone || st.runs[i].dir.view() != dir { continue }
+        for f in 0usize..st.runs[i].files.len() {
+            if st.runs[i].files[f].view() == path { return .some(i) }
+        }
+    }
+    return .none
 }
 
 totalSessionSpend :: fn(in st: CockpitState) -> f32 {
@@ -295,7 +464,12 @@ totalSessionSpend :: fn(in st: CockpitState) -> f32 {
     return sum
 }
 
-triggerToast :: fn(app: State(CockpitState), showToast: State(bool), msg: str, tone: Tone = .accent) {
+triggerToast :: fn(
+    app: State(CockpitState),
+    showToast: State(bool),
+    msg: str,
+    tone: Tone = .accent,
+) {
     app.mutate { |inout s|
         s.toastMsg = String.from(msg)
         s.toastTone = tone

@@ -18,7 +18,7 @@ use std.gfx.display_list.{ Canvas, DisplayList, DrawCmd, ImageId }
 use std.gfx.layout.{ Align, DisplayMode, FlexDirection, LayoutStyle, LayoutTree, Measurer, NodeId, Overflow }
 use std.gfx.path.{ Path }
 use std.gfx.software.{ SoftwareRenderer }
-use std.gfx.text.{ BitmapTextBackend, FontWeight, GlyphAtlas, TextBackend, TextLayout, TextLayoutOptions, TextStyle, layoutTextFitting }
+use std.gfx.text.{ BitmapTextBackend, FontWeight, GlyphAtlas, TextBackend, TextLayout, TextLayoutOptions, TextRange, TextStyle, layoutTextFitting }
 use std.hash.{ DefaultHasher, Hasher }
 use std.io.{ println }
 use std.string.{ String }
@@ -30,6 +30,7 @@ use std.ui.anim.{ AnimTrack, Animatable, Animation }
 use std.ui.state.{ ModalEntry, Signal, State, UiSession, activeSession, activeTheme, withSession }
 use std.ui.style.{ Style }
 use std.ui.theme.{ ControlSize, Elevation, Theme, Tone, Variant }
+use std.ui.platform.{ clipboardSet, isPrimaryShortcutMod }
 use std.window.{ Event, Key, Modifiers, MouseButton, Window, WindowConfig }
 use.syntax std.core.syntax
 
@@ -410,6 +411,8 @@ UiFrame :: struct: ~Send, ~Sync {
     customLists: Vec(DisplayList) = .new(),
     annotatedStrings: Vec(AnnotatedString) = .new(),
     pending: PendingInput,
+    /// Whether the text field declared last was submitted this frame.
+    submitted: bool = false,
     /// The modal layers of the last layout, bottom to top. The last one takes the input.
     modals: Vec(usize) = .new(),
 }
@@ -931,6 +934,81 @@ extend UiFrame {
         return bestIdx
     }
 
+    /// Whether node [`i`] is plain text a pointer may select: on desktop, and not part of something clickable.
+    @private(file)
+    isSelectableText :: fn(in self, i: usize) -> bool {
+        if self.nodes[i].kind != .text || self.nodes[i].theme.density == .touch || self.isInert(i) {
+            return false
+        }
+        cur: Option(usize) = .some(i)
+        while cur is .some(c) {
+            // a modal layer takes outside clicks, which does not make its content clickable
+            if self.nodes[c].style.modal { break }
+            kind := self.nodes[c].kind
+            if self.nodes[c].interactive || kind == .button || kind == .toggle || kind == .checkbox {
+                return false
+            }
+            cur = self.nodes[c].parent
+        }
+        return true
+    }
+
+    /// The topmost selectable text at [`p`], unless a control covers it there.
+    textAt :: fn(in self, p: f32x2) -> Option(usize) {
+        found: Option(usize) = .none
+        i := self.nodes.len()
+        while i > 0usize {
+            i -= 1usize
+            if !self.isSelectableText(i) { continue }
+            r := self.layoutTree.rectOf(NodeId.{ raw = i.to(u32) })
+            if !r.contains(p) || self.isClippedAt(i, p) { continue }
+            if found is .none || self.effectiveZIndex(i) > self.effectiveZIndex(found ?? i) {
+                found = .some(i)
+            }
+        }
+        if found is .some(t) && self.hitTest(p) is .some(h) {
+            covers := self.nodes[h].kind != .scrollView && !self.nodes[h].style.modal
+            if covers && self.effectiveZIndex(h) >= self.effectiveZIndex(t) {
+                return .none
+            }
+        }
+        return found
+    }
+
+    /// Starts a selection on the text field or plain text under the pointer, and drops the one elsewhere.
+    @private(file)
+    pressText :: fn(in self, p: f32x2, shift: bool, inout session: UiSession) {
+        field: Option(usize) = .none
+        if self.hitTest(p) is .some(h) && self.nodes[h].kind == .textField {
+            field = .some(h)
+        }
+        plain := if field is .none { self.textAt(p) } else { Option(usize).none }
+        previous := session.textSelection
+        session.textSelection = .none
+        session.textPointer = .none
+        target := if field is .some(f) { Option(usize).some(f) } else { plain }
+        idx := target ?? return
+        id := self.nodes[idx].id
+        clicks := 1u8
+        if session.lastTextPress is .some(last) && last.0 == id && last.1.elapsed().asMillis() < 500 {
+            if (last.2.x - p.x).abs() < 4.0 && (last.2.y - p.y).abs() < 4.0 {
+                clicks = last.3 % 3u8 + 1u8
+            }
+        }
+        session.lastTextPress = .some((id, Instant.now(), p, clicks))
+        had := if plain is .some(_) {
+            previous is .some(old) && old == id
+        } else {
+            session.focusedId is .some(old) && old == id
+        }
+        if plain is .some(_) {
+            session.textSelection = .some(id)
+            session.focusedId = .none
+            session.textInputActive = false
+        }
+        session.textPointer = .some(.{ id = id, press = p, at = p, clicks = clicks, extend = shift && had, released = false })
+    }
+
     /// Returns the index of the node matching [`id`], if present in this frame.
     findNodeIndex :: fn(in self, id: UiId) -> Option(usize) {
         for i in 0usize..self.nodes.len() {
@@ -946,15 +1024,15 @@ extend UiFrame {
         in self,
         canvas: inout Canvas,
         textBackend: inout some TextBackend,
-        in session: UiSession,
+        inout session: UiSession,
     ) {
         ring: Option(FocusRing) = .none
         match self.root {
-            .some(r) => self.paintNode(r, &canvas, &textBackend, session, &ring),
+            .some(r) => self.paintNode(r, &canvas, &textBackend, &session, &ring),
             .none => {},
         }
         for k in 0usize..self.modals.len() {
-            self.paintNode(self.modals[k], &canvas, &textBackend, session, &ring)
+            self.paintNode(self.modals[k], &canvas, &textBackend, &session, &ring)
         }
         if ring is .some(focus) {
             self.paintFocusRing(focus, &canvas)
@@ -992,7 +1070,7 @@ extend UiFrame {
         idx: usize,
         canvas: inout Canvas,
         textBackend: inout some TextBackend,
-        in session: UiSession,
+        inout session: UiSession,
         ring: inout Option(FocusRing),
     ) {
         r := self.layoutTree.rectOf(NodeId.{ raw = idx.to(u32) })
@@ -1161,7 +1239,12 @@ extend UiFrame {
                 } else {
                     r.y
                 }
-                canvas.drawText(layout, f32x2.new(r.x, ty))
+                origin := f32x2.new(r.x, ty)
+                resolveTextPointer(id, &layout, origin, self.nodes[idx].label.view(), &session)
+                if session.textSelection is .some(sel) && sel == id {
+                    paintSelection(&canvas, &layout, origin, id, self.nodes[idx].label.len(), session, th.accent.mulAlpha(0.35))
+                }
+                canvas.drawText(layout, origin)
             },
             .richText => {
                 if self.nodes[idx].annotatedIdx is .some(ai) {
@@ -1646,18 +1729,9 @@ extend UiFrame {
                 } else {
                     f32x2.new(inner.x, inner.y)
                 }
+                resolveTextPointer(id, &layout, origin, self.nodes[idx].label.view(), &session)
                 if isFocused && hasText {
-                    len := self.nodes[idx].label.len()
-                    caretPos := session.caretOf(id, len).min(len)
-                    anchorPos := session.selectionAnchorOf(id, caretPos).min(len)
-                    if anchorPos != caretPos {
-                        lo := anchorPos.min(caretPos)
-                        hi := anchorPos.max(caretPos)
-                        rLo := layout.caretRect(lo, 1.5)
-                        rHi := layout.caretRect(hi, 1.5)
-                        selRect := Rect.new(rLo.x, rLo.y, (rHi.x - rLo.x).max(2.0), rLo.h)
-                        canvas.fillRect(selRect.offset(origin), Paint.color(th.accent.mulAlpha(0.35)))
-                    }
+                    paintSelection(&canvas, &layout, origin, id, self.nodes[idx].label.len(), session, th.accent.mulAlpha(0.35))
                 }
                 canvas.drawText(layout, origin)
                 if isFocused {
@@ -1749,7 +1823,7 @@ extend UiFrame {
             } else if self.nodes[c].style.zIndex > 0 {
                 hasElevated = true
             } else {
-                self.paintNode(c, &canvas, &textBackend, session, &ring)
+                self.paintNode(c, &canvas, &textBackend, &session, &ring)
             }
             cur = self.nodes[c].nextSibling
         }
@@ -1757,7 +1831,7 @@ extend UiFrame {
             cur2 := self.nodes[idx].firstChild
             while cur2 is .some(c) {
                 if self.nodes[c].style.zIndex > 0 && !self.nodes[c].style.modal {
-                    self.paintNode(c, &canvas, &textBackend, session, &ring)
+                    self.paintNode(c, &canvas, &textBackend, &session, &ring)
                 }
                 cur2 = self.nodes[c].nextSibling
             }
@@ -1819,6 +1893,16 @@ extend UiFrame {
         match ev {
             .mouseMoved(p) => {
                 session.pointerPos = p
+                selecting := false
+                if session.textPointer is .some(tp) && !tp.released {
+                    selecting = true
+                    next := tp
+                    next.at = p
+                    session.textPointer = .some(next)
+                    session.markDirty()
+                }
+                overField := self.hitTest(p) is .some(h) && self.nodes[h].kind == .textField
+                session.cursorShape = if selecting || overField || self.textAt(p) is .some(_) { .text } else { .arrow }
                 nextHover := match self.hitTest(p) {
                     .some(idx) => Option(UiId).some(self.nodes[idx].id),
                     .none => Option(UiId).none,
@@ -1855,9 +1939,11 @@ extend UiFrame {
                     }
                 }
             },
-            .mouseDown(btn, p, _) => {
+            .mouseDown(btn, p, mods) => {
                 if btn != .left { return }
                 session.pointerPos = p
+                self.pressText(p, mods.shift, &session)
+                session.markDirty()
                 session.pointerDown = true
                 session.focusVisible = false
                 match self.hitTest(p) {
@@ -1892,8 +1978,6 @@ extend UiFrame {
                                     self.pending.dragRatio = .some((id, ratio))
                                 }
                             }
-                        } else if self.nodes[idx].kind == .textField {
-                            session.setCaret(id, self.nodes[idx].label.len())
                         }
                         self.updateTextInputActive(&session)
                         session.markDirty()
@@ -1909,6 +1993,13 @@ extend UiFrame {
                 if btn != .left { return }
                 session.pointerDown = false
                 session.endScrollDrag()
+                if session.textPointer is .some(tp) {
+                    next := tp
+                    next.at = p
+                    next.released = true
+                    session.textPointer = .some(next)
+                    session.markDirty()
+                }
                 if session.activeId is .some(aid) {
                     if self.hitTest(p) is .some(idx) && self.nodes[idx].id == aid {
                         kind := self.nodes[idx].kind
@@ -1976,6 +2067,17 @@ extend UiFrame {
                 }
             },
             .keyDown(k, mods) => {
+                if k == .c && isPrimaryShortcutMod(mods) && session.textSelection is .some(sel) && self.findNodeIndex(sel) is .some(idx) {
+                    bytes := self.nodes[idx].label.view().asBytes()
+                    caret := session.caretOf(sel, 0usize).min(bytes.len())
+                    anchor := session.selectionAnchorOf(sel, caret).min(bytes.len())
+                    lo := anchor.min(caret)
+                    hi := anchor.max(caret)
+                    if lo != hi {
+                        clipboardSet(unsafe { str.fromBytesUnchecked(bytes[lo..hi]) })
+                        return
+                    }
+                }
                 if k == .tab {
                     session.focusVisible = true
                     session.focusedId = session.a11yTree.nextFocusable(session.focusedId, backwards = mods.shift)
@@ -2374,7 +2476,7 @@ extend UiHarness {
 
             rendererPtr.*.clear(sessionPtr.*.theme.bg)
             canvas := Canvas.new()
-            framePtr.*.paint(&canvas, &tbPtr.*, sessionPtr.*)
+            framePtr.*.paint(&canvas, &tbPtr.*, &sessionPtr.*)
             dl := canvas.finish()
             rendererPtr.*.render(dl, vp.size(), &tbPtr.*, &atlasPtr.*)
             sessionPtr.*.markRendered()
@@ -2416,5 +2518,76 @@ extend UiHarness {
             self.step(&view)
         }
         return hadWork
+    }
+}
+
+// MARK: Text selection
+
+@private(file)
+isWordByte :: fn(b: u8) -> bool = b >= 128u8 || b == 95u8 || (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+
+/// The start of the word `at` is in, or `at` itself outside a word.
+@private(file)
+wordStart :: fn(text: str, at: usize) -> usize {
+    bytes := text.asBytes()
+    i := at
+    while i > 0usize && isWordByte(bytes[i - 1usize]) { i -= 1usize }
+    return i
+}
+
+/// The end of the word `at` is in, or `at` itself outside a word.
+@private(file)
+wordEnd :: fn(text: str, at: usize) -> usize {
+    bytes := text.asBytes()
+    i := at
+    while i < bytes.len() && isWordByte(bytes[i]) { i += 1usize }
+    return i
+}
+
+/// Turns the pointer's press and position over [`layout`] into an anchor and a caret for node [`id`].
+@private(file)
+resolveTextPointer :: fn(id: UiId, in layout: TextLayout, origin: f32x2, text: str, inout session: UiSession) {
+    tp := session.textPointer ?? return
+    if tp.id != id { return }
+    len := text.len()
+    anchor := layout.hitTest(tp.press - origin).min(len)
+    caret := layout.hitTest(tp.at - origin).min(len)
+    if tp.extend {
+        anchor = session.selectionAnchorOf(id, caret).min(len)
+    }
+    if tp.clicks == 2u8 {
+        if anchor <= caret {
+            anchor = wordStart(text, anchor)
+            caret = wordEnd(text, caret)
+        } else {
+            anchor = wordEnd(text, anchor)
+            caret = wordStart(text, caret)
+        }
+    } else if tp.clicks == 3u8 {
+        anchor = 0usize
+        caret = len
+    }
+    session.setSelection(id, anchor, caret)
+    if tp.released {
+        session.textPointer = .none
+    }
+}
+
+@private(file)
+paintSelection :: fn(
+    canvas: inout Canvas,
+    in layout: TextLayout,
+    origin: f32x2,
+    id: UiId,
+    len: usize,
+    in session: UiSession,
+    color: Color,
+) {
+    caret := session.caretOf(id, len).min(len)
+    anchor := session.selectionAnchorOf(id, caret).min(len)
+    if anchor == caret { return }
+    rects := layout.selectionRects(TextRange.{ start = anchor.min(caret), end = anchor.max(caret) })
+    for i in 0usize..rects.len() {
+        canvas.fillRect(rects[i].offset(origin), Paint.color(color))
     }
 }

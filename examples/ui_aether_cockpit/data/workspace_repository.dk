@@ -3,7 +3,12 @@
 //! Built directly on `std.process.Command`, `std.fs`, `std.path.Path`, `str.trim/lines/split`,
 //! and `std.ui.task.spawnBg` so every action in Aether Cockpit operates on the real local repo.
 
+use .data_shell.{ runShellSync, shellQuote }
+use .data_history.{ filesBetween, headCommit, restoreRun, takeSnapshot }
+use .data_copies.{ Applied, TaskCopy, applyCopy, createCopy, listCopies, rememberBase, removeCopy }
+use .data_verify.{ baseCommit, snapshot, verify }
 use std.collections.vec.{ Vec }
+use std.core.option.{ Option }
 use std.db.{ Database, Prefs, all, deleteById, insert, migrate }
 fs :: use std.fs
 use std.path.{ Path }
@@ -29,7 +34,14 @@ use .domain_models.{
     pushTaskLog,
     pushTaskStep,
     triggerToast,
-    updateLastStep,
+    finishStep,
+    noDraft,
+    noProof,
+    setProof,
+    Proof,
+    RunRecord,
+    RunStart,
+    isBusy,
 }
 
 // MARK: Shell, Clipboard & Text Helpers (Built on stdlib)
@@ -43,24 +55,6 @@ collectLines :: fn(text: str, maxLines: usize = 400usize) -> Vec(String) {
         out.push(String.from(line))
     }
     return out
-}
-
-runShellSync :: fn(dir: str, cmdStr: str) -> (bool, String, String) {
-    cmd := Command.new("/bin/sh")
-    cmd.arg("-c")
-    cmd.arg(cmdStr)
-    if dir.len() > 0usize {
-        cmd.currentDir(dir)
-    }
-    return match cmd.output() {
-        .ok(out) => {
-            ok := out.status.success()
-            so := match out.stdoutString() { .ok(s) => s, .err(_) => String.from("") }
-            se := match out.stderrString() { .ok(s) => s, .err(_) => String.from("") }
-            (ok, so, se)
-        },
-        .err(_) => (false, String.from(""), String.from("Failed to spawn /bin/sh")),
-    }
 }
 
 copyToClipboard :: fn(value: str) -> bool {
@@ -115,9 +109,69 @@ readCodeFileLines :: fn(root: str, relPath: str) -> Vec(String) {
 
 // MARK: Real Git Diff Scanner -> Semantic Diff Cards
 
+diffCard :: fn(filePath: str, diffLines: move Vec(String), impact: str, state: DiffState) -> SemanticDiff {
+    rows := diffLines
+    added := 0i64
+    removed := 0i64
+    for li in 0usize..rows.len() {
+        lv := rows[li].view()
+        if lv.startsWith("+") && !lv.startsWith("+++") {
+            added += 1i64
+        } else if lv.startsWith("-") && !lv.startsWith("---") {
+            removed += 1i64
+        }
+    }
+    if rows.len() == 0usize {
+        rows.push(f"+++ b/{filePath} (new / untracked file)")
+    }
+    risk := if added + removed > 120i64 { "Medium Risk" } else { "Low Risk" }
+    checks := Vec(DiffCheck).new()
+    checks.push(DiffCheck.{ label = String.from("Delta"), value = f"+{added} / -{removed} lines", ok = true })
+    checks.push(DiffCheck.{ label = String.from("Status"), value = String.from(impact), ok = true })
+    return SemanticDiff.{
+        filePath = String.from(filePath),
+        title = f"Changes in {filePath}",
+        impact = String.from(impact),
+        risk = String.from(risk),
+        summary = f"+{added} −{removed}",
+        checks = checks,
+        rawLines = rows,
+        state = state,
+        showRaw = false,
+    }
+}
+
+/// The changes of a task's own copy, committed or not, counted from `base`.
+scanCopyDiffs :: fn(dir: str, base: str) -> Vec(SemanticDiff) {
+    diffs := Vec(SemanticDiff).new()
+    tree := takeSnapshot(dir)
+    files := filesBetween(dir, base, tree.view())
+    for i in 0usize..files.len().min(40usize) {
+        p := shellQuote(files[i].view())
+        cmd := f"git --literal-pathspecs diff {base} {tree.view()} -- {p.view()}"
+        res := runShellSync(dir, cmd.view())
+        lines := collectLines(res.1.view(), maxLines = 120usize)
+        diffs.push(diffCard(files[i].view(), lines, "In this copy", .pending))
+    }
+    return diffs
+}
+
+/// The changes of the folder `dir`: counted from `base` for a task's copy, else uncommitted.
+diffsOf :: fn(dir: str, base: str) -> Vec(SemanticDiff) =
+    if base.len() > 0usize { scanCopyDiffs(dir, base) } else { scanGitDiffs(dir) }
+
+isGenerated :: fn(path: str) -> bool {
+    for part in path.split("/") {
+        if part == "build" || part == "target" || part == "node_modules" || part == ".aether" || part == ".claude" {
+            return true
+        }
+    }
+    return false
+}
+
 scanGitDiffs :: fn(root: str) -> Vec(SemanticDiff) {
     diffs := Vec(SemanticDiff).new()
-    stRes := runShellSync(root, "git status --porcelain 2>/dev/null")
+    stRes := runShellSync(root, "git -c core.quotepath=off status --porcelain --untracked-files=all 2>/dev/null")
     if !stRes.0 {
         return diffs
     }
@@ -138,12 +192,18 @@ scanGitDiffs :: fn(root: str) -> Vec(SemanticDiff) {
             String.from("")
         }
         filePath := String.from(tail.view().trim())
-        if filePath.view().len() == 0usize {
+        // Untracked build outputs and tool state are not work to review.
+        if filePath.view().len() == 0usize || (xy0 == 63u8 && isGenerated(filePath.view())) {
             continue
         }
         count += 1usize
 
-        diffCmd := f"git diff -- \"{filePath.view()}\" 2>/dev/null"
+        // A new file has nothing to compare with, so it is compared with an empty one.
+        diffCmd := if xy0 == 63u8 {
+            f"git diff --no-index -- /dev/null \"{filePath.view()}\" 2>/dev/null"
+        } else {
+            f"git diff -- \"{filePath.view()}\" 2>/dev/null"
+        }
         dRes := runShellSync(root, diffCmd.view())
         diffLines := collectLines(dRes.1.view(), maxLines = 120usize)
         if diffLines.len() == 0usize {
@@ -152,47 +212,15 @@ scanGitDiffs :: fn(root: str) -> Vec(SemanticDiff) {
             diffLines = collectLines(sRes.1.view(), maxLines = 120usize)
         }
 
-        added := 0i64
-        removed := 0i64
-        for li in 0usize..diffLines.len() {
-            lv := diffLines[li].view()
-            if lv.startsWith("+") && !lv.startsWith("+++") {
-                added += 1i64
-            } else if lv.startsWith("-") && !lv.startsWith("---") {
-                removed += 1i64
-            }
-        }
-        if diffLines.len() == 0usize {
-            diffLines.push(f"+++ b/{filePath.view()} (new / untracked file)")
-        }
-
         impact := if xy0 == 63u8 {
-            String.from("New File")
+            "New File"
         } else if xy0 != 32u8 && xy1 == 32u8 {
-            String.from("Staged")
+            "Staged"
         } else {
-            String.from("Working Tree")
+            "Working Tree"
         }
-        risk := if added + removed > 120i64 {
-            String.from("Medium Risk")
-        } else {
-            String.from("Low Risk")
-        }
-        checks := Vec(DiffCheck).new()
-        checks.push(DiffCheck.{ label = String.from("Delta"), value = f"+{added} / -{removed} lines", ok = true })
-        checks.push(DiffCheck.{ label = String.from("Status"), value = String.from(impact.view()), ok = true })
-
-        diffs.push(SemanticDiff.{
-            filePath = String.from(filePath.view()),
-            title = f"Changes in {filePath.view()}",
-            impact = impact,
-            risk = risk,
-            summary = f"Real git diff for {filePath.view()} (+{added} insertions, -{removed} deletions). Click Raw Diff to inspect exact hunks or Accept to stage with git add.",
-            checks = checks,
-            rawLines = diffLines,
-            state = if xy0 != 32u8 && xy0 != 63u8 && xy1 == 32u8 { DiffState.accepted } else { DiffState.pending },
-            showRaw = false,
-        })
+        state := if xy0 != 32u8 && xy0 != 63u8 && xy1 == 32u8 { DiffState.accepted } else { DiffState.pending }
+        diffs.push(diffCard(filePath.view(), diffLines, impact, state))
     }
     return diffs
 }
@@ -365,28 +393,15 @@ makeInitialCockpitState :: fn() -> CockpitState {
 
     tasks := Vec(AgentTask).new()
     steps := Vec(PlanStep).new()
-    steps.push(PlanStep.{
-        title = f"Attached to local git repo: {repo.view()}",
-        detail = f"Branch `{branch.view()}` · root `{root.view()}`",
-        status = .done,
-        time = String.from("ready"),
-    })
-    steps.push(PlanStep.{
-        title = f"Scanned working tree ({dirtyCount} modified file(s))",
-        detail = String.from("Use Semantic Diff to inspect real hunks, stage with git add, or reject to .aether/cockpit.db (SQLite)."),
-        status = if dirtyCount > 0usize { StepStatus.review } else { StepStatus.done },
-        time = String.from("live"),
-    })
-
     logs := Vec(LogEntry).new()
     logs.push(LogEntry.{ time = String.from("boot"), level = String.from("INFO"), msg = f"Workspace root: {root.view()}" })
     logs.push(LogEntry.{ time = String.from("boot"), level = String.from("GIT"), msg = f"Branch: {branch.view()} · {dirtyCount} dirty file(s)" })
-    logs.push(LogEntry.{ time = String.from("boot"), level = String.from("ACP"), msg = String.from("Ready — spawn claude / codex / gemini / shell tasks or steer below.") })
+    logs.push(LogEntry.{ time = String.from("boot"), level = String.from("ACP"), msg = String.from("Ready. Start a task or type below.") })
 
     tasks.push(AgentTask.{
         id = 1i64,
-        title = f"Workspace · {repo.view()}",
-        model = String.from("Local Git + Shell"),
+        title = String.from("Working tree"),
+        model = String.from("Claude Code"),
         command = String.from("git status -s"),
         status = if dirtyCount > 0usize { TaskStatus.needsReview } else { TaskStatus.verified },
         port = 5174i64,
@@ -397,15 +412,46 @@ makeInitialCockpitState :: fn() -> CockpitState {
         workDir = String.from(root.view()),
         file = String.from(firstFile.view()),
         invariant = String.from("Keep all builds & tests green before staging. Log rejected approaches to .aether/cockpit.db (SQLite)."),
-        specNote = f"Real repository control plane for {root.view()}",
+        specNote = f"Applies to every task in {repo.view()}",
         steps = steps,
         diffs = diffs,
         logs = logs,
     })
 
+    copies := listCopies(root.view())
+    nextId := 2i64
+    for i in 0usize..copies.len() {
+        copyDiffs := scanCopyDiffs(copies[i].dir.view(), copies[i].base.view())
+        tasks.push(AgentTask.{
+            id = nextId,
+            title = String.from(copies[i].title.view()),
+            model = String.from("Claude Code"),
+            command = String.new(),
+            status = if copyDiffs.len() > 0usize { TaskStatus.needsReview } else { TaskStatus.verified },
+            port = 5174i64 + nextId,
+            branch = String.from(copies[i].branch.view()),
+            tokens = String.from("0.0k"),
+            cost = 0.00,
+            budgetCap = 1.00,
+            workDir = String.from(copies[i].dir.view()),
+            file = String.from(firstFile.view()),
+            invariant = String.from("Preserve existing contracts and keep all tests passing."),
+            specNote = String.from("Its own copy of the repository"),
+            steps = Vec(PlanStep).new(),
+            diffs = copyDiffs,
+            logs = Vec(LogEntry).new(),
+            base = String.from(copies[i].base.view()),
+        })
+        nextId += 1i64
+    }
+
     nodes := makeDefaultCanvasNodes(repo.view(), branch.view(), tasks[0].title.view(), dirtyCount)
 
     return CockpitState.{
+        runs = Vec(RunRecord).new(),
+        starts = Vec(RunStart).new(),
+        busyOp = String.new(),
+        draft = noDraft(),
         workspaceRoot = root,
         repoName = repo,
         gitBranch = branch,
@@ -419,7 +465,7 @@ makeInitialCockpitState :: fn() -> CockpitState {
         codeLensFile = firstFile,
         codeLensLines = codeLines,
         nextPort = 5175i64,
-        nextTaskId = 2i64,
+        nextTaskId = nextId,
         pendingRejectTaskIdx = 0usize,
         pendingRejectDiffIdx = 0usize,
         toastMsg = String.from("Aether Cockpit connected to local repository"),
@@ -433,6 +479,13 @@ BgRunInput :: struct {
     workDir: String,
     shellCmd: String,
     taskIdx: usize,
+    checked: bool,
+    checks: String,
+    touches: String,
+    confirm: String,
+    record: RunRecord,
+    root: String,
+    base: String,
 }
 
 BgRunOutput :: struct {
@@ -440,19 +493,64 @@ BgRunOutput :: struct {
     ok: bool,
     stdout: String,
     stderr: String,
+    proof: Proof,
+    record: RunRecord,
+    diffs: Vec(SemanticDiff),
+    modules: Vec(ContextModuleMeta),
 }
+
+isAgentCommand :: fn(cmd: str) -> bool =
+    cmd.startsWith("claude ") || cmd.startsWith("codex ") || cmd.startsWith("gemini ")
 
 buildAgentShellCommand :: fn(model: str, prompt: str) -> String {
     if model == "Claude Code" {
-        return f"claude -p \"{prompt}\""
+        arg := shellQuote(prompt)
+        return f"claude -p {arg.view()}"
     }
     if model == "Codex" {
-        return f"codex exec \"{prompt}\""
+        arg := shellQuote(prompt)
+        return f"codex exec {arg.view()}"
     }
     if model == "Gemini CLI" {
-        return f"gemini -p \"{prompt}\""
+        arg := shellQuote(prompt)
+        return f"gemini -p {arg.view()}"
     }
     return String.from(prompt)
+}
+
+/// Asks the user to agree a contract before [`runner`] is started on [`request`].
+proposeContract :: fn(app: State(CockpitState), taskIdx: usize, runner: str, request: str, prompt: str) {
+    app.mutate { |inout s|
+        s.draft.id += 1i64
+        s.draft.active = true
+        s.draft.taskIdx = taskIdx
+        s.draft.runner = String.from(runner)
+        s.draft.request = String.from(request)
+        s.draft.prompt = String.from(prompt)
+    }
+}
+
+/// Starts the agent of the draft under the approved contract.
+approveContract :: fn(app: State(CockpitState), showToast: State(bool), checks: str, touches: str, confirm: str) {
+    idx := app.withRef { |s| s.draft.taskIdx }
+    runner := app.withRef { |s| String.from(s.draft.runner.view()) }
+    request := app.withRef { |s| String.from(s.draft.request.view()) }
+    prompt := app.withRef { |s| String.from(s.draft.prompt.view()) }
+    if checks.trim().len() > 0usize {
+        prompt.pushStr("\nAfter you finish, these commands are run and must pass:\n")
+        prompt.pushStr(checks)
+    }
+    if touches.trim().len() > 0usize {
+        prompt.pushStr("\nOnly change files under: ")
+        prompt.pushStr(touches)
+    }
+    if confirm.trim().len() > 0usize {
+        prompt.pushStr("\nThis must hold:\n")
+        prompt.pushStr(confirm)
+    }
+    cmd := buildAgentShellCommand(runner.view(), prompt.view())
+    app.mutate { |inout s| s.draft.active = false }
+    dispatchRun(app, showToast, idx, request.view(), cmd.view(), true, checks, touches, confirm)
 }
 
 dispatchBackgroundCommand :: fn(
@@ -462,7 +560,46 @@ dispatchBackgroundCommand :: fn(
     stepTitle: str,
     shellCmd: str,
 ) {
-    workDir := app.withRef { |s| String.from(s.workspaceRoot.view()) }
+    dispatchRun(app, showToast, taskIdx, stepTitle, shellCmd, false, "", "", "")
+}
+
+dispatchRun :: fn(
+    app: State(CockpitState),
+    showToast: State(bool),
+    taskIdx: usize,
+    stepTitle: str,
+    shellCmd: str,
+    checked: bool,
+    checks: str,
+    touches: str,
+    confirm: str,
+) {
+    busy := app.withRef { |s| s.busyOp.view().len() > 0usize }
+    if busy {
+        triggerToast(app, showToast, "Wait for the git work to finish", tone = .warning)
+        return
+    }
+    workDir := app.withRef { |s|
+        String.from(if taskIdx < s.tasks.len() { s.tasks[taskIdx].workDir.view() } else { s.workspaceRoot.view() })
+    }
+    runner := app.withRef { |s|
+        if isAgentCommand(shellCmd) && taskIdx < s.tasks.len() { String.from(s.tasks[taskIdx].model.view()) } else { String.from("Shell") }
+    }
+    stepIdx := app.withRef { |s| if taskIdx < s.tasks.len() { s.tasks[taskIdx].steps.len() } else { 0usize } }
+    seq := app.withRef { |s| s.starts.len().to(i64) } + 1i64
+    record := RunRecord.{
+        id = seq,
+        taskIdx = taskIdx,
+        stepIdx = stepIdx,
+        runner = runner,
+        request = String.from(stepTitle),
+        before = String.new(),
+        after = String.new(),
+        files = Vec(String).new(),
+        overlapped = app.withRef { |s| isBusy(&s, workDir.view()) },
+        dir = String.from(workDir.view()),
+    }
+    app.mutate { |inout s| s.starts.push(RunStart.{ dir = String.from(workDir.view()) }) }
 
     app.mutate { |inout s|
         if taskIdx < s.tasks.len() {
@@ -474,28 +611,74 @@ dispatchBackgroundCommand :: fn(
         }
     }
 
+    app.mutate { |inout s|
+        if taskIdx < s.tasks.len() {
+            s.tasks[taskIdx].command = String.from(shellCmd)
+        }
+    }
+
     input := BgRunInput.{
         workDir = workDir,
         shellCmd = String.from(shellCmd),
         taskIdx = taskIdx,
+        checked = checked,
+        checks = String.from(checks),
+        touches = String.from(touches),
+        confirm = String.from(confirm),
+        record = record,
+        root = app.withRef { |s| String.from(s.workspaceRoot.view()) },
+        base = app.withRef { |s| String.from(if taskIdx < s.tasks.len() { s.tasks[taskIdx].base.view() } else { "" }) },
     }
 
     spawnBg(
         move input,
         move fn(inp: BgRunInput) -> BgRunOutput {
-            res := runShellSync(inp.workDir.view(), inp.shellCmd.view())
+            root := inp.workDir.view()
+            base := if inp.checked { baseCommit(root) } else { String.new() }
+            before := if base.view().len() > 0usize { snapshot(root, base.view()) } else { String.new() }
+            record := copyRun(&inp.record)
+            head := headCommit(root)
+            record.before = takeSnapshot(root)
+            res := runShellSync(root, inp.shellCmd.view())
+            // taken before the checks run, so that what a check writes is not the run's doing
+            record.after = takeSnapshot(root)
+            record.files = filesBetween(root, record.before.view(), record.after.view())
+            record.committed = headCommit(root).view() != head.view()
+            proof := if inp.checked {
+                verify(root, base.view(), before.view(), inp.checks.view(), inp.touches.view(), inp.confirm.view())
+            } else {
+                noProof()
+            }
             return BgRunOutput.{
                 taskIdx = inp.taskIdx,
                 ok = res.0,
                 stdout = res.1,
                 stderr = res.2,
+                proof = proof,
+                record = record,
+                diffs = diffsOf(root, inp.base.view()),
+                modules = scanContextModules(inp.root.view()),
             }
         },
         move fn(out: BgRunOutput) {
             app.mutate { |inout s|
+                own := (out.record.id - 1i64).to(usize)
+                s.starts[own].done = true
+                if out.record.files.len() > 0usize {
+                    record := copyRun(&out.record)
+                    // another run started while this one ran: their changes cannot be told apart
+                    for i in own + 1usize..s.starts.len() {
+                        if s.starts[i].dir.view() == record.dir.view() { record.overlapped = true }
+                    }
+                    s.runs.push(move record)
+                }
                 if out.taskIdx < s.tasks.len() {
                     ti := out.taskIdx
-                    updateLastStep(&s.tasks[ti], out.ok)
+                    reply := if out.stdout.view().trim().len() > 0usize { out.stdout.view() } else { out.stderr.view() }
+                    finishStep(&s.tasks[ti], out.record.stepIdx, out.ok, reply.trim())
+                    failedChecks := out.proof.tone == .danger
+                    setProof(&s.tasks[ti], out.record.stepIdx, &out.proof)
+                    s.tasks[ti].reviewed = false
 
                     soLines := collectLines(out.stdout.view(), maxLines = 40usize)
                     for li in 0usize..soLines.len() {
@@ -510,48 +693,33 @@ dispatchBackgroundCommand :: fn(
                         }
                     }
 
-                    newDiffs := scanGitDiffs(s.workspaceRoot.view())
-                    s.dirtyFileCount = newDiffs.len()
-                    s.tasks[ti].diffs = newDiffs
-                    s.tasks[ti].status = if !out.ok {
-                        TaskStatus.pausedByBudget
-                    } else if s.dirtyFileCount > 0usize {
+                    changedCount := out.diffs.len()
+                    if s.tasks[ti].base.view().len() == 0usize { s.dirtyFileCount = changedCount }
+                    s.tasks[ti].diffs = copyDiffs(&out.diffs)
+                    s.tasks[ti].status = if !out.ok || failedChecks {
+                        TaskStatus.failed
+                    } else if changedCount > 0usize {
                         TaskStatus.needsReview
                     } else {
                         TaskStatus.verified
                     }
-                    s.tasks[ti].cost += 0.03
-                    s.contextModules = scanContextModules(s.workspaceRoot.view())
+                    if isAgentCommand(s.tasks[ti].command.view()) {
+                        s.tasks[ti].cost += 0.03
+                    }
+                    s.contextModules = copyModules(&out.modules)
                 }
             }
             if out.ok {
                 triggerToast(app, showToast, "Command completed · diffs refreshed", tone = .success)
             } else {
-                triggerToast(app, showToast, "Command failed · see Sandbox Logs", tone = .danger)
+                triggerToast(app, showToast, "Command failed · see the Inspector logs", tone = .danger)
             }
         },
     )
 }
 
-refreshWorkspaceNow :: fn(app: State(CockpitState), showToast: State(bool)) {
-    app.mutate { |inout s|
-        s.gitBranch = detectGitBranch(s.workspaceRoot.view())
-        diffs := scanGitDiffs(s.workspaceRoot.view())
-        s.dirtyFileCount = diffs.len()
-        s.contextModules = scanContextModules(s.workspaceRoot.view())
-        s.rejectedMemory = loadRejectedMemory(s.workspaceRoot.view())
-        if s.activeTaskIdx < s.tasks.len() {
-            s.tasks[s.activeTaskIdx].diffs = diffs
-            s.tasks[s.activeTaskIdx].branch = String.from(s.gitBranch.view())
-            syncMsg := f"Synced git status ({s.dirtyFileCount} modified file(s) on {s.gitBranch.view()})"
-            pushTaskLog(&s.tasks[s.activeTaskIdx], "sync", "GIT", syncMsg.view())
-        }
-    }
-    triggerToast(app, showToast, "Synced git status & context modules", tone = .success)
-}
-
 stageFileInGit :: fn(app: State(CockpitState), showToast: State(bool), taskIdx: usize, diffIdx: usize) {
-    root := app.withRef { |s| String.from(s.workspaceRoot.view()) }
+    root := app.withRef { |s| String.from(s.tasks[taskIdx].workDir.view()) }
     filePath := app.withRef { |s| String.from(s.tasks[taskIdx].diffs[diffIdx].filePath.view()) }
     cmd := f"git add -- \"{filePath.view()}\""
     res := runShellSync(root.view(), cmd.view())
@@ -571,7 +739,549 @@ stageFileInGit :: fn(app: State(CockpitState), showToast: State(bool), taskIdx: 
 openFileInCodeLens :: fn(app: State(CockpitState), showCodeLens: State(bool), relPath: str) {
     app.mutate { |inout s|
         s.codeLensFile = String.from(relPath)
-        s.codeLensLines = readCodeFileLines(s.workspaceRoot.view(), relPath)
+        s.codeLensLines = readCodeFileLines(s.tasks[s.activeTaskIdx].workDir.view(), relPath)
     }
     showCodeLens.set(true)
+}
+
+// MARK: Undo
+
+copyRun :: fn(in run: RunRecord) -> RunRecord {
+    files := Vec(String).new()
+    for i in 0usize..run.files.len() {
+        files.push(String.from(run.files[i].view()))
+    }
+    return RunRecord.{
+        id = run.id,
+        taskIdx = run.taskIdx,
+        stepIdx = run.stepIdx,
+        runner = String.from(run.runner.view()),
+        request = String.from(run.request.view()),
+        before = String.from(run.before.view()),
+        after = String.from(run.after.view()),
+        files = files,
+        overlapped = run.overlapped,
+        committed = run.committed,
+        undone = run.undone,
+        dir = String.from(run.dir.view()),
+        source = run.source,
+        baseBefore = String.from(run.baseBefore.view()),
+        baseAfter = String.from(run.baseAfter.view()),
+    }
+}
+
+// MARK: Background Git Work
+
+/// Marks `label` as going on, unless other git work or a run in `dir` is in the way.
+beginWork :: fn(app: State(CockpitState), showToast: State(bool), dir: str, label: str) -> bool {
+    other := app.withRef { |s| s.busyOp.view().len() > 0usize }
+    running := app.withRef { |s| isBusy(&s, dir) }
+    if other || running {
+        triggerToast(app, showToast, "Wait for what is running to finish", tone = .warning)
+        return false
+    }
+    app.mutate { |inout s| s.busyOp = String.from(label) }
+    return true
+}
+
+endWork :: fn(app: State(CockpitState)) {
+    app.mutate { |inout s| s.busyOp = String.new() }
+}
+
+RefreshInput :: struct {
+    root: String,
+    ti: usize,
+    dir: String,
+    base: String,
+}
+
+RefreshOutput :: struct {
+    ti: usize,
+    branch: String,
+    taskBranch: String,
+    modules: Vec(ContextModuleMeta),
+    memory: Vec(RejectedEntry),
+    dirty: usize,
+    diffs: Vec(SemanticDiff),
+}
+
+refreshWorkspaceNow :: fn(app: State(CockpitState), showToast: State(bool)) {
+    ti := app.withRef { |s| s.activeTaskIdx }
+    input := RefreshInput.{
+        root = app.withRef { |s| String.from(s.workspaceRoot.view()) },
+        ti = ti,
+        dir = app.withRef { |s| String.from(s.tasks[ti].workDir.view()) },
+        base = app.withRef { |s| String.from(s.tasks[ti].base.view()) },
+    }
+    if !beginWork(app, showToast, input.dir.view(), "Refreshing git status…") { return }
+    spawnBg(
+        move input,
+        move fn(inp: RefreshInput) -> RefreshOutput {
+            root := inp.root.view()
+            return RefreshOutput.{
+                ti = inp.ti,
+                branch = detectGitBranch(root),
+                taskBranch = detectGitBranch(inp.dir.view()),
+                modules = scanContextModules(root),
+                memory = loadRejectedMemory(root),
+                dirty = scanGitDiffs(root).len(),
+                diffs = diffsOf(inp.dir.view(), inp.base.view()),
+            }
+        },
+        move fn(out: RefreshOutput) {
+            app.mutate { |inout s|
+                s.gitBranch = String.from(out.branch.view())
+                s.contextModules = copyModules(&out.modules)
+                s.rejectedMemory = copyMemory(&out.memory)
+                s.dirtyFileCount = out.dirty
+                s.tasks[out.ti].branch = String.from(out.taskBranch.view())
+                s.tasks[out.ti].diffs = copyDiffs(&out.diffs)
+                syncMsg := f"Synced git status ({out.diffs.len()} changed file(s) on {out.taskBranch.view()})"
+                pushTaskLog(&s.tasks[out.ti], "sync", "GIT", syncMsg.view())
+            }
+            endWork(app)
+            triggerToast(app, showToast, "Synced git status & context modules", tone = .success)
+        },
+    )
+}
+
+UndoInput :: struct {
+    root: String,
+    runIdx: usize,
+    run: RunRecord,
+    /// The folder, base and branch of the task a merge came from, empty when there is none.
+    sourceDir: String,
+    sourceBase: String,
+    sourceBranch: String,
+    taskDir: String,
+    taskBase: String,
+}
+
+UndoOutput :: struct {
+    runIdx: usize,
+    why: String,
+    base: String,
+    sourceDiffs: Vec(SemanticDiff),
+    taskDiffs: Vec(SemanticDiff),
+    dirty: usize,
+}
+
+/// Undoes run [`runIdx`], or redoes it when it is undone.
+toggleRun :: fn(app: State(CockpitState), showToast: State(bool), runIdx: usize) {
+    run := app.withRef { |s| copyRun(&s.runs[runIdx]) }
+    // taking a merge back means its changes are waiting in the copy again
+    from := app.withRef { |s|
+        match s.runs[runIdx].source {
+            .some(i) => if s.tasks[i].closed { s.tasks.len() } else { i },
+            .none => s.tasks.len(),
+        }
+    }
+    hasSource := app.withRef { |s| from < s.tasks.len() }
+    ti := run.taskIdx
+    base := if run.undone { String.from(run.baseAfter.view()) } else { String.from(run.baseBefore.view()) }
+    input := UndoInput.{
+        root = app.withRef { |s| String.from(s.workspaceRoot.view()) },
+        runIdx = runIdx,
+        sourceDir = app.withRef { |s| if hasSource { String.from(s.tasks[from].workDir.view()) } else { String.new() } },
+        sourceBase = base,
+        sourceBranch = app.withRef { |s| if hasSource { String.from(s.tasks[from].branch.view()) } else { String.new() } },
+        taskDir = app.withRef { |s| String.from(s.tasks[ti].workDir.view()) },
+        taskBase = app.withRef { |s| String.from(s.tasks[ti].base.view()) },
+        run = run,
+    }
+    label := if input.run.undone { "Redoing the run…" } else { "Undoing the run…" }
+    if !beginWork(app, showToast, input.run.dir.view(), label) { return }
+    spawnBg(
+        move input,
+        move fn(inp: UndoInput) -> UndoOutput {
+            dir := inp.run.dir.view()
+            why := if inp.run.undone {
+                restoreRun(dir, inp.run.before.view(), inp.run.after.view(), &inp.run.files)
+            } else {
+                restoreRun(dir, inp.run.after.view(), inp.run.before.view(), &inp.run.files)
+            }
+            sourceDiffs := Vec(SemanticDiff).new()
+            if why.view().len() == 0usize && inp.sourceDir.view().len() > 0usize {
+                rememberBase(inp.root.view(), inp.sourceBranch.view(), inp.sourceBase.view())
+                sourceDiffs = diffsOf(inp.sourceDir.view(), inp.sourceBase.view())
+            }
+            return UndoOutput.{
+                runIdx = inp.runIdx,
+                why = why,
+                base = String.from(inp.sourceBase.view()),
+                sourceDiffs = sourceDiffs,
+                taskDiffs = diffsOf(inp.taskDir.view(), inp.taskBase.view()),
+                dirty = scanGitDiffs(inp.root.view()).len(),
+            }
+        },
+        move fn(out: UndoOutput) {
+            done := out.why.view().len() == 0usize
+            wasUndone := app.withRef { |s| s.runs[out.runIdx].undone }
+            app.mutate { |inout s|
+                task := s.runs[out.runIdx].taskIdx
+                files := s.runs[out.runIdx].files.len()
+                if done { s.runs[out.runIdx].undone = !wasUndone }
+                s.dirtyFileCount = out.dirty
+                if done && hasSource {
+                    s.tasks[from].base = String.from(out.base.view())
+                    s.tasks[from].diffs = copyDiffs(&out.sourceDiffs)
+                    s.tasks[from].status = if out.sourceDiffs.len() > 0usize { TaskStatus.needsReview } else { TaskStatus.verified }
+                    s.tasks[from].reviewed = false
+                }
+                s.tasks[task].diffs = copyDiffs(&out.taskDiffs)
+                logLine := if !done {
+                    String.from(out.why.view())
+                } else if wasUndone {
+                    f"Redid {files} file(s)"
+                } else {
+                    f"Undid {files} file(s)"
+                }
+                pushTaskLog(&s.tasks[task], "undo", if done { "GIT" } else { "WARN" }, logLine.view())
+            }
+            endWork(app)
+            if done {
+                triggerToast(app, showToast, if wasUndone { "Run applied again" } else { "Run undone" }, tone = .success)
+            } else {
+                triggerToast(app, showToast, out.why.view(), tone = .danger)
+            }
+        },
+    )
+}
+
+// MARK: Task Copies
+
+ApplyInput :: struct {
+    root: String,
+    ti: usize,
+    dir: String,
+    base: String,
+    branch: String,
+}
+
+ApplyOutput :: struct {
+    ti: usize,
+    merged: Applied,
+    base: String,
+    theirs: String,
+    copyDiffs: Vec(SemanticDiff),
+    mainDiffs: Vec(SemanticDiff),
+}
+
+/// Merges the changes of task [`ti`]'s copy into your checkout, recorded like a run so that
+/// it can be undone.
+applyTask :: fn(app: State(CockpitState), showToast: State(bool), ti: usize) {
+    input := ApplyInput.{
+        root = app.withRef { |s| String.from(s.workspaceRoot.view()) },
+        ti = ti,
+        dir = app.withRef { |s| String.from(s.tasks[ti].workDir.view()) },
+        base = app.withRef { |s| String.from(s.tasks[ti].base.view()) },
+        branch = app.withRef { |s| String.from(s.tasks[ti].branch.view()) },
+    }
+    running := app.withRef { |s| isBusy(&s, s.workspaceRoot.view()) }
+    if running {
+        triggerToast(app, showToast, "Wait for the running command to finish", tone = .warning)
+        return
+    }
+    if !beginWork(app, showToast, input.dir.view(), "Applying to your checkout…") { return }
+    spawnBg(
+        move input,
+        move fn(inp: ApplyInput) -> ApplyOutput {
+            root := inp.root.view()
+            theirs := takeSnapshot(inp.dir.view())
+            merged := applyCopy(root, inp.base.view(), theirs.view())
+            ok := merged.error.view().len() == 0usize
+            if ok { rememberBase(root, inp.branch.view(), theirs.view()) }
+            return ApplyOutput.{
+                ti = inp.ti,
+                base = String.from(inp.base.view()),
+                copyDiffs = diffsOf(inp.dir.view(), if ok { theirs.view() } else { inp.base.view() }),
+                mainDiffs = scanGitDiffs(root),
+                theirs = theirs,
+                merged = merged,
+            }
+        },
+        move fn(out: ApplyOutput) {
+            endWork(app)
+            if out.merged.error.view().len() > 0usize {
+                app.mutate { |inout s| pushTaskLog(&s.tasks[out.ti], "apply", "WARN", out.merged.error.view()) }
+                triggerToast(app, showToast, out.merged.error.view(), tone = .danger)
+                return
+            }
+            count := out.merged.files.len()
+            app.mutate { |inout s|
+                ti := out.ti
+                title := f"Apply “{s.tasks[ti].title.view()}”"
+                stepIdx := s.tasks[0].steps.len()
+                pushTaskStep(&s.tasks[0], title.view(), "Merged from the task's copy.", .done, "ok")
+                note := f"{count} file(s) merged into your checkout. The checks ran in the copy, not here."
+                s.tasks[0].steps[stepIdx].output = note
+                if count > 0usize {
+                    s.runs.push(RunRecord.{
+                        id = 0i64,
+                        taskIdx = 0usize,
+                        stepIdx = stepIdx,
+                        runner = String.from("Applied"),
+                        request = String.from(s.tasks[ti].title.view()),
+                        before = String.from(out.merged.before.view()),
+                        after = String.from(out.merged.after.view()),
+                        files = copyFiles(&out.merged.files),
+                        dir = String.from(s.workspaceRoot.view()),
+                        source = .some(ti),
+                        baseBefore = String.from(out.base.view()),
+                        baseAfter = String.from(out.theirs.view()),
+                    })
+                }
+                s.tasks[ti].base = String.from(out.theirs.view())
+                s.tasks[ti].diffs = copyDiffs(&out.copyDiffs)
+                s.tasks[ti].status = .verified
+                s.tasks[ti].reviewed = true
+                s.tasks[0].diffs = copyDiffs(&out.mainDiffs)
+                s.dirtyFileCount = out.mainDiffs.len()
+                s.tasks[0].status = if s.dirtyFileCount > 0usize { TaskStatus.needsReview } else { TaskStatus.verified }
+                s.tasks[0].reviewed = false
+            }
+            msg := f"Applied {count} file(s) to your checkout"
+            triggerToast(app, showToast, msg.view(), tone = .success)
+        },
+    )
+}
+
+RemoveOutput :: struct {
+    ti: usize,
+    /// Empty when the copy is gone, else why it is not.
+    why: String,
+    diffs: Vec(SemanticDiff),
+}
+
+/// Deletes the copy of task [`ti`], if everything in it has been applied.
+removeTaskCopy :: fn(app: State(CockpitState), showToast: State(bool), ti: usize) {
+    input := ApplyInput.{
+        root = app.withRef { |s| String.from(s.workspaceRoot.view()) },
+        ti = ti,
+        dir = app.withRef { |s| String.from(s.tasks[ti].workDir.view()) },
+        base = app.withRef { |s| String.from(s.tasks[ti].base.view()) },
+        branch = app.withRef { |s| String.from(s.tasks[ti].branch.view()) },
+    }
+    if !beginWork(app, showToast, input.dir.view(), "Removing the copy…") { return }
+    spawnBg(
+        move input,
+        move fn(inp: ApplyInput) -> RemoveOutput {
+            now := takeSnapshot(inp.dir.view())
+            why := if now.view() != inp.base.view() {
+                String.from("Not removed: the copy has changes that are not applied")
+            } else if !removeCopy(inp.root.view(), inp.dir.view(), inp.branch.view()) {
+                String.from("git could not remove the copy")
+            } else {
+                String.new()
+            }
+            diffs := if why.view().len() > 0usize { diffsOf(inp.dir.view(), inp.base.view()) } else { Vec(SemanticDiff).new() }
+            return RemoveOutput.{ ti = inp.ti, why = why, diffs = diffs }
+        },
+        move fn(out: RemoveOutput) {
+            endWork(app)
+            if out.why.view().len() > 0usize {
+                app.mutate { |inout s| s.tasks[out.ti].diffs = copyDiffs(&out.diffs) }
+                triggerToast(app, showToast, out.why.view(), tone = .warning)
+                return
+            }
+            app.mutate { |inout s|
+                s.tasks[out.ti].closed = true
+                s.activeTaskIdx = 0usize
+                if s.draft.taskIdx == out.ti { s.draft.active = false }
+            }
+            triggerToast(app, showToast, "Copy removed", tone = .success)
+        },
+    )
+}
+
+// MARK: Starting a Task
+
+NewTask :: struct {
+    title: String,
+    model: String,
+    budget: f32,
+    invariant: String,
+    ownCopy: bool,
+}
+
+StartOutput :: struct {
+    spec: NewTask,
+    copy: Option(TaskCopy),
+    diffs: Vec(SemanticDiff),
+}
+
+StartInput :: struct {
+    spec: NewTask,
+    root: String,
+    num: i64,
+}
+
+copySpec :: fn(in spec: NewTask) -> NewTask = .{
+    title = String.from(spec.title.view()),
+    model = String.from(spec.model.view()),
+    budget = spec.budget,
+    invariant = String.from(spec.invariant.view()),
+    ownCopy = spec.ownCopy,
+}
+
+/// Adds a task, making its copy of the repository first when it asks for one, then starts it.
+startTask :: fn(app: State(CockpitState), showToast: State(bool), spec: move NewTask) {
+    input := StartInput.{
+        spec = spec,
+        root = app.withRef { |s| String.from(s.workspaceRoot.view()) },
+        num = app.withRef { |s| s.nextTaskId },
+    }
+    label := if input.spec.ownCopy { "Making a copy of the repository…" } else { "Starting the task…" }
+    if !beginWork(app, showToast, "", label) { return }
+    spawnBg(
+        move input,
+        move fn(inp: StartInput) -> StartOutput {
+            made: Option(TaskCopy) = .none
+            diffs := Vec(SemanticDiff).new()
+            if inp.spec.ownCopy {
+                stamp := runShellSync("", "date +%s")
+                name := f"task-{inp.num}-{stamp.1.view().trim()}"
+                made = createCopy(inp.root.view(), name.view(), inp.spec.title.view())
+            } else {
+                diffs = scanGitDiffs(inp.root.view())
+            }
+            return StartOutput.{ spec = copySpec(&inp.spec), copy = made, diffs = diffs }
+        },
+        move fn(out: StartOutput) {
+            endWork(app)
+            // without its copy the task must not fall back to your checkout
+            if out.spec.ownCopy && out.copy is .none {
+                triggerToast(app, showToast, "Could not make a copy: the repository needs a commit", tone = .danger)
+                return
+            }
+            addTask(app, showToast, &out)
+        },
+    )
+}
+
+@private(file)
+addTask :: fn(app: State(CockpitState), showToast: State(bool), in out: StartOutput) {
+    mdl := String.from(out.spec.model.view())
+    obj := String.from(out.spec.title.view())
+    shellCmd := buildAgentShellCommand(mdl.view(), obj.view())
+    app.mutate { |inout s|
+        newPort := s.nextPort
+        newId := s.nextTaskId
+        s.nextPort += 1i64
+        s.nextTaskId += 1i64
+        root := String.from(s.workspaceRoot.view())
+        branch := String.from(s.gitBranch.view())
+        base := String.new()
+        if out.copy is .some(c) {
+            root = String.from(c.dir.view())
+            branch = String.from(c.branch.view())
+            base = String.from(c.base.view())
+        }
+        targetF := if out.diffs.len() > 0usize { String.from(out.diffs[0].filePath.view()) } else { String.from(s.codeLensFile.view()) }
+
+        logs := Vec(LogEntry).new()
+        logs.push(LogEntry.{ time = String.from("spawn"), level = String.from("ACP"), msg = f"Launched {mdl.view()} in {root.view()}" })
+
+        s.tasks.push(AgentTask.{
+            id = newId,
+            title = String.from(obj.view()),
+            model = String.from(mdl.view()),
+            command = String.from(shellCmd.view()),
+            status = .needsReview,
+            port = newPort,
+            branch = branch,
+            tokens = String.from("0.0k"),
+            cost = 0.00,
+            budgetCap = out.spec.budget,
+            workDir = root,
+            file = targetF,
+            invariant = if out.spec.invariant.view().len() > 0usize {
+                String.from(out.spec.invariant.view())
+            } else {
+                String.from("Preserve existing contracts and keep all tests passing.")
+            },
+            specNote = f"Live background process via {mdl.view()}",
+            steps = Vec(PlanStep).new(),
+            diffs = copyDiffs(&out.diffs),
+            logs = logs,
+            base = base,
+        })
+        s.activeTaskIdx = s.tasks.len() - 1usize
+    }
+
+    ti := app.withRef { |s| s.activeTaskIdx }
+    if mdl.view() == "Shell Command" {
+        stepLbl := f"{mdl.view()}: {obj.view()}"
+        dispatchBackgroundCommand(app, showToast, ti, stepLbl.view(), shellCmd.view())
+    } else {
+        proposeContract(app, ti, mdl.view(), obj.view(), obj.view())
+    }
+}
+
+// MARK: Copies of Records
+
+copyFiles :: fn(in files: Vec(String)) -> Vec(String) {
+    out := Vec(String).new()
+    for i in 0usize..files.len() {
+        out.push(String.from(files[i].view()))
+    }
+    return out
+}
+
+copyDiffs :: fn(in diffs: Vec(SemanticDiff)) -> Vec(SemanticDiff) {
+    out := Vec(SemanticDiff).new()
+    for i in 0usize..diffs.len() {
+        raw := Vec(String).new()
+        for l in 0usize..diffs[i].rawLines.len() {
+            raw.push(String.from(diffs[i].rawLines[l].view()))
+        }
+        checks := Vec(DiffCheck).new()
+        for c in 0usize..diffs[i].checks.len() {
+            checks.push(DiffCheck.{
+                label = String.from(diffs[i].checks[c].label.view()),
+                value = String.from(diffs[i].checks[c].value.view()),
+                ok = diffs[i].checks[c].ok,
+            })
+        }
+        out.push(SemanticDiff.{
+            filePath = String.from(diffs[i].filePath.view()),
+            title = String.from(diffs[i].title.view()),
+            impact = String.from(diffs[i].impact.view()),
+            risk = String.from(diffs[i].risk.view()),
+            summary = String.from(diffs[i].summary.view()),
+            checks = checks,
+            rawLines = raw,
+            state = diffs[i].state,
+            showRaw = diffs[i].showRaw,
+        })
+    }
+    return out
+}
+
+copyModules :: fn(in mods: Vec(ContextModuleMeta)) -> Vec(ContextModuleMeta) {
+    out := Vec(ContextModuleMeta).new()
+    for i in 0usize..mods.len() {
+        out.push(ContextModuleMeta.{
+            name = String.from(mods[i].name.view()),
+            path = String.from(mods[i].path.view()),
+            desc = String.from(mods[i].desc.view()),
+            tokens = mods[i].tokens,
+            tone = mods[i].tone,
+        })
+    }
+    return out
+}
+
+copyMemory :: fn(in rows: Vec(RejectedEntry)) -> Vec(RejectedEntry) {
+    out := Vec(RejectedEntry).new()
+    for i in 0usize..rows.len() {
+        out.push(RejectedEntry.{
+            id = rows[i].id,
+            title = String.from(rows[i].title.view()),
+            reason = String.from(rows[i].reason.view()),
+            author = String.from(rows[i].author.view()),
+            createdAt = String.from(rows[i].createdAt.view()),
+        })
+    }
+    return out
 }

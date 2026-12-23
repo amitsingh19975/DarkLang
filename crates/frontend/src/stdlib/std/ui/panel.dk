@@ -591,7 +591,7 @@ panel :: fn(
                         }
                     }
                     if closable {
-                        if button("x", variant = .ghost, tone = .neutral, size = .sm, key = "p-close") {
+                        if button("×", variant = .ghost, tone = .neutral, size = .sm, key = "p-close") {
                             handle.hide()
                         }
                     }
@@ -647,7 +647,7 @@ panel :: fn(
                         }
                     }
                     if closable {
-                        if button("x", variant = .ghost, tone = .neutral, size = .sm, key = "pf-close") {
+                        if button("×", variant = .ghost, tone = .neutral, size = .sm, key = "pf-close") {
                             handle.hide()
                         }
                     }

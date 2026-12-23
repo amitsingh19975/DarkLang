@@ -4,21 +4,15 @@
 //! - On-Demand Code Lens Overlay (reads real files from disk with line numbers + path switcher)
 //! - Command Palette (⌘K)
 
-use std.collections.vec.{ Vec }
 use std.core.geom.{ Insets }
 use std.gfx.color.{ Paint }
-use std.gfx.layout.{ Align, Justify }
 use std.gfx.text.{ FontWeight }
 use std.string.{ String }
 use std.ui.{
-    ControlSize,
-    FontRole,
+    fieldSubmitted,
     PanelHandle,
     State,
-    Tone,
-    Variant,
     activeTheme,
-    badge,
     box,
     button,
     commandPalette,
@@ -30,28 +24,23 @@ use std.ui.{
     text,
     textField,
     vstack,
+    toggle,
+    useState,
 }
 
 use .domain_models.{
-    AgentTask,
     CockpitState,
-    DiffState,
-    LogEntry,
-    PlanStep,
     RejectedEntry,
-    SemanticDiff,
-    TaskStatus,
     fmtDollars,
     pushTaskLog,
     triggerToast,
 }
 use .data_workspace.{
-    buildAgentShellCommand,
-    dispatchBackgroundCommand,
     insertRejectedMemory,
     openFileInCodeLens,
     refreshWorkspaceNow,
-    scanGitDiffs,
+    NewTask,
+    startTask,
 }
 
 spawnAgentModal :: fn(
@@ -61,116 +50,84 @@ spawnAgentModal :: fn(
     spawnModelIdx: State(usize),
     spawnBudgetIdx: State(usize),
     spawnInvariant: State(String),
-    filterIdx: State(usize),
     showToast: State(bool),
 ) {
-    sheet(showSpawn, title = "Spawn Parallel Agent / Task", width = 480.0, key = "spawn-sheet") {
+    // A cancelled dialog opens empty the next time.
+    titleLen := spawnTitle.withRef { |s| s.view().len() }
+    ruleLen := spawnInvariant.withRef { |s| s.view().len() }
+    if !showSpawn.get() && titleLen + ruleLen > 0usize {
+        spawnTitle.set(String.from(""))
+        spawnInvariant.set(String.from(""))
+    }
+    sheet(showSpawn, title = "New task", width = 480.0, key = "spawn-sheet") {
         vstack(gap = 10.0) {
-            text("Prompt or Shell Command", role = .caption, weight = .some(FontWeight.SEMIBOLD), muted = true)
+            text("What should it do?", role = .caption, weight = .some(FontWeight.SEMIBOLD), muted = true)
             textField(
                 spawnTitle,
-                placeholder = "e.g., cargo check  OR  Add tests for auth middleware",
+                placeholder = "A request for the agent, or a shell command",
                 key = "sp-title",
             )
+            enteredTitle := fieldSubmitted()
 
-            text("Runner / Agent CLI", role = .caption, weight = .some(FontWeight.SEMIBOLD), muted = true)
+            text("Run with", role = .caption, weight = .some(FontWeight.SEMIBOLD), muted = true)
             hstack(align = .center) {
                 models := ["Shell Command", "Claude Code", "Codex", "Gemini CLI"]
                 segmentedControl(spawnModelIdx, models.asSlice(), variant = .tonal, key = "sp-model")
                 spacer()
             }
 
-            text("Per-Task Budget Cap", role = .caption, weight = .some(FontWeight.SEMIBOLD), muted = true)
+            text("Budget for this task", role = .caption, weight = .some(FontWeight.SEMIBOLD), muted = true)
             hstack(align = .center) {
-                budgets := ["$0.50 cap", "$1.00 cap", "$2.00 cap"]
+                budgets := ["$0.50", "$1.00", "$2.00"]
                 segmentedControl(spawnBudgetIdx, budgets.asSlice(), variant = .tonal, key = "sp-budget")
                 spacer()
             }
 
-            text("Pinned Invariant (optional)", role = .caption, weight = .some(FontWeight.SEMIBOLD), muted = true)
+            text("Rule to keep (optional)", role = .caption, weight = .some(FontWeight.SEMIBOLD), muted = true)
             textField(
                 spawnInvariant,
                 placeholder = "e.g., Do not modify public API signatures",
                 key = "sp-inv",
+            )
+            enteredRule := fieldSubmitted()
+
+            ownCopy := useState(true, key = "sp-own-copy")
+            toggle("Work in its own copy (git worktree)", ownCopy, key = "sp-own")
+            text(
+                if ownCopy.get() { "Starts from your last commit. Apply its changes to your checkout when you are happy." } else { "Changes your checkout directly." },
+                role = .caption2,
+                muted = true,
             )
 
             hstack(justify = .end, gap = 8.0) {
                 if button("Cancel", variant = .outline, tone = .neutral, size = .sm, key = "sp-cancel") {
                     showSpawn.set(false)
                 }
-                if button("Launch Now", variant = .solid, tone = .accent, size = .sm, key = "sp-launch") {
+                noPrompt := spawnTitle.withRef { |s| s.view().len() == 0usize }
+                launch := button("Start task", variant = .solid, tone = .accent, size = .sm, disabled = noPrompt, key = "sp-launch")
+                if (launch || enteredTitle || enteredRule) && !noPrompt {
                     obj := spawnTitle.withRef { |s| String.from(s.view()) }
                     if obj.view().len() > 0usize {
-                        inv := spawnInvariant.withRef { |s| String.from(s.view()) }
-                        mdl := match spawnModelIdx.get() {
+                        model := match spawnModelIdx.get() {
                             1usize => "Claude Code",
                             2usize => "Codex",
                             3usize => "Gemini CLI",
                             _ => "Shell Command",
                         }
-                        capVal := match spawnBudgetIdx.get() {
-                            0usize => 0.50f32,
-                            2usize => 2.00f32,
-                            _ => 1.00f32,
-                        }
-                        shellCmd := buildAgentShellCommand(mdl, obj.view())
-
-                        app.mutate { |inout s|
-                            newPort := s.nextPort
-                            newId := s.nextTaskId
-                            s.nextPort += 1i64
-                            s.nextTaskId += 1i64
-                            root := String.from(s.workspaceRoot.view())
-                            branch := String.from(s.gitBranch.view())
-                            curDiffs := scanGitDiffs(root.view())
-                            targetF := if curDiffs.len() > 0usize {
-                                String.from(curDiffs[0].filePath.view())
-                            } else {
-                                String.from(s.codeLensFile.view())
-                            }
-
-                            logs := Vec(LogEntry).new()
-                            logs.push(LogEntry.{
-                                time = String.from("spawn"),
-                                level = String.from("ACP"),
-                                msg = f"Launched {mdl} in {root.view()}",
-                            })
-
-                            newTask := AgentTask.{
-                                id = newId,
-                                title = String.from(obj.view()),
-                                model = String.from(mdl),
-                                command = String.from(shellCmd.view()),
-                                status = .running,
-                                port = newPort,
-                                branch = branch,
-                                tokens = String.from("0.0k"),
-                                cost = 0.00,
-                                budgetCap = capVal,
-                                workDir = root,
-                                file = targetF,
-                                invariant = if inv.view().len() > 0usize {
-                                    String.from(inv.view())
-                                } else {
-                                    String.from("Preserve existing contracts and keep all tests passing.")
-                                },
-                                specNote = f"Live background process via {mdl}",
-                                steps = Vec(PlanStep).new(),
-                                diffs = curDiffs,
-                                logs = logs,
-                            }
-
-                            s.tasks.insert(0usize, move newTask)
-                            s.activeTaskIdx = 0usize
-                        }
-
-                        stepLbl := f"{mdl}: {obj.view()}"
-                        dispatchBackgroundCommand(app, showToast, 0usize, stepLbl.view(), shellCmd.view())
-
+                        startTask(app, showToast, NewTask.{
+                            title = obj,
+                            model = String.from(model),
+                            budget = match spawnBudgetIdx.get() {
+                                0usize => 0.50f32,
+                                2usize => 2.00f32,
+                                _ => 1.00f32,
+                            },
+                            invariant = spawnInvariant.withRef { |s| String.from(s.view()) },
+                            ownCopy = ownCopy.get(),
+                        })
                         spawnTitle.set(String.from(""))
                         spawnInvariant.set(String.from(""))
                         showSpawn.set(false)
-                        filterIdx.set(0usize)
                     }
                 }
             }
@@ -187,7 +144,7 @@ rejectReasonModal :: fn(
     sheet(showReject, title = "Why are you rejecting this diff?", width = 460.0, key = "reject-sheet") {
         vstack(gap = 10.0) {
             text(
-                "Saved permanently to `.aether/cockpit.db` (`std.db` SQLite ORM) so future agent runs respect this guardrail.",
+                "The reason is saved as a rule for future runs. Your files are not reverted.",
                 role = .caption,
                 muted = true,
             )
@@ -196,11 +153,14 @@ rejectReasonModal :: fn(
                 placeholder = "e.g., Avoids extra DB round-trip on hot path...",
                 key = "rej-input",
             )
+            enteredReason := fieldSubmitted()
             hstack(justify = .end, gap = 8.0) {
                 if button("Cancel", variant = .outline, tone = .neutral, size = .sm, key = "rej-cancel") {
                     showReject.set(false)
                 }
-                if button("Reject & Save Guardrail", variant = .solid, tone = .danger, size = .sm, key = "rej-submit") {
+                noReason := rejectReason.withRef { |s| s.view().len() == 0usize }
+                reject := button("Reject and save rule", variant = .solid, tone = .danger, size = .sm, disabled = noReason, key = "rej-submit")
+                if (reject || enteredReason) && !noReason {
                     note := rejectReason.withRef { |s| String.from(s.view()) }
                     if note.view().len() > 0usize {
                         root := app.withRef { |s| String.from(s.workspaceRoot.view()) }
@@ -247,19 +207,19 @@ codeLensOverlay :: fn(
 ) {
     th := activeTheme()
     clFile := app.withRef { |s| String.from(s.codeLensFile.view()) }
-    clTitle := f"CODE LENS  ·  {clFile.view()}"
+    clTitle := f"{clFile.view()}"
 
     sheet(showCodeLens, title = clTitle.view(), width = 780.0, key = "codelens-sheet") {
         vstack(gap = 10.0) {
             hstack(gap = 8.0, align = .center) {
-                badge("LIVE DISK FILE", tone = .accent)
                 textField(
                     codeLensPathInput,
-                    placeholder = "Open any relative repo path (e.g. Cargo.toml)...",
+                    placeholder = "Path in the repository, e.g. Cargo.toml",
                     style = .{ flexGrow = 1.0 },
                     key = "cl-path-input",
                 )
-                if button("Open", variant = .tonal, tone = .accent, size = .sm, key = "cl-open-btn") {
+                enteredPath := fieldSubmitted()
+                if button("Open", variant = .tonal, tone = .accent, size = .sm, key = "cl-open-btn") || enteredPath {
                     p := codeLensPathInput.withRef { |s| String.from(s.view()) }
                     if p.view().len() > 0usize {
                         openFileInCodeLens(app, showCodeLens, p.view())
@@ -312,17 +272,17 @@ cockpitCommandPalette :: fn(
     showToast: State(bool),
 ) {
     cmdNames := [
-        "Switch View: Orchestration Cockpit",
-        "Switch View: Semantic Diff",
-        "Switch View: Context Hygiene",
-        "Switch View: Infinite Canvas",
-        "Spawn Parallel Agent / Shell Task",
-        "Sync Git Status & Diffs Now",
-        "Open Code Lens Overlay",
-        "Toggle Sandbox Inspector",
-        "Raise Circuit Breaker Cap +$2.00",
+        "Go to chat",
+        "Go to Changes",
+        "Go to Context",
+        "Go to Canvas",
+        "New task",
+        "Refresh git status",
+        "Open file",
+        "Show or hide Inspector",
+        "Raise budget cap by $2",
     ]
-    cmdKeys := ["1", "2", "3", "4", "⌘N", "⌘R", "⌥E", "⌘I", "⌘+"]
+    cmdKeys := ["⌘1", "⌘2", "⌘3", "⌘4", "⌘N", "⌘R", "⌘E", "⌘I", ""]
     if commandPalette(showCmd, cmdQuery, cmdNames.asSlice(), cmdKeys.asSlice(), key = "aether-cmd") is .some(ci) {
         match ci {
             0usize => viewIdx.set(0usize),
@@ -341,7 +301,7 @@ cockpitCommandPalette :: fn(
                 nextCap := (budgetCap.get() + 2.0).min(6.0)
                 budgetCap.set(nextCap)
                 nc := fmtDollars(nextCap)
-                msg := f"Circuit breaker cap raised to {nc.view()}"
+                msg := f"Budget cap raised to {nc.view()}"
                 triggerToast(app, showToast, msg.view(), tone = .success)
             },
             _ => {},

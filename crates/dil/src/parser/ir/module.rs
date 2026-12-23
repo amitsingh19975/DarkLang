@@ -52,6 +52,9 @@ pub struct Module {
     pub keys: super::keys::Keys,
     /// How the module splits into shards, worked out ahead (see `ShardHints`).
     pub shard_hints: Option<super::shard::ShardHints>,
+    /// The ownership of the functions as written has been checked, by whoever built the module: what a later pass
+    /// splits or threads out of them is not checked again (`verify-ownership` has nothing to do).
+    pub ownership_checked: bool,
 }
 
 impl Module {
@@ -80,6 +83,7 @@ impl Module {
             instances: Vec::new(),
             keys,
             shard_hints: None,
+            ownership_checked: false,
         };
 
         m.init_root();

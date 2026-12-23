@@ -45,7 +45,7 @@ Commands are separated by `;` or newlines:
 | `up <label>` | Releases primary mouse button on `<label>`. |
 | `click <label>` | Moves, presses, renders, releases, and renders on the center of `<label>`. |
 | `clickAt <x> <y>` | Clicks logical coordinates `(x, y)`. |
-| `key <name>` | Dispatches a keyboard press (`tab`, `shift+tab`, `enter`, `space`, `left`, `right`, `up`, `down`, `backspace`, `esc`). Activates CSS `:focus-visible` outlines. |
+| `key <name>` | Dispatches a keyboard press: a letter, digit, `tab`, `enter`, `space`, `left`, `right`, `up`, `down`, `home`, `end`, `backspace`, `delete` or `esc`, with optional `shift+` and `cmd+` (Ctrl off Apple platforms) prefixes, e.g. `cmd+k`. Activates CSS `:focus-visible` outlines. |
 | `scroll <x> <y> <dy>` | Sends a wheel delta of `dy` logical pixels at `(x, y)`; negative scrolls down. Follow with `tick` to let it ease. |
 | `type <text>` | Sends UTF-8 `.textInput` events into the focused `textField`. |
 | `tick [n] [dt_ms]` | Advances `n` deterministic frames (default `1` frame at `16.6667ms` = 60Hz). |

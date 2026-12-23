@@ -345,6 +345,7 @@ impl Module {
                 instances: Vec::new(),
                 keys: self.keys,
                 shard_hints: None,
+                ownership_checked: self.ownership_checked,
             };
             shard.init_root();
             let shard_block = shard.module_block();

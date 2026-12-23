@@ -21,7 +21,7 @@ use std.ui.annotated.{ AnnotatedString }
 use std.ui.anim.{ Animation, Spring }
 use std.ui.platform.{ clipboardGet, clipboardSet, isLineJumpMod, isPrimaryShortcutMod, isWordJumpMod }
 use std.ui.gesture.{ trackGesture }
-use std.ui.runtime.{ UiFrame, UiHarness, UiNode, UiNodeKind, activeFrame, animateForId, animatedVisibility, useAnimate, useState, viewTransition }
+use std.ui.runtime.{ UiFrame, UiHarness, UiNode, UiNodeKind, activeFrame, animateForId, animatedVisibility, useAnimate, useState, useStateWith, viewTransition }
 use std.ui.state.{ Signal, State, activeSession, activeTheme, contentBottomInset, safeAreaInsets, withContentInset }
 use std.ui.style.{ Style }
 use std.ui.theme.{ ControlSize, Elevation, FontRole, Theme, Tone, Variant }
@@ -776,7 +776,7 @@ sheet :: fn(
                     hstack(align = .center) {
                         heading(title, size = 17.0)
                         spacer()
-                        if button("Close", variant = .ghost, tone = .neutral, size = .sm, key = "sheet-close") {
+                        if button("×", variant = .ghost, tone = .neutral, size = .sm, key = "sheet-close", a11y = .{ label = "Close" }) {
                             open.set(false)
                         }
                     }
@@ -1189,9 +1189,22 @@ keyPressed :: fn(key: Key, primary: bool = false, shift: bool = false) -> bool {
     return false
 }
 
+/// `true` if the text field or area declared just before this call was submitted this frame.
+fieldSubmitted :: fn() -> bool {
+    f := activeFrame()
+    return unsafe { f.*.submitted }
+}
+
+/// Gives the focus to the text field or area composed with [`key`], with the caret after its text.
+/// Call it before that field in the same frame, or in an earlier one.
+focusField :: fn(key: str) {
+    s := activeSession()
+    unsafe { s.*.focusRequest = String.from(key) }
+}
+
 /// Editable single-line text field bound directly to a reactive `Signal(String)`.
-/// Returns `true` in the frame the text is submitted: `Enter`, or in a multiline field
-/// `Cmd`/`Ctrl`+`Enter` (plain `Enter` with [`submitOnEnter`], where `Shift`+`Enter` adds the line).
+/// The text is submitted by `Enter`, or in a multiline field by `Cmd`/`Ctrl`+`Enter` (plain `Enter`
+/// with [`submitOnEnter`], where `Shift`+`Enter` adds the line). Read it with [`fieldSubmitted`].
 /// Supports caret-accurate UTF-8 typing, OS-native word/line jump & deletion (`Option`/`Cmd` on macOS,
 /// `Ctrl` on Windows/Linux), Shift selection, Select All, Cut/Copy/Paste, and `A11yAction.setValue`.
 textField :: fn(
@@ -1203,11 +1216,19 @@ textField :: fn(
     style: Style = .{},
     key: str = "",
     a11y: A11yProps = .{},
-) -> bool {
+) {
     f := activeFrame()
     s := activeSession()
     id := unsafe { f.*.nextId(key) }
     submitted := false
+
+    if !disabled && key.len() > 0usize && unsafe { s.*.focusRequest.view() } == key {
+        unsafe {
+            s.*.focusRequest = String.new()
+            s.*.focusedId = .some(id)
+            s.*.setCaret(id, value.value.asBytes().len())
+        }
+    }
 
     if !disabled {
         if unsafe { f.*.pending.a11ySetValueId } is .some(aid) && aid == id {
@@ -1405,7 +1426,7 @@ textField :: fn(
     node.disabled = disabled
     node.focusable = !disabled
     _ = unsafe { f.*.pushNode(move node) }
-    return submitted
+    unsafe { f.*.submitted = submitted }
 }
 
 /// Editable single-line text field bound directly to view-local `State(String)` (from `useStateWith`).
@@ -1418,9 +1439,9 @@ textField :: fn(
     style: Style = .{},
     key: str = "",
     a11y: A11yProps = .{},
-) -> bool {
+) {
     unsafe {
-        return textField(
+        textField(
             &value.ptr.*,
             placeholder = placeholder,
             disabled = disabled,
@@ -1433,7 +1454,8 @@ textField :: fn(
     }
 }
 
-/// Editable multiline text area (`Enter` inserts newlines; auto-grows from `minHeight` to `maxHeight`).
+/// Editable multiline text area (auto-grows from `minHeight` to `maxHeight`). `Enter` inserts a
+/// newline unless [`submitOnEnter`]; see [`textField`] for what the result means.
 textArea :: fn(
     value: inout Signal(String),
     placeholder: str = "",
@@ -1444,7 +1466,7 @@ textArea :: fn(
     style: Style = .{},
     key: str = "",
     a11y: A11yProps = .{},
-) -> bool {
+) {
     st := style
     if st.minHeight <= 0.0 {
         st.minHeight = minHeight
@@ -1452,7 +1474,7 @@ textArea :: fn(
     if st.maxHeight <= 0.0 && maxHeight > 0.0 {
         st.maxHeight = maxHeight
     }
-    return textField(
+    textField(
         &value,
         placeholder = placeholder,
         disabled = disabled,
@@ -1475,14 +1497,15 @@ textArea :: fn(
     style: Style = .{},
     key: str = "",
     a11y: A11yProps = .{},
-) -> bool {
+) {
     unsafe {
-        return textArea(
+        textArea(
             &value.ptr.*,
             placeholder = placeholder,
             minHeight = minHeight,
             maxHeight = maxHeight,
             disabled = disabled,
+            submitOnEnter = submitOnEnter,
             style = style,
             key = key,
             a11y = a11y,
@@ -1724,3 +1747,102 @@ renderTestUi :: fn(inout s: TestUiState) {
     }
     assert(!harness.session.hasActiveAnimations())
 }
+
+@private(file)
+DialogTestState :: struct {
+    name: Signal(String),
+    submits: Signal(i64),
+    open: Signal(bool),
+}
+
+extend DialogTestState {
+    new :: fn() -> Self = .{
+        name = Signal(String).new(String.from("")),
+        submits = Signal(i64).new(0i64),
+        open = Signal(bool).new(true),
+    }
+}
+
+@private(file)
+dialogBody :: fn(open: State(bool), name: State(String), count: State(i64)) {
+    modalLayer(open) {
+        textField(name, a11y = .{ label = "Name" })
+        if fieldSubmitted() {
+            count.set(count.get() + 1i64)
+        }
+    }
+}
+
+@private(file)
+renderDialogTest :: fn(inout s: DialogTestState) {
+    _ = button("Behind")
+    shown := useState(true, key = "dlg")
+    name := useStateWith(key = "name") { String.from("") }
+    count := useState(0i64, key = "count")
+    dialogBody(shown, name, count)
+    s.open.set(shown.get())
+    s.submits.set(count.get())
+    typed := name.withRef { |n| String.from(n.view()) }
+    s.name.set(move typed)
+}
+
+#[test]
+`std.ui dialog takes focus, submits on Enter and closes on Escape` :: fn() {
+    harness := UiHarness.new(200u32, 160u32, Theme.dark())
+    s := DialogTestState.new()
+    harness.step { renderDialogTest(&s) }
+    harness.sendEvent(.textInput('a')) { renderDialogTest(&s) }
+    assert(s.name.value.view() == "a")
+
+    harness.sendEvent(.keyDown(.enter, Modifiers.none())) { renderDialogTest(&s) }
+    assert(s.submits.get() == 1i64)
+
+    harness.sendEvent(.keyDown(.escape, Modifiers.none())) { renderDialogTest(&s) }
+    harness.step { renderDialogTest(&s) }
+    assert(!s.open.get())
+}
+
+@private(file)
+renderComposerTest :: fn(inout s: DialogTestState) {
+    textArea(&s.name, submitOnEnter = true, a11y = .{ label = "Prompt" })
+    if fieldSubmitted() {
+        s.submits.set(s.submits.get() + 1i64)
+    }
+}
+
+#[test]
+`std.ui textArea with submitOnEnter sends on Enter and breaks the line on Shift+Enter` :: fn() {
+    harness := UiHarness.new(200u32, 160u32, Theme.dark())
+    s := DialogTestState.new()
+    harness.step { renderComposerTest(&s) }
+    harness.sendEvent(.keyDown(.tab, Modifiers.none())) { renderComposerTest(&s) }
+    harness.sendEvent(.textInput('a')) { renderComposerTest(&s) }
+    harness.sendEvent(.keyDown(.enter, Modifiers.{ shift = true })) { renderComposerTest(&s) }
+    assert(s.name.value.view() == "a\n")
+    assert(s.submits.get() == 0i64)
+
+    harness.sendEvent(.keyDown(.enter, Modifiers.none())) { renderComposerTest(&s) }
+    assert(s.submits.get() == 1i64)
+    assert(s.name.value.view() == "a\n")
+}
+
+@private(file)
+renderFocusTest :: fn(ask: bool, inout first: Signal(String), inout second: Signal(String)) {
+    vstack(gap = 8.0) {
+        if ask { focusField("second") }
+        textField(&first, key = "first")
+        textField(&second, key = "second")
+    }
+}
+
+#[test]
+`focusField sends typing to the named field, after its text` :: fn() {
+    harness := UiHarness.new(200u32, 120u32, Theme.dark())
+    first := Signal(String).new(String.new())
+    second := Signal(String).new(String.from("ab"))
+    harness.step { renderFocusTest(true, &first, &second) }
+    harness.sendEvent(.textInput('c')) { renderFocusTest(false, &first, &second) }
+    assert(second.value.view() == "abc")
+    assert(first.value.view() == "")
+}
+

@@ -13,7 +13,7 @@ use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
 use std.core.result.{ Result }
 use std.gfx.color.{ Bgra8 }
-use std.window.types.{ Event, Key, Modifiers, MouseButton, RawWindowHandle, WindowConfig, WindowError }
+use std.window.types.{ CursorShape, Event, Key, Modifiers, MouseButton, RawWindowHandle, WindowConfig, WindowError }
 use.syntax std.core.syntax
 
 cocoa :: use @objc(
@@ -47,6 +47,7 @@ typedef struct {
     uint32_t pendingTextChar;
     uint8_t open;
     uint8_t closeNotified;
+    uint8_t textCursor;
     DarkMacEvent q[DARK_MAC_Q_CAP];
     int32_t qHead;
     int32_t qTail;
@@ -200,6 +201,22 @@ static inline void dark_mac_win_present_bgra8(DarkMacWin *w, const uint8_t *pixe
             CGDataProviderRelease(prov);
         }
         CFRelease(data);
+    }
+}
+
+// AppKit puts the arrow back as the pointer moves, so the I-beam is set again after each round of
+// events. Only while the pointer is over the content, so that resize edges and other apps keep theirs.
+static inline void dark_mac_win_set_cursor(DarkMacWin *w, uint8_t text) {
+    if (!w || !w->open || (!text && !w->textCursor)) return;
+    @autoreleasepool {
+        NSWindow *win = (__bridge NSWindow *)w->nsWindow;
+        NSView *view = (__bridge NSView *)w->nsView;
+        NSPoint p = [win mouseLocationOutsideOfEventStream];
+        if (NSPointInRect(p, [view bounds])) {
+            if (text) [[NSCursor IBeamCursor] set];
+            else [[NSCursor arrowCursor] set];
+        }
+        w->textCursor = text;
     }
 }
 
@@ -460,6 +477,14 @@ extend MacWindow {
         if self.handle is .some(h) && self.open {
             bytes := title.asBytes()
             unsafe { cocoa.dark_mac_win_set_title(h, bytes.asPtr(), bytes.len().to(u64)) }
+        }
+    }
+
+    /// Sets the pointer's shape over the window's content.
+    setCursor :: fn(inout self, shape: CursorShape) {
+        if self.handle is .some(h) && self.open {
+            text: u8 = if shape is .text { 1u8 } else { 0u8 }
+            unsafe { cocoa.dark_mac_win_set_cursor(h, text) }
         }
     }
 

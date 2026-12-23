@@ -2944,3 +2944,58 @@ bound :: fn(r: Option(Handle)) -> i64 {{
     let made = check_only(&format!("{prelude}made :: fn(r: Option(Handle)) -> i64 = (r ?? Handle.{{ fd = 1 }}).fd\n"));
     assert!(made.contains("borrowed `r` can't be given a new value"), "{made}");
 }
+
+#[test]
+fn a_closure_takes_nothing_from_a_lent_parameter() {
+    // every form of closure parameter is lent: keeping or returning the value frees it twice
+    let bad = [
+        "f := fn(inp: Spec) -> Holder { return Holder.{ name = inp.name } }",
+        "f := fn(inp: Spec) -> Name { return inp.name }",
+        "f := fn(inp: Name) -> Name = inp",
+        "f := { |inp: Name| consume(move inp) }",
+        "f := fn(inp: Name) { kept := inp }",
+        "f := fn(inp: Name) { g := fn() -> Name { return inp } }",
+    ];
+    for body in bad {
+        let src = format!(
+            "\
+use std.core.base
+Name :: struct: ~Copy {{ id: i64 }}
+Spec :: struct {{ name: Name }}
+Holder :: struct {{ name: Name }}
+consume :: fn(n: move Name) -> i64 = n.id
+main :: fn() {{
+    {body}
+}}
+"
+        );
+        let rep = check_only(&src);
+        assert!(rep.contains("cannot move out of borrowed parameter `inp`"), "{body}:\n{rep}");
+    }
+
+    let shorthand = "\
+use std.core.base
+Name :: struct: ~Copy { id: i64 }
+pass :: fn(s: move Name, f: some fn(Name) -> Name) -> Name = f(s)
+main :: fn() {
+    _ = pass(Name.{ id = 1 }, { $0 })
+}
+";
+    let rep = check_only(shorthand);
+    assert!(rep.contains("cannot move out of borrowed parameter `$0`"), "{rep}");
+
+    // reading it, a copyable field of it, or a value the closure makes itself is fine
+    let ok = "\
+use std.core.base
+Name :: struct: ~Copy { id: i64 }
+Spec :: struct { name: Name, n: i64 }
+consume :: fn(n: move Name) -> i64 = n.id
+main :: fn() {
+    f := fn(inp: Spec) -> i64 = inp.n + inp.name.id
+    g := fn() -> Name { made := Name.{ id = 2 }
+        return made }
+}
+";
+    let rep = check_only(ok);
+    assert!(rep.is_empty(), "{rep}");
+}

@@ -48,7 +48,8 @@ ClosurePacket :: struct($F: type, $R: type) {
 /// Owned handle to a spawned OS thread returning a value of type `T`.
 ///
 /// Call [`JoinHandle.join`] to wait for the thread to finish and retrieve its return value.
-/// Dropping a [`JoinHandle`] without joining detaches the thread so OS resources are not leaked.
+/// Dropping a [`JoinHandle`] without joining still waits for the thread to finish, and discards its
+/// result: keep the handle for as long as the caller must not block.
 JoinHandle :: struct($T: type) {
     @private(file)
     osHandle: usize,

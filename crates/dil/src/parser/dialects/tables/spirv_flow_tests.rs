@@ -195,6 +195,6 @@ fn the_fallback_for_mlir_lowers_a_copy_of_a_function_with_structured_control_flo
     assert!(!c.has_error, "{}", c.diagnostics);
     let f = ops_under(&c.module, c.module.root).into_iter().find(|&o| c.module.get_string(c.module.op(o).name) == "spirv.func").unwrap();
     let (copy, root) = fallback_copy(&c.ctx, &c.module, f).unwrap_or_else(|e| panic!("{e}"));
-    let left = leftovers(&c.ctx, &copy, root);
+    let left = leftovers(&c.ctx, &copy, root, &Default::default());
     assert!(left.is_empty(), "{left:?}");
 }

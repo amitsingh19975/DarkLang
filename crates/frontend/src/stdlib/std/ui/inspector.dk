@@ -30,11 +30,17 @@ use std.gfx.software.{ SoftwareRenderer }
 use std.gfx.text.{ GlyphAtlas }
 use std.io.{ println }
 use std.string.{ String }
-use std.ui.a11y.{ NoopA11yBackend }
+use std.thread.{ sleep }
+use std.time.{ Duration }
+use std.ui.a11y.{ NoopA11yBackend, UiId }
+use std.ui.platform.{ isPrimaryShortcutMod }
 use std.gfx.platform.{ DefaultTextBackend, defaultTextBackend }
 use std.ui.shell.{ GpuSurface, RendererMode, rendererMode, NativeShell, UiDriver }
-use std.ui.state.{ withSession }
+use std.ui.state.{ Signal, withSession }
 use std.ui.theme.{ Theme }
+use std.ui.widgets.{ button, text, textField, vstack }
+use std.core.test.{ test }
+use std.core.assert.{ assert }
 use std.window.{ Event, Key, Modifiers, MouseButton }
 use.syntax std.core.syntax
 
@@ -192,6 +198,59 @@ trimAscii :: fn(s: str) -> str {
         }
     }
     return unsafe { str.fromBytesUnchecked(bytes[lo..hi]) }
+}
+
+@private(file)
+namedKey :: fn(name: str) -> Option(Key) = match name {
+    "a" => .some(.a),
+    "b" => .some(.b),
+    "c" => .some(.c),
+    "d" => .some(.d),
+    "e" => .some(.e),
+    "f" => .some(.f),
+    "g" => .some(.g),
+    "h" => .some(.h),
+    "i" => .some(.i),
+    "j" => .some(.j),
+    "k" => .some(.k),
+    "l" => .some(.l),
+    "m" => .some(.m),
+    "n" => .some(.n),
+    "o" => .some(.o),
+    "p" => .some(.p),
+    "q" => .some(.q),
+    "r" => .some(.r),
+    "s" => .some(.s),
+    "t" => .some(.t),
+    "u" => .some(.u),
+    "v" => .some(.v),
+    "w" => .some(.w),
+    "x" => .some(.x),
+    "y" => .some(.y),
+    "z" => .some(.z),
+    "0" => .some(.num0),
+    "1" => .some(.num1),
+    "2" => .some(.num2),
+    "3" => .some(.num3),
+    "4" => .some(.num4),
+    "5" => .some(.num5),
+    "6" => .some(.num6),
+    "7" => .some(.num7),
+    "8" => .some(.num8),
+    "9" => .some(.num9),
+    "tab" => .some(.tab),
+    "enter" => .some(.enter),
+    "space" => .some(.space),
+    "left" => .some(.left),
+    "right" => .some(.right),
+    "up" => .some(.up),
+    "down" => .some(.down),
+    "backspace" => .some(.backspace),
+    "delete" => .some(.delete),
+    "home" => .some(.home),
+    "end" => .some(.end),
+    "esc" => .some(.escape),
+    _ => .none,
 }
 
 @private(file)
@@ -373,8 +432,15 @@ extend UiInspector {
         }
     }
 
-    /// Advances frames until all animations settle (up to [`maxFrames`]).
+    /// Waits for background jobs, then advances frames until all animations settle (up to [`maxFrames`]).
     settle :: fn(inout self, maxFrames: usize = 180usize, dt: f32 = 1.0 / 60.0, view: inout fn()) {
+        // up to a minute, so that a job that never ends does not hang a script
+        waitedMs := 0usize
+        while self.driver.session.hasBgJobs() && waitedMs < 60000usize {
+            sleep(Duration.fromMillis(2u64))
+            waitedMs += 2usize
+            _ = self.tick(dt, &view)
+        }
         for _ in 0usize..maxFrames {
             if !self.tick(dt, &view) {
                 break
@@ -595,26 +661,21 @@ extend UiInspector {
             self.typeText(txt, &view)
         } else if startsWith(cmd, "key ") {
             k := trimAscii(unsafe { str.fromBytesUnchecked(cmd.asBytes()[4usize..cmd.len()]) })
-            if k == "tab" {
-                self.pressKey(.tab, Modifiers.none(), &view)
-            } else if k == "shift+tab" {
-                self.pressKey(.tab, Modifiers.{ shift = true }, &view)
-            } else if k == "enter" {
-                self.pressKey(.enter, Modifiers.none(), &view)
-            } else if k == "space" {
-                self.pressKey(.space, Modifiers.none(), &view)
-            } else if k == "left" {
-                self.pressKey(.left, Modifiers.none(), &view)
-            } else if k == "right" {
-                self.pressKey(.right, Modifiers.none(), &view)
-            } else if k == "up" {
-                self.pressKey(.up, Modifiers.none(), &view)
-            } else if k == "down" {
-                self.pressKey(.down, Modifiers.none(), &view)
-            } else if k == "backspace" {
-                self.pressKey(.backspace, Modifiers.none(), &view)
-            } else if k == "esc" {
-                self.pressKey(.escape, Modifiers.none(), &view)
+            mods := Modifiers.{}
+            // `cmd+` is the platform's primary shortcut modifier.
+            while true {
+                if startsWith(k, "shift+") {
+                    mods.shift = true
+                    k = unsafe { str.fromBytesUnchecked(k.asBytes()[6usize..k.len()]) }
+                } else if startsWith(k, "cmd+") {
+                    if isPrimaryShortcutMod(Modifiers.{ meta = true }) { mods.meta = true } else { mods.ctrl = true }
+                    k = unsafe { str.fromBytesUnchecked(k.asBytes()[4usize..k.len()]) }
+                } else {
+                    break
+                }
+            }
+            if namedKey(k) is .some(key) {
+                self.pressKey(key, mods, &view)
             } else {
                 println(f"[inspect] unknown key: {k}")
             }
@@ -702,4 +763,72 @@ runApp :: fn(
         },
         .none => println("error: failed to open native window"),
     }
+}
+
+
+@private(file)
+SelectionTestState :: struct {
+    name: Signal(String),
+}
+
+
+@private(file)
+renderSelectionTest :: fn(inout s: SelectionTestState) {
+    vstack(gap = 12.0, style = .{ alignItems = .start }) {
+        text("alpha beta")
+        textField(&s.name, a11y = .{ label = "Prompt" })
+        _ = button("Press me")
+    }
+}
+
+@private(file)
+selectedRange :: fn(in harness: UiInspector, id: UiId) -> (usize, usize) {
+    caret := harness.driver.session.caretOf(id, 0usize)
+    anchor := harness.driver.session.selectionAnchorOf(id, caret)
+    return (anchor.min(caret), anchor.max(caret))
+}
+
+#[test]
+`std.ui selects text with the pointer and shows the I-beam over it` :: fn() {
+    harness := UiInspector.new(240u32, 160u32, theme = Theme.dark())
+    s := SelectionTestState.{ name = Signal(String).new(String.from("one two")) }
+    harness.renderFrame { renderSelectionTest(&s) }
+
+    // plain text: drag across it, then double-click its first word
+    line := harness.findBounds("alpha beta") ?? Rect.zero()
+    y := line.y + line.h * 0.5
+    harness.moveTo(line.x + 1.0, y) { renderSelectionTest(&s) }
+    assert(harness.driver.session.cursorShape is .text)
+    harness.downAt(line.x + 0.5, y) { renderSelectionTest(&s) }
+    harness.moveTo(line.x + line.w - 0.5, y) { renderSelectionTest(&s) }
+    harness.upAt(line.x + line.w - 0.5, y) { renderSelectionTest(&s) }
+    label := harness.driver.session.textSelection ?? UiId.{ raw = 0u64 }
+    all := selectedRange(&harness, label)
+    assert(all.0 == 0usize && all.1 > 6usize)
+
+    // two presses with no render between: the double-click window is wall-clock time, and a test's renders are slow
+    pressedAt := f32x2.new(line.x + 3.0, y)
+    harness.clickAt(line.x + 3.0, y + 40.0) { renderSelectionTest(&s) }
+    harness.driver.dispatchEvent(.mouseDown(.left, pressedAt, Modifiers.none()))
+    harness.driver.dispatchEvent(.mouseUp(.left, pressedAt, Modifiers.none()))
+    harness.driver.dispatchEvent(.mouseDown(.left, pressedAt, Modifiers.none()))
+    harness.driver.dispatchEvent(.mouseUp(.left, pressedAt, Modifiers.none()))
+    harness.renderFrame { renderSelectionTest(&s) }
+    word := selectedRange(&harness, label)
+    assert(word.0 == 0usize && word.1 == 5usize)
+
+    // a button's label is not text to select
+    pressed := harness.findBounds("Press me") ?? Rect.zero()
+    harness.clickAt(pressed.x + 4.0, pressed.y + pressed.h * 0.5) { renderSelectionTest(&s) }
+    assert(harness.driver.session.textSelection is .none)
+    assert(harness.driver.session.cursorShape is .arrow)
+
+    // a field: a drag selects and typing replaces the selection
+    field := harness.findBounds("Prompt") ?? Rect.zero()
+    fy := field.y + field.h * 0.5
+    harness.downAt(field.x + 10.5, fy) { renderSelectionTest(&s) }
+    harness.moveTo(field.x + field.w - 2.0, fy) { renderSelectionTest(&s) }
+    harness.upAt(field.x + field.w - 2.0, fy) { renderSelectionTest(&s) }
+    harness.typeText("x") { renderSelectionTest(&s) }
+    assert(s.name.value.view() == "x")
 }

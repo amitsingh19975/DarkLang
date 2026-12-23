@@ -9,7 +9,7 @@ use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
 use std.core.result.{ Result }
 use std.gfx.color.{ Bgra8 }
-use std.window.types.{ Event, Key, Modifiers, MouseButton, RawWindowHandle, WindowConfig, WindowError }
+use std.window.types.{ CursorShape, Event, Key, Modifiers, MouseButton, RawWindowHandle, WindowConfig, WindowError }
 use.syntax std.core.syntax
 
 win32 :: use @c(
@@ -251,6 +251,9 @@ extend Win32Window {
             open = true,
         })
     }
+
+    /// Not implemented here yet: the pointer keeps the system arrow.
+    setCursor :: fn(inout self, _shape: CursorShape) {}
 
     /// Updates the Win32 window title.
     setTitle :: fn(inout self, title: str) {

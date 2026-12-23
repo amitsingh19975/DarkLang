@@ -10,7 +10,7 @@ use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
 use std.core.result.{ Result }
 use std.gfx.color.{ Bgra8 }
-use std.window.types.{ Event, RawWindowHandle, WindowConfig, WindowError }
+use std.window.types.{ CursorShape, Event, RawWindowHandle, WindowConfig, WindowError }
 use.syntax std.core.syntax
 
 ndk :: use @c(
@@ -93,6 +93,8 @@ extend AndroidWindow {
     }
 
     setTitle :: fn(inout self, _title: str) {}
+
+    setCursor :: fn(inout self, _shape: CursorShape) {}
 
     rawHandle :: fn(in self) -> RawWindowHandle = match self.nativeWin {
         .some(w) => .android(w.cast(u8)),

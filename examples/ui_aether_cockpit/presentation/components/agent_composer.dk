@@ -1,14 +1,9 @@
-//! Modern AI Coding Agent Composer (`agent_composer.dk`).
-//!
-//! Inspired by Antigravity, Claude, OpenAI macOS, and T3 Code:
-//! - Unified elevated rounded composer shell
-//! - Attached context chips strip (`@file`, `@git-diff`, `Invariants`, `+ Context`)
-//! - Quick slash-command palette bar (`/verify`, `/diff`, `/status`, `/log`)
-//! - Bottom toolbar: Model/Runner `picker`, Execution Mode toggle (`Build` / `Plan` / `Review`),
-//!   live token readout, `⌘K` hint, and accent Submit (`↑ Send`) / Stop action button.
+//! The composer: a rounded card holding the prompt, the runner and mode, and the send
+//! button, with the machine and branch underneath.
 
+use std.core.geom.vec
 use std.core.geom.{ Insets }
-use std.gfx.color.{ Color, CornerRadius, Paint }
+use std.gfx.color.{ Color, CornerRadius, Paint, Shadow }
 use std.gfx.layout.{ Align, Overflow }
 use std.gfx.text.{ FontWeight }
 use std.string.{ String }
@@ -21,11 +16,10 @@ use std.ui.{
     Tone,
     Variant,
     activeTheme,
-    badge,
     box,
     button,
     chip,
-    divider,
+    fieldSubmitted,
     hstack,
     iconPath,
     picker,
@@ -34,10 +28,11 @@ use std.ui.{
     textArea,
     useState,
     vstack,
+    zstack,
 }
 
 use .domain_models.{ CockpitState, TaskStatus, triggerToast }
-use .data_workspace.{ buildAgentShellCommand, dispatchBackgroundCommand, openFileInCodeLens }
+use .data_workspace.{ dispatchBackgroundCommand, proposeContract }
 
 modelNameFromIdx :: fn(idx: usize) -> str = match idx {
     1usize => "Claude Code",
@@ -62,8 +57,8 @@ modeLabel :: fn(idx: usize) -> str = match idx {
 agentComposer :: fn(
     app: State(CockpitState),
     steerInput: State(String),
-    showCodeLens: State(bool),
     showToast: State(bool),
+    overBudget: bool,
 ) {
     th := activeTheme()
     idx := app.withRef { |s| s.activeTaskIdx }
@@ -73,12 +68,13 @@ agentComposer :: fn(
     curModel := app.withRef { |s| String.from(s.tasks[idx].model.view()) }
     tokStr := app.withRef { |s| String.from(s.tasks[idx].tokens.view()) }
     dirtyCount := app.withRef { |s| s.dirtyFileCount }
+    branch := app.withRef { |s| String.from(s.tasks[idx].branch.view()) }
 
     // Composer-local state
+    showContext := useState(false, key = "cmp-context")
     attachFile := useState(true, key = "cmp-att-file")
     attachDiff := useState(true, key = "cmp-att-diff")
     attachInv := useState(true, key = "cmp-att-inv")
-    showSlash := useState(false, key = "cmp-slash")
     modeIdx := useState(0usize, key = "cmp-mode") // 0 = Build, 1 = Plan, 2 = Review
     runnerIdx := useState(modelIdxFromName(curModel.view()), key = "cmp-runner")
     lastRunnerIdx := useState(runnerIdx.get(), key = "cmp-last-runner")
@@ -96,159 +92,159 @@ agentComposer :: fn(
         triggerToast(app, showToast, msg.view(), tone = .accent)
     }
 
-    box(
-        padding = Insets.all(10.0),
-        style = .{
-            flexShrink = 0.0,
-            overflow = .visible,
-            bg = .some(Paint.color(th.surface)),
-            borderColor = .some(th.border),
-            borderWidth = 1.0,
-            radius = CornerRadius.all(14.0),
-        },
-    ) {
-        vstack(gap = 8.0, style = .{ width = .percent(1.0), overflow = .visible }) {
-        // 1. Top Context Attachments Strip
-        hstack(gap = 6.0, align = .center) {
-            if attachFile.get() {
-                fileChip := f"@{targetFile.view()}"
-                if chip(fileChip.view(), selected = true, tone = .accent, key = "cmp-ch-file") {
-                    openFileInCodeLens(app, showCodeLens, targetFile.view())
-                }
-            }
-            if attachDiff.get() {
-                diffChip := f"@git-diff ({dirtyCount})"
-                if chip(diffChip.view(), selected = true, tone = .warning, key = "cmp-ch-diff") {
-                    attachDiff.set(false)
-                }
-            }
-            if attachInv.get() {
-                if chip("Invariants ✓", selected = true, tone = .success, key = "cmp-ch-inv") {
-                    attachInv.set(false)
-                }
-            }
-            if !attachFile.get() || !attachDiff.get() || !attachInv.get() {
-                if button("+ Context", variant = .ghost, tone = .neutral, size = .sm, key = "cmp-add-ctx") {
-                    attachFile.set(true)
-                    attachDiff.set(true)
-                    attachInv.set(true)
-                    triggerToast(app, showToast, "Attached file, git diff, and pinned invariants", tone = .accent)
-                }
-            }
-            spacer()
-            tokBadge := f"{tokStr.view()} ctx"
-            text(tokBadge.view(), role = .caption2, muted = true)
-        }
+    isShell := runnerIdx.get() == 0usize
+    anyOff := !attachFile.get() || !attachDiff.get() || !attachInv.get()
 
-        // 2. Main Multiline Prompt Input (`std.ui.textArea` — Enter inserts newline, auto-grows)
-        textArea(
-            steerInput,
-            placeholder = "Ask Aether to implement, debug, refactor, or run a command...\nPress Enter for a new line · click / Cmds for quick actions",
-            minHeight = 62.0,
-            maxHeight = 160.0,
+    vstack(gap = 4.0, style = .{ width = .percent(1.0), overflow = .visible }) {
+        if overBudget {
+            text("Over budget: agent runs are paused until you raise the cap.", role = .caption, color = .some(th.warning))
+        }
+        box(
+            padding = Insets.all(12.0),
             style = .{
-                width = .percent(1.0),
-                borderColor = .some(Color.transparent()),
+                overflow = .visible,
+                bg = .some(Paint.color(th.surface)),
+                borderColor = .some(th.accent.withAlpha(0.55)),
+                borderWidth = 1.5,
+                radius = CornerRadius.all(30.0),
+                shadow = .some(Shadow.{ color = Color.black().withAlpha(0.45), blur = 32.0, spread = 0.0, offset = f32x2.new(0.0, 12.0) }),
             },
-            key = "steer-input",
-        )
-
-        // Optional Quick Slash Commands Strip
-        if showSlash.get() {
-            hstack(gap = 6.0, align = .center) {
-                text("Quick:", role = .caption2, muted = true)
-                if button("/verify", variant = .tonal, tone = .accent, size = .sm, key = "sl-verify") {
-                    dispatchBackgroundCommand(app, showToast, idx, "Slash: /verify", "git status -s && git diff --stat")
-                    showSlash.set(false)
-                }
-                if button("/git-log", variant = .tonal, tone = .neutral, size = .sm, key = "sl-log") {
-                    dispatchBackgroundCommand(app, showToast, idx, "Slash: /git-log", "git log --oneline -n 10")
-                    showSlash.set(false)
-                }
-                if button("/check", variant = .tonal, tone = .neutral, size = .sm, key = "sl-check") {
-                    dispatchBackgroundCommand(app, showToast, idx, "Slash: /check", "git diff --check")
-                    showSlash.set(false)
-                }
-                if button("/branches", variant = .tonal, tone = .neutral, size = .sm, key = "sl-br") {
-                    dispatchBackgroundCommand(app, showToast, idx, "Slash: /branches", "git branch -v")
-                    showSlash.set(false)
-                }
-                spacer()
-                if button("Hide", variant = .ghost, tone = .neutral, size = .sm, key = "sl-hide") {
-                    showSlash.set(false)
-                }
-            }
-        }
-
-        divider()
-
-        // 3. Bottom Composer Action Toolbar (Slash Toggle, Model Picker, Mode Pill, Send/Stop CTA)
-        hstack(gap = 8.0, align = .center, style = .{ width = .percent(1.0) }) {
-            // Slash Commands Button
-            if button(
-                "/ Cmds",
-                variant = if showSlash.get() { .tonal } else { .outline },
-                tone = if showSlash.get() { .accent } else { .neutral },
-                size = .sm,
-                key = "cmp-slash-btn",
-            ) {
-                showSlash.update { |v| !v }
-            }
-
-            // Runner / Model Picker (fixed width so it doesn't flex-expand over trailing controls)
-            box(style = .{ width = .px(156.0), flexShrink = 0.0 }) {
-                runners := ["Shell Command", "Claude Code", "Codex", "Gemini CLI"]
-                picker("", runnerIdx, runners.asSlice(), key = "cmp-runner-pk")
-            }
-
-            // Execution Mode Cycle Pill (Build -> Plan -> Review)
-            curModeStr := f"Mode: {modeLabel(modeIdx.get())}"
-            if button(
-                curModeStr.view(),
-                variant = .tonal,
-                tone = match modeIdx.get() {
-                    1usize => .warning,
-                    2usize => .success,
-                    _ => .accent,
-                },
-                size = .sm,
-                key = "cmp-mode-btn",
-            ) {
-                modeIdx.set((modeIdx.get() + 1usize) % 3usize)
-            }
-
-            spacer()
-
-            badge("⌘K", tone = .neutral)
-
-            // Primary Submit / Running Action Button
-            if isRunning {
-                if button("■ Running…", variant = .tonal, tone = .warning, size = .sm, key = "steer-running") {
-                    triggerToast(app, showToast, "Background command is running — check Sandbox Logs", tone = .warning)
-                }
-            } else {
-                if button("↑ Send", variant = .solid, tone = .accent, size = .sm, key = "steer-send") {
-                    raw := steerInput.withRef { |s| String.from(s.view()) }
-                    if raw.view().len() > 0usize {
-                        chosenRunner := modelNameFromIdx(runnerIdx.get())
-                        cmdStr := if raw.view() == "/verify" {
-                            String.from("git status -s && git diff --stat")
-                        } else if chosenRunner == "Shell Command" {
-                            String.from(raw.view())
-                        } else {
-                            mPrefix := modeLabel(modeIdx.get())
-                            fullPrompt := f"[{mPrefix}] {raw.view()}"
-                            buildAgentShellCommand(chosenRunner, fullPrompt.view())
+        ) {
+            vstack(gap = 6.0, style = .{ width = .percent(1.0), overflow = .visible }) {
+                // What goes to the agent along with the prompt.
+                if showContext.get() && !isShell {
+                    hstack(gap = 6.0, align = .center, style = .{ padding = Insets.symmetric(6.0, 2.0) }) {
+                        fileChip := f"@{targetFile.view()}  ×"
+                        if attachFile.get() && chip(fileChip.view(), selected = true, tone = .neutral, key = "cmp-ch-file") {
+                            attachFile.set(false)
                         }
-                        stepLbl := f"[{modeLabel(modeIdx.get())}] {raw.view()}"
-                        dispatchBackgroundCommand(app, showToast, idx, stepLbl.view(), cmdStr.view())
-                        steerInput.set(String.from(""))
+                        diffChip := f"Changes ({dirtyCount})  ×"
+                        if attachDiff.get() && chip(diffChip.view(), selected = true, tone = .neutral, key = "cmp-ch-diff") {
+                            attachDiff.set(false)
+                        }
+                        if attachInv.get() && chip("Rules  ×", selected = true, tone = .neutral, key = "cmp-ch-inv") {
+                            attachInv.set(false)
+                        }
+                        if anyOff && button("+ Add all", variant = .ghost, tone = .neutral, size = .sm, key = "cmp-add-ctx") {
+                            attachFile.set(true)
+                            attachDiff.set(true)
+                            attachInv.set(true)
+                        }
+                    }
+                }
+
+                // Enter sends, Shift+Enter adds a line, a leading "/" lists commands.
+                textArea(
+                    steerInput,
+                    placeholder = if isShell { "Run a command, or type / for shortcuts" } else { "Ask anything, or type / for commands" },
+                    minHeight = 52.0,
+                    maxHeight = 160.0,
+                    submitOnEnter = true,
+                    style = .{
+                        width = .percent(1.0),
+                        bg = .some(Paint.color(th.surface)),
+                        borderColor = .some(Color.transparent()),
+                    },
+                    key = "steer-input",
+                )
+                entered := fieldSubmitted()
+                slash := steerInput.withRef { |s| s.view().startsWith("/") }
+                if slash {
+                    hstack(gap = 6.0, align = .center) {
+                        if button("/verify", variant = .tonal, tone = .accent, size = .sm, key = "sl-verify") {
+                            dispatchBackgroundCommand(app, showToast, idx, "Slash: /verify", "git status -s && git diff --stat")
+                            steerInput.set(String.from(""))
+                        }
+                        if button("/git-log", variant = .tonal, tone = .neutral, size = .sm, key = "sl-log") {
+                            dispatchBackgroundCommand(app, showToast, idx, "Slash: /git-log", "git log --oneline -n 10")
+                            steerInput.set(String.from(""))
+                        }
+                        if button("/check", variant = .tonal, tone = .neutral, size = .sm, key = "sl-check") {
+                            dispatchBackgroundCommand(app, showToast, idx, "Slash: /check", "git diff --check")
+                            steerInput.set(String.from(""))
+                        }
+                        if button("/branches", variant = .tonal, tone = .neutral, size = .sm, key = "sl-br") {
+                            dispatchBackgroundCommand(app, showToast, idx, "Slash: /branches", "git branch -v")
+                            steerInput.set(String.from(""))
+                        }
+                        spacer()
+                    }
+                }
+
+                hstack(gap = 4.0, align = .center, style = .{ width = .percent(1.0), overflow = .visible }) {
+                    if !isShell {
+                        zstack(align = .center, style = .{ width = .px(34.0), height = .px(32.0), flexShrink = 0.0 }) {
+                            if button("", variant = if showContext.get() { .tonal } else { .ghost }, tone = .neutral, size = .sm, style = .{ width = .px(34.0) }, key = "cmp-attach", a11y = .{ label = "Attached context" }) {
+                                showContext.update { |v| !v }
+                            }
+                            iconPath(Icons.attach(), size = 17.0, color = .some(th.textMuted), key = "cmp-attach-icon")
+                        }
+                    }
+                    box(style = .{ width = .px(132.0), flexShrink = 0.0, overflow = .visible }) {
+                        runners := ["Shell Command", "Claude Code", "Codex", "Gemini CLI"]
+                        picker("", runnerIdx, runners.asSlice(), variant = .ghost, width = 132.0, key = "cmp-runner-pk")
+                    }
+                    if !isShell {
+                        box(style = .{ width = .px(92.0), flexShrink = 0.0, overflow = .visible }) {
+                            modes := ["Build", "Plan", "Review"]
+                            picker("", modeIdx, modes.asSlice(), variant = .ghost, width = 92.0, key = "cmp-mode-pk")
+                        }
+                    }
+                    spacer()
+                    tokBadge := f"{tokStr.view()} context"
+                    text(tokBadge.view(), role = .caption2, muted = true)
+
+                    empty := steerInput.withRef { |s| s.view().trim().len() == 0usize }
+                    clicked := button(
+                        if isRunning { "…" } else { "↑" },
+                        variant = .solid,
+                        tone = .accent,
+                        size = .md,
+                        disabled = empty || isRunning,
+                        style = .{ width = .px(34.0), height = .px(34.0), radius = CornerRadius.all(999.0) },
+                        key = "steer-send",
+                        a11y = .{ label = "Send" },
+                    )
+                    if (clicked || entered) && !empty && !isRunning {
+                raw := steerInput.withRef { |s| String.from(s.view().trim()) }
+                chosenRunner := modelNameFromIdx(runnerIdx.get())
+                isShell := chosenRunner == "Shell Command"
+                if !isShell && overBudget {
+                    triggerToast(app, showToast, "Over budget: raise the cap to run an agent", tone = .warning)
+                } else {
+                    if raw.view() == "/verify" {
+                        dispatchBackgroundCommand(app, showToast, idx, raw.view(), "git status -s && git diff --stat")
+                    } else if isShell {
+                        dispatchBackgroundCommand(app, showToast, idx, raw.view(), raw.view())
                     } else {
-                        triggerToast(app, showToast, "Type a prompt or command, or click / for quick actions", tone = .neutral)
+                        fullPrompt := f"[{modeLabel(modeIdx.get())}] {raw.view()}"
+                        if attachFile.get() {
+                            fullPrompt.pushStr("\nFocus file: ")
+                            fullPrompt.pushStr(targetFile.view())
+                        }
+                        if attachDiff.get() {
+                            fullPrompt.pushStr("\nTake the uncommitted changes (git diff) into account.")
+                        }
+                        if attachInv.get() {
+                            rule := app.withRef { |s| String.from(s.tasks[idx].invariant.view()) }
+                            fullPrompt.pushStr("\nRules: ")
+                            fullPrompt.pushStr(rule.view())
+                        }
+                        proposeContract(app, idx, chosenRunner, raw.view(), fullPrompt.view())
+                    }
+                    steerInput.set(String.from(""))
+                }
                     }
                 }
             }
         }
+
+        // Where the run happens.
+        hstack(gap = 16.0, align = .center, style = .{ padding = Insets.symmetric(14.0, 4.0) }) {
+            text("This Mac", role = .caption2, muted = true)
+            text("Current checkout", role = .caption2, muted = true)
+            spacer()
+            text(branch.view(), role = .caption2, muted = true)
         }
     }
 }

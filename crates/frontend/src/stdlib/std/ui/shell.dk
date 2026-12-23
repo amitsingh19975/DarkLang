@@ -358,7 +358,7 @@ extend UiDriver {
         if effScale != 1.0 {
             canvas.pushTransform(Affine2.scale(effScale, effScale))
         }
-        unsafe { framePtr.*.paint(&canvas, &textBackend, sessionPtr.*) }
+        unsafe { framePtr.*.paint(&canvas, &textBackend, &sessionPtr.*) }
         if effScale != 1.0 {
             canvas.popTransform()
         }
@@ -481,6 +481,8 @@ extend NativeShell {
                 }
             }
 
+            self.window.setCursor(driver.session.cursorShape)
+
             // Poll events for all detached native OS panel windows into the shared `UiSession`.
             {
                 hostBase := detachedHosts.asSlice().asPtr()
@@ -515,6 +517,7 @@ extend NativeShell {
                                 }
                             },
                         }
+                        unsafe { hPtr.*.window.setCursor(sessPtr.*.cursorShape) }
                     }
                 }
             }
@@ -646,7 +649,7 @@ extend NativeShell {
                             if dsc != 1.0 {
                                 dcanvas.pushTransform(Affine2.scale(dsc, dsc))
                             }
-                            hPtr.*.frame.paint(&dcanvas, &tbPtr.*, sessPtr.*)
+                            hPtr.*.frame.paint(&dcanvas, &tbPtr.*, &sessPtr.*)
                             if dsc != 1.0 {
                                 dcanvas.popTransform()
                             }
@@ -733,6 +736,7 @@ extend NativeShell {
             if lastMouseMove is .some(mp) {
                 frame.dispatchWindowEvent(.mouseMoved(mp), &session)
             }
+            self.window.setCursor(session.cursorShape)
 
             while self.a11y.pollAction() is .some(act) {
                 frame.dispatchA11yAction(act.0, act.1, &session)
@@ -778,7 +782,7 @@ extend NativeShell {
                 if scale != 1.0 {
                     canvas.pushTransform(Affine2.scale(scale, scale))
                 }
-                frame.paint(&canvas, &self.textBackend, session)
+                frame.paint(&canvas, &self.textBackend, &session)
                 if scale != 1.0 {
                     canvas.popTransform()
                 }

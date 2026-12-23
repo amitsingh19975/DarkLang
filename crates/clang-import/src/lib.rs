@@ -822,19 +822,14 @@ fn c_import_disk_cache_path(spec: &CImportSpec) -> Option<PathBuf> {
 
 /// Verifies that any cached `.bc` bitcode sidecar paths embedded in an emitted Dark module still exist on disk.
 fn cached_dark_module_artifacts_exist(src: &str) -> bool {
-    let mut rest = src;
-    while let Some(pos) = rest.find("lib = \"") {
-        let after = &rest[pos + 7..];
-        let Some(end) = after.find('"') else { break };
-        let lib = &after[..end];
-        if (lib.ends_with(".bc") || lib.ends_with(".dylib") || lib.ends_with(".so"))
-            && !Path::new(lib).is_file()
-        {
-            return false;
-        }
-        rest = &after[end + 1..];
-    }
-    true
+    // the two ways an emitted module names a library: `@link(…, lib = "…")` and `@library("…")`
+    ["lib = \"", "@library(\""].into_iter().all(|opening| {
+        src.split(opening).skip(1).all(|after| {
+            let Some((lib, _)) = after.split_once('"') else { return true };
+            let is_file = lib.ends_with(".bc") || lib.ends_with(".dylib") || lib.ends_with(".so");
+            !is_file || Path::new(lib).is_file()
+        })
+    })
 }
 
 /// Imports a C/C++/ObjC/Swift/Python/Rust specification and emits a ready-to-compile Dark module.
@@ -896,6 +891,27 @@ fn import_c_to_dark_uncached(spec: &CImportSpec) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cached_module_is_stale_once_a_library_it_names_is_gone() {
+        let here = std::env::current_exe().unwrap().with_extension("bc");
+        std::fs::write(&here, b"x").unwrap();
+        for module in [
+            format!("w :: @library(\"{}\")\n", here.display()),
+            format!("@link(c, lib = \"{}\")\n", here.display()),
+        ] {
+            assert!(cached_dark_module_artifacts_exist(&module), "{module}");
+        }
+        std::fs::remove_file(&here).unwrap();
+        for module in [
+            format!("w :: @library(\"{}\")\n", here.display()),
+            format!("@link(c, lib = \"{}\")\n", here.display()),
+        ] {
+            assert!(!cached_dark_module_artifacts_exist(&module), "{module}");
+        }
+        // a system library is found by the linker, not by path
+        assert!(cached_dark_module_artifacts_exist("w :: @library(\"objc\")\n"));
+    }
 
     #[test]
     fn extracts_custom_c_structs_unions_enums_macros_and_inline_fns() {

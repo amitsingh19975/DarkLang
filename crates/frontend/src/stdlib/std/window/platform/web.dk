@@ -10,7 +10,7 @@ use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
 use std.core.result.{ Result }
 use std.gfx.color.{ Bgra8 }
-use std.window.types.{ Event, RawWindowHandle, WindowConfig, WindowError }
+use std.window.types.{ CursorShape, Event, RawWindowHandle, WindowConfig, WindowError }
 use.syntax std.core.syntax
 
 @extern("dark_web_present_bgra8", lib = "env")
@@ -57,6 +57,8 @@ extend WebWindow {
     }
 
     setTitle :: fn(inout self, _title: str) {}
+
+    setCursor :: fn(inout self, _shape: CursorShape) {}
     rawHandle :: fn(in self) -> RawWindowHandle = .web(self.canvasId)
 
     presentBgra8 :: fn(in self, pixels: []Bgra8, width: u32, height: u32) {

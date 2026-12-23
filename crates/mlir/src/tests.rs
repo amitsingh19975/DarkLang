@@ -6045,7 +6045,7 @@ fn an_affine_if_inside_an_affine_loop_runs_natively() {
     let src = "func.func @f() -> i32 {\n %0 = memref.alloca() : memref<i32>\n %1 = arith.constant 0 : i32\n memref.store %1, %0[] : memref<i32>\n affine.for %2 = 0 to 8 {\n %r = affine.if #affine.set<(d0) : (d0 - 5 >= 0)>(%2) -> (i32) {\n %t = arith.constant 10 : i32\n affine.yield %t : i32\n } else {\n %o = arith.constant 1 : i32\n affine.yield %o : i32\n }\n %3 = memref.load %0[] : memref<i32>\n %4 = arith.addi %3, %r : i32\n memref.store %4, %0[] : memref<i32>\n affine.if #affine.set<(d0) : (d0 - 7 == 0)>(%2) {\n %5 = memref.load %0[] : memref<i32>\n %6 = arith.constant 100 : i32\n %7 = arith.addi %5, %6 : i32\n memref.store %7, %0[] : memref<i32>\n }\n }\n %8 = memref.load %0[] : memref<i32>\n func.return %8 : i32\n}";
     let compiled = frontend::compile(src).unwrap_or_else(|e| panic!("{e}"));
     for op in compiled.module.block_ops(compiled.module.module_block()) {
-        let left = dark_lang_dil::parser::passes::to_mlir::leftovers(&compiled.ctx, &compiled.module, op);
+        let left = dark_lang_dil::parser::passes::to_mlir::leftovers(&compiled.ctx, &compiled.module, op, &Default::default());
         assert!(left.is_empty(), "{:?}", left.iter().map(|l| l.2.clone()).collect::<Vec<_>>());
     }
     let orc = jitted(src);

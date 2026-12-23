@@ -11,6 +11,8 @@ use std.io.{ println }
 use std.core.marker.{ Sync, Send }
 use std.coro
 use std.gpu
+g :: use std.core.geom.vec
+use std.core.simd
 
 /// Evaluates `x` once in a hygienic local `tmp` and returns `tmp + tmp`.
 twice :: fn(x: Code) -> Code {
@@ -56,9 +58,19 @@ enCount :: fn(n: i64) -> Coroutine(i64) {
     }
 }
 
+View :: struct {
+    f: fn() -> usize
+}
+
+test :: fn() -> View {
+    v: [..]f32 = [0, 1, 2, 3]
+    t := View.{ f = { v.len() } }
+    return t
+}
+
 main :: fn(x: i64) -> i64 {
-    a := Backend.cuda
-    println(f"{a:?}");
+    // a := Backend.cuda
+    // println(f"{a}");
     // assert(x > 0, "x must be positive")
     // debugAssert(x < 100, "x must be < 100 in debug builds")
     // tmp: i64 = 100
@@ -75,8 +87,7 @@ main :: fn(x: i64) -> i64 {
     //     println(f"{x=:?}")
     // }
 
-    for (i, y) in enCount(x).map({ $0 * 4 }).enumerate() {
-        println(f"{i}: {y}")
-    }
+    v := g.Vec(f32, 4).{ data = [1, 2, 3, 4] }
+    println(f"{v.xxy==v.xxy:#}")
     return 0
 }

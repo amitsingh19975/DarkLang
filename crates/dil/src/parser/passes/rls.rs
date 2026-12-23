@@ -397,6 +397,40 @@ fn tmp_dead_after(
     true
 }
 
+/// Whether a callee may write its result straight into `dst` in place of the `store_op` that follows the call. It then
+/// writes while it still runs, so nothing it can reach may hold `dst`'s address: `dst` is the caller's own result slot, or
+/// lives in a local `alloca` whose address is only used to load, store and offset until after the store. No argument of the
+/// call may share its base.
+fn private_destination(
+    ed: &Editor<'_>,
+    dst: ValueId,
+    args: &[ValueId],
+    store_op: OpId,
+    sret_out_ptrs: &AHashSet<ValueId>,
+) -> bool {
+    let m = ed.module();
+    let base = ptr_base(m, dst);
+    if args.iter().any(|&a| ptr_base(m, a) == base) {
+        return false;
+    }
+    if sret_out_ptrs.contains(&base) {
+        return true;
+    }
+    if !matches!(m.value(base).def, ValueDef::OpResult { op } if m.get_string(m.op(op).name) == "llvm.alloca") {
+        return false;
+    }
+    let block = m.op(store_op).parent;
+    let in_cycle = block_in_cfg_cycle(m, block);
+    let after_store: AHashSet<OpId> = m.block_ops(block).skip_while(|&o| o != store_op).skip(1).collect();
+    collect_ptr_uses(ed, base).into_iter().all(|(user, slot)| match m.get_string(m.op(user).name) {
+        "llvm.load" => true,
+        "llvm.getelementptr" => slot == UseSlot::Operand(0),
+        "llvm.store" if slot == UseSlot::Operand(1) => true,
+        // anything else may keep the address: only after the store, and never again before it
+        _ => !in_cycle && after_store.contains(&user),
+    })
+}
+
 /// Intra-function copy elision: folds `%tmp = alloca; ...; %v = load %tmp; store %v, %dst`
 /// directly into `%dst` whenever `%dst` is unused before the store and `%tmp` is dead after.
 fn elide_local_copies(ed: &mut Editor<'_>, ctx: &Context, target: OpId) -> u64 {
@@ -716,6 +750,9 @@ fn convert_large_returns_to_sret(ed: &mut Editor<'_>, ctx: &Context, target: OpI
             }
             candidates.push((fop, sym, sig.clone(), ret_ty));
         }
+        // by name, not by where they are in the module (which the order of lowering decides): the slots made for the calls
+        // then come in the same order in every build, and a cached object of the caller stays good
+        candidates.sort_by(|a, b| m.get_ident(a.1).cmp(m.get_ident(b.1)));
         (candidates, calls_by_sym)
     };
 
@@ -869,9 +906,10 @@ fn convert_large_returns_to_sret(ed: &mut Editor<'_>, ctx: &Context, target: OpI
             let attr_refs: Vec<(&str, crate::parser::ir::ids::AttrId)> =
                 call_attrs.iter().map(|(k, v)| (k.as_str(), *v)).collect();
 
-            // Direct-destination fast path: immediately followed by `llvm.store %old_res, %dst`
-            // (and `%old_res` has no other uses)! This also handles multi-hop SRET forwarding
-            // (`wrapBig` -> `makeBig` -> `%__rls_out`) with ZERO stack allocas!
+            // Direct-destination fast path: `llvm.store %old_res, %dst` follows the call with only pure ops between
+            // (and `%old_res` has no other uses). This also handles multi-hop SRET forwarding (`wrapBig` -> `makeBig` ->
+            // `%__rls_out`) with no stack slot. Anything else between, a drop of `%dst`'s old value above all, may reach
+            // `dst` through another SSA value holding the same address, so the callee must not write there yet.
             let direct_store = {
                 let uses = ed.uses().uses_of(old_res);
                 if uses.len() == 1 && uses[0].slot == UseSlot::Operand(0) {
@@ -881,59 +919,31 @@ fn convert_large_returns_to_sret(ed: &mut Editor<'_>, ctx: &Context, target: OpI
                         && m.op(store_op).operands.len() == 2
                         && m.op(store_op).parent == m.op(call_op).parent
                     {
-                        // Check intervening ops between `call_op` and `store_op`:
-                        // - Must not read/write `dst` (or values derived from it).
-                        // - If `dst` (or a base pointer it derives from) is defined *after* `call_op`,
-                        //   we must place the rewritten call at `store_op` instead of `call_op`,
-                        //   which is only sound if every intervening op is pure (no memory/side effects).
                         let dst = m.op(store_op).operands[1].value;
-                        let mut between = false;
-                        let mut clean = true;
-                        let mut dst_defined_after_call = false;
-                        let mut all_pure_between = true;
-                        for bo in m.block_ops(m.op(call_op).parent) {
-                            if bo == call_op {
-                                between = true;
-                                continue;
-                            }
-                            if bo == store_op {
-                                break;
-                            }
-                            if between {
-                                let bname = m.get_string(m.op(bo).name);
-                                if !matches!(
-                                    bname,
-                                    "arith.constant"
-                                        | "llvm.alloca"
-                                        | "llvm.getelementptr"
-                                        | "llvm.mlir.zero"
-                                        | "llvm.mlir.undef"
-                                        | "struct.make"
-                                        | "array.make"
-                                ) {
-                                    all_pure_between = false;
-                                }
-                                if m.op(bo)
-                                    .results
-                                    .iter()
-                                    .any(|(v, _)| *v == dst || is_derived_from(m, dst, *v))
-                                {
-                                    dst_defined_after_call = true;
-                                }
-                                if m.op(bo)
-                                    .operands
-                                    .iter()
-                                    .any(|u| u.value == dst || is_derived_from(m, u.value, dst))
-                                {
-                                    clean = false;
-                                    break;
-                                }
-                            }
-                        }
-                        if dst_defined_after_call && !all_pure_between {
-                            clean = false;
-                        }
-                        clean.then_some((store_op, dst, dst_defined_after_call))
+                        let between: Vec<OpId> = m
+                            .block_ops(m.op(call_op).parent)
+                            .skip_while(|&o| o != call_op)
+                            .skip(1)
+                            .take_while(|&o| o != store_op)
+                            .collect();
+                        let pure = between.iter().all(|&o| {
+                            matches!(
+                                m.get_string(m.op(o).name),
+                                "arith.constant"
+                                    | "llvm.alloca"
+                                    | "llvm.getelementptr"
+                                    | "llvm.mlir.zero"
+                                    | "llvm.mlir.undef"
+                                    | "struct.make"
+                                    | "array.make"
+                            )
+                        });
+                        // when `dst`, or what it is computed from, comes after the call, the new call goes to the store
+                        let dst_after_call = between
+                            .iter()
+                            .any(|&o| m.op(o).results.iter().any(|(v, _)| is_derived_from(m, dst, *v)));
+                        (pure && private_destination(ed, dst, &orig_args, store_op, &sret_out_ptrs))
+                            .then_some((store_op, dst, dst_after_call))
                     } else {
                         None
                     }
@@ -1312,6 +1322,26 @@ mod tests {
     }
 
     #[test]
+    fn a_callers_slots_do_not_depend_on_the_order_of_its_callees() {
+        let big = |name: &str, ty: &str| {
+            format!("func.func @{name}(%p: !llvm.ptr) -> {ty} {{\n  %v = llvm.load %p : !llvm.ptr -> {ty}\n  func.return %v : {ty}\n}}\n")
+        };
+        let four = "struct<a: i64, b: i64, c: i64, d: i64>";
+        let five = "struct<a: i64, b: i64, c: i64, d: i64, e: i64>";
+        let main = format!(
+            "func.func @main(%p: !llvm.ptr) -> i64 {{\n  %a = func.call @first(%p) : (!llvm.ptr) -> {four}\n  %b = func.call @second(%p) : (!llvm.ptr) -> {five}\n  %x = llvm.extractvalue %a[0] : {four}\n  %y = llvm.extractvalue %b[0] : {five}\n  %sum = arith.addi %x, %y : i64\n  func.return %sum : i64\n}}\n"
+        );
+        let caller = |src: String| {
+            let out = run_rls(&src);
+            out[out.find("func.func @main").unwrap()..].to_owned()
+        };
+        let one = caller(format!("{}{}{main}", big("first", four), big("second", five)));
+        let other = caller(format!("{}{}{main}", big("second", five), big("first", four)));
+        assert!(one.contains("llvm.alloca"), "the results must go through slots:\n{one}");
+        assert_eq!(one, other);
+    }
+
+    #[test]
     fn rls_multi_hop_sret_and_nrvo_eliminates_all_copies_and_executes_on_vm() {
         let src = r#"
 func.func @make_big(%n: i64) -> struct<a: i64, b: i64, c: i64, d: i64> {
@@ -1450,6 +1480,95 @@ func.func @caller(%n: i64) -> i64 {
         let out = run_rls(src);
         assert!(!out.contains("readonly"), "SRET conversion must strip readonly:\n{out}");
         assert!(!out.contains("argmem_effect"), "SRET conversion must strip argmem_effect:\n{out}");
+    }
+
+    /// The old value is read through one `getelementptr` and the new one stored through another that names the same
+    /// address: the callee must not write there before the read.
+    #[test]
+    fn rls_keeps_the_old_value_until_it_is_read_through_an_equal_address() {
+        let src = r#"
+func.func @make_big(%n: i64) -> struct<a: i64, b: i64, c: i64, d: i64> {
+  %c1 = arith.constant 1 : i64
+  %tmp = llvm.alloca %c1 x struct<a: i64, b: i64, c: i64, d: i64> : (i64) -> !llvm.ptr
+  llvm.store %n, %tmp : i64, !llvm.ptr
+  %v = llvm.load %tmp : !llvm.ptr -> struct<a: i64, b: i64, c: i64, d: i64>
+  func.return %v : struct<a: i64, b: i64, c: i64, d: i64>
+}
+
+func.func @read(%p: !llvm.ptr) -> i64 {
+  %v = llvm.load %p : !llvm.ptr -> i64
+  func.return %v : i64
+}
+
+func.func @replace(%frame: !llvm.ptr) -> i64 {
+  %off = arith.constant 8 : i64
+  %first = llvm.getelementptr %frame[%off] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %second = llvm.getelementptr %frame[%off] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %n = arith.constant 7 : i64
+  %r = func.call @make_big(%n) : (i64) -> struct<a: i64, b: i64, c: i64, d: i64>
+  %old = func.call @read(%first) : (!llvm.ptr) -> i64
+  llvm.store %r, %second : struct<a: i64, b: i64, c: i64, d: i64>, !llvm.ptr
+  func.return %old : i64
+}
+
+func.func @main() -> i64 {
+  %c1 = arith.constant 1 : i64
+  %frame = llvm.alloca %c1 x struct<pad: i64, a: i64, b: i64, c: i64, d: i64> : (i64) -> !llvm.ptr
+  %off = arith.constant 8 : i64
+  %slot = llvm.getelementptr %frame[%off] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %before = arith.constant 3 : i64
+  llvm.store %before, %slot : i64, !llvm.ptr
+  %old = func.call @replace(%frame) : (!llvm.ptr) -> i64
+  func.return %old : i64
+}
+"#;
+        let out = run_rls(src);
+        let vm = Vm::new();
+        vm.add_source(&out).unwrap_or_else(|e| panic!("VM load failed:\n{e}\n{out}"));
+        assert_eq!(vm.call("main", &[]).unwrap(), Value::Int(3), "{out}");
+    }
+
+    /// The callee reads the destination through its argument while it builds the result.
+    #[test]
+    fn rls_does_not_write_into_a_destination_the_callee_reads() {
+        let src = r#"
+func.func @swapped(%p: !llvm.ptr) -> struct<a: i64, b: i64, c: i64, d: i64> {
+  %c1 = arith.constant 1 : i64
+  %tmp = llvm.alloca %c1 x struct<a: i64, b: i64, c: i64, d: i64> : (i64) -> !llvm.ptr
+  %off = arith.constant 8 : i64
+  %pb = llvm.getelementptr %p[%off] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %tb = llvm.getelementptr %tmp[%off] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %b = llvm.load %pb : !llvm.ptr -> i64
+  llvm.store %b, %tmp : i64, !llvm.ptr
+  %a = llvm.load %p : !llvm.ptr -> i64
+  llvm.store %a, %tb : i64, !llvm.ptr
+  %v = llvm.load %tmp : !llvm.ptr -> struct<a: i64, b: i64, c: i64, d: i64>
+  func.return %v : struct<a: i64, b: i64, c: i64, d: i64>
+}
+
+func.func @main() -> i64 {
+  %c1 = arith.constant 1 : i64
+  %x = llvm.alloca %c1 x struct<a: i64, b: i64, c: i64, d: i64> : (i64) -> !llvm.ptr
+  %off = arith.constant 8 : i64
+  %xb = llvm.getelementptr %x[%off] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %one = arith.constant 1 : i64
+  %two = arith.constant 2 : i64
+  llvm.store %one, %x : i64, !llvm.ptr
+  llvm.store %two, %xb : i64, !llvm.ptr
+  %r = func.call @swapped(%x) : (!llvm.ptr) -> struct<a: i64, b: i64, c: i64, d: i64>
+  llvm.store %r, %x : struct<a: i64, b: i64, c: i64, d: i64>, !llvm.ptr
+  %a = llvm.load %x : !llvm.ptr -> i64
+  %b = llvm.load %xb : !llvm.ptr -> i64
+  %ten = arith.constant 10 : i64
+  %hi = arith.muli %a, %ten : i64
+  %sum = arith.addi %hi, %b : i64
+  func.return %sum : i64
+}
+"#;
+        let out = run_rls(src);
+        let vm = Vm::new();
+        vm.add_source(&out).unwrap_or_else(|e| panic!("VM load failed:\n{e}\n{out}"));
+        assert_eq!(vm.call("main", &[]).unwrap(), Value::Int(21), "{out}");
     }
 
     #[test]

@@ -7,10 +7,14 @@ build :: fn(w: inout b.Workspace) {
     // Domain layer
     w.addFile("domain/models.dk", module = "domain_models")
     // Data layer (Git, FS, Process, Clipboard, Persistence)
+    w.addFile("data/shell.dk", module = "data_shell")
+    w.addFile("data/verification.dk", module = "data_verify")
+    w.addFile("data/history.dk", module = "data_history")
+    w.addFile("data/worktrees.dk", module = "data_copies")
     w.addFile("data/workspace_repository.dk", module = "data_workspace")
     // Presentation layer — Components, Screens, Overlays
-    w.addFile("presentation/components/top_bar.dk", module = "ui_top_bar")
-    w.addFile("presentation/components/task_rail.dk", module = "ui_task_rail")
+    w.addFile("presentation/components/playful.dk", module = "ui_playful")
+    w.addFile("presentation/components/sidebar.dk", module = "ui_sidebar")
     w.addFile("presentation/components/inspector_panel.dk", module = "ui_inspector")
     w.addFile("presentation/components/agent_composer.dk", module = "ui_composer")
     w.addFile("presentation/screens/cockpit_screen.dk", module = "ui_cockpit")
