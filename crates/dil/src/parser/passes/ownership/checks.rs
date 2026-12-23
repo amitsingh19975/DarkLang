@@ -292,6 +292,10 @@ impl Checks<'_> {
                 held => {
                     found.extend(held.into_iter().flatten().map(|(_, l)| l.clone()));
                     let (root, mut path) = flow.place(module, self.ctx, u.value);
+                    // a local's copy of a value, its address passed for its size: the result takes only what it holds
+                    if sig.is_some_and(|s| s.copied.get(j) == Some(&true)) && self.is_local_slot(root) {
+                        continue;
+                    }
                     if path.is_empty()
                         && let Some((base, off)) = static_gep_offset(module, self.ctx, u.value)
                         && base == root

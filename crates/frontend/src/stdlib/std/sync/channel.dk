@@ -409,7 +409,7 @@ extend Sender($T) {
 extend Receiver($T) {
     /// Attempts to receive a message without blocking.
     @inline
-    tryRecv :: fn(in self) -> Result(T, TryRecvError)
+    tryRecv :: fn(in self) -> move Result(T, TryRecvError)
     where Move(T) {
         p := self.ptr
         pos := unsafe { p.*.head.load(.relaxed) }
@@ -449,7 +449,7 @@ extend Receiver($T) {
 
     /// Blocks until a message is available or all senders disconnect.
     @inline
-    recv :: fn(in self) -> Result(T, RecvError)
+    recv :: fn(in self) -> move Result(T, RecvError)
     where Move(T) {
         futex.consumeBudget()
         out: Result(T, RecvError) = .err(.closed)
@@ -495,7 +495,7 @@ extend Receiver($T) {
 
     /// Blocks until a message arrives, the channel closes, or [`timeout`] elapses.
     @inline
-    recvTimeout :: fn(in self, timeout: Duration) -> Result(T, RecvTimeoutError)
+    recvTimeout :: fn(in self, timeout: Duration) -> move Result(T, RecvTimeoutError)
     where Move(T) {
         match self.tryRecv() {
             .ok(v) => return .ok(v),
@@ -741,7 +741,7 @@ extend UnboundedSender($T) {
 extend UnboundedReceiver($T) {
     /// Attempts to receive a message without blocking.
     @inline
-    tryRecv :: fn(in self) -> Result(T, TryRecvError)
+    tryRecv :: fn(in self) -> move Result(T, TryRecvError)
     where Move(T) {
         p := self.ptr
         g := unsafe { p.*.state.lock() }
@@ -758,7 +758,7 @@ extend UnboundedReceiver($T) {
 
     /// Blocks until a message is available or all senders disconnect.
     @inline
-    recv :: fn(in self) -> Result(T, RecvError)
+    recv :: fn(in self) -> move Result(T, RecvError)
     where Move(T) {
         p := self.ptr
         g := unsafe { p.*.state.lock() }
@@ -781,7 +781,7 @@ extend UnboundedReceiver($T) {
 
     /// Blocks until a message arrives, the channel closes, or [`timeout`] elapses.
     @inline
-    recvTimeout :: fn(in self, timeout: Duration) -> Result(T, RecvTimeoutError)
+    recvTimeout :: fn(in self, timeout: Duration) -> move Result(T, RecvTimeoutError)
     where Move(T) {
         p := self.ptr
         start := time.Instant.now()

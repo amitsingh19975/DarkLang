@@ -233,7 +233,7 @@ extend Deque($T) {
 
     /// Removes and returns the front element in O(1), or `.none` if empty.
     @inline
-    popFront :: fn(inout self) -> Option(T) {
+    popFront :: fn(inout self) -> move Option(T) {
         if self.len == 0 {
             return .none
         }
@@ -248,7 +248,7 @@ extend Deque($T) {
 
     /// Removes and returns the back element in O(1), or `.none` if empty.
     @inline
-    popBack :: fn(inout self) -> Option(T) {
+    popBack :: fn(inout self) -> move Option(T) {
         if self.len == 0 {
             return .none
         }

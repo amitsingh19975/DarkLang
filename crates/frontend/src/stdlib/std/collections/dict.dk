@@ -443,7 +443,7 @@ extend Dict($K, $V) {
 
     /// Inserts or replaces [`key`] with [`val`], returning the previous value if one existed.
     @compiler(Dict.insert)
-    insert :: fn(inout self, key: move K, val: move V) -> Option(V) {
+    insert :: fn(inout self, key: move K, val: move V) -> move Option(V) {
         if self.growthLeft == 0 {
             self.growForInsert()
         }
@@ -530,7 +530,7 @@ extend Dict($K, $V) {
 
     /// Removes [`key`] if present and returns both the stored key and value `(K, V)`.
     @inline
-    removeEntry :: fn(inout self, key: K) -> Option((K, V)) {
+    removeEntry :: fn(inout self, key: K) -> move Option((K, V)) {
         idx := self.findSlot(key)
         if idx == NOT_FOUND {
             return .none

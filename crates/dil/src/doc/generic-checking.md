@@ -94,11 +94,25 @@ of views (`push`, `insert`, indexing, `resize`, rotation); `zip` and `chain`.
 Compiler rule: `x: move T` (a bare type parameter, not `self`) instantiated with a view borrows what the view points
 at shared, and counts as a source of a `-> T` result.
 
+Then fixed:
+
+- Removing methods (`popFront`, `popBack`, `removeEntry`, `BinaryHeap.pop`, channel `recv`, …) say `-> move`, so what
+  comes out is not taken as borrowed from the container.
+- Adapters on an indexed iterator that can't be copied (`Vec.rev()`, `take`, `enumerate`, …) hold an `IndexRef` and
+  borrow the container. A blanket method that says `@borrows(self)` gets `self` by address whatever its size,
+  so a small source that can't be copied is not held as a pointer to a temporary.
+- `Option.iter` hands the option over where its value can't be copied.
+- `move` of a value that is copied and wraps a view (`Option(str)`) only reads the view's memory, so a read-only one
+  can be passed, and a view in the result borrows from it. `unwrapOr` is one definition again.
+
+Two more, which the stdlib's own `#[test]`s were refused for:
+
+- A copied value passed by address only for its size is marked `copied`: a view in a result is a view of what it holds,
+  not of the local at that address (E181).
+- Two arguments that each hold a loan of the context's memory (both made with its allocator) are not one argument
+  passed twice (E166).
+
 Still open:
 
 - The probe ignores `where` clauses, so most of what remains (`Copy(T)`) is not a real failure.
-- `sync.channel` `recv`/`send` with view elements, and popping a view from a container and pushing it back: the checker
-  takes the popped view as borrowed from the container.
-- `rev`, `take`, `skip`, `stepBy`, `enumerate` on an indexed iterator that cannot be copied (`Vec.rev()`), and
-  `Option.iter` on such a value.
-- `Option.unwrapOr` is two overloads, because a `move self` call on a read-only `Option` of a `Copy` type is refused.
+- A concrete `move value: []u8` stored in an `inout` field is refused (E176): a moved slice counts as exclusive.

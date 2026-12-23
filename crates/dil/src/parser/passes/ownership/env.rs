@@ -191,7 +191,11 @@ impl Env<'_, '_> {
                                     let kept = c.kept(f);
                                     kept.contains(&(i, first)) || kept.contains(&(first, i))
                                 });
-                            if !declared && self.reaches_alike(operands[first], operands[i]) {
+                            // both holding memory the context's allocator gave is not one reaching the other
+                            let shared = context_operand
+                                .and_then(|k| operands.get(k))
+                                .map(|&v| place_with(self.loans, c.module, c.ctx, v).0);
+                            if !declared && self.reaches_alike(operands[first], operands[i], shared) {
                                 let mut r = report(
                                     rep::Kind::AliasInCall {
                                         value: operands[i],
@@ -414,7 +418,7 @@ impl Env<'_, '_> {
                     for first in 0..i {
                         if (changes(i) || changes(first))
                             && (places_overlap(module, c.ctx, operands[first], operands[i])
-                                || self.reaches_alike(operands[first], operands[i]))
+                                || self.reaches_alike(operands[first], operands[i], None))
                         {
                             let mut r = report(
                                 rep::Kind::AliasInAggregate {
@@ -1586,11 +1590,17 @@ impl Env<'_, '_> {
         found
     }
 
-    /// Whether two values can reach the same memory.
-    pub(super) fn reaches_alike(&self, a: ValueId, b: ValueId) -> bool {
+    /// Whether two values can reach the same memory. `context` is where the context is: two values that each hold
+    /// a loan of it (each was made with its allocator) don't reach each other through that.
+    pub(super) fn reaches_alike(&self, a: ValueId, b: ValueId, context: Option<ValueId>) -> bool {
         let (ra, rb) = (self.reach(a), self.reach(b));
-        ra.iter()
-            .any(|x| rb.iter().any(|y| x.0 == y.0 && paths_overlap(&x.1, &y.1)))
+        // the first of each is the argument itself, the rest what it holds
+        ra.iter().enumerate().any(|(i, x)| {
+            rb.iter().enumerate().any(|(j, y)| {
+                let held_by_both = i > 0 && j > 0 && Some(x.0) == context;
+                !held_by_both && x.0 == y.0 && paths_overlap(&x.1, &y.1)
+            })
+        })
     }
 
     /// An argument that holds views of a region has to hold views of what the call passes as that region.

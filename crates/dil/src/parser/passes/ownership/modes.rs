@@ -95,6 +95,9 @@ pub(in crate::parser::passes) struct Sig {
     pub(super) no_resize: Vec<usize>,
     /// For each parameter: it is a result slot `rls` added (written by the callee, with no mode).
     pub(super) result_slot: Vec<bool>,
+    /// For each parameter: a value that is copied, passed by address only for its size. A view in a result that names
+    /// it is a view of what the value holds, never of the memory at the address.
+    pub(super) copied: Vec<bool>,
 }
 
 /// The regions that name the leaf `leaf`: the most specific field that names it, else the whole.
@@ -173,6 +176,8 @@ pub(super) struct Declared {
     pub(super) holds_paths: Vec<(String, Vec<String>)>,
     /// `result_slot`: the pointer `rls` added for the callee to write its result into.
     pub(super) result_slot: bool,
+    /// `copied`: see [`Sig::copied`].
+    pub(super) copied: bool,
 }
 
 /// The mode a dictionary names, or why it names several for the whole.
@@ -240,6 +245,7 @@ pub(super) fn declared_of(
     }
     // the result slot `rls` adds to a function is written by the callee: that initializes it, but it is no argument lent for the call
     found.result_slot = items.iter().any(|(k, _)| module.get_string(*k) == "result_slot");
+    found.copied = items.iter().any(|(k, _)| module.get_string(*k) == "copied");
     Ok(found)
 }
 

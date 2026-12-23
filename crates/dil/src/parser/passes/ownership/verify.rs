@@ -269,6 +269,7 @@ impl Pass for OwnershipVerifyPass {
                         may_overlap,
                         no_resize,
                         result_slot: params.iter().map(|d| d.result_slot).collect(),
+                        copied: params.iter().map(|d| d.copied).collect(),
                         param_paths: params.into_iter().map(|d| d.paths).collect(),
                         result_paths: results.into_iter().map(|d| d.paths).collect(),
                     },

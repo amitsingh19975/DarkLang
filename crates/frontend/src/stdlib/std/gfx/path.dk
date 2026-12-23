@@ -595,7 +595,7 @@ extend MorphShape {
     p.flatten(Affine2.identity(), 4usize, &pts, &contours)
     assert(contours.len() == 1usize)
     assert(contours[0].closed)
-    assert(contours[0].len == 17usize) // 1 moveTo + 4 cubics * 4 steps
+    assert(contours[0].len == 33usize) // 1 moveTo + 4 cubics * 8 steps: at least the 4 asked for, more for a long curve
 
     // Concave L-shape polygon triangulation (6 vertices -> 4 triangles = 12 indices).
     lPts := Vec(f32x2).new()
@@ -609,9 +609,9 @@ extend MorphShape {
     triangulatePolygon(lPts, 0usize, 6usize, &tris)
     assert(tris.len() == 12usize)
 
-    // Stroke expansion produces 1 quad per non-degenerate segment (4 cubics * 4 steps = 16 segments).
+    // Stroke expansion produces 1 quad per non-degenerate segment (4 cubics * 8 steps = 32 segments).
     sPts := Vec(f32x2).new()
     sContours := Vec(ContourRange).new()
     expandStroke(pts, contours, Stroke.new(4.0), &sPts, &sContours)
-    assert(sContours.len() == 16usize)
+    assert(sContours.len() == 32usize)
 }

@@ -318,7 +318,11 @@ extend Option($T): Iterable {
 
     /// Returns a 0-or-1 element [`FastIterator`] over this [`Option`].
     @inline(.always)
-    iter :: fn(in self) -> OptionIter(T) = .{ value = self }
+    iter :: fn(in self) -> OptionIter(T) where Copy(T) = .{ value = self }
+
+    /// `iter` of a value that can't be copied: the option is handed over, and the iterator yields what it held.
+    @inline(.always)
+    iter :: fn(move self) -> OptionIter(T) where !Copy(T) = .{ value = self }
 }
 
 /// Iterator that lazily invokes a one-shot closure at most once and yields its result.
@@ -823,16 +827,16 @@ extend $T where Shaped(T) && T.Rank != 1 && T.Rank != 2 {
 extend $T where IndexedIterator(T) {
     /// Returns an [`Enumerate`] iterator yielding `(coords, elem)` pairs for every position in `self`.
     @inline(.always)
-    enumerate :: fn(in self) -> Enumerate(T) = .{ base = self }
+    enumerate :: fn(in self) -> Enumerate(T) where Copy(T) = .{ base = self }
 
     /// Lazily maps each element through [`f`], preserving rank and `affine.for` loop lifting.
     @inline(.always)
-    map :: fn(in self, f: fn(T.Elem) -> $U) -> Map(T, T.Elem, U) = .{ base = self, f = f }
+    map :: fn(in self, f: fn(T.Elem) -> $U) -> Map(T, T.Elem, U) where Copy(T) = .{ base = self, f = f }
 
     /// Zips `self` with [`other`] of the same rank and shape, asserting matching extents along every axis.
     @inline(.always)
     @borrows(self, other)
-    zip :: fn(in self, other: $U) -> Zip(T, U) where IndexedIterator(U) && T.Rank == U.Rank {
+    zip :: fn(in self, other: $U) -> Zip(T, U) where Copy(T) && IndexedIterator(U) && T.Rank == U.Rank {
         #if info().isDebug() || info().isTest() {
             a := self.shape()
             b := other.shape()
@@ -1093,19 +1097,19 @@ extend $T where IndexedIterator(T) && T.Rank != 1 && Floating(T.Elem) {
 extend $T where IndexedIterator(T) && T.Rank == 1 {
     /// Returns a [`Rev`] iterator traversing this 1D sequence from back to front.
     @inline(.always)
-    rev :: fn(in self) -> Rev(T) = .{ base = self }
+    rev :: fn(in self) -> Rev(T) where Copy(T) = .{ base = self }
 
     /// Returns a [`Take`] iterator over at most the first [`n`] elements.
     @inline(.always)
-    take :: fn(in self, n: usize) -> Take(T) = .{ base = self, count = n }
+    take :: fn(in self, n: usize) -> Take(T) where Copy(T) = .{ base = self, count = n }
 
     /// Returns a [`Skip`] iterator skipping the first [`n`] elements.
     @inline(.always)
-    skip :: fn(in self, n: usize) -> Skip(T) = .{ base = self, offset = n }
+    skip :: fn(in self, n: usize) -> Skip(T) where Copy(T) = .{ base = self, offset = n }
 
     /// Returns a [`StepBy`] iterator stepping by [`step`] (`step > 0`).
     @inline(.always)
-    stepBy :: fn(in self, step: usize) -> StepBy(T) {
+    stepBy :: fn(in self, step: usize) -> StepBy(T) where Copy(T) {
         debugAssert(step > 0, "stepBy step must be greater than zero")
         return .{ base = self, step = unsafe { NonZero(usize).newUnchecked(step) } }
     }
@@ -1116,7 +1120,7 @@ extend $T where IndexedIterator(T) && T.Rank == 1 {
     chain :: fn(
         in self,
         other: $U,
-    ) -> Chain(T, U) where IndexedIterator(U) && U.Rank == 1 && T.Elem == U.Elem = .{
+    ) -> Chain(T, U) where Copy(T) && IndexedIterator(U) && U.Rank == 1 && T.Elem == U.Elem = .{
         first = self,
         second = other,
     }
@@ -1144,11 +1148,11 @@ extend $T where IndexedIterator(T) && T.Rank == 1 {
 
     /// Converts this 1D [`IndexedIterator`] into a pull-based [`IndexedIter1D`] cursor.
     @inline(.always)
-    toIter :: fn(in self) -> IndexedIter1D(T) = .{ base = self, pos = 0, end = self.shape()[0] }
+    toIter :: fn(in self) -> IndexedIter1D(T) where Copy(T) = .{ base = self, pos = 0, end = self.shape()[0] }
 
     /// Filters elements by [`pred`] (transitions to pull-based [`Filter`] iterator).
     @inline(.always)
-    filter :: fn(in self, pred: fn(T.Elem) -> bool) -> Filter(IndexedIter1D(T), T.Elem) = .{
+    filter :: fn(in self, pred: fn(T.Elem) -> bool) -> Filter(IndexedIter1D(T), T.Elem) where Copy(T) = .{
         base = self.toIter(),
         pred = pred,
     }
@@ -1158,14 +1162,14 @@ extend $T where IndexedIterator(T) && T.Rank == 1 {
     filterMap :: fn(
         in self,
         f: fn(T.Elem) -> Option($U),
-    ) -> FilterMap(IndexedIter1D(T), T.Elem, U) = .{
+    ) -> FilterMap(IndexedIter1D(T), T.Elem, U) where Copy(T) = .{
         base = self.toIter(),
         f = f,
     }
 
     /// Yields elements while [`pred`] holds (transitions to pull-based [`TakeWhile`] iterator).
     @inline(.always)
-    takeWhile :: fn(in self, pred: fn(T.Elem) -> bool) -> TakeWhile(IndexedIter1D(T), T.Elem) = .{
+    takeWhile :: fn(in self, pred: fn(T.Elem) -> bool) -> TakeWhile(IndexedIter1D(T), T.Elem) where Copy(T) = .{
         base = self.toIter(),
         pred = pred,
         done = false,
@@ -1173,11 +1177,96 @@ extend $T where IndexedIterator(T) && T.Rank == 1 {
 
     /// Skips elements while [`pred`] holds (transitions to pull-based [`SkipWhile`] iterator).
     @inline(.always)
-    skipWhile :: fn(in self, pred: fn(T.Elem) -> bool) -> SkipWhile(IndexedIter1D(T), T.Elem) = .{
+    skipWhile :: fn(in self, pred: fn(T.Elem) -> bool) -> SkipWhile(IndexedIter1D(T), T.Elem) where Copy(T) = .{
         base = self.toIter(),
         pred = pred,
         skipping = true,
     }
+}
+
+// ---- The same adapters over an indexed iterator that can't be copied (`Vec`, `Deque`): they borrow it ----
+
+/// A borrowing [`IndexedIterator`] over one that is `: ~Copy`, which an adapter can't hold by value: it reads the
+/// elements where they are.
+IndexRef :: struct($T: type) {
+    @private(file)
+    ptr: Ptr(T),
+}
+
+extend IndexRef($T): Shaped, IndexedIterator where IndexedIterator(T) {
+    Rank :: T.Rank
+    Elem :: T.Elem
+    @inline(.always)
+    shape :: fn(in self) -> FixedArray(usize, T.Rank) = unsafe { self.ptr.*.shape() }
+    @inline(.always)
+    at :: fn(in self, ...[T.Rank] i: usize) -> T.Elem = unsafe { self.ptr.*.at(...i) }
+}
+
+extend $T where IndexedIterator(T) && !Copy(T) {
+    /// `self` as an [`IndexRef`], which adapters can keep.
+    @inline(.always)
+    @borrows(self)
+    byIndex :: fn(in self) -> IndexRef(T) = .{ ptr = Ptr.of(self) }
+
+    @inline(.always)
+    @borrows(self)
+    enumerate :: fn(in self) -> Enumerate(IndexRef(T)) = self.byIndex().enumerate()
+
+    @inline(.always)
+    @borrows(self)
+    map :: fn(in self, f: fn(T.Elem) -> $U) -> Map(IndexRef(T), T.Elem, U) = self.byIndex().map(f)
+
+    @inline(.always)
+    @borrows(self, other)
+    zip :: fn(in self, other: $U) -> Zip(IndexRef(T), U) where IndexedIterator(U) && T.Rank == U.Rank =
+        self.byIndex().zip(other)
+}
+
+extend $T where IndexedIterator(T) && !Copy(T) && T.Rank == 1 {
+    @inline(.always)
+    @borrows(self)
+    rev :: fn(in self) -> Rev(IndexRef(T)) = self.byIndex().rev()
+
+    @inline(.always)
+    @borrows(self)
+    take :: fn(in self, n: usize) -> Take(IndexRef(T)) = self.byIndex().take(n)
+
+    @inline(.always)
+    @borrows(self)
+    skip :: fn(in self, n: usize) -> Skip(IndexRef(T)) = self.byIndex().skip(n)
+
+    @inline(.always)
+    @borrows(self)
+    stepBy :: fn(in self, step: usize) -> StepBy(IndexRef(T)) = self.byIndex().stepBy(step)
+
+    @inline(.always)
+    @borrows(self, other)
+    chain :: fn(in self, other: $U) -> Chain(IndexRef(T), U) where IndexedIterator(U) && U.Rank == 1 && T.Elem == U.Elem =
+        self.byIndex().chain(other)
+
+    @inline(.always)
+    @borrows(self)
+    toIter :: fn(in self) -> IndexedIter1D(IndexRef(T)) = self.byIndex().toIter()
+
+    @inline(.always)
+    @borrows(self)
+    filter :: fn(in self, pred: fn(T.Elem) -> bool) -> Filter(IndexedIter1D(IndexRef(T)), T.Elem) =
+        self.byIndex().filter(pred)
+
+    @inline(.always)
+    @borrows(self)
+    filterMap :: fn(in self, f: fn(T.Elem) -> Option($U)) -> FilterMap(IndexedIter1D(IndexRef(T)), T.Elem, U) =
+        self.byIndex().filterMap(f)
+
+    @inline(.always)
+    @borrows(self)
+    takeWhile :: fn(in self, pred: fn(T.Elem) -> bool) -> TakeWhile(IndexedIter1D(IndexRef(T)), T.Elem) =
+        self.byIndex().takeWhile(pred)
+
+    @inline(.always)
+    @borrows(self)
+    skipWhile :: fn(in self, pred: fn(T.Elem) -> bool) -> SkipWhile(IndexedIter1D(IndexRef(T)), T.Elem) =
+        self.byIndex().skipWhile(pred)
 }
 
 /// A lightweight, zero-cost borrowing [`Iterator`] handle over any [`Iterator`] (including
@@ -1339,6 +1428,7 @@ extend $T where Iterator(T) && Copy(T) {
 extend $T where Iterator(T) && !Copy(T) {
     /// Lazily transforms each yielded item through [`f`] without moving or copying `self`.
     @inline(.always)
+    @borrows(self)
     map :: fn(in self, f: fn(T.Item) -> $U) -> IterMap(IterRef(T), T.Item, U) = .{
         base = IterRef(T).{ ptr = Ptr.of(self) },
         f = f,
@@ -1346,6 +1436,7 @@ extend $T where Iterator(T) && !Copy(T) {
 
     /// Lazily yields only items satisfying [`pred`] without moving or copying `self`.
     @inline(.always)
+    @borrows(self)
     filter :: fn(in self, pred: fn(T.Item) -> bool) -> Filter(IterRef(T), T.Item) = .{
         base = IterRef(T).{ ptr = Ptr.of(self) },
         pred = pred,
@@ -1353,6 +1444,7 @@ extend $T where Iterator(T) && !Copy(T) {
 
     /// Lazily filters and maps items via [`f`] without moving or copying `self`.
     @inline(.always)
+    @borrows(self)
     filterMap :: fn(in self, f: fn(T.Item) -> Option($U)) -> FilterMap(IterRef(T), T.Item, U) = .{
         base = IterRef(T).{ ptr = Ptr.of(self) },
         f = f,
@@ -1360,6 +1452,7 @@ extend $T where Iterator(T) && !Copy(T) {
 
     /// Lazily yields at most [`n`] items without moving or copying `self`.
     @inline(.always)
+    @borrows(self)
     take :: fn(in self, n: usize) -> IterTake(IterRef(T)) = .{
         base = IterRef(T).{ ptr = Ptr.of(self) },
         remaining = n,
@@ -1367,6 +1460,7 @@ extend $T where Iterator(T) && !Copy(T) {
 
     /// Lazily skips the first [`n`] items without moving or copying `self`.
     @inline(.always)
+    @borrows(self)
     skip :: fn(in self, n: usize) -> IterSkip(IterRef(T)) = .{
         base = IterRef(T).{ ptr = Ptr.of(self) },
         remaining = n,
@@ -1374,6 +1468,7 @@ extend $T where Iterator(T) && !Copy(T) {
 
     /// Lazily yields every [`step`]-th item (`step > 0`) without moving or copying `self`.
     @inline(.always)
+    @borrows(self)
     stepBy :: fn(in self, step: usize) -> IterStepBy(IterRef(T)) {
         debugAssert(step > 0, "stepBy step must be greater than zero")
         return .{
@@ -1385,6 +1480,7 @@ extend $T where Iterator(T) && !Copy(T) {
 
     /// Lazily yields items while [`pred`] remains `true` without moving or copying `self`.
     @inline(.always)
+    @borrows(self)
     takeWhile :: fn(in self, pred: fn(T.Item) -> bool) -> TakeWhile(IterRef(T), T.Item) = .{
         base = IterRef(T).{ ptr = Ptr.of(self) },
         pred = pred,
@@ -1393,6 +1489,7 @@ extend $T where Iterator(T) && !Copy(T) {
 
     /// Lazily skips items while [`pred`] holds, then yields the rest, without moving or copying `self`.
     @inline(.always)
+    @borrows(self)
     skipWhile :: fn(in self, pred: fn(T.Item) -> bool) -> SkipWhile(IterRef(T), T.Item) = .{
         base = IterRef(T).{ ptr = Ptr.of(self) },
         pred = pred,
@@ -1401,6 +1498,7 @@ extend $T where Iterator(T) && !Copy(T) {
 
     /// Lazily pairs each item with its 0-based index `(usize, T.Item)` without moving or copying `self`.
     @inline(.always)
+    @borrows(self)
     enumerate :: fn(in self) -> IterEnumerate(IterRef(T)) = .{
         base = IterRef(T).{ ptr = Ptr.of(self) },
         idx = 0,
@@ -1428,6 +1526,7 @@ extend $T where Iterator(T) && !Copy(T) {
 
     /// Invokes [`f`] on every yielded item without moving or copying `self`.
     @inline(.always)
+    @borrows(self)
     forEach :: fn(in self, f: inout fn(T.Item) -> ()) {
         it := IterRef(T).{ ptr = Ptr.of(self) }
         for x in it {
@@ -1443,6 +1542,7 @@ extend $T where Iterator(T) && !Copy(T) {
 
     /// Returns `true` if any yielded item satisfies [`pred`] (short-circuiting).
     @inline
+    @borrows(self)
     any :: fn(in self, pred: fn(T.Item) -> bool) -> bool {
         it := IterRef(T).{ ptr = Ptr.of(self) }
         for x in it {
@@ -1455,6 +1555,7 @@ extend $T where Iterator(T) && !Copy(T) {
 
     /// Returns `true` if every yielded item satisfies [`pred`] (short-circuiting).
     @inline
+    @borrows(self)
     all :: fn(in self, pred: fn(T.Item) -> bool) -> bool {
         it := IterRef(T).{ ptr = Ptr.of(self) }
         for x in it {
@@ -1471,6 +1572,7 @@ extend $T where Iterator(T) && !Copy(T) {
 
     /// Returns the first yielded item satisfying [`pred`], or `.none`.
     @inline
+    @borrows(self)
     find :: fn(in self, pred: fn(T.Item) -> bool) -> Option(T.Item) {
         it := IterRef(T).{ ptr = Ptr.of(self) }
         for x in it {
@@ -1506,6 +1608,7 @@ extend $T where Iterator(T) && !FastIterator(T) && Copy(T) {
 extend $T where Iterator(T) && !FastIterator(T) && !Copy(T) {
     /// Reduces all items into an accumulator starting from [`init`] without moving or copying `self`.
     @inline(.always)
+    @borrows(self)
     fold :: fn(in self, init: $Acc, f: fn(Acc, T.Item) -> Acc) -> Acc {
         it := IterRef(T).{ ptr = Ptr.of(self) }
         acc := init

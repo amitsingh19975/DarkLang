@@ -161,7 +161,7 @@ pub(in crate::parser::passes) struct FuncHints {
 }
 
 /// Ownership-only metadata keys stripped from `arg_attrs` / `res_attrs` by `strip-ownership`.
-const OWNERSHIP_META_KEYS: [&str; 3] = ["region", "holds", "from"];
+const OWNERSHIP_META_KEYS: [&str; 4] = ["region", "holds", "from", "copied"];
 
 fn is_ownership_attr_key(key: &str) -> bool {
     Mode::KEYS.iter().any(|(name, _)| *name == key) || OWNERSHIP_META_KEYS.contains(&key)

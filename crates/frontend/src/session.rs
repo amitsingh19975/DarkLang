@@ -901,11 +901,32 @@ impl Session {
             .or_else(|| self.std_extension_method("collections.dict", "insert"))
     }
 
-    /// True when `f` is `FixedArray.asPtr`, a view-returning method on `FixedArray` (such as `asSlice`),
+    /// `f` is `@borrows(self)` in a blanket `extend $T`: its result points into `self` (an adapter holding its
+    /// source, which may be a value that can't be copied), so `self` has to be the caller's own value and not a copy
+    /// made for the call. (A call names the generic `f`, so this is not asked of each `T`; an address suits them all.)
+    fn borrows_a_generic_receiver(&self, f: EntityId) -> bool {
+        use crate::types::header::{FromTarget, Header, Mode};
+        let Some(Header::Function(h)) = self.entities.header(f) else { return false };
+        let receiver = h.params.first().is_some_and(|p| {
+            p.name == self.common.self_ && matches!(p.mode, Mode::Default | Mode::In)
+        });
+        if !receiver || !h.has_explicit_result_from || !h.result_from.contains(&FromTarget::Param(0)) {
+            return false;
+        }
+        let Some(owner) = self.entities.get(f).owner else { return false };
+        let Some(Header::Extension { target, .. }) = self.entities.header(owner) else { return false };
+        matches!(self.types.get(*target), crate::types::ty::Type::Param { .. })
+    }
+
+    /// True when `f` borrows a generic receiver, or is `FixedArray.asPtr`, a view-returning method on `FixedArray`
+    /// (such as `asSlice`),
     /// or an `asView` witness on an extension conforming to `core.view.View`.
     /// Its `self` parameter is always passed by pointer so views over inline values never dangle.
     pub fn is_view_receiver_by_ptr(&self, f: EntityId) -> bool {
         if Some(f) == self.well_known.fixed_array_as_ptr {
+            return true;
+        }
+        if self.borrows_a_generic_receiver(f) {
             return true;
         }
         let ent = self.entities.get(f);

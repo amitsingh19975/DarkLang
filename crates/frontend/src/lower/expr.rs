@@ -3940,7 +3940,11 @@ impl<'a> FnCx<'a> {
                             {
                                 values.push(ptr);
                             } else {
-                                values.push(self.lower_as_ptr(lw, b, source, at, *v)?);
+                                let mut ptr = self.lower_as_ptr(lw, b, source, at, *v)?;
+                                if !is_view_recv && self.can_expr_ptr(*v) {
+                                    ptr = self.own_copy(lw, b, at, eff_mode, target_ty, ptr)?;
+                                }
+                                values.push(ptr);
                             }
                         } else if let Some(val) = self.lower(lw, b, source, *v)? {
                             values.push(val);
@@ -3979,7 +3983,8 @@ impl<'a> FnCx<'a> {
                     } else if let Some(ir_ty) = self.ir(lw, at, target_ty)? {
                         let ptr = self.place_ptr(lw, b, source, at, p)?;
                         if place_by_ptr {
-                            values.push(ptr);
+                            let view_recv = arg_idx == 0 && self.s.is_view_receiver_by_ptr(f);
+                            values.push(if view_recv { ptr } else { self.own_copy(lw, b, at, p_hdr.mode, target_ty, ptr)? });
                         } else if let Some(loaded) = b.op("llvm.load").operand(ptr).result(ir_ty).build().iter().next().copied() {
                             values.push(loaded);
                         }
@@ -5083,6 +5088,29 @@ impl<'a> FnCx<'a> {
     /// Evaluates `id` as a `!llvm.ptr`: zero-copy via [`expr_ptr`] if it already lives in memory,
     /// direct in-place initialization via RLS [`lower_into`] for aggregate literals/branches,
     /// otherwise spills the lowered rvalue once into a stack slot.
+    /// The address to pass for a `move` parameter taken by address. A value that is copied stays the caller's, so
+    /// the callee, which owns what it is handed and may write to it, gets a copy of its own.
+    fn own_copy(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        at: NodeId,
+        mode: crate::types::header::Mode,
+        ty: TypeId,
+        ptr: Value,
+    ) -> Result<Value, String> {
+        if mode != crate::types::header::Mode::Move || !crate::types::header::is_copy(self.s, ty) {
+            return Ok(ptr);
+        }
+        let Some(ir_ty) = self.ir(lw, at, ty)? else { return Ok(ptr) };
+        let Some(value) = b.op("llvm.load").operand(ptr).result(ir_ty).build().iter().next().copied() else {
+            return Ok(ptr);
+        };
+        let slot = self.alloc_local_ptr(b, ir_ty)?;
+        b.op("llvm.store").operand(value).operand(slot).build();
+        Ok(slot)
+    }
+
     pub(super) fn lower_as_ptr(
         &mut self,
         lw: &mut Lowerer,

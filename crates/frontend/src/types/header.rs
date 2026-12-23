@@ -201,6 +201,15 @@ pub struct Param {
 }
 
 impl Param {
+    /// `move p: Option(str)`, a view wrapped in a value that is copied: the callee gets the wrapper, the memory the
+    /// view is of stays the caller's and is only read.
+    pub(crate) fn moves_a_copied_view(&self, s: &crate::session::Session, ty: TypeId) -> bool {
+        self.mode == Mode::Move
+            && !crate::check::Checker::is_slice_ty(s, ty)
+            && is_view_type(s, ty)
+            && is_copy(s, ty)
+    }
+
     /// `x: move T` for a bare type parameter `T`. Where `T` is a view, what moves is its descriptor: a function written
     /// for any `T` cannot write through it, so it borrows what the view points at shared, and may keep it
     /// (`Vec([]u8).push`) or hand it back (`mem.replace`). Not `self`: a method's receiver is handed on to functions
@@ -460,7 +469,8 @@ impl FnHeader {
             let pty = resolved_params.and_then(|rp| rp.get(i).copied()).unwrap_or(p.ty);
             // (a view that is moved in still points at the caller's data, so where the result is that same `T` it can be
             // handed back; a result of another type, `Box(T)`, borrows from more than it, and names nothing)
-            let handed_back = self.result == Some(p.ty) && p.moves_a_view_shared(s) && is_view_type(s, pty);
+            let handed_back = self.result == Some(p.ty) && p.moves_a_view_shared(s) && is_view_type(s, pty)
+                || res_ty.is_some_and(|r| is_view_type(s, r)) && p.moves_a_copied_view(s, pty);
             let mode = if handed_back { Mode::Default } else { p.mode };
             if can_be_borrow_source(s, mode, pty, for_mut) {
                 cands.push(i as u16);
@@ -484,6 +494,33 @@ impl FnHeader {
     pub fn has_variadic(&self) -> bool {
         self.variadic_index().is_some()
     }
+}
+
+/// Whether a value of `ty` keeps elements in itself (an inline array), so that a view can point into the value.
+pub fn has_inline_elements(s: &crate::session::Session, ty: TypeId) -> bool {
+    fn walk(s: &crate::session::Session, ty: TypeId, seen: &mut SmallVec<[TypeId; 8]>) -> bool {
+        if seen.contains(&ty) {
+            return false;
+        }
+        seen.push(ty);
+        match s.types.get(ty) {
+            Type::Array { .. } => true,
+            Type::Tuple { elems, .. } => elems.iter().any(|&e| walk(s, e, seen)),
+            Type::Nominal { entity, args } => match s.entities.header(*entity) {
+                Some(Header::Record(h)) => h
+                    .fields
+                    .iter()
+                    .any(|f| !f.compile_time && walk(s, crate::types::subst::subst(s, f.ty, *entity, args), seen)),
+                Some(Header::Enum(h)) => h
+                    .variants
+                    .iter()
+                    .any(|v| v.payload.iter().any(|&t| walk(s, crate::types::subst::subst(s, t, *entity, args), seen))),
+                _ => true,
+            },
+            _ => false,
+        }
+    }
+    walk(s, ty, &mut SmallVec::new())
 }
 
 /// Constructs `Slice(elem)` using the library's `@compiler(Slice)` struct (or `Type::Error` if not loaded).

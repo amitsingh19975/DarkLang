@@ -171,3 +171,177 @@ fn a_container_still_cannot_keep_a_view_of_a_local() {
     let said = run("escape", ESCAPE, "--no-jit");
     assert!(said.contains("E181"), "{said}");
 }
+
+/// Views taken out of a container or a channel and put back, adapters over containers that can't be copied, and a
+/// read-only value that is copied handed to `move self`.
+const TAKEN: &str = r#"use std.io.{ println }
+use std.collections.{ Vec, Deque, Dict }
+use std.sync.channel.{ unbounded }
+
+count :: fn(o: Option(str)) -> str = o.unwrapOr("-")
+
+mk :: fn() -> Vec(i64) {
+    v := Vec(i64).new()
+    v.push(1)
+    v.push(2)
+    return v
+}
+
+noise :: fn() -> i64 {
+    a: []i64 = [7, 7, 7, 7, 7, 7, 7, 7]
+    t: i64 = 0
+    for x in a { t += x }
+    return t
+}
+
+C :: struct: ~Copy { n: i64 }
+extend C: Iterator {
+    Item :: i64
+    next :: fn(inout self) -> Option(i64) {
+        if self.n >= 43 { return .none }
+        self.n += 1
+        return .some(self.n)
+    }
+}
+
+main :: fn() {
+    s: []u8 = [1, 2]
+    q := Deque([]u8).new()
+    q.pushBack(s)
+    q.pushBack(s)
+    if q.popFront() is .some(x) { q.pushBack(move x) }
+    d := Dict(i64, []u8).new()
+    _ := d.insert(1, s)
+    if d.removeEntry(1) is .some(e) { _ := d.insert(2, e.1) }
+    c := unbounded([]u8)
+    _ := c.tx.send(s)
+    if c.rx.recv() is .ok(x) { println(f"{q.len()} {d.len()} {x.len()}") }
+    v := mk()
+    for x in v.rev() { println(f"{x}") }
+    for x in v.take(1) { println(f"{x}") }
+    for p in v.enumerate() { println(f"{p.1}") }
+    o: Option(Vec(i64)) = .some(mk())
+    for x in o.iter() { println(f"{x.len()}") }
+    k := C.{ n = 40 }
+    t := k.take(2)
+    println(f"{noise()}")
+    for x in t { println(f"{x}") }
+    println(count(.none))
+}
+"#;
+
+const HELD: &str = r#"use std.io.{ println }
+use std.collections.{ Vec }
+main :: fn() {
+    v := Vec(i64).new()
+    v.push(1)
+    r := v.rev()
+    v.push(2)
+    for x in r { println(f"{x}") }
+}
+"#;
+
+const ESCAPE_UNWRAPPED: &str = r#"use std.collections.{ Vec }
+bad :: fn() -> []u8 {
+    v := Vec(u8).new()
+    v.push(1)
+    o: Option([]u8) = .some(v.asSlice())
+    e: []u8 = []
+    return o.unwrapOr(e)
+}
+main :: fn() {
+    _ := bad()
+}
+"#;
+
+#[test]
+fn what_is_taken_out_of_a_container_can_be_put_back() {
+    for mode in ["--no-jit", "--jit-eager"] {
+        let said = run("taken", TAKEN, mode);
+        assert!(said.replace('\n', " ").starts_with("2 1 2 2 1 1 1 2 2 56 41 42 - "), "{mode}:\n{said}");
+    }
+}
+
+#[test]
+fn an_adapter_over_a_container_borrows_it() {
+    let said = run("held", HELD, "--no-jit");
+    assert!(said.contains("E176"), "{said}");
+    let said = run("unwrapped", ESCAPE_UNWRAPPED, "--no-jit");
+    assert!(said.contains("E176") || said.contains("E181"), "{said}");
+}
+
+/// A struct with a view in it, passed by address only because it is large: what a result takes from it is the view,
+/// not the local it was passed from.
+const BY_ADDRESS: &str = r#"use std.io.{ println }
+S :: struct { name: str, n: i64 }
+Node :: struct { style: S }
+F :: struct { last: Node }
+extend F { push :: fn(inout self, n: move Node) { self.last = n } }
+mk :: fn(style: S) -> Node = .{ style = style }
+big :: struct { name: str, a: i64, b: i64, c: i64 }
+N2 :: struct { style: big }
+G :: struct { last: N2 }
+extend G { push :: fn(inout self, n: move N2) { self.last = n } }
+mk2 :: fn(style: big) -> N2 = .{ style = style }
+add :: fn(inout f: G) {
+    st := big.{ name = "x", a = 1, b = 2, c = 3 }
+    f.push(mk2(st))
+}
+main :: fn() {
+    g := G.{ last = .{ style = .{ name = "", a = 0, b = 0, c = 0 } } }
+    add(inout g)
+    println(f"{g.last.style.name}{g.last.style.c}")
+}
+"#;
+
+/// The same, where the view is of a local array.
+const BY_ADDRESS_ESCAPES: &str = r#"use std.io.{ println }
+Big :: struct { bytes: []u8, a: i64, b: i64, c: i64 }
+N :: struct { style: Big }
+G :: struct { last: N }
+extend G { push :: fn(inout self, n: move N) { self.last = n } }
+mk :: fn(style: Big) -> N = .{ style = style }
+fill :: fn(inout f: G) {
+    local: [3]u8 = [97, 98, 99]
+    view: []u8 = local
+    st := Big.{ bytes = view, a = 1, b = 2, c = 3 }
+    f.push(mk(st))
+}
+main :: fn() {
+    e: []u8 = []
+    g := G.{ last = .{ style = .{ bytes = e, a = 0, b = 0, c = 0 } } }
+    fill(inout g)
+    println(f"{g.last.style.bytes.len()}")
+}
+"#;
+
+/// A closure holding a local, given to an `inout` method of a value made with the same allocator.
+const SAME_ALLOCATOR: &str = r#"use std.io.{ println }
+use std.core.assert.{ assert }
+use std.core.atomic.{ Atomic, Ordering }
+use std.sync.arc.{ Arc }
+use std.ui.runtime.{ UiHarness }
+use std.ui.state.{ AppLifecycleEvent }
+use std.ui.theme.{ Theme }
+use std.ui.lifecycle.{ onMount, onUnmount, onChange, onAppLifecycle }
+main :: fn() {
+    harness := UiHarness.new(80u32, 60u32, Theme.dark())
+    mounted := Arc(Atomic(i64)).new(Atomic(i64).new(0i64))
+    harness.step { onMount { _ = mounted.*.fetchAdd(1i64, .acqRel) } }
+    println("ok")
+}
+"#;
+
+#[test]
+fn a_copied_value_passed_by_address_lends_only_what_it_holds() {
+    let said = run("by-address", BY_ADDRESS, "--no-jit");
+    assert!(said.starts_with("x3\n"), "{said}");
+    let said = run("by-address-escapes", BY_ADDRESS_ESCAPES, "--no-jit");
+    assert!(said.contains("E181"), "{said}");
+}
+
+#[test]
+fn two_values_from_one_allocator_are_not_one_passed_twice() {
+    let said = run("same-allocator", SAME_ALLOCATOR, "--jit-eager");
+    assert!(said.starts_with("ok\n"), "{said}");
+}

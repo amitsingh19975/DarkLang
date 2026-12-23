@@ -95,7 +95,7 @@ extend BinaryHeap($T) where PartialOrd(T) {
     }
 
     /// Removes and returns the greatest element from the heap, or `.none` if empty ($O(\log n)$).
-    pop :: fn(inout self) -> Option(T) {
+    pop :: fn(inout self) -> move Option(T) {
         n := self.data.len()
         if n == 0 {
             return .none
@@ -112,7 +112,7 @@ extend BinaryHeap($T) where PartialOrd(T) {
     /// Replaces the greatest element with [`value`] and returns the previous greatest element in a single sift-down ($O(\log n)$).
     ///
     /// If the heap is empty, pushes [`value`] and returns `.none`.
-    replace :: fn(inout self, value: move T) -> Option(T) {
+    replace :: fn(inout self, value: move T) -> move Option(T) {
         n := self.data.len()
         if n == 0 {
             self.data.push(move value)

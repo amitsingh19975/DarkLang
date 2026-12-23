@@ -725,7 +725,9 @@ impl<'a> FnCx<'a> {
                 {
                     // `dst: out []T` passes an initialized slice header `(ptr, len)` whose *elements* are uninitialized.
                     "mut"
-                } else if eff_mode == Mode::Move && is_str {
+                } else if eff_mode == Mode::Move
+                    && (is_str || pty_opt.is_some_and(|pty| p.moves_a_copied_view(self.s, pty)))
+                {
                     // `str` is an immutable UTF-8 view (`memref<?xi8>`): generic `move $T` instantiated
                     // with `str` (e.g. `From(str).from(value: move str)`) still only reads the slice.
                     "borrow"
@@ -733,6 +735,18 @@ impl<'a> FnCx<'a> {
                     mode_attr(eff_mode)
                 };
                 let mut attrs: Vec<(&str, Attr)> = vec![(attr_name, Attr::Unit)];
+                // a copied value passed by address only for its size: a result can't be a view of that address
+                if attr_name == "borrow"
+                    && !self.returns_ptr()
+                    && !(i == 0 && self.s.is_view_receiver_by_ptr(self.inst.f))
+                    && pty_opt.is_some_and(|pty| {
+                        crate::types::header::is_copy(self.s, pty)
+                            && !crate::types::header::is_pinned(self.s, pty)
+                            && !crate::types::header::has_inline_elements(self.s, pty)
+                    })
+                {
+                    attrs.push(("copied", Attr::Unit));
+                }
                 if let Some(reg) = region_str {
                     attrs.push(("region", Attr::Str(reg)));
                 }
@@ -777,7 +791,11 @@ impl<'a> FnCx<'a> {
                 {
                     // `dst: out []T` passes an initialized slice header `(ptr, len)` whose *elements* are uninitialized.
                     "mut"
-                } else if eff_mode == Mode::Move && (is_str || p.moves_a_view_shared(self.s)) {
+                } else if eff_mode == Mode::Move
+                    && (is_str
+                        || p.moves_a_view_shared(self.s)
+                        || pty_opt.is_some_and(|pty| p.moves_a_copied_view(self.s, pty)))
+                {
                     // `str` is an immutable UTF-8 view (`memref<?xi8>`): generic `move $T` instantiated
                     // with `str` (e.g. `From(str).from(value: move str)`) still only reads the slice.
                     "borrow"
