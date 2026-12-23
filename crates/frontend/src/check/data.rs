@@ -946,6 +946,30 @@ impl<'a> Checker<'a> {
         self.resolve_methods(n, CalleeDesc::Op(sub), &direct_chosen, &vals)
     }
 
+    /// Picks the `-> inout` overload of `[]` for subscript `n`, which syntax alone showed as a read: the
+    /// receiver of an `inout self` method (`v[i].items.push(x)`) is only known to be written once it resolves.
+    pub(super) fn take_element_inout(&mut self, n: NodeId) -> Result<(), Visit> {
+        let t = self.tree;
+        let base = t.child(n, 0);
+        let Val::Typed(ty) = self.value(base)? else { return Ok(()) };
+        let sub = self.s.common.subscript;
+        let mut mut_ops = SmallVec::<[super::Method; 4]>::new();
+        for m in self.overloads_of(sub, &[ty])? {
+            if matches!(self.header(m.f)?, Header::Function(h) if h.result_mode == crate::types::header::Mode::Inout) {
+                mut_ops.push(m);
+            }
+        }
+        let mut vals = SmallVec::<[(NodeId, Val); 4]>::new();
+        vals.push((base, Val::Typed(ty)));
+        for i in t.nodes(n).skip(1) {
+            vals.push((i, self.arg_value(i)?));
+        }
+        if !mut_ops.is_empty() && self.any_method_fits_vals(n, &mut_ops, &vals)? {
+            let _ = self.resolve_methods(n, super::CalleeDesc::Op(sub), &mut_ops, &vals)?;
+        }
+        Ok(())
+    }
+
     /// Whether expression `n` appears in a mutating place or `-> inout` return context
     /// (`a[i] = v`, `a.index(i) = v`, `a[i].x = v`, `a[i] += v`, `&a[i]`, `inout a[i]`, or returning from `-> inout T`).
     pub(super) fn is_mut_place_context(&mut self, mut n: NodeId) -> bool {

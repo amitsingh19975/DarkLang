@@ -162,8 +162,8 @@ main :: fn() -> i64 {
         .find(|l| l.starts_with("func.func") && l.contains("readBig$"))
         .expect("readBig in IR");
     assert!(
-        read_big_line.contains("%b: !llvm.ptr {borrow, nonnull, noundef, dereferenceable = 32 : i64, align = 8 : i64}"),
-        "expected `readBig` (32 B) to pass by `!llvm.ptr {{borrow, nonnull, noundef, dereferenceable = 32, align = 8}}`, got:\n{read_big_line}"
+        read_big_line.contains("%b: !llvm.ptr {borrow, copied, nonnull, noundef, dereferenceable = 32 : i64, align = 8 : i64}"),
+        "expected `readBig` (32 B) to pass by `!llvm.ptr {{borrow, copied, nonnull, noundef, dereferenceable = 32, align = 8}}`, got:\n{read_big_line}"
     );
     let take_big_line = ir
         .lines()
@@ -178,7 +178,7 @@ main :: fn() -> i64 {
     let ff_lines: Vec<&str> = ir.lines().filter(|l| l.starts_with("func.func") && l.contains("firstField$")).collect();
     assert_eq!(ff_lines.len(), 2, "expected 2 monomorphized instances of firstField, got:\n{ff_lines:?}");
     assert!(ff_lines.iter().any(|l| l.contains("struct<") && !l.contains("!llvm.ptr")));
-    assert!(ff_lines.iter().any(|l| l.contains("!llvm.ptr {borrow, nonnull, noundef, dereferenceable = 32 : i64, align = 8 : i64}")));
+    assert!(ff_lines.iter().any(|l| l.contains("!llvm.ptr {borrow, copied, nonnull, noundef, dereferenceable = 32 : i64, align = 8 : i64}")));
 
     // 4. After `verify-ownership, strip-ownership`, modes lower to verified LLVM hints (`readonly, nocapture` and `noalias, nocapture`).
     let stripped = strip_built(src);

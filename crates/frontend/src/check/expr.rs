@@ -2141,8 +2141,18 @@ impl<'a> Checker<'a> {
                 && self.side.deref_plan(call_node).is_none()
             {
                 let mut cur = arg_node;
+                let mut elements = SmallVec::<[NodeId; 2]>::new();
                 while matches!(self.tree.kind(cur), K::Paren | K::Member | K::Index) {
+                    if self.tree.kind(cur) == K::Index {
+                        elements.push(cur);
+                    }
                     cur = self.tree.child(cur, 0);
+                }
+                // `v[i].items.push(x)` writes through `v[i]`: it takes the `[]` that returns `inout`
+                if !elements.is_empty() && self.is_relaxed_inout_place(arg_node) {
+                    for n in elements.into_iter().rev() {
+                        self.take_element_inout(n)?;
+                    }
                 }
                 let derefs = self.tree.kind(cur) == K::Postfix && self.side.deref_plan(cur).is_some();
                 if derefs || (self.tree.kind(cur) == K::Call && self.call_can_upgrade_to_inout(cur)?) {

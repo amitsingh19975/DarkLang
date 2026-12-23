@@ -191,7 +191,7 @@ impl Env<'_, '_> {
                                     let kept = c.kept(f);
                                     kept.contains(&(i, first)) || kept.contains(&(first, i))
                                 });
-                            // both holding memory the context's allocator gave is not one reaching the other
+                            // memory the context's allocator gave that one argument only holds is not reached by the other
                             let shared = context_operand
                                 .and_then(|k| operands.get(k))
                                 .map(|&v| place_with(self.loans, c.module, c.ctx, v).0);
@@ -1597,8 +1597,9 @@ impl Env<'_, '_> {
         // the first of each is the argument itself, the rest what it holds
         ra.iter().enumerate().any(|(i, x)| {
             rb.iter().enumerate().any(|(j, y)| {
-                let held_by_both = i > 0 && j > 0 && Some(x.0) == context;
-                !held_by_both && x.0 == y.0 && paths_overlap(&x.1, &y.1)
+                // `state.set(value)`: a handle into the context's memory, and a value holding some of its own
+                let allocator = (i > 0 || j > 0) && Some(x.0) == context;
+                !allocator && x.0 == y.0 && paths_overlap(&x.1, &y.1)
             })
         })
     }

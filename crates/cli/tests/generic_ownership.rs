@@ -13,6 +13,23 @@ fn run(name: &str, source: &str, mode: &str) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
 }
 
+/// Builds a binary and runs it: `--run` does not make every ownership check a build does.
+fn build(name: &str, source: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("dark-generic-own-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (file, bin) = (dir.join("main.dk"), dir.join("main"));
+    std::fs::write(&file, source).unwrap();
+    let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
+    let built = Command::new(env!("CARGO_BIN_EXE_dark")).arg("build").arg(&file).arg("-o").arg(&bin).env("DARK_LIB_DIR", lib).env("DARK_NO_CACHE", "1").output().unwrap();
+    let mut out = String::from_utf8_lossy(&built.stdout).into_owned() + &String::from_utf8_lossy(&built.stderr);
+    if built.status.success() {
+        let ran = Command::new(&bin).output().unwrap();
+        out = String::from_utf8_lossy(&ran.stdout).into_owned() + &String::from_utf8_lossy(&ran.stderr);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+    out
+}
+
 const OWNED: &str = r#"use std.io.{ println }
 mem :: use std.core.mem
 use std.collections.{ Vec }
@@ -344,4 +361,63 @@ fn a_copied_value_passed_by_address_lends_only_what_it_holds() {
 fn two_values_from_one_allocator_are_not_one_passed_twice() {
     let said = run("same-allocator", SAME_ALLOCATOR, "--jit-eager");
     assert!(said.starts_with("ok\n"), "{said}");
+}
+
+#[test]
+fn a_writing_method_on_a_field_of_an_indexed_element_takes_the_element_inout() {
+    let source = r#"use std.io.{ println }
+use std.collections.{ Vec }
+
+Counter :: struct { n: usize }
+extend Counter { bump :: fn(inout self) { self.n += 1usize } }
+Node :: struct { count: Counter, children: Vec(usize) }
+Doc :: struct { nodes: Vec(Node) }
+
+add :: fn(doc: inout Doc) {
+    doc.nodes[0usize].children.push(1usize)
+    doc.nodes[0usize].count.bump()
+}
+
+main :: fn() {
+    d := Doc.{ nodes = Vec(Node).new() }
+    d.nodes.push(Node.{ count = Counter.{ n = 0usize }, children = Vec(usize).new() })
+    add(&d)
+    println(f"{d.nodes[0usize].children.len()} {d.nodes[0usize].count.n}")
+}
+"#;
+    let out = build("elem-inout", source);
+    assert!(out.contains("1 1"), "{out}");
+}
+
+#[test]
+fn a_new_value_from_the_context_allocator_can_be_stored_through_a_state_handle() {
+    let source = r#"use std.io.{ println }
+use std.collections.{ Vec }
+use std.string.{ String }
+use std.ui.{ useStateWith }
+
+Doc :: struct { v: Vec(String) }
+
+read :: fn(json: str) -> Doc {
+    errors := Vec(String).new()
+    d := Doc.{ v = Vec(String).new() }
+    d.v.push(String.from(json))
+    if errors.len() > 0usize { return Doc.{ v = errors } }
+    return d
+}
+
+// state needs a UI frame to run: this only has to be accepted
+replace :: fn() {
+    doc := useStateWith { read("first") }
+    doc.set(read("second"))
+}
+
+main :: fn() {
+    d := read("checked")
+    if d.v.len() == 0usize { replace() }
+    println(d.v[0usize].view())
+}
+"#;
+    let out = build("state-set", source);
+    assert!(out.contains("checked"), "{out}");
 }

@@ -504,7 +504,9 @@ pub fn has_inline_elements(s: &crate::session::Session, ty: TypeId) -> bool {
         }
         seen.push(ty);
         match s.types.get(ty) {
-            Type::Array { .. } => true,
+            // `builtin.array.make(T, N)` in a field is still a type expression here: what can't be told apart from
+            // inline storage counts as it, so a view is never let outlive a write to the value.
+            Type::Array { .. } | Type::Dependent { .. } | Type::Param { .. } => true,
             Type::Tuple { elems, .. } => elems.iter().any(|&e| walk(s, e, seen)),
             Type::Nominal { entity, args } => match s.entities.header(*entity) {
                 Some(Header::Record(h)) => h
