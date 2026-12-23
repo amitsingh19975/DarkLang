@@ -229,7 +229,8 @@ impl LowerSession {
             }
             let ctx = s.vm.context().clone();
             let b = Builder::with_context(ctx);
-            let module = s.vm.loaded().modules.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            // only modules of the compile-time VM share a namespace; a module built for output stands alone
+            let module = if self.reuse { s.vm.loaded().modules.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1 } else { 0 };
             let mut lw = Box::new(Lowerer {
                 reuse: self.reuse,
                 module,
@@ -237,6 +238,7 @@ impl LowerSession {
                 instance_callers: Vec::new(),
                 current_caller_file: None,
                 names: FastMap::default(),
+                ordinals: FastMap::default(),
                 fn_sigs: FastMap::default(),
                 exported: FastMap::default(),
                 externs: FastMap::default(),
@@ -1176,6 +1178,9 @@ pub(super) struct Lowerer {
     pub(super) current_caller_file: Option<FileId>,
     /// Each instance and its symbol.
     pub(super) names: FastMap<Instance, String>,
+    /// For a module built for output, how many symbols have been made from each name. They are numbered in the order
+    /// the code reaches them, which unlike an entity's index is the same in every build.
+    ordinals: FastMap<String, u32>,
     /// Concrete Dark + DIL signatures of lowered instances (for type-directed generic `@rewrite` lowering).
     pub(super) fn_sigs: FastMap<Instance, FnSigInfo>,
     /// The `@export` symbols given so far, and whose: two functions can't have one.
@@ -1695,7 +1700,11 @@ impl Lowerer {
             .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
             .collect();
         let generic = !inst.binders.is_empty() || !inst.const_binders.is_empty() || !inst.ext.is_empty();
-        let name = if generic {
+        let name = if !self.reuse {
+            let n = self.ordinals.entry(base.clone()).or_insert(0);
+            *n += 1;
+            format!("{base}${}", *n - 1)
+        } else if generic {
             // numbered for the session: the same name in every module is the same instance
             let loaded = s.vm.loaded();
             let key = (inst.f, inst.binders.clone(), inst.const_binders.clone(), inst.ext.clone());

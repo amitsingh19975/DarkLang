@@ -191,7 +191,12 @@ impl<'a> FnCx<'a> {
             .get(trait_entity)
             .name
             .map_or("Trait", |id| self.s.stores.identifiers().get(id));
-        format!("{name}${}", trait_entity.index())
+        // a short hash of where the trait is declared: its entity's index differs from build to build
+        let entity = self.s.entities.get(trait_entity);
+        use dark_lang_dil::parser::ir::source::TokenSource;
+        let place = format!("{}:{}", self.s.sources.lexed(entity.file).name(), entity.node.index());
+        let number = place.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+        format!("{name}${number:08x}")
     }
 
     /// Helper: loads a `usize` (`index`) word from `vt_ptr[slot]`, emitting `dyn.slot_word` when the

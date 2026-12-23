@@ -222,9 +222,9 @@ impl std::fmt::Write for StreamingFnv1a {
     }
 }
 
-/// Hashes `dil_text` while canonicalizing `%value` names in first-seen order so non-semantic
-/// SSA value numbering differences across parallel scheduler runs produce the exact same hash.
-fn hash_canonical_dil(h: &mut StreamingFnv1a, dil_text: &str) {
+/// Hashes `dil_text` while canonicalizing what differs between parallel scheduler runs without changing the code:
+/// `%value` names (taken in first-seen order) and the number of a `source(N, ..)` location (taken as its file's name).
+fn hash_canonical_dil(h: &mut StreamingFnv1a, dil_text: &str, source_name: &mut dyn FnMut(u32) -> Option<String>) {
     let mut numbers: dark_lang_adt::map::FastMap<&str, u32> = Default::default();
     let bytes = dil_text.as_bytes();
     let (mut from, mut i, mut quoted) = (0usize, 0usize, false);
@@ -243,6 +243,16 @@ fn hash_canonical_dil(h: &mut StreamingFnv1a, dil_text: &str) {
                 (from, i) = (end, end);
                 continue;
             }
+            b's' if !quoted && bytes[i..].starts_with(b"source(") => {
+                let start = i + "source(".len();
+                let end = (start..bytes.len()).find(|&k| !bytes[k].is_ascii_digit()).unwrap_or(bytes.len());
+                if let Some(name) = dil_text[start..end].parse().ok().and_then(&mut *source_name) {
+                    h.update(&bytes[from..start]);
+                    h.update(name.as_bytes());
+                    (from, i) = (end, end);
+                    continue;
+                }
+            }
             _ => {}
         }
         i += 1;
@@ -259,11 +269,14 @@ fn hash_cgu_ops(
     let mut h = StreamingFnv1a::new();
     hash_codegen(&mut h, opts);
     let mut op_buf = String::with_capacity(4096);
+    let sources = compiled.ctx.extension::<dark_lang_dil::parser::ir::source::SourceRegistry>();
+    let mut names: dark_lang_adt::map::FastMap<u32, Option<String>> = Default::default();
+    let mut source_name = |id: u32| names.entry(id).or_insert_with(|| sources.get(id).map(|s| s.name())).clone();
     for (_, op_id) in ops {
         op_buf.clear();
         let _ = Writer::with_options(&mut op_buf, DumpOptions::default())
             .write_op(&compiled.ctx, &compiled.module, *op_id);
-        hash_canonical_dil(&mut h, &op_buf);
+        hash_canonical_dil(&mut h, &op_buf, &mut source_name);
     }
     h.0
 }
