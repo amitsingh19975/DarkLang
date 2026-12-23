@@ -141,3 +141,7 @@ build :: fn(w: inout b.Workspace) {
 ```
 
 The repository's `examples/build` also sets LLVM and linker options.
+
+## Listening to the compiler
+
+`build.dk` can be told about each declaration as it is compiled, and change it: see [compiler messages](project-interceptors.html).

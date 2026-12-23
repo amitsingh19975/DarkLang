@@ -1,5 +1,7 @@
 # Dark
 
+> **Work in progress.** Dark is a research project and demo. The language and library change often, things are incomplete or broken in places, and it is not ready for production use.
+
 Dark is a compiled, statically typed systems language. Values are owned, memory is freed without a garbage collector, and errors are ordinary values. Programs run on a built-in VM or compile to native code through MLIR and LLVM. The compiler is written in Rust.
 
 ```dark
@@ -76,6 +78,12 @@ dark doc --std
 
 More notes are in [`docs/`](docs/), and complete programs are in [`examples/`](examples/).
 
+To publish the generated documentation to GitHub Pages (the `gh-pages` branch):
+
+```bash
+tools/publish-docs.sh
+```
+
 ## Editor support
 
 `dark-lsp` is the language server. A Neovim plugin is in [`editors/nvim`](editors/nvim/).
@@ -95,10 +103,6 @@ cargo build --release -p dark-lang-lsp --bin dark-lsp
 | `crates/clang-import` | importing other languages |
 | `crates/lsp`, `crates/debugger` | language server and debugger |
 | `crates/gpu-*`, `crates/webgpu` | GPU runtimes |
-
-## Status
-
-Dark is under active development and the language still changes.
 
 ## License
 

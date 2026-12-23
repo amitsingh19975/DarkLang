@@ -2000,6 +2000,7 @@ impl<'a> Desugarer<'a> {
                     }
                     PartialSlot::Default(orig_idx) => {
                         let dp = &h.params[orig_idx as usize];
+                        self.default_owner = Some(f);
                         let Some(def_core) = self.desugar_default_value(
                             n,
                             dp.default,
@@ -2525,6 +2526,7 @@ impl<'a> Desugarer<'a> {
                         .map(|a| t.child(a, 1)),
                 }
             };
+            let callee_file = self.s.entities.get(f).file;
             let Some(a) = a_opt else {
                 if let Some(&(_, sa)) = spliced_named.iter().find(|&&(sname, _)| sname == p.name) {
                     match sa {
@@ -2559,10 +2561,10 @@ impl<'a> Desugarer<'a> {
                         out.push(Arg::Type(n));
                         continue;
                     }
-                } else if let Some(def_core) = self.desugar_default_value(
+                } else if let Some(def_core) = self.with_default_owner(f).desugar_default_value(
                     n,
                     p.default,
-                    p.default_file.unwrap_or_else(|| self.s.entities.get(f).file),
+                    p.default_file.unwrap_or(callee_file),
                     p.default_val.as_ref(),
                     p.ty,
                 )? {
@@ -3173,6 +3175,42 @@ impl<'a> Desugarer<'a> {
         }
     }
 
+    fn with_default_owner(&mut self, f: crate::ids::EntityId) -> &mut Self {
+        self.default_owner = Some(f);
+        self
+    }
+
+    fn default_on_vm(
+        &mut self,
+        def_file: crate::ids::FileId,
+        def_node: NodeId,
+        problems: &[crate::comptime::fold::Located],
+    ) -> Result<Option<CtValue>, String> {
+        let needs_vm = !problems.is_empty()
+            && problems.iter().all(|p| matches!(p.problem, crate::comptime::fold::Problem::NeedsVm));
+        let Some(owner) = self.default_owner.filter(|&f| needs_vm && self.s.entities.get(f).file == def_file) else {
+            return Ok(None);
+        };
+        let of = std::sync::Arc::new(crate::units::entity::InstanceOf {
+            f: owner,
+            binders: Box::new([]),
+            const_binders: Box::new([]),
+            ext: Box::new([]),
+            run: None,
+        });
+        let cid = self.s.entities.get_or_create_run_instance(self.stages, &of, def_node);
+        self.s.entities.mark_implicit_comptime(cid);
+        let unit = crate::units::UnitId::Entity(cid);
+        match self.stages.check_stage(unit, crate::units::EntityStage::Runnable) {
+            Err(Some(key)) => {
+                self.need.borrow_mut().push(key);
+                Err("waiting on comptime default".to_owned())
+            }
+            Ok(()) => Ok(self.s.comptime.get(&cid).map(|v| v.clone())),
+            Err(None) => Ok(None),
+        }
+    }
+
     fn desugar_default_node(
         &mut self,
         at: NodeId,
@@ -3210,6 +3248,13 @@ impl<'a> Desugarer<'a> {
             Err(crate::comptime::fold::Stop::Wait(k)) => {
                 self.need.borrow_mut().push(k);
                 return Err("waiting on comptime default".to_owned());
+            }
+            // only the compile-time VM can compute it (float arithmetic, say): run it in the scope of the function
+            // that declares the default, as the checker does for such an expression
+            Err(_) if matches!(def_tree.kind(def_node), K::Binary | K::Prefix | K::Paren) => {
+                if let Some(v) = self.default_on_vm(def_file, def_node, &folder.problems)? {
+                    return Ok(Some(self.desugar_ct_default_val(at, &v, target_ty)?));
+                }
             }
             Err(_) => {}
         }
@@ -4609,6 +4654,7 @@ impl<'a> Desugarer<'a> {
             self.collect_forced_by_ref_in_body(inner, &available_outer)
         };
         let mut child = Desugarer {
+            default_owner: None,
             posts: Vec::new(),
             s: self.s,
             me: self.me,
@@ -5386,6 +5432,7 @@ impl<'a> Desugarer<'a> {
         let none_idx = if some_idx == 1 { 0 } else { 1 };
 
         let mut child = Desugarer {
+            default_owner: None,
             posts: Vec::new(),
             s: self.s,
             me: self.me,

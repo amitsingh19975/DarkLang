@@ -60,6 +60,7 @@ const BOOKS: &[Book] = &[
             "book-gpu",
             "book-modules",
             "book-testing",
+            "book-ui-inspector",
             "book-docs",
             "book-ffi",
             "book-unsafe",
@@ -85,6 +86,7 @@ const BOOKS: &[Book] = &[
         summary: "Configure a build with build.dk and share code with pkg.dk.",
         chapters: chapters![
             "project-build",
+            "project-interceptors",
             "project-packages",
         ],
     },

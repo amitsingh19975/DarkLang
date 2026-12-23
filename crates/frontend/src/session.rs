@@ -2029,6 +2029,7 @@ impl Frontend {
     pub fn run(&mut self, roots: &[Key]) -> Outcome {
         let outcome = self.sched.run_parallel(&mut self.session, roots, self.threads);
         self.session.report_held_imports();
+        crate::laws::check_rewrite_names(&mut self.session);
         outcome
     }
 
@@ -2036,6 +2037,7 @@ impl Frontend {
     pub fn run_parallel(&mut self, roots: &[Key], threads: usize) -> Outcome {
         let outcome = self.sched.run_parallel(&mut self.session, roots, threads);
         self.session.report_held_imports();
+        crate::laws::check_rewrite_names(&mut self.session);
         outcome
     }
 

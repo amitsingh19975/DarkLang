@@ -864,3 +864,17 @@ main :: fn(x: i64) -> i64 {
     run_pipeline(&mut prog, dark_lang_dil::parser::passes::OPT).expect("opt");
     assert_eq!(eval_vm(&prog, &main_sym, &[Value::Int(5)]), Value::Int(105));
 }
+
+#[test]
+fn rewrite_law_naming_something_that_does_not_exist_is_refused() {
+    for (law, name) in [
+        ("slow(x) => nothing(x)", "nothing"),
+        ("missing(x) => slow(x)", "missing"),
+        ("slow(x) => slow(y)", "y"),
+        ("slow(x) => x if Sortd(x)", "Sortd"),
+    ] {
+        let src = format!("slow :: fn(x: i64) -> i64 {{ return x }}\nrewrite(x: i64) {{ {law} }}\nmain :: fn() -> i64 {{ return slow(1) }}\n");
+        let err = lower_roots(&src, &["main"], BuildMode::Release).err().unwrap_or_else(|| panic!("`{law}` was accepted"));
+        assert!(err.contains("E259") && err.contains(name), "`{law}`: {err}");
+    }
+}

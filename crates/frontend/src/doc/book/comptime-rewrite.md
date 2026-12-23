@@ -178,4 +178,14 @@ found := contains(assumeSorted(xs), 27)     // a binary search in a release buil
 
 ## Checking that a law fired
 
-Nothing reports a law that never matches, including one that names something that does not exist. Test it: make sure the program gives the same answer in both builds, and compare the optimized code (`--release -o app --emit-llvm app.ll`), or time it.
+A law that names a function, variable or fact that does not exist is refused:
+
+```dark error(E259)
+slow :: fn(x: i64) -> i64 = x
+
+rewrite(x: i64) { slow(x) => nothing(x) }
+
+main :: fn() {}
+```
+
+A method written after a `.` is not checked, and nothing reports a law that simply never matches. Test it: make sure the program gives the same answer in both builds, and compare the optimized code (`--release -o app --emit-llvm app.ll`), or time it.

@@ -72,6 +72,7 @@ fn run(
     let mut d = Desugarer {
         s,
         me: e,
+        default_owner: None,
         file,
         tree,
         tokens: s.sources.lexed(file),
@@ -1084,6 +1085,8 @@ pub(super) struct Desugarer<'a> {
     pub(super) s: &'a Session,
     /// The function (or computed expression) desugared.
     pub(super) me: EntityId,
+    /// The function whose parameter default is being lowered, for a default only the compile-time VM can compute.
+    pub(super) default_owner: Option<EntityId>,
     pub(super) file: FileId,
     pub(super) tree: &'a Tree,
     pub(super) tokens: &'a Tokens,

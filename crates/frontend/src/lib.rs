@@ -4,6 +4,7 @@ pub mod desugar;
 pub mod doc;
 pub mod fmt;
 pub mod ids;
+mod laws;
 pub mod lower;
 pub mod names;
 pub mod profile;
