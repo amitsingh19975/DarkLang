@@ -302,6 +302,94 @@ scanContextModules :: fn(root: str) -> Vec(ContextModuleMeta) {
     return mods
 }
 
+LoadOutput :: struct {
+    diffs: Vec(SemanticDiff),
+    file: String,
+    lines: Vec(String),
+    copies: Vec(TaskCopy),
+    copyDiffs: Vec(Vec(SemanticDiff)),
+}
+
+/// Reads the changes and the task copies in the background. Call it once.
+loadWorkspace :: fn(app: State(CockpitState)) {
+    spawnBg(
+        app.withRef { |s| String.from(s.workspaceRoot.view()) },
+        move fn(rootDir: String) -> LoadOutput {
+            root := rootDir.view()
+            diffs := scanGitDiffs(root)
+            cargoCheck := f"{root}/Cargo.toml"
+            readmeCheck := f"{root}/README.md"
+            file := if diffs.len() > 0usize {
+                String.from(diffs[0].filePath.view())
+            } else if fs.exists(cargoCheck.view()) {
+                String.from("Cargo.toml")
+            } else if fs.exists(readmeCheck.view()) {
+                String.from("README.md")
+            } else {
+                String.from("examples/ui_aether_cockpit/main.dk")
+            }
+            lines := readCodeFileLines(root, file.view())
+            copies := listCopies(root)
+            perCopy := Vec(Vec(SemanticDiff)).new()
+            for i in 0usize..copies.len() {
+                perCopy.push(scanCopyDiffs(copies[i].dir.view(), copies[i].base.view()))
+            }
+            return LoadOutput.{ diffs = diffs, file = file, lines = lines, copies = copies, copyDiffs = perCopy }
+        },
+        move fn(out: LoadOutput) {
+            app.mutate { |inout s|
+                s.loadPending = false
+                dirty := out.diffs.len()
+                s.dirtyFileCount = dirty
+                s.tasks[0].diffs = copyDiffs(&out.diffs)
+                s.tasks[0].status = if dirty > 0usize { TaskStatus.needsReview } else { TaskStatus.verified }
+                s.tasks[0].file = String.from(out.file.view())
+                bootMsg := f"Branch: {s.gitBranch.view()} · {dirty} dirty file(s)"
+                pushTaskLog(&s.tasks[0], "boot", "GIT", bootMsg.view())
+                // a file opened while this ran stays open
+                if s.codeLensFile.view().len() == 0usize {
+                    s.codeLensFile = String.from(out.file.view())
+                    for i in 0usize..out.lines.len() {
+                        s.codeLensLines.push(String.from(out.lines[i].view()))
+                    }
+                }
+                for i in 0usize..out.copies.len() {
+                    pushCopyTask(&s, out.copies[i], out.copyDiffs[i], out.file.view())
+                }
+                s.canvasNodes = makeDefaultCanvasNodes(s.repoName.view(), s.gitBranch.view(), s.tasks[0].title.view(), dirty)
+            }
+            endWork(app)
+        },
+    )
+}
+
+/// Adds the task that works in the copy [`copy`].
+pushCopyTask :: fn(s: inout CockpitState, copy: TaskCopy, diffs: Vec(SemanticDiff), file: str) {
+    id := s.nextTaskId
+    s.nextTaskId += 1i64
+    status := if diffs.len() > 0usize { TaskStatus.needsReview } else { TaskStatus.verified }
+    s.tasks.push(AgentTask.{
+        id = id,
+        title = String.from(copy.title.view()),
+        model = String.from("Claude Code"),
+        command = String.new(),
+        status = status,
+        port = 5174i64 + id,
+        branch = String.from(copy.branch.view()),
+        tokens = String.from("0.0k"),
+        cost = 0.00,
+        budgetCap = 1.00,
+        workDir = String.from(copy.dir.view()),
+        file = String.from(file),
+        invariant = String.from("Preserve existing contracts and keep all tests passing."),
+        specNote = String.from("Its own copy of the repository"),
+        steps = Vec(PlanStep).new(),
+        diffs = copyDiffs(diffs),
+        logs = Vec(LogEntry).new(),
+        base = String.from(copy.base.view()),
+    })
+}
+
 // MARK: SQLite ORM (`std.db`) & Shared Preferences (`std.db.Prefs`)
 
 openCockpitDb :: fn(root: str) -> Database {
@@ -375,29 +463,17 @@ makeInitialCockpitState :: fn() -> CockpitState {
         .none => String.from("workspace"),
     }
     branch := detectGitBranch(root.view())
-    diffs := scanGitDiffs(root.view())
-    dirtyCount := diffs.len()
+    // The changes and the task copies take a git command per file, so `loadWorkspace` reads them
+    // once the window is up.
+    diffs := Vec(SemanticDiff).new()
+    dirtyCount := 0usize
     mods := scanContextModules(root.view())
     rejected := loadRejectedMemory(root.view())
-
-    cargoCheck := f"{root.view()}/Cargo.toml"
-    readmeCheck := f"{root.view()}/README.md"
-    firstFile := if diffs.len() > 0usize {
-        String.from(diffs[0].filePath.view())
-    } else if fs.exists(cargoCheck.view()) {
-        String.from("Cargo.toml")
-    } else if fs.exists(readmeCheck.view()) {
-        String.from("README.md")
-    } else {
-        String.from("examples/ui_aether_cockpit/main.dk")
-    }
-    codeLines := readCodeFileLines(root.view(), firstFile.view())
 
     tasks := Vec(AgentTask).new()
     steps := Vec(PlanStep).new()
     logs := Vec(LogEntry).new()
     logs.push(LogEntry.{ time = String.from("boot"), level = String.from("INFO"), msg = f"Workspace root: {root.view()}" })
-    logs.push(LogEntry.{ time = String.from("boot"), level = String.from("GIT"), msg = f"Branch: {branch.view()} · {dirtyCount} dirty file(s)" })
     logs.push(LogEntry.{ time = String.from("boot"), level = String.from("ACP"), msg = String.from("Ready. Start a task or type below.") })
 
     tasks.push(AgentTask.{
@@ -412,7 +488,7 @@ makeInitialCockpitState :: fn() -> CockpitState {
         cost = 0.00,
         budgetCap = 2.00,
         workDir = String.from(root.view()),
-        file = String.from(firstFile.view()),
+        file = String.new(),
         invariant = String.from("Keep all builds & tests green before staging. Log rejected approaches to .aether/cockpit.db (SQLite)."),
         specNote = f"Applies to every task in {repo.view()}",
         steps = steps,
@@ -420,39 +496,13 @@ makeInitialCockpitState :: fn() -> CockpitState {
         logs = logs,
     })
 
-    copies := listCopies(root.view())
-    nextId := 2i64
-    for i in 0usize..copies.len() {
-        copyDiffs := scanCopyDiffs(copies[i].dir.view(), copies[i].base.view())
-        tasks.push(AgentTask.{
-            id = nextId,
-            title = String.from(copies[i].title.view()),
-            model = String.from("Claude Code"),
-            command = String.new(),
-            status = if copyDiffs.len() > 0usize { TaskStatus.needsReview } else { TaskStatus.verified },
-            port = 5174i64 + nextId,
-            branch = String.from(copies[i].branch.view()),
-            tokens = String.from("0.0k"),
-            cost = 0.00,
-            budgetCap = 1.00,
-            workDir = String.from(copies[i].dir.view()),
-            file = String.from(firstFile.view()),
-            invariant = String.from("Preserve existing contracts and keep all tests passing."),
-            specNote = String.from("Its own copy of the repository"),
-            steps = Vec(PlanStep).new(),
-            diffs = copyDiffs,
-            logs = Vec(LogEntry).new(),
-            base = String.from(copies[i].base.view()),
-        })
-        nextId += 1i64
-    }
-
     nodes := makeDefaultCanvasNodes(repo.view(), branch.view(), tasks[0].title.view(), dirtyCount)
 
     return CockpitState.{
         runs = Vec(RunRecord).new(),
         starts = Vec(RunStart).new(),
-        busyOp = String.new(),
+        busyOp = String.from("Reading your changes…"),
+        loadPending = true,
         draft = noDraft(),
         workspaceRoot = root,
         repoName = repo,
@@ -464,10 +514,10 @@ makeInitialCockpitState :: fn() -> CockpitState {
         rejectedMemory = rejected,
         canvasNodes = nodes,
         canvasZoom = 1.0,
-        codeLensFile = firstFile,
-        codeLensLines = codeLines,
+        codeLensFile = String.new(),
+        codeLensLines = Vec(String).new(),
         nextPort = 5175i64,
-        nextTaskId = nextId,
+        nextTaskId = 2i64,
         pendingRejectTaskIdx = 0usize,
         pendingRejectDiffIdx = 0usize,
         toastMsg = String.from("Aether Cockpit connected to local repository"),

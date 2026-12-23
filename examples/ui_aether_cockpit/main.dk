@@ -46,7 +46,7 @@ use .ui_inspector.{ sandboxInspectorBody }
 use .ui_modals.{ codeLensOverlay, cockpitCommandPalette, rejectReasonModal, spawnAgentModal }
 use .ui_sidebar.{ openNextWaiting, sidebar }
 use .ui_playful.{ playfulTheme }
-use .data_workspace.{ makeInitialCockpitState, openCockpitPrefs, openFileInCodeLens, refreshWorkspaceNow }
+use .data_workspace.{ loadWorkspace, makeInitialCockpitState, openCockpitPrefs, openFileInCodeLens, refreshWorkspaceNow }
 use .domain_models.{ totalSessionSpend }
 
 main :: fn() {
@@ -89,6 +89,7 @@ main :: fn() {
         started := useState(false, key = "started")
         if !started.get() {
             inspectorPanel.hide()
+            loadWorkspace(app)
             started.set(true)
         }
 

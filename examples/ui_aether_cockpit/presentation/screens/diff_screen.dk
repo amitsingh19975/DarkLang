@@ -23,6 +23,7 @@ use std.ui.{
 }
 
 use .domain_models.{ CockpitState }
+use .ui_playful.{ working }
 use .data_workspace.{
     applyTask,
     commitAccepted,
@@ -167,7 +168,13 @@ semanticDiffView :: fn(
         }
 
         scrollView(gap = 12.0, flex = 1.0, key = "diff-scroll", padding = Insets.symmetric(20.0, 12.0)) {
-            if count == 0usize {
+            loading := app.withRef { |s| s.busyOp.view().len() > 0usize }
+            if count == 0usize && loading {
+                box(padding = Insets.all(20.0)) {
+                    working(app.withRef { |s| String.from(s.busyOp.view()) }.view(), "diff-loading")
+                }
+            }
+            if count == 0usize && !loading {
                 card(gap = 8.0, padding = Insets.all(20.0), elevation = .flat) {
                     hstack(align = .center) {
                         heading("Nothing to review", role = .headline)

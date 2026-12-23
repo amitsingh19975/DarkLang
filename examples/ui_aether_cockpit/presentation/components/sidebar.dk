@@ -162,7 +162,11 @@ sidebar :: fn(
                                         text(branch.view(), role = .caption2, muted = true, singleLine = true)
                                     }
                                 }
-                                pill(status.label(), th.toneColor(status.tone()))
+                                // the working tree's state is not known until it has been read
+                                loading := app.withRef { |s| s.loadPending }
+                                if !loading || i != 0usize {
+                                    pill(status.label(), th.toneColor(status.tone()))
+                                }
                             }
                         }
                     }

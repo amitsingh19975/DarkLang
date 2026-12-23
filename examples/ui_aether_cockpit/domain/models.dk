@@ -266,6 +266,8 @@ CockpitState :: struct {
     starts: Vec(RunStart),
     /// The git work going on in the background, or empty. It holds off other changes to files.
     busyOp: String,
+    /// The changes and task copies are still to be read; see `loadWorkspace`.
+    loadPending: bool,
     draft: Draft,
     workspaceRoot: String,
     repoName: String,

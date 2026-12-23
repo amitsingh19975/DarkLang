@@ -6,7 +6,7 @@ use std.gfx.color.{ Color, CornerRadius, Paint }
 use std.gfx.layout.{ Align, Justify }
 use std.gfx.text.{ FontWeight }
 use std.string.{ String }
-use std.ui.{ Animation, Density, Theme, ThemeMode, activeTheme, box, gestureArea, hstack, text, useAnimate, useState }
+use std.ui.{ Animation, Density, Theme, ThemeMode, activeSession, activeTheme, box, gestureArea, hstack, loadingIndicator, text, useAnimate, useState }
 
 /// Deep plum surfaces with a violet accent, soft corners.
 playfulTheme :: fn() -> Theme {
@@ -89,4 +89,17 @@ ideaCard :: fn(mark: str, label: str, color: Color, key: str) -> bool {
     }
     held.set(g.isHeld())
     return g.gesture == .tap
+}
+
+/// A spinner and what it is waiting for. It asks for frames for as long as it is shown.
+working :: fn(label: str, key: str) {
+    session := activeSession()
+    phase := unsafe {
+        session.*.requestTicks(0.2)
+        session.*.scrollClock
+    }
+    hstack(gap = 8.0, align = .center) {
+        loadingIndicator(variant = .spinner, size = 20.0, phase = phase, key = key)
+        text(label, role = .caption, muted = true)
+    }
 }

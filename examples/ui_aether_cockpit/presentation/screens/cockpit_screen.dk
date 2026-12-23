@@ -10,9 +10,7 @@ use std.ui.{
     bottomDock,
     PanelHandle,
     State,
-    activeSession,
     activeTheme,
-    loadingIndicator,
     box,
     button,
     divider,
@@ -31,7 +29,7 @@ use std.ui.{
     vstack,
 }
 
-use .ui_playful.{ blob, candy, ideaCard, pill }
+use .ui_playful.{ blob, candy, ideaCard, pill, working }
 use .domain_models.{ CockpitState, StepStatus, runThatChanged }
 use .data_workspace.{ applyTask, approveContract, openFileInCodeLens, removeTaskCopy, toggleRun }
 use .data_verify.{ detectChecks }
@@ -68,7 +66,8 @@ chatHeader :: fn(
             if button("Open file", variant = .ghost, tone = .neutral, size = .sm, key = "hdr-open") {
                 openFileInCodeLens(app, showCodeLens, file.view())
             }
-            changesLabel := f"Changes {changes}"
+            loading := app.withRef { |s| s.loadPending }
+            changesLabel := if loading { String.from("Changes") } else { f"Changes {changes}" }
             if button(changesLabel.view(), variant = if viewIdx.get() == 1usize { .tonal } else { .ghost }, tone = .neutral, size = .sm, key = "hdr-changes") {
                 viewIdx.set(if viewIdx.get() == 1usize { 0usize } else { 1usize })
             }
@@ -151,19 +150,6 @@ runRow :: fn(app: State(CockpitState), showToast: State(bool), si: usize) {
                 toggleRun(app, showToast, ri)
             }
         }
-    }
-}
-
-/// A spinner and what it is waiting for. It asks for frames for as long as it is shown.
-working :: fn(label: str, key: str) {
-    session := activeSession()
-    phase := unsafe {
-        session.*.requestTicks(0.2)
-        session.*.scrollClock
-    }
-    hstack(gap = 8.0, align = .center) {
-        loadingIndicator(variant = .spinner, size = 20.0, phase = phase, key = key)
-        text(label, role = .caption, muted = true)
     }
 }
 
