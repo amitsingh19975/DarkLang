@@ -1480,7 +1480,7 @@ floatingTabBar :: fn(
                     gap = 4.0,
                     align = .center,
                     style = .{
-                        padding = Insets.symmetric(h = if hasIcons { 8.0 } else { 4.0 }, v = 0.0),
+                        padding = Insets.{ top = 0.0, right = if hasBadge { 10.0 } else if hasIcons { 8.0 } else { 4.0 }, bottom = 0.0, left = if hasIcons { 8.0 } else { 4.0 } },
                         radius = pillRad,
                     },
                 ) {
@@ -1499,7 +1499,8 @@ floatingTabBar :: fn(
                         size = .sm,
                         textColor = fg,
                         style = .{
-                            padding = if hasIcons { Insets.symmetric(h = 4.0, v = 6.0) } else { Insets.symmetric(h = 10.0, v = 6.0) },
+                            // a badge sits next to its label, not past the label's padding
+                            padding = Insets.{ top = 6.0, right = if hasBadge { 0.0 } else if hasIcons { 4.0 } else { 10.0 }, bottom = 6.0, left = if hasIcons { 4.0 } else { 10.0 } },
                             radius = pillRad,
                         },
                     ) {

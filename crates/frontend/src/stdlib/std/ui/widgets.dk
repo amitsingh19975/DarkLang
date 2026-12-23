@@ -283,7 +283,8 @@ toolbar :: fn(
     st := style
     if st.radius.isZero() { st.radius = CornerRadius.all(16.0) }
     card(gap = 0.0, padding = padding, elevation = elevation, style = st, key = key, a11y = a11y) {
-        hstack(gap = gap, align = .center) {
+        // what does not fit on the line goes to the next one rather than out of the window
+        hstack(gap = gap, align = .center, style = .{ wrap = .wrap }) {
             body()
         }
     }
@@ -394,7 +395,10 @@ text :: fn(
     f := activeFrame()
     th := activeTheme()
     id := unsafe { f.*.nextId("") }
-    node := makeNode(id, .text, style, a11y)
+    st := style
+    // A short single word ("Type:", "150%") keeps its width in a crowded row instead of breaking mid-word.
+    if content.len() <= 16usize && !content.contains(" ") && !shrinkToFit && !singleLine { st.flexShrink = 0.0 }
+    node := makeNode(id, .text, st, a11y)
     node.label = String.from(content)
     node.fontSize = if size > 0.0 { size } else { th.fontSize(role) }
     node.fontWeight = weight ?? role.defaultWeight()
@@ -564,7 +568,10 @@ button :: fn(
     animHover := animateForId(id, 1u64, if hovered { 1.0f32 } else { 0.0f32 }, Animation.effectsFast())
     animPress := animateForId(id, 2u64, if pressed { 1.0f32 } else { 0.0f32 }, Animation.spatialFast())
 
-    node := makeNode(id, .button, style, a11y)
+    st := style
+    // A one-glyph button ("+", "-") stays at least square in a crowded row.
+    if label.len() <= 2usize && st.minWidth == 0.0 { st.minWidth = activeTheme().controlHeight(size) }
+    node := makeNode(id, .button, st, a11y)
     node.label = String.from(label)
     node.variant = variant
     node.tone = tone
@@ -801,7 +808,7 @@ sheet :: fn(
                     hstack(align = .center) {
                         heading(title, size = 17.0)
                         spacer()
-                        if button("×", variant = .ghost, tone = .neutral, size = .sm, key = "sheet-close", a11y = .{ label = "Close" }) {
+                        if button("×", variant = .ghost, tone = .neutral, size = .lg, key = "sheet-close", a11y = .{ label = "Close" }) {
                             open.set(false)
                         }
                     }

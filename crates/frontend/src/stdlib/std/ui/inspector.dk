@@ -36,9 +36,9 @@ use std.ui.a11y.{ NoopA11yBackend, UiId }
 use std.ui.platform.{ isPrimaryShortcutMod }
 use std.gfx.platform.{ DefaultTextBackend, defaultTextBackend }
 use std.ui.shell.{ GpuSurface, RendererMode, rendererMode, NativeShell, UiDriver }
-use std.ui.state.{ Signal, withSession }
+use std.ui.state.{ Signal, activeTheme, withSession, withTheme }
 use std.ui.theme.{ Theme }
-use std.ui.widgets.{ button, text, textField, vstack }
+use std.ui.widgets.{ badge, button, hstack, text, textField, vstack }
 use std.core.test.{ test }
 use std.core.assert.{ assert }
 use std.window.{ Event, Key, Modifiers, MouseButton }
@@ -831,4 +831,34 @@ selectedRange :: fn(in harness: UiInspector, id: UiId) -> (usize, usize) {
     harness.upAt(field.x + field.w - 2.0, fy) { renderSelectionTest(&s) }
     harness.typeText("x") { renderSelectionTest(&s) }
     assert(s.name.value.view() == "x")
+}
+
+@private(file)
+renderCrowdedRow :: fn() {
+    big := activeTheme().withTextScale(1.8)
+    withTheme(big) {
+        vstack(gap = 8.0, style = .{ alignItems = .start }) {
+            hstack(gap = 4.0, style = .{ width = .px(160.0) }) {
+                text("Type:")
+                text("a sentence that is long enough to wrap and give up its room to the others")
+                _ = button("+")
+            }
+            badge("Danger")
+        }
+    }
+}
+
+#[test]
+`std.ui keeps short words whole and badges as tall as their text` :: fn() {
+    harness := UiInspector.new(320u32, 320u32, theme = Theme.dark())
+    harness.renderFrame { renderCrowdedRow() }
+    word := harness.findBounds("Type:") ?? Rect.zero()
+    long := harness.findBounds("a sentence") ?? Rect.zero()
+    plus := harness.findBounds("+") ?? Rect.zero()
+    badgeBox := harness.findBounds("Danger") ?? Rect.zero()
+    // one line for the short word, several for the sentence beside it
+    assert(word.h > 0.0 && long.h > word.h * 2.0)
+    assert(plus.w >= 34.0) // the height of a medium control
+    // 22 is the badge at normal size: at 1.8x its text no longer fits in that
+    assert(badgeBox.h > 26.0)
 }

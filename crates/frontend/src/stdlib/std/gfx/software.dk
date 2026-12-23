@@ -34,7 +34,7 @@ use std.gfx.color.{
 use std.gfx.display_list.{ Canvas, DisplayList, DrawCmd, ImageId }
 use std.gfx.image.{ ImageStore }
 use std.gfx.path.{ ContourRange, FillRule, Path, expandStroke }
-use std.gfx.text.{ BitmapTextBackend, GlyphAtlas, TextBackend, TextLayoutOptions, TextStyle }
+use std.gfx.text.{ BitmapTextBackend, GlyphAtlas, GlyphKey, TextBackend, TextLayoutOptions, TextStyle }
 
 // MARK: Analytic Signed Distance Functions
 
@@ -1309,20 +1309,30 @@ extend SoftwareRenderer {
             return
         }
         world := transform.applyRect(dst)
+        // A glyph drawn at its own size is copied pixel for pixel: a box a fraction off the bitmap's, or a
+        // fractional origin, would drop a column of a one-pixel stem.
+        bitmapW := atlasRect.w.to(f32)
+        bitmapH := atlasRect.h.to(f32)
+        exact := transform.b == 0.0 && transform.c == 0.0 && transform.a > 0.0 && transform.d > 0.0
+            && (world.w - bitmapW).abs() <= 1.0 && (world.h - bitmapH).abs() <= 1.0
+        if exact {
+            world = Rect.new(world.x.round(), world.y.round(), bitmapW, bitmapH)
+        }
         vis := world.intersect(clip.bounds) ?? Rect.zero()
         if vis.isEmpty() {
             return
         }
-        isId := transform.isIdentity()
-        inv := if isId { Affine2.identity() } else { transform.invert() ?? Affine2.identity() }
+        isId := !exact && transform.isIdentity()
+        inv := if exact || isId { Affine2.identity() } else { transform.invert() ?? Affine2.identity() }
+        src := if exact { world } else { dst }
         x0 := vis.x.floor().to(i32).max(0)
         y0 := vis.y.floor().to(i32).max(0)
         x1 := vis.maxX().ceil().to(i32).min(self.width.to(i32))
         y1 := vis.maxY().ceil().to(i32).min(self.height.to(i32))
 
         basePremul := color.mulAlpha(opacity).toPremul()
-        scaleX := atlasRect.w.to(f32) / dst.w
-        scaleY := atlasRect.h.to(f32) / dst.h
+        scaleX := bitmapW / src.w
+        scaleY := bitmapH / src.h
         maxAx := atlasRect.w - 1u32
         maxAy := atlasRect.h - 1u32
         inv255 := 1.0f32 / 255.0f32
@@ -1331,12 +1341,12 @@ extend SoftwareRenderer {
             fy := py.to(f32) + 0.5
             for px in x0..x1 {
                 sp := f32x2.new(px.to(f32) + 0.5, fy)
-                localP := if isId { sp } else { inv.apply(sp) }
-                if !dst.contains(localP) {
+                localP := if exact || isId { sp } else { inv.apply(sp) }
+                if !src.contains(localP) {
                     continue
                 }
-                ax := atlasRect.x + ((localP.x - dst.x) * scaleX).to(u32).min(maxAx)
-                ay := atlasRect.y + ((localP.y - dst.y) * scaleY).to(u32).min(maxAy)
+                ax := atlasRect.x + ((localP.x - src.x) * scaleX).to(u32).min(maxAx)
+                ay := atlasRect.y + ((localP.y - src.y) * scaleY).to(u32).min(maxAy)
                 mask := atlas.pixels[(ay * atlas.width + ax).to(usize)]
                 if mask > 0u8 {
                     self.blendPixel(px, py, basePremul.scale(mask.to(f32) * inv255), clip)
@@ -1796,4 +1806,33 @@ extend SoftwareRenderer: DisplayBackend {
     assert((lin.rgba.x - 2.0).abs() < 0.01)
     hdrBuf := sw.toRgba16FPixels()
     assert((hdrBuf[(30u32 * 120u32 + 80u32).to(usize)].toLinear().x - 2.0).abs() < 0.01)
+}
+
+#[test]
+`a glyph in a box a little narrower than its bitmap keeps every column` :: fn() {
+    sw := SoftwareRenderer.new(16u32, 8u32)
+    sw.clear(Color.black())
+    atlas := GlyphAtlas.new(32u32, 32u32)
+    // a 9 x 4 bitmap: one lit column in the middle, the stem of an "l"
+    buf := Vec(u8).withCapacity(36usize)
+    for i in 0usize..36usize {
+        buf.push(if i % 9usize == 4usize { 255u8 } else { 0u8 })
+    }
+    key := GlyphKey.{ fontInstanceId = 1u64, glyphId = 1u32, sizeQuarterPx = 44u16, subpixelBin = 0u8, _pad = 0u8 }
+    entry := atlas.insert(key, 9u32, 4u32, buf)
+    assert(entry is .some(_))
+    if entry is .some(found) {
+        clip := ClipState.{ bounds = Rect.new(0.0, 0.0, 16.0, 8.0), radius = CornerRadius.all(0.0) }
+        // every offset a layout can put it at
+        for step in 0usize..10usize {
+            sw.clear(Color.black())
+            dst := Rect.new(2.0 + step.to(f32) * 0.1, 2.0, 8.6, 4.0)
+            sw.rasterGlyph(dst, found.pixelRect, atlas, Color.white(), Affine2.identity(), 1.0, clip)
+            lit := 0usize
+            for x in 0u32..16u32 {
+                if sw.pixelAt(x, 3u32).r > 0u8 { lit += 1usize }
+            }
+            assert(lit == 1usize)
+        }
+    }
 }

@@ -362,7 +362,7 @@ extend FrameMeasurer($TB): Measurer {
                         TextLayoutOptions.singleLine(),
                     )
                 }
-                Size.new(layout.bounds.w.ceil() + 16.0, 22.0)
+                Size.new(layout.bounds.w.ceil() + 16.0, (layout.bounds.h.ceil() + 6.0).max(22.0))
             },
             .slider => Size.new(available.w.min(260.0).max(120.0), if th.density == .touch { 48.0f32 } else { 36.0f32 }),
             .progressBar => Size.new(available.w.min(260.0).max(80.0), 14.0),
@@ -1140,7 +1140,9 @@ extend UiFrame {
         if st.bg is .some(paint) {
             canvas.fillRoundedRect(r, st.radius, paint)
         }
-        if st.borderColor is .some(bc) && st.borderWidth > 0.0 {
+        // Glass blurs what is under it: its border is drawn after it, or it smears into a halo inside.
+        isGlass := self.nodes[idx].kind == .card && self.nodes[idx].elevation == .glass && th.glassEnabled && st.bg is .none
+        if !isGlass && st.borderColor is .some(bc) && st.borderWidth > 0.0 {
             canvas.strokeRect(r, st.radius, Stroke.new(st.borderWidth), Paint.color(bc))
         }
 
@@ -1211,7 +1213,9 @@ extend UiFrame {
                         } else {
                             g := st.glass ?? th.glass
                             canvas.drawLiquidGlass(r, rad, g)
-                            if st.borderColor is .none && th.mode == .light {
+                            if st.borderColor is .some(bc) && st.borderWidth > 0.0 {
+                                canvas.strokeRect(r, rad, Stroke.new(st.borderWidth), Paint.color(bc))
+                            } else if th.mode == .light {
                                 canvas.strokeRect(r, rad, Stroke.new(1.0), Paint.color(th.border.withAlpha(0.55)))
                             }
                         }
@@ -1425,8 +1429,9 @@ extend UiFrame {
                                 g = g.withHover(hoverT - pt * 0.35)
                             }
                             canvas.drawLiquidGlass(r, rad, g)
+                            // on a light surface the glass alone has no visible edge
                             if th.mode == .light {
-                                canvas.strokeRect(r, rad, Stroke.new(1.0), Paint.color(th.border.withAlpha(0.55)))
+                                canvas.strokeRect(r, rad, Stroke.new(1.0), Paint.color(th.textMuted.withAlpha(0.6)))
                             }
                         }
                         fgCol = if dis { th.textMuted } else if tone == .neutral { th.text } else { toneCol }

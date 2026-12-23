@@ -1060,10 +1060,8 @@ main :: fn() {
                     }
 
                     // Section Tabs with sliding indicator
-                    hstack(gap = 10.0, align = .center, style = .{ flexShrink = 0.0 }) {
-                        sections := ["Buttons", "Controls", "Typography", "Overlays", "Glass", "Extended", "Morphs", "Icons", "Virtual"]
-                        tabs(tabIdx, sections.asSlice(), tone = .accent, key = "gal-tabs")
-                    }
+                    sections := ["Buttons", "Controls", "Typography", "Overlays", "Glass", "Extended", "Morphs", "Icons", "Virtual"]
+                    tabs(tabIdx, sections.asSlice(), tone = .accent, key = "gal-tabs")
 
                     // Route-transitioned page content
                     routeKey := match tabIdx.get() {
