@@ -6,6 +6,7 @@
 //! Braces after `??` are a block: `return` in them leaves the function around it. `a?` hands a `.none` to the caller.
 
 use .base
+use .marker.{ Copy }
 use.syntax .syntax
 
 /// Represents an optional value of type `T`: either [some][`Option.some`] or [none][`Option.none`].
@@ -75,7 +76,11 @@ extend Option($T) {
     /// assert(empty.unwrapOr(0) == 0)
     /// ```
     @inline(.always)
-    unwrapOr :: fn(self, default: T) -> T = match self { .some(v) => v, .none => default }
+    unwrapOr :: fn(self, default: T) -> T where Copy(T) = match self { .some(v) => v, .none => default }
+
+    /// `unwrapOr` for a value that can't be copied: the option and the default are both handed over.
+    @inline(.always)
+    unwrapOr :: fn(move self, default: move T) -> T where !Copy(T) = match self { .some(v) => v, .none => default }
 
     /// Returns the contained value, or computes it from [`f`] if this option is [`Option.none`].
     @inline(.always)

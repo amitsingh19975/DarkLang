@@ -6,6 +6,7 @@
 //! `.min`, `.max`).
 
 use .base
+mem :: use .mem
 use .compiler.{ info }
 use .marker.{ Copy }
 use .ops
@@ -300,9 +301,7 @@ extend OptionIter($T): Iterator, FastIterator {
 
     @inline(.always)
     next :: fn(inout self) -> Option(T) {
-        out := self.value
-        self.value = .none
-        return out
+        return mem.replace(inout self.value, .none)
     }
 
     @inline(.always)
@@ -832,6 +831,7 @@ extend $T where IndexedIterator(T) {
 
     /// Zips `self` with [`other`] of the same rank and shape, asserting matching extents along every axis.
     @inline(.always)
+    @borrows(self, other)
     zip :: fn(in self, other: $U) -> Zip(T, U) where IndexedIterator(U) && T.Rank == U.Rank {
         #if info().isDebug() || info().isTest() {
             a := self.shape()
@@ -1112,6 +1112,7 @@ extend $T where IndexedIterator(T) && T.Rank == 1 {
 
     /// Concatenates this 1D sequence with [`other`], staying random-access `IndexedIterator`.
     @inline(.always)
+    @borrows(self, other)
     chain :: fn(
         in self,
         other: $U,
@@ -1264,6 +1265,7 @@ extend $T where Iterator(T) && Copy(T) {
 
     /// Lazily zips `self` with [`other`] until either iterator is exhausted.
     @inline(.always)
+    @borrows(self, other)
     zip :: fn(in self, other: $U) -> IterZip(T, U) where Iterator(U) = .{
         first = self,
         second = other,
@@ -1271,6 +1273,7 @@ extend $T where Iterator(T) && Copy(T) {
 
     /// Lazily concatenates `self` followed by [`other`].
     @inline(.always)
+    @borrows(self, other)
     chain :: fn(in self, other: $U) -> IterChain(T, U) where Iterator(U) && T.Item == U.Item = .{
         first = self,
         second = other,
@@ -1405,6 +1408,7 @@ extend $T where Iterator(T) && !Copy(T) {
 
     /// Lazily zips `self` with [`other`] until either iterator is exhausted.
     @inline(.always)
+    @borrows(self, other)
     zip :: fn(in self, other: $U) -> IterZip(IterRef(T), U) where Iterator(U) && Copy(U) = .{
         first = IterRef(T).{ ptr = Ptr.of(self) },
         second = other,
@@ -1412,6 +1416,7 @@ extend $T where Iterator(T) && !Copy(T) {
 
     /// Lazily concatenates `self` followed by [`other`].
     @inline(.always)
+    @borrows(self, other)
     chain :: fn(
         in self,
         other: $U,

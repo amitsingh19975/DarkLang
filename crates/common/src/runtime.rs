@@ -50,9 +50,15 @@ pub enum Tier {
     Native = 2,
 }
 
+/// Bytes of its own that a block keeps on each side. The memory checker (`--check-memory`) takes an address it does not
+/// track that lies within 16 bytes of a block the program allocated as running off that block; these globals are not
+/// tracked, so without room around them one the allocator put next to a program's block was reported as a bad access.
+const GUARD: usize = 32;
+
 /// A heap block with a fixed address and alignment.
 struct Block {
     ptr: *mut u8,
+    /// Of the whole allocation: the guards and the bytes between them.
     layout: Layout,
 }
 
@@ -62,18 +68,27 @@ impl Block {
             return Err(format!("alignment {align} is not a power of two"));
         }
         // a zero-sized block still gets a unique, aligned address
-        let layout = Layout::from_size_align(size.max(1), align).map_err(|e| e.to_string())?;
-        let ptr = unsafe { alloc_zeroed(layout) };
-        if ptr.is_null() {
+        let front = Self::front(align);
+        let total = size.max(1).checked_add(front + GUARD).ok_or("global is too large")?;
+        let layout = Layout::from_size_align(total, align).map_err(|e| e.to_string())?;
+        let raw = unsafe { alloc_zeroed(layout) };
+        if raw.is_null() {
             return Err("out of memory".into());
         }
-        Ok(Block { ptr, layout })
+        // SAFETY: `front` is within the allocation
+        Ok(Block { ptr: unsafe { raw.add(front) }, layout })
+    }
+
+    /// The guard before the bytes: a multiple of their alignment, so that they keep it.
+    fn front(align: usize) -> usize {
+        GUARD.next_multiple_of(align)
     }
 }
 
 impl Drop for Block {
     fn drop(&mut self) {
-        unsafe { dealloc(self.ptr, self.layout) }
+        // SAFETY: `ptr` is `front` bytes into the allocation `layout` describes
+        unsafe { dealloc(self.ptr.sub(Self::front(self.layout.align())), self.layout) }
     }
 }
 
@@ -522,6 +537,16 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_keeps_room_of_its_own_around_its_bytes() {
+        for align in [1, 8, 64] {
+            let block = Block::new(8, align).unwrap();
+            assert_eq!(block.ptr as usize % align, 0);
+            assert!(Block::front(align) >= GUARD);
+            assert!(block.layout.size() >= Block::front(align) + 8 + GUARD);
+        }
+    }
     use std::sync::Arc;
 
     #[test]

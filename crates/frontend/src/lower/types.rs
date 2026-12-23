@@ -777,7 +777,7 @@ impl<'a> FnCx<'a> {
                 {
                     // `dst: out []T` passes an initialized slice header `(ptr, len)` whose *elements* are uninitialized.
                     "mut"
-                } else if eff_mode == Mode::Move && is_str {
+                } else if eff_mode == Mode::Move && (is_str || p.moves_a_view_shared(self.s)) {
                     // `str` is an immutable UTF-8 view (`memref<?xi8>`): generic `move $T` instantiated
                     // with `str` (e.g. `From(str).from(value: move str)`) still only reads the slice.
                     "borrow"

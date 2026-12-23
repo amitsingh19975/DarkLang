@@ -60,3 +60,45 @@ edit: 7.7 s to about 5 s, of which checking 6.2 s to 3.5 s).
   measured.
 - The analysis also has to run on a generic module: what a generic callee does to an allocator reached through a `T` is
   not known, and must be taken as "anything" or summarized per parameter.
+
+## Stage 1 results (measured 2026-12-23)
+
+A temporary probe (not kept) expanded every std generic with one stand-in per run: `i64` (control), a struct owning a
+`Vec(u8)` (moves, must be dropped) and `[]u8` (may point), then ran `verify-ownership` on the result. This
+approximates checking an abstract `T`; it is not that check.
+
+- 1656 generic functions tried; 410 more skipped (bounded, value parameter, pack, or no type parameter found).
+- 963 pass with `i64`, so only these can be judged. The other 693 were **not measured**.
+
+| of the 963 | all | containers (280) | numeric (294) | other (389) |
+|---|---|---|---|---|
+| pass with both hostile types | 572 (59%) | 200 | 45 | 327 |
+| need a bound (an operation not every `T` has) | 304 (32%) | 36 | 221 | 47 |
+| rejected by ownership or mode rules | 63 (7%) | 33 | 17 | 13 |
+| fail on something lowering does not do yet | 24 (2%) | 11 | 11 | 2 |
+
+- Most "needs a bound" cases are numeric functions written as `$T` that only mean something for numbers
+  (E276 no overload, E280 no field, a signature that does not check). They need bounds before they can stay generic.
+- The ownership rejections are the real work of stage 2: a borrowing `T` stored into the container it may borrow
+  from (E176, `Vec.setAt`, `Deque.pushFront`), returning a view of the wrong source (E178, the `core.iter`
+  adapters), and uses that need an explicit `move`, `copy` or `clone` (E324, E165).
+- A function stops at its first error, so ownership problems hidden behind a missing bound are not counted:
+  63 is a lower bound.
+
+## Ownership fixes after stage 1 (2026-12-23)
+
+Rejections by ownership or mode rules went from 63 to 48 of the measurable generics. Real failures fixed:
+`mem.swap`, `mem.replace`, `Option.unwrapOr` and `OptionIter.next` with values that cannot be copied; `Vec` and `Deque`
+of views (`push`, `insert`, indexing, `resize`, rotation); `zip` and `chain`.
+
+Compiler rule: `x: move T` (a bare type parameter, not `self`) instantiated with a view borrows what the view points
+at shared, and counts as a source of a `-> T` result.
+
+Still open:
+
+- The probe ignores `where` clauses, so most of what remains (`Copy(T)`) is not a real failure.
+- `sync.channel` `recv`/`send` with view elements, and popping a view from a container and pushing it back: the checker
+  takes the popped view as borrowed from the container.
+- `rev`, `take`, `skip`, `stepBy`, `enumerate` on an indexed iterator that cannot be copied (`Vec.rev()`), and
+  `Option.iter` on such a value.
+- `Option.unwrapOr` is two overloads, because a `move self` call on a read-only `Option` of a `Copy` type is refused.

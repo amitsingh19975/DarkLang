@@ -35,6 +35,7 @@ use .cmp
 use .cmp.{ PartialEq, Eq, Ordering, PartialOrd }
 use .enum
 use.export .keypath.{ offsetOf }
+use .marker.{ Copy }
 use .option.{ Option }
 use .ptr.{ Ptr }
 use .reflection
@@ -1311,9 +1312,20 @@ swap :: fn(inout a: $T, inout b: T) {
     if sizeOf(T) == 0 {
         return
     }
-    tmp := a
-    a = b
-    b = tmp
+    #if T.Info.flags.copy {
+        tmp := a
+        a = b
+        b = tmp
+    } else {
+        // (moved as bits: neither place may be left empty, and nothing is dropped)
+        pa := Ptr.of(a)
+        pb := Ptr.of(b)
+        unsafe {
+            tmp := pa.read()
+            pa.write(pb.read())
+            pb.write(move tmp)
+        }
+    }
 }
 
 /// Replaces the value at [`dst`] with [`src`], returning the previous value.
@@ -1327,10 +1339,20 @@ swap :: fn(inout a: $T, inout b: T) {
 /// assert(prev == 42 && x == 99)
 /// ```
 @inline
-replace :: fn(inout dst: $T, src: T) -> T {
-    old := dst
-    dst = src
-    return old
+replace :: fn(inout dst: $T, src: move T) -> T {
+    #if T.Info.flags.copy {
+        old := dst
+        dst = src
+        return old
+    } else {
+        // (moved as bits: `dst` is never left empty, and nothing is dropped)
+        p := Ptr.of(dst)
+        unsafe {
+            old := p.read()
+            p.write(move src)
+            return old
+        }
+    }
 }
 
 /// Returns a value of type `T` whose memory representation is all zero bytes.

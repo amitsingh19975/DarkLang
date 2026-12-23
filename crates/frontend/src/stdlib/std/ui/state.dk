@@ -263,7 +263,7 @@ extend Signal($T) {
     }
 
     /// Reads the signal's current value.
-    @inline get :: fn(in self) -> T = self.value
+    @inline get :: fn(in self) -> T where Copy(T) = self.value
 
     /// Updates the signal to [`next`] and marks the active [`UiSession`] dirty.
     set :: fn(

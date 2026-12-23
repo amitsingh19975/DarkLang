@@ -200,6 +200,16 @@ pub struct Param {
     pub value_match: Option<ParamMatch>,
 }
 
+impl Param {
+    /// `x: move T` for a bare type parameter `T`. Where `T` is a view, what moves is its descriptor: a function written
+    /// for any `T` cannot write through it, so it borrows what the view points at shared, and may keep it
+    /// (`Vec([]u8).push`) or hand it back (`mem.replace`). Not `self`: a method's receiver is handed on to functions
+    /// that may write through what it is.
+    pub(crate) fn moves_a_view_shared(&self, s: &crate::session::Session) -> bool {
+        self.mode == Mode::Move && self.name != s.common.self_ && matches!(s.types.get(self.ty), Type::Param { .. })
+    }
+}
+
 /// Optional high-level cost annotation from `@cost(alloc = ..., work = .logN, cycles = ...)`,
 /// lowered onto `func.func` attributes for the Stage 1 `hl-egraph` DAG cost extractor.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -448,7 +458,11 @@ impl FnHeader {
                 continue;
             }
             let pty = resolved_params.and_then(|rp| rp.get(i).copied()).unwrap_or(p.ty);
-            if can_be_borrow_source(s, p.mode, pty, for_mut) {
+            // (a view that is moved in still points at the caller's data, so where the result is that same `T` it can be
+            // handed back; a result of another type, `Box(T)`, borrows from more than it, and names nothing)
+            let handed_back = self.result == Some(p.ty) && p.moves_a_view_shared(s) && is_view_type(s, pty);
+            let mode = if handed_back { Mode::Default } else { p.mode };
+            if can_be_borrow_source(s, mode, pty, for_mut) {
                 cands.push(i as u16);
             }
         }

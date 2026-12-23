@@ -286,22 +286,22 @@ extend Deque($T) {
             return
         }
         k := self.len -% mid
+        // moved slot to slot (the buffer has room, since it is not full): a popped element that is itself a view
+        // would count as borrowed from `self`, and couldn't be pushed back
+        mask := c -% 1
+        slots := self.buf.asPtr()
         if mid <= k {
             i: usize = 0
             while i < mid {
-                match self.popFront() {
-                    .some(v) => self.pushBack(move v),
-                    .none => {}
-                }
+                unsafe { slots.add((self.head +% self.len) & mask).write(slots.add(self.head).read()) }
+                self.head = (self.head +% 1) & mask
                 i = i +% 1
             }
         } else {
             i: usize = 0
             while i < k {
-                match self.popBack() {
-                    .some(v) => self.pushFront(move v),
-                    .none => {}
-                }
+                self.head = (self.head -% 1) & mask
+                unsafe { slots.add(self.head).write(slots.add((self.head +% self.len) & mask).read()) }
                 i = i +% 1
             }
         }

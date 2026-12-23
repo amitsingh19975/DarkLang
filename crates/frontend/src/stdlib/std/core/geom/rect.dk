@@ -8,6 +8,7 @@ use std.core.base
 use std.core.cmp
 use std.core.dyn.{ Dyn }
 use std.core.fmt.{ Display, Format, Writer }
+use std.core.marker.{ Copy }
 use std.core.option.{ Option }
 use std.core.simd.{ Simd }
 use std.core.test.{ test }
@@ -32,7 +33,7 @@ Size :: struct($T: type = f32) {
     h: T,
 }
 
-extend Size($T) {
+extend Size($T) where Copy(T) {
     /// [`w`] by [`h`].
     @inline new :: fn(w: T, h: T) -> Self = .{ w = w, h = h }
     /// No extent.
@@ -107,7 +108,7 @@ Insets :: struct($T: type = f32) {
     left: T,
 }
 
-extend Insets($T) {
+extend Insets($T) where Copy(T) {
     /// No width on any edge.
     @inline zero :: fn() -> Self = .{ top = 0, right = 0, bottom = 0, left = 0 }
     /// [`v`] on every edge.
@@ -182,7 +183,7 @@ Rect :: struct($T: type = f32) {
     h: T,
 }
 
-extend Rect($T) {
+extend Rect($T) where Copy(T) {
     /// The rectangle at (`x`, `y`) of [`w`] by [`h`].
     @inline new :: fn(x: T, y: T, w: T, h: T) -> Self = .{ x = x, y = y, w = w, h = h }
     /// The empty rectangle at the origin.
