@@ -56,3 +56,17 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 1
 debug = 0
+
+# For running tests that execute much code in the VM: `cargo nextest run --cargo-profile fast-test`.
+# It optimises the crates the interpreter runs in; rebuilding after an edit to them is slower, so `dev` doesn't.
+[profile.fast-test]
+inherits = "dev"
+
+[profile.fast-test.package.dark-lang-dil]
+opt-level = 2
+
+[profile.fast-test.package.dark-lang-common]
+opt-level = 2
+
+[profile.fast-test.package.dark-lang-adt]
+opt-level = 2
