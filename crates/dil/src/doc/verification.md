@@ -20,7 +20,8 @@ Not covered: running out of memory or stack, timing, deadlock, floating-point pr
 
 | Piece | State |
 |---|---|
-| `pre`, `post` on functions | built: an assert with safety checks on, `llvm.intr.assume` without |
+| `pre`, `post` on functions | built: a run-time check in every build (`contract.requires` / `contract.ensures`); `old(x)` in `post` |
+| `forall`, `exists` | built as loops in `std.core.assert`, run like any call |
 | ranges in a bodiless declaration's clauses | built: trusted; the VM checks them, native code does not |
 | `@invariant` on structs | built: checked at construction and after writes, assumed on reads (section 6) |
 | `within`, `NonZero` | built: checked conversions; `newUnchecked` is unsafe |
@@ -43,12 +44,17 @@ post result < n
 = if i < n { i } else { n - 1 }
 ```
 
-`@verified` goes on a function, or on a module to cover every function in it. Proofs run on every build, debug and release, and results are cached so that only changed queries run again. The flag
-`--verify=marked|all|off` picks what is proved:
+`@verified` goes on a function. (On a module, to cover every function in it, is not built: a file has no attribute syntax.) Proofs
+run on every build, debug and release. Caching them, so that only changed queries run again, is not built. The build program
+(`workspace.dk`, `std.build`) says what is proved:
 
-- `marked` (default): the `@verified` items. A failed proof is a compile error, without any flag.
-- `all`: every function of the root package, for finding what would not prove.
-- `off`: nothing. The clauses behave as they do in unverified code, and no check is removed. The build prints that it skipped the proofs.
+- `verify`: `marked` (default) proves the `@verified` functions; `all` every function of the program, for finding what would not
+  prove; `off` nothing, no check is removed, and the build says the proofs were skipped. `--verify <v>` on `dark build`.
+- `verifyUnused` (default off): only what the program reaches is proved, so that a function nothing calls costs no build time and is
+  dropped as dead code. On, those are proved too (`--verify-unused`). A generic function is proved per instance, so one that is
+  never instantiated is not. A library with no `@export` reaches nothing: turn it on.
+
+`dark file.dk`, without a build program, proves the `@verified` functions that are reached.
 
 ### Clauses
 
@@ -194,16 +200,34 @@ listed as trusted not to panic.
 In verified code, `@unsafe` needs `@trusted` around it: the verifier does not reason about raw pointers. An unsafe precondition that can be
 written as a `pre` should be.
 
+### Sources of assumption today
+
+What the compiler takes as true without proof, and whether code with no `unsafe` can make it false. Probed 2026-12-24.
+
+| source | safe code can make it false? |
+|---|---|
+| `@invariant` | no (section 6) |
+| `builtin.integer.assume`, `newUnchecked` | no: both need `unsafe` |
+| `.to(T)` where `T` is a `within` range (`NonZero` too) | no: checked in every build, `--safety off` included |
+| a global passed by reference to a function that also uses it by name | no: `verify-ownership` refuses the call (`E378`), following calls, function values and trait objects, unless the bytes are provably apart (then no `noalias`) |
+| `pre`, `post` | no: checked in every build |
+| `assume` | yes, by design: with safety checks off a false one is undefined behaviour |
+| `unreachable` | yes, by design: the same |
+| raw `#ir` with an assuming op | no: needs `unsafe` (`E294`), and an `fn.ir` holding one is `@unsafe` (`E377`) |
+| `@semantics(pure)` | no: `verify-purity` refuses a body with an effect. The VM run does not check it |
+| `@ensures`, `@semantics(check(...))` | no false result found |
+| slice and reference parameters (`nonnull`, `align`, `noalias`), enum discriminants | rest on the ownership and type checks; only the global case above was found |
+
 ### The rule for assumptions
 
-**Every assumption in a verified function is an obligation**, unless it is in the list above. That covers ranges, invariants, `pre` in builds
-without safety checks and anything added later. The verifier runs before any pass that uses an assumption.
+**Every assumption in a verified function is an obligation**, unless it is in the list above. That covers ranges, invariants and anything
+added later. The verifier runs before any pass that uses an assumption.
 
 ### Calls from unverified code
 
 A verified function's `pre` is a promise from its caller. An unverified caller has proved nothing, so that call keeps a run-time check of
-`pre`, in every build, including `--safety off`. A verified caller has proved it and skips the check. This needs two entries to the function,
-or the check placed at each unverified call.
+`pre`, in every build, including `--safety off`. A verified caller has proved it and skips the check. Today every call is checked, inside the
+callee; skipping it needs two entries to the function, or the check placed at each unverified call.
 
 ### Contradictions
 
@@ -212,9 +236,11 @@ is still satisfiable after it; if not, it is an error.
 
 ## 8. Where it runs
 
-1. The front end lowers clauses to ops the verifier can tell from ordinary code (a `contract` dialect: requires, ensures, invariant,
-   decreases, each a region that yields an `i1`), not to `cf.assert` or `llvm.intr.assume`.
-2. A function's contract is stored with its declaration in the IR, so a caller in another unit (`.dilm`) sees it without the body.
+1. Built: the front end lowers `pre` to `contract.requires` at the top of the function and `post` to `contract.ensures` before each return,
+   each with its condition as an `i1` operand, computed by the ordinary ops before it. `invariant` and `decreases` are to get ops of their own.
+2. Not built, left for the verifier (phase 2): a function's contract stored with its declaration, so a caller in another unit (`.dilm`) sees
+   it without the body. The shape it is to take: each clause lowered to a predicate function of the parameters (and, for a `post`, the
+   result and the `old` values), which the function calls and its declaration names.
 3. The `verify-contracts` pass runs on the lowered IR **with all checks on**, whatever the build's safety setting, after specialization and
    before optimization.
 4. A lowering pass then turns the contract ops into asserts, assumes or nothing, as the build asks. A check is removed only if it was proved.
@@ -224,12 +250,13 @@ The verifier proves the IR, so a front-end bug that lowers a program wrongly or 
 ### Solver
 
 - Queries are SMT-LIB over bit-vectors, arrays and, later, quantifiers.
-- From phase 1 a pinned Z3 is bundled with the toolchain (MIT licence, shipped with its notice). The verifier talks to it in SMT-LIB text over
-  a pipe, not through its library, so the solver can be replaced without touching the verifier.
+- The verifier talks to Z3 in SMT-LIB text over a pipe, not through its library, so the solver can be replaced without touching the
+  verifier. It runs `z3` from the path, or the one `DARK_Z3` names. A pinned Z3 bundled with the toolchain (MIT licence, shipped with
+  its notice) is **not built yet**.
 - Our own solver comes after everything works (phase 5). `smt_solver.rs` is the starting point; today it is not enough, as 64-bit multiply
   and divide are slow to bit-blast and its quantifiers need small finite domains.
-- Builds must be reproducible: a fixed solver version, a resource limit (not a wall-clock timeout), and a cache keyed by the query's hash and
-  the solver version.
+- Builds must be reproducible: a fixed solver version, a resource limit (not a wall-clock timeout; built), and a cache keyed by the
+  query's hash and the solver version.
 
 ### Diagnostics
 
@@ -237,13 +264,24 @@ A failed obligation is reported at its source with the capture table the check a
 counterexample in source names (`i = 4, xs.len() = 4`). "False" and "could not decide" are different errors. A construct the verifier does not
 support is an error that names it; it is never skipped. Codes are assigned when built.
 
+### What phase 1 proves (built)
+
+`verify-contracts` runs on the lowered IR, before any optimization. A function is refused (`E380`) for a loop, a call that is not
+to an inlined function, or any op outside: integer and `bool` arithmetic, comparisons, casts, branches, local variables, the
+overflow intrinsics, `cf.assert` and the contract clauses. A proof that fails is `E379` with a counterexample in parameter names,
+`pre`s that cannot all hold are `E381`, a solver that cannot be used is `E382`.
+
+A release build leaves overflow checks and asserts out. Where there is something to prove, the library emits them all the same
+(`core.build.info().proving`), tagged `debugCheck` or `safetyCheck`, and `strip-checks` removes them after the proofs, with the
+`nsw`/`nuw` claims that went with them, so the code is what it would have been. A `#run` in such a build keeps the checks.
+
 ## 9. Phases
 
 Each phase ships only when what it does not support is rejected.
 
 | Phase | Adds | Done when |
 |---|---|---|
-| 0. Close trust holes | section 6 for `@invariant`; a list of every place an assumption is made | the invariant part is built; the list is not |
+| 0. Close trust holes | section 6 for `@invariant`; a list of every place an assumption is made | built: the invariant part, the list (section 7) and the two holes it listed |
 | 1. Straight-line proofs | `@verified`, `--verify`, `pre`/`post`, integers and `bool`, branches, checks; no loops, no calls | `clampIndex` proves; with `n - 1` changed to `n` it fails with a counterexample |
 | 2. Calls and loops | contracts across calls and units, `invariant`, `decreases`, recursion | a binary search on two indices proves overflow-free and terminating |
 | 3. Data | structs, enums, `Slice`, `old`, `forall`, `exists`, type invariants as facts | `find` above proves |

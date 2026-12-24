@@ -530,6 +530,8 @@ BuildInfo :: struct {
     linkLibc: bool,
     /// Whether runtime safety checks (`assert`, bounds checks) are enabled in this build.
     safetyChecks: bool,
+    /// Whether checks this build leaves out are emitted all the same, to be proved (`--verify`) and then taken out.
+    proving: bool,
 }
 
 extend BuildInfo {
@@ -657,6 +659,16 @@ SafetyMode :: enum: u8 {
     /// Force runtime safety checks on (even in `.release`).
     on,
     /// Force runtime safety checks off (even in `.debug`).
+    off,
+}
+
+/// Which functions are proved while compiling (`@verified`).
+VerifyMode :: enum: u8 {
+    /// The `@verified` functions.
+    marked,
+    /// Every function of the program, to find what would not prove.
+    all,
+    /// None.
     off,
 }
 
@@ -1108,6 +1120,8 @@ extend Job {
         fastMath: FastMathSpec = .{},
         libs: Libs = .std,
         checkOnly: bool = false,
+        verify: VerifyMode = .marked,
+        verifyUnused: bool = false,
     )
 
     /// Configures the LLVM code-generation backend directly from a typed [`LlvmConfig`].

@@ -245,7 +245,7 @@ fn import_errors() {
     ]);
     assert_eq!(
         codes(&report),
-        ["E256", "E256", "E256", "E257", "E258", "E258"],
+        ["E256", "E256", "E257", "E258", "E258", "E256"],
         "{report}"
     );
     assert!(report.contains("did you mean `open`?"), "{report}");

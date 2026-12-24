@@ -216,6 +216,8 @@ impl Fingerprint {
         self.update_i64(cfg.mode);
         self.update_i64(cfg.opt);
         self.update_i64(cfg.safety);
+        self.update_i64(cfg.verify);
+        self.update_bool(cfg.verify_unused);
         self.update_bytes(&[cfg.fast_math_mask]);
         self.update_i64(cfg.libs);
         self.update_bool(cfg.check_only);

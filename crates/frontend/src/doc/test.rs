@@ -295,6 +295,8 @@ pub fn synthesize_doctest_source(doctest: &Doctest, module_defines_assert: bool)
     let mut pending_attrs: Vec<&str> = Vec::new();
     let mut brace_depth = 0i32;
     let mut in_top_decl = false;
+    // after a top-level declaration's line: its `where`, clauses or body may be on the next ones
+    let mut after_decl = false;
 
     for line in transformed.lines() {
         let trimmed = line.trim();
@@ -307,6 +309,17 @@ pub fn synthesize_doctest_source(doctest: &Doctest, module_defines_assert: bool)
             }
             continue;
         }
+        if after_decl && ["where ", "pre ", "post ", "{", "= "].iter().any(|w| trimmed.starts_with(w)) {
+            top_level.push(line);
+            let delta = brace_delta(line);
+            if delta > 0 {
+                in_top_decl = true;
+                brace_depth = delta;
+                after_decl = false;
+            }
+            continue;
+        }
+        after_decl = false;
         if brace_depth == 0 && (trimmed.starts_with('@') || trimmed.starts_with("#[")) {
             pending_attrs.push(line);
             continue;
@@ -319,6 +332,8 @@ pub fn synthesize_doctest_source(doctest: &Doctest, module_defines_assert: bool)
             if delta > 0 {
                 in_top_decl = true;
                 brace_depth = delta;
+            } else {
+                after_decl = true;
             }
         } else {
             if !pending_attrs.is_empty() {

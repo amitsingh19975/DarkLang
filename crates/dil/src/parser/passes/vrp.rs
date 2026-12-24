@@ -1734,7 +1734,7 @@ fn process_region(
                 }
                 continue;
             }
-            if name == "cf.assert" {
+            if crate::parser::dialects::cf::is_assert(&name) {
                 if let Some(cond) = ed.module().op(op).operands.first().map(|u| u.value) {
                     if env.get(ctx, ed.module(), cond).and_then(|r| r.bool_const()) == Some(true) {
                         ed.erase_op(op);

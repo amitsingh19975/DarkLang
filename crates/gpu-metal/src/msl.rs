@@ -1797,7 +1797,7 @@ impl Emitter<'_> {
                 self.values.insert(res[0].0, Val::Scalar(lo, ta));
                 self.values.insert(res[1].0, Val::Scalar(hi, ta));
             }
-            "cf.assert" => {}
+            "cf.assert" | "contract.requires" | "contract.ensures" => {}
             "llvm.mlir.addressof" => {
                 let r = self.module.op(op).results[0].0;
                 self.values.insert(r, Val::Ptr("((device uchar*)0)".into(), Space::Device, None));

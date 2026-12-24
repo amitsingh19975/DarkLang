@@ -118,6 +118,10 @@ impl<'a> Checker<'a> {
         if t.local(id, callee).is_some() {
             return self.value_call(n, callee);
         }
+        // `old(e)` is a word only inside a `post`, as `post` is one only before a body
+        if id == self.s.common.old && self.enclosing_post(n).is_some() {
+            return self.old_value(n);
+        }
         let f = if let Some(hit) = self.caches.lookups.get(&(self.walk.file, id)) {
             if hit.len() == 1 {
                 hit[0]
@@ -1337,6 +1341,13 @@ impl<'a> Checker<'a> {
                 let &[_, val_node] = args.as_slice() else {
                     return Some(Visit::Soft);
                 };
+                // the range it states is taken without a check when safety checks are off, like `newUnchecked`, which is this
+                if op == c.assume && !self.in_unsafe(n) {
+                    let help = "a value outside the range is undefined behaviour; `.to(T)` converts with a check";
+                    if let Err(v) = self.needs_unsafe::<()>(n, "`builtin.integer.assume`", help) {
+                        return Some(v);
+                    }
+                }
                 if let Err(v) = self.value(val_node) {
                     return Some(v);
                 }
@@ -1428,6 +1439,55 @@ impl<'a> Checker<'a> {
             }
         }
         Visit::Done(self.unit())
+    }
+
+    /// The `post` clause `n` is written in.
+    fn enclosing_post(&mut self, n: NodeId) -> Option<NodeId> {
+        let mut at = n;
+        while let Some(p) = self.parent(at) {
+            if self.tree.kind(p) == K::Post {
+                return Some(p);
+            }
+            at = p;
+        }
+        None
+    }
+
+    /// `old(e)` in a `post`: the value `e` had on entry. It is kept in a local there, so it has to be a plain value: a copy of a view or
+    /// of an owner would still read what the body changed.
+    fn old_value(&mut self, n: NodeId) -> Visit {
+        let t = self.tree;
+        let args: SmallVec<[NodeId; 2]> = t.nodes(n).skip(1).collect();
+        let [arg] = args[..] else {
+            return self.report(n, Problem::Old("takes one value"));
+        };
+        use dark_lang_common::index::Index as _;
+        for i in crate::check::first(t, arg).index()..=arg.index() {
+            let node = NodeId::new(i as i32);
+            if t.kind(node) != K::Name {
+                continue;
+            }
+            let Some(at) = t.token(node) else { continue };
+            let name = self.tokens.get_identifier(at);
+            if name == self.s.common.old {
+                return self.report(node, Problem::Old("cannot be nested"));
+            }
+            if self.s.stores.identifiers().get(name) == "result" && !matches!(self.side.res(node), super::side::Resolution::Param(_)) {
+                return self.report(node, Problem::Old("cannot name `result`, which there is none of on entry"));
+            }
+        }
+        let value = match self.value(arg) {
+            Ok(v) => v,
+            Err(v) => return v,
+        };
+        let ty = match self.settle(arg, value) {
+            Ok(ty) => ty,
+            Err(v) => return v,
+        };
+        if !crate::types::header::is_copy(self.s, ty) || crate::types::header::is_view_type(self.s, ty) {
+            return self.report(arg, Problem::Old("keeps a copy of a plain value, not of a view or an owner"));
+        }
+        Visit::Done(ty)
     }
 
     fn check_builtin_trap(&mut self, n: NodeId, is_assert: bool) -> Visit {

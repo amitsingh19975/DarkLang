@@ -3334,3 +3334,34 @@ func.func @f(%ctx: !llvm.ptr) -> i64 {
 "#;
     fails(src, "E372");
 }
+
+/// A global with its address handed to `@bump`, which `body` is the rest of.
+fn global_to_bump(mode: &str, body: &str) -> String {
+    format!(
+        "llvm.mlir.global private @g(0 : i32) : i32\n\
+         llvm.mlir.global private constant @k(0 : i32) : i32\n\
+         func.func private @poke() {{\n %a = llvm.mlir.addressof @g : !llvm.ptr\n %z = arith.constant 0 : i32\n \
+         llvm.store %z, %a : i32, !llvm.ptr\n func.return\n }}\n\
+         func.func private @peek() {{\n %a = llvm.mlir.addressof @g : !llvm.ptr\n %v = llvm.load %a : !llvm.ptr -> i32\n func.return\n }}\n\
+         func.func private @bump(%x: !llvm.ptr {{{mode}}}, %f: () -> ()) {{\n {body}\n func.return\n }}\n\
+         func.func @main() {{\n %a = llvm.mlir.addressof @g : !llvm.ptr\n %f = func.constant @poke : () -> ()\n \
+         func.call @bump(%a, %f) : (!llvm.ptr, () -> ()) -> ()\n func.return\n }}"
+    )
+}
+
+#[test]
+fn a_global_given_by_reference_is_not_also_reached_by_name() {
+    let report = |mode: &str, body: &str| check(&global_to_bump(mode, body), "verify-ownership").0;
+    for (mode, body) in [
+        ("mut", "func.call @peek() : () -> ()"),
+        ("mut", "func.call @poke() : () -> ()"),
+        ("borrow", "func.call @poke() : () -> ()"),
+        ("mut", "func.call_indirect %f() : () -> ()"),
+    ] {
+        assert!(report(mode, body).contains("E378"), "{mode} {body}: {}", report(mode, body));
+    }
+    // nothing else reaches it, or a read-only parameter whose global is only read
+    for (mode, body) in [("mut", ""), ("borrow", "func.call @peek() : () -> ()")] {
+        assert!(!report(mode, body).contains("E378"), "{mode} {body}: {}", report(mode, body));
+    }
+}

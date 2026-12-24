@@ -11,6 +11,7 @@ use .slice.{ Slice }
 use .cmp // `==`, `!=` and the orderings of library types (the power assert compares any `PartialEq`)
 use .cmp.{ PartialEq }
 use .base
+use .range.{ Range }
 builtin :: use @compiler(builtin)
 use .compiler.{ info }
 
@@ -220,7 +221,11 @@ assert :: fn(
             )
         }
     } else {
-        return Code.empty()
+        #if info().proving {
+            return #code { safetyProof(#insert(cond)) }
+        } else {
+            return Code.empty()
+        }
     }
 }
 
@@ -247,7 +252,11 @@ debugAssert :: fn(
     #if info().isDebug() || info().isTest() {
         return assert(cond, message, labels)
     } else {
-        return Code.empty()
+        #if info().proving {
+            return #code { debugProof(#insert(cond)) }
+        } else {
+            return Code.empty()
+        }
     }
 }
 
@@ -324,9 +333,9 @@ assume :: fn(
 @private
 @inline(.always)
 assumeFact :: fn(c: bool) {
-    #ir(%c = c) -> () {
+    unsafe { #ir(%c = c) -> () {
         "llvm.intr.assume"(%c) : (i1) -> ()
-    }
+    } }
 }
 
 /// Marks a code path as unreachable.
@@ -385,5 +394,63 @@ unreachable :: fn(
 breakpoint :: fn() {
     #ir {
         "llvm.intr.debugtrap"() : () -> ()
+    }
+}
+
+/// Whether `holds(i)` is true of every `i` in [`range`]; `true` when the range is empty. It stops at the first that is not.
+///
+/// Meant for clauses (`pre`, `post`), which a checker is to prove for every `i`; until then it is this loop, run in every build.
+///
+/// # Examples
+///
+/// ```dark check
+/// use std.core.assert.{ forall }
+///
+/// firstSquares :: fn(n: usize) -> usize
+/// pre forall(0..n) { |i| i * i < 100 }
+/// = n
+/// ```
+forall :: fn(range: Range($T), holds: some fn(T) -> bool) -> bool where Integer(T) {
+    i := range.start
+    while i < range.end {
+        if !holds(i) { return false }
+        i = i +% 1
+    }
+    return true
+}
+
+/// Whether `holds(i)` is true of some `i` in [`range`]; `false` when the range is empty. It stops at the first that is.
+///
+/// Meant for clauses, as [`forall`] is.
+///
+/// # Examples
+///
+/// ```dark check
+/// use std.core.assert.{ exists }
+///
+/// hasRoot :: fn(n: usize) -> bool = exists(0..n + 1) { |i| i * i == n }
+/// ```
+exists :: fn(range: Range($T), holds: some fn(T) -> bool) -> bool where Integer(T) {
+    i := range.start
+    while i < range.end {
+        if holds(i) { return true }
+        i = i +% 1
+    }
+    return false
+}
+
+/// An `assert` of a build that leaves it out, there to be proved in `@verified` code and taken out afterwards.
+@inline(.always)
+safetyProof :: fn(c: bool) {
+    #ir(%c = c) -> () {
+        cf.assert %c, "assertion failed" {safetyCheck}
+    }
+}
+
+/// The same for a `debugAssert`.
+@inline(.always)
+debugProof :: fn(c: bool) {
+    #ir(%c = c) -> () {
+        cf.assert %c, "assertion failed" {debugCheck}
     }
 }

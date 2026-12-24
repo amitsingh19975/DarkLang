@@ -625,9 +625,9 @@ pub enum Kind {
         msg: Option<CoreId>,
         loc: Option<CtSpanLoc>,
         labels: Box<[AssertLabel]>,
+        /// The op of a `pre` or `post` clause (`contract.requires`, `contract.ensures`); `None` for an `assert` the code writes.
+        clause: Option<&'static str>,
     },
-    /// A `pre` condition in a build without safety checks: `llvm.intr.assume`, undefined behaviour when it is false.
-    Assume(CoreId),
     /// `builtin.panic(msg)` — unconditional trap with `msg` (`cf.panic`).
     Panic { msg: Option<CoreId> },
     /// `builtin.integer.assume(Self, x)`: debug-checks the `Type::Within` range when `safetyChecks` is enabled,

@@ -324,6 +324,8 @@ pub struct FnHeader {
     pub pure: bool,
     /// `@noexit` (or `@pure`, which implies `@noexit`): promises not to terminate the host process (`exit`/`abort`).
     pub noexit: bool,
+    /// `@verified`: its checks and `post` are proved while compiling (`verify-contracts`).
+    pub verified: bool,
     /// `@resource(release = "...", invalid = -1, args = [...])` or `@resource(releases = 0)` on `@extern` declarations.
     pub resource: Option<ResourceAttr>,
     /// `@unsafe`: function has safety preconditions; callers must be in an unsafe context, and the body itself is an unsafe context.
@@ -1155,6 +1157,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             extern_: None,
             pure: false,
             noexit: false,
+            verified: false,
             resource: None,
             is_unsafe: false,
             scoped_params_mask: 0,
@@ -1803,6 +1806,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let pure = if has_attrs { parse_pure_attr(f, env.file, attrs) } else { false };
     let noexit = pure
         || (has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.noexit).is_some());
+    let verified = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.verified).is_some();
     let resource = if has_attrs { parse_fn_resource(f, env.file, attrs) } else { None };
     let is_unsafe = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.unsafe_).is_some();
     let inline = if has_attrs { parse_inline_mode(f, env.file, attrs) } else { InlineMode::Default };
@@ -1883,6 +1887,17 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         }
     }
     let body_node = tree.child(func, 4);
+    // an `fn.ir` that assumes something is the writer's word, as an `unsafe` block is: it says so to its callers
+    if !is_unsafe
+        && tree.kind(body_node) == K::IrBody
+        && crate::check::data::assuming_word(tree, f.tokens(env.file), body_node).is_some()
+    {
+        let entity = *f.s.entities.get(e);
+        let at = tree.span(entity.node).start_index();
+        let name = entity.name.map(|n| f.s.stores.identifiers().get(n).to_string()).unwrap_or_default();
+        let problem = Problem::UnsafeIr(name);
+        f.problems.push(Located { file: env.file, at, node: Some(entity.node), problem });
+    }
     let scoped_params_mask = if tree.kind(body_node) != K::None {
         scoped_params_in_body(tree, f.tokens(env.file), body_node, &params)
     } else {
@@ -1905,6 +1920,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         extern_,
         pure,
         noexit,
+        verified,
         resource,
         is_unsafe,
         scoped_params_mask,
@@ -2370,23 +2386,22 @@ fn clause_nodes(tree: &crate::syntax::Tree, func: NodeId) -> SmallVec<[NodeId; 4
 /// The ranges the clauses of `func` promise, as facts of parameters (`pre`) and of the result (`post`): comparisons with constants joined
 /// by `&&` (`n > 0 && n <= 100`, `result >= 0`). The compiler trusts them (facts for `vrp` and LLVM) and the VM checks them.
 ///
-/// A function with a body checks its clauses itself when safety checks are on. Its `pre` ranges are then no facts (the optimizer would use
-/// one to remove the very check of it); its `post` ranges still are, since the result is checked before a caller can see it. A declaration
-/// with no body has nothing but the facts, and takes only conditions that are ranges.
+/// A function with a body checks its clauses itself, in every build. Its `pre` ranges are no facts (the optimizer would use one to remove
+/// the very check of it); its `post` ranges are, since the result is checked before a caller can see it. A declaration with no body has
+/// nothing but the facts, which are trusted, and takes only conditions that are ranges.
 fn parse_fn_conditions(f: &mut Folder<'_>, file: FileId, func: NodeId, names: &[IdentifierId]) -> (Vec<RangeFact>, Vec<RangeFact>) {
     let mut out = (Vec::new(), Vec::new());
     let (clauses, has_body) = {
         let tree = f.tree(file);
         (clause_nodes(tree, func), !matches!(tree.kind(tree.child(func, 4)), K::None))
     };
-    let checked = has_body && f.s.build.safety_checks;
     for clause in clauses {
         let (is_pre, cond, start) = {
             let tree = f.tree(file);
             let is_pre = tree.kind(clause) == K::Pre;
             (is_pre, tree.child(clause, usize::from(!is_pre)), tree.span(clause).start_index())
         };
-        if is_pre && checked {
+        if is_pre && has_body {
             continue;
         }
         let position = |f: &Folder<'_>, n: &str| names.iter().position(|&p| f.s.stores.identifiers().get(p) == n);
@@ -7100,6 +7115,7 @@ fn instance_inner(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         extern_: None,
         pure: g.pure,
         noexit: g.noexit,
+        verified: g.verified,
         resource: g.resource.clone(),
         is_unsafe: g.is_unsafe,
         scoped_params_mask: g.scoped_params_mask,

@@ -2368,3 +2368,27 @@ fn dk_semantic_tokens_colour_interpolation_holes_as_code() {
     let done_col = text.find(" done").unwrap() as u32 + 1;
     assert!(on_row.iter().any(|t| t.3 == 9 && t.1 <= done_col && done_col < t.1 + t.2), "{on_row:?}");
 }
+
+#[test]
+fn contract_ops_have_hover_and_completion() {
+    let ws = WorkspaceIndex::new();
+    let src = "\
+func.func @f(%ok: i1) {
+  contract.requires %ok, \"what the caller owes\"
+  contract.ensures %ok, \"what the function owes\"
+  func.return
+}
+";
+    let analysis = Analysis::analyze(test_uri("contract.dil"), src, AnalysisConfig::default());
+    for (op, word) in [("contract.requires", "`pre`"), ("contract.ensures", "`post`")] {
+        let at = find_pos(src, op);
+        let hover = handlers::hover::handle(&analysis, Position::new(at.line, at.character + 2)).expect(op);
+        let HoverContents::Markup(m) = hover.contents else { panic!("markup") };
+        assert!(m.value.contains(word), "{op}: {}", m.value);
+    }
+    let at = find_pos(src, "requires %ok");
+    let items = completion_items(handlers::completion::handle(&analysis, &ws, at).expect("completion after `contract.`"));
+    for op in ["contract.requires", "contract.ensures"] {
+        assert!(items.iter().any(|i| i.label == op), "{op} in {:?}", items.iter().map(|i| &i.label).collect::<Vec<_>>());
+    }
+}

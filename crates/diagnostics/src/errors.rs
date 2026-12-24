@@ -631,6 +631,35 @@ pub mod diganostic_error {
                      "\nadd a method to the type that makes the change, and call it"]
             , class: User
         };
+        Unproved("E379", what: &str, why: &str) {
+            msg: ["cannot prove " val(what)]
+            , help: [val(why) "\n" "state what makes it true with " code("pre") ", or change the code"]
+            , class: User
+        };
+        CannotVerify("E380", what: &str) {
+            msg: ["a " code("@verified") " function cannot hold " val(what) " yet"]
+            , help: ["straight-line code and branches over integers and " code("bool") " are what is proved so far"]
+            , class: User
+        };
+        ContradictoryPre("E381") {
+            msg: ["no value satisfies this function's " code("pre") " clauses, which would prove anything"]
+            , class: User
+        };
+        SolverFailed("E382", why: &str) {
+            msg: ["the solver could not be used: " val(why)]
+            , help: ["install Z3, or set " code("DARK_Z3") " to its path; " code("--verify=off") " builds without proofs"]
+            , class: User
+        };
+        GlobalAliased("E378", name: &str) {
+            msg: ["the global " code(name) " is passed by reference to a function that also uses it by name"]
+            , help: ["pass a local copy and store it back, or have the function reach " code(name) " only through the parameter"]
+            , class: User
+        };
+        OldValue("E376", why: &str) {
+            msg: [code("old(..)") " " val(why)]
+            , help: ["write " code("old(x)") " in a " code("post") ", of a number or a struct of numbers, to compare with what it was on entry"]
+            , class: User
+        };
         OverwriteOwned("E175", name: &str, field: &str) {
             msg: ["the field " code(field) " of " code(name) " owns a buffer, and this overwrites it"]
             , help: ["nothing freed or moved the buffer in " code(field) ", so replacing it leaks it"
@@ -1217,6 +1246,11 @@ pub mod diganostic_error {
         };
         ContextNotLast("E355", name: &str) {
             msg: ["the " code("Ptr(Context)") " parameter of " code(name) " is not its last"]
+            , class: User
+        };
+        UnsafeIr("E377", name: &str) {
+            msg: [code(name) " assumes something in its IR and is not " code("@unsafe")]
+            , help: ["mark it " code("@unsafe") ": if what it assumes is false, the behaviour is undefined"]
             , class: User
         };
         NoContextHere("E356", name: &str) {

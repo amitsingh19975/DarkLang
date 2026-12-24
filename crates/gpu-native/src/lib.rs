@@ -561,7 +561,7 @@ impl Emitter<'_> {
         let xyz = ["x", "y", "z"];
         match name {
             "gpu.terminator" | "cf.panic" => self.body.push_str("  ret void\n"),
-            "cf.assert" => {}
+            "cf.assert" | "contract.requires" | "contract.ensures" => {}
             "llvm.mlir.addressof" => {
                 self.put(op, "inttoptr i64 0 to ptr".into());
             }

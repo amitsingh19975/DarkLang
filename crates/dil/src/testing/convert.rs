@@ -3785,6 +3785,18 @@ mod control_extras {
     }
 
     #[test]
+    fn contract_clauses_print_as_written_and_take_an_i1() {
+        let src = "func.func @f(%ok: i1, %n: i64) {\n contract.requires %ok, f\"bad {%n}\"\n contract.ensures %ok, \"owed\"\n func.return\n}";
+        let t = round_trip(src);
+        assert!(t.contains("contract.requires %ok, f\"bad {%n}\""), "{t}");
+        assert!(t.contains("contract.ensures %ok, \"owed\""), "{t}");
+        for op in ["contract.requires", "contract.ensures"] {
+            let c = run(&format!("func.func @f(%x: i32) {{\n {op} %x, \"m\"\n}}"));
+            assert!(c.has_error, "{op} takes an i1: {}", c.diagnostics);
+        }
+    }
+
+    #[test]
     fn an_indirect_call_has_the_arguments_its_type_says() {
         let c = run(
             "func.func @f(%x: i32, %g: (i32, i32) -> i32) -> i32 {\n %r = func.call_indirect %g(%x) : (i32, i32) -> i32\n func.return %r : i32\n}",

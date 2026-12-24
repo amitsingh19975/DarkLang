@@ -25,7 +25,10 @@ pub(super) fn dump(
     }
     match module.get_string(op.name) {
         "cf.assert" if !op.operands.is_empty() => {
-            Some(panic_form(w, ctx, module, op, "cf.assert ", 1))
+            Some(
+                panic_form(w, ctx, module, op, "cf.assert ", 1)
+                    .and_then(|()| w.write_extra_attrs(ctx, module, op.attrs, &["msg", "labels"], " ")),
+            )
         }
         "cf.panic" => Some(panic_form(w, ctx, module, op, "cf.panic", 0)),
         "cf.br" if op.operands.is_empty() && op.successors.len() == 1 => Some((|| {
@@ -106,7 +109,7 @@ fn attr_strings(ctx: &Context, module: &Module, op: &Op, key: &str) -> Vec<Strin
 }
 
 /// `cf.assert %ok, "msg {%x}" label part "text"` and `cf.panic "msg"`: `first` is the position of the first operand a template holds.
-fn panic_form(
+pub(crate) fn panic_form(
     w: &mut Writer<'_>,
     ctx: &Context,
     module: &Module,

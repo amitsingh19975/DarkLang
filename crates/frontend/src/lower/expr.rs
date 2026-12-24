@@ -1207,7 +1207,9 @@ impl<'a> FnCx<'a> {
                 b.br(targets.next, &[]);
                 Ok(None)
             }
-            Kind::Assert { cond, msg, loc, labels } => self.lower_assert(lw, b, source, id, at, *cond, *msg, *loc, labels),
+            Kind::Assert { cond, msg, loc, labels, clause } => {
+                self.lower_assert(lw, b, source, id, at, *cond, *msg, *loc, labels, *clause)
+            }
             Kind::Panic { msg } => {
                 let (tmpl, vals) = self.lower_trap_msg(lw, b, source, at, *msg, "explicit panic")?;
                 self.locate_core(b, source, id, at);
@@ -1231,11 +1233,6 @@ impl<'a> FnCx<'a> {
                 } else {
                     Ok(Some(b.const_bool(true)))
                 }
-            }
-            Kind::Assume(cond) => {
-                let value = self.lower(lw, b, source, *cond)?.ok_or_else(|| self.not_yet(at, "a condition of no value"))?;
-                b.op("llvm.intr.assume").operand(value).build();
-                Ok(None)
             }
             Kind::IntAssume(val) => self.lower_int_assume(lw, b, source, id, at, ty, *val),
             Kind::TypeInfoField { ty_node, ty_expr, field } => {
@@ -2283,6 +2280,7 @@ impl<'a> FnCx<'a> {
         msg: Option<CoreId>,
         loc: Option<crate::desugar::core::CtSpanLoc>,
         labels: &[crate::desugar::core::AssertLabel],
+        clause: Option<&'static str>,
     ) -> Result<Option<Value>, String> {
         use crate::desugar::core::AssertLabel;
         use dark_lang_dil::parser::ir::template::{Spec, Template};
@@ -2413,7 +2411,7 @@ impl<'a> FnCx<'a> {
                         b.panic(&tmpl, &vals, &label_refs);
                         b.at(ok_blk);
                     } else {
-                        b.assert(cond_v, &tmpl, &vals, &label_refs);
+                        b.trap_unless(clause.unwrap_or("cf.assert"), cond_v, &tmpl, &vals, &label_refs);
                     }
                     return Ok(());
                 }
@@ -2440,7 +2438,7 @@ impl<'a> FnCx<'a> {
                 b.panic(&tmpl, &vals, &[("cond", &cond_label, &[])]);
                 b.at(ok_blk);
             } else {
-                b.assert(cond_v, &tmpl, &vals, &[("cond", &cond_label, &[])]);
+                b.trap_unless(clause.unwrap_or("cf.assert"), cond_v, &tmpl, &vals, &[("cond", &cond_label, &[])]);
             }
             Ok(())
         };

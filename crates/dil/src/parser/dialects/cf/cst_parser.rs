@@ -53,6 +53,7 @@ impl IrCstParser for CfDialect {
                 p.expect(Comma);
                 message(p);
                 panic_tail(p);
+                p.opt_attr_dict();
             }
             // cf.panic "message {%x}" label part "text"
             "cf.panic" => {
@@ -125,7 +126,7 @@ fn switch_syntax() -> AnnotatedString {
 }
 
 /// The message: a format string (`"index {%i}"`) or a plain string, which is its text as it is.
-fn message(p: &mut Parser) {
+pub(crate) fn message(p: &mut Parser) {
     if p.at(FormatBegin) {
         format_string(p);
     } else {
@@ -134,7 +135,7 @@ fn message(p: &mut Parser) {
 }
 
 /// `label part "text"`, any number: the parts of the source (the names of the capture table the op is tagged with, `~table`) that the report marks.
-fn panic_tail(p: &mut Parser) {
+pub(crate) fn panic_tail(p: &mut Parser) {
     while p.at(Identifier) && p.cur_text() == "label" {
         let label = p.start();
         p.bump(Identifier);

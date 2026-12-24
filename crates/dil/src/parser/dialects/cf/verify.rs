@@ -53,7 +53,7 @@ fn fail(cx: &VerifyCx<'_>, op: OpId, why: &str) {
     report_diag(cx, op, Severity::Error, BadFormatString::diag(why));
 }
 
-fn check(cx: &VerifyCx<'_>, op: OpId, assert: bool) {
+pub(crate) fn check(cx: &VerifyCx<'_>, op: OpId, assert: bool) {
     let module = cx.module();
     let msg = strings(cx, op, "msg").pop().unwrap_or_default();
     let labels = strings(cx, op, "labels");

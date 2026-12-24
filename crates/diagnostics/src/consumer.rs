@@ -316,6 +316,8 @@ impl Consumer for StringConsumer {
 pub struct ErrorTrackingConsumer {
     consumer: Arc<dyn Consumer>,
     seen_error: AtomicBool,
+    /// What is held back until [`ErrorTrackingConsumer::release`], while holding.
+    held: std::sync::Mutex<Option<Vec<Diagnostic>>>,
 }
 
 impl ErrorTrackingConsumer {
@@ -323,6 +325,24 @@ impl ErrorTrackingConsumer {
         Self {
             consumer,
             seen_error: AtomicBool::new(false),
+            held: Default::default(),
+        }
+    }
+
+    /// Holds what comes from now on, for [`ErrorTrackingConsumer::release`] to pass on in source order: what is reported by
+    /// tasks that wait on one another arrives in an order that depends on the number of threads.
+    pub fn hold(&self) {
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default();
+    }
+
+    /// Passes on what was held, ordered by file and place; two at one place stay as they came.
+    pub fn release(&self) {
+        let held = self.held.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let Some(mut held) = held else { return };
+        held.sort_by(|a, b| a.position().cmp(&b.position()));
+        for d in held {
+            // as when nothing is held: a consumer that cannot write has nowhere to say so
+            let _ = self.consumer.consume(d);
         }
     }
 
@@ -339,6 +359,10 @@ impl Consumer for ErrorTrackingConsumer {
     fn consume(&self, d: Diagnostic) -> std::io::Result<()> {
         if d.is_error() {
             self.seen_error.store(true, Ordering::Relaxed);
+        }
+        if let Some(held) = self.held.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            held.push(d);
+            return Ok(());
         }
         self.consumer.consume(d)
     }

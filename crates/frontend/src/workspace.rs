@@ -95,6 +95,17 @@ impl BuildPermissions {
     }
 }
 
+/// Which functions are proved (`verify` in `workspace.dk`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Verify {
+    /// The `@verified` functions.
+    #[default]
+    Marked,
+    /// Every function outside `std` and `core`.
+    All,
+    Off,
+}
+
 /// Target and build metadata exposed to user code via `core.build` (`@compiler(Target.*)`).
 #[derive(Debug, Clone)]
 pub struct BuildConfig {
@@ -118,6 +129,12 @@ pub struct BuildConfig {
     pub link_libc: bool,
     /// Whether runtime safety checks (`assert`, bounds checks, overflow checks) are enabled.
     pub safety_checks: bool,
+    /// Which functions are proved.
+    pub verify: Verify,
+    /// Whether a function nothing calls is proved too (`verifyUnused` in `workspace.dk`).
+    pub verify_unused: bool,
+    /// Set by `Frontend::prepare_proofs`: there is something to prove and this build leaves checks out.
+    pub proving: bool,
     /// The fast-math flags the build allows float code to use (`core.build.info().fastMath`); none by default.
     pub fast_math: dark_lang_dil::parser::dialects::arith::fastmath::FastMath,
     /// Capabilities granted to this build unit (`core.compiler.info().permissions`).
@@ -127,6 +144,11 @@ pub struct BuildConfig {
 }
 
 impl BuildConfig {
+    /// Whether overflow checks and the like stay in what is built: a debug or test build with its safety checks.
+    pub fn keeps_debug_checks(&self) -> bool {
+        matches!(self.mode, BuildMode::Debug | BuildMode::Test) && self.safety_checks
+    }
+
     /// Default configuration targeting the current host machine in debug mode.
     pub fn host() -> Self {
         let host = TargetSpec::host(false);
@@ -142,6 +164,9 @@ impl BuildConfig {
             hot_reload: false,
             link_libc,
             safety_checks: Self::default_safety_checks(BuildMode::Debug),
+            verify: Verify::Marked,
+            verify_unused: false,
+            proving: false,
             fast_math: Default::default(),
             permissions: BuildPermissions::all(),
             defines: FastMap::default(),

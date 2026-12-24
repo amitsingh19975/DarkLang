@@ -1248,6 +1248,7 @@ fn run_frontend(args: &Args) {
         std::process::exit(1);
     }
     let t_imported = std::time::Instant::now();
+    fe.prepare_proofs(&files);
     if timing {
         eprintln!(
             "[timing] frontend: load_files={:.1}ms parse+declare+import={:.1}ms (files={})",
@@ -1379,6 +1380,16 @@ fn run_frontend(args: &Args) {
         || args.emit_llvm.is_some()
         || args.emit_asm.is_some();
 
+    let proofs = dark_lang_frontend::lower::proof_roots(&fe, &files);
+    // a check that builds nothing still proves what it is asked to
+    if !wants_aot
+        && args.run.is_none()
+        && let Err(e) = dark_lang_frontend::lower::prove(&mut fe, program, &files)
+    {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+
     // a check that builds nothing still looks for uses of the context where there is none
     if !wants_aot
         && args.run.is_none()
@@ -1428,6 +1439,7 @@ fn run_frontend(args: &Args) {
                 eprintln!("error: the program has no `{entry_name}` or `@export` function to compile");
                 std::process::exit(1);
             }
+            roots.extend(proofs.iter().filter(|p| !roots.contains(p)).copied().collect::<Vec<_>>());
             let mut lowered = match dark_lang_frontend::lower::lower(&mut fe, &roots) {
                 Ok(p) => p,
                 Err(e) => {
@@ -1531,7 +1543,9 @@ fn run_frontend(args: &Args) {
             eprintln!("error: the program has no function `{function}` to run");
             std::process::exit(1);
         };
-        let mut lowered = match dark_lang_frontend::lower::lower(&mut fe, &[main]) {
+        let mut roots = vec![main];
+        roots.extend(proofs.iter().filter(|&&p| p != main));
+        let mut lowered = match dark_lang_frontend::lower::lower(&mut fe, &roots) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("error: {e}");

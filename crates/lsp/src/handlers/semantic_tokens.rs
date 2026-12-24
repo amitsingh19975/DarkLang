@@ -380,6 +380,8 @@ fn is_keyword_op(analysis: &Analysis, name: &str) -> bool {
             | "cf.cond_br"
             | "cf.switch"
             | "cf.assert"
+            | "contract.requires"
+            | "contract.ensures"
             | "cf.panic"
             | "scf.for"
             | "scf.while"

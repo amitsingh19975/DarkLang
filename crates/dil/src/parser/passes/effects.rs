@@ -44,7 +44,7 @@ fn local(module: &Module, op: OpId, what: Effect2) -> bool {
         return true;
     }
     match (what, name) {
-        (Effect2::Unwind, "cf.assert" | "cf.panic") => true,
+        (Effect2::Unwind, "cf.assert" | "cf.panic" | "contract.requires" | "contract.ensures") => true,
         (Effect2::Unwind, "arith.divsi" | "arith.divui" | "arith.remsi" | "arith.remui") => true,
         (Effect2::Alloc, "memref.alloc" | "memref.realloc") => true,
         // what LLVM IR or assembly does is not known

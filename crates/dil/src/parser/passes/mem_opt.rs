@@ -1331,7 +1331,7 @@ fn block(
                     facts.retain(|(k, _)| alias.survives_call(alias.root(k.0), &operands));
                 }
             }
-            "cf.assert" | "arith.assume_range" | "llvm.intr.assume" => {
+            "cf.assert" | "contract.requires" | "contract.ensures" | "arith.assume_range" | "llvm.intr.assume" => {
                 // These ops may trap or guide the optimizer, but never mutate memory,
                 // so known loaded/stored values stay valid across them.
                 for (_, f) in facts.iter_mut() {

@@ -1876,6 +1876,31 @@ impl Frontend {
     }
 
     /// Replaces the full [`BuildConfig`] (updating layout rules from `build.target`).
+    /// Called once the files are imported and before any body is checked: where one of `files` has something to prove and the
+    /// build leaves checks out, the library emits them all the same, and `strip-checks` takes them out after the proofs.
+    pub fn prepare_proofs(&mut self, files: &[FileId]) {
+        let build = &self.session.build;
+        if build.verify == crate::workspace::Verify::Off || build.keeps_debug_checks() {
+            return;
+        }
+        let proving = self.has_proofs(files);
+        self.session.build.proving = proving;
+    }
+
+    /// Whether `files` have a function to prove.
+    pub fn has_proofs(&self, files: &[FileId]) -> bool {
+        self.session.build.verify == crate::workspace::Verify::All
+            || (0..self.session.entities.len()).map(|i| EntityId::new(i as i32)).any(|e| {
+                let entity = *self.session.entities.get(e);
+                if !files.contains(&entity.file) || !matches!(entity.kind, crate::units::entity::EntityKind::Function(_)) {
+                    return false;
+                }
+                let tree = self.session.sources.tree(entity.file);
+                let attrs = tree.child(entity.node, 0);
+                tree.attr(self.session.sources.lexed(entity.file), attrs, self.session.common.verified).is_some()
+            })
+    }
+
     pub fn set_build_config(&mut self, build: BuildConfig) {
         self.session.rules = Rules::of(&build.target);
         self.session.type_summaries.clear();
@@ -2027,17 +2052,16 @@ impl Frontend {
     }
 
     pub fn run(&mut self, roots: &[Key]) -> Outcome {
-        let outcome = self.sched.run_parallel(&mut self.session, roots, self.threads);
-        self.session.report_held_imports();
-        crate::laws::check_rewrite_names(&mut self.session);
-        outcome
+        self.run_parallel(roots, self.threads)
     }
 
     /// Runs `roots` with an explicit thread count (`1` = single-threaded, `0` = rayon global pool, `n` = `n` threads).
     pub fn run_parallel(&mut self, roots: &[Key], threads: usize) -> Outcome {
+        self.session.errors.hold();
         let outcome = self.sched.run_parallel(&mut self.session, roots, threads);
         self.session.report_held_imports();
         crate::laws::check_rewrite_names(&mut self.session);
+        self.session.errors.release();
         outcome
     }
 

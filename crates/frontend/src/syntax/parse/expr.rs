@@ -133,7 +133,10 @@ impl Parser<'_> {
     /// is the body. Named trailing closures require the same line so they never steal a subsequent line's assignment.
     fn trailing_closure_here(&self) -> bool {
         if self.no_brace {
-            return false;
+            let takes_params = self.in_clause
+                && self.at(Tok::LBrace)
+                && (self.op_is(self.pos + 1, self.w.bar) || self.op_is(self.pos + 1, self.w.bar_bar));
+            return takes_params && (self.free_lines || !self.newline_before(self.pos));
         }
         if self.at_named_trailing_closure(self.pos) {
             return !self.newline_before(self.pos);
@@ -1030,8 +1033,10 @@ impl Parser<'_> {
                 self.declare_implicit(binder, self.w.result);
             }
             let no_brace = std::mem::replace(&mut self.no_brace, true);
+            let in_clause = std::mem::replace(&mut self.in_clause, true);
             // (a `=` after it starts an `= expr` body, not an assignment)
             pratt::expr_bp(self, &Expr, NO_ASSIGN);
+            self.in_clause = in_clause;
             self.no_brace = no_brace;
             if post {
                 self.close_scope();

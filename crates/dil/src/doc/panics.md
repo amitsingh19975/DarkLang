@@ -84,6 +84,9 @@ In native code the values go to the runtime as words and the templates and place
 branch on `%ok` to that block (`lower-asserts`), which LLVM folds when it can show the assert holds. Nothing is unwound: what the stopped code allocated stays
 allocated, as for any refused access of checked code.
 
+An attribute dictionary may follow. `{debugCheck}` and `{safetyCheck}` mark a check that was emitted only to be proved (`verify-contracts`) in a build that
+leaves it out: `strip-checks` removes it after the proofs, and the `overflowFlags` of an arithmetic op tagged `debugCheck` with it.
+
 ## What a panic leaves, and what the command line does
 
 Nothing is unwound, so what the stopped call allocated and still has is left allocated. The memory report does not call those blocks the program's leaks: it says

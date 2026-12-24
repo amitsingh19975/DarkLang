@@ -261,6 +261,8 @@ impl<'a> PassDiagnostics<'a> {
                 code: Some(diag.code),
                 message: diag.message.clone(),
                 labels: labels.into_iter().map(|(t, l, s)| (t, l, s.into())).collect(),
+                helps: diag.help.iter().cloned().collect(),
+                notes: diag.notes.clone(),
                 ..Default::default()
             };
             self.emit_mapped(report.primary, mapped, inlined);

@@ -117,10 +117,10 @@ extend Ptr($T) {
         #if isZst(T) {
             return self
         } else {
-            return #ir(!T = T, %p = self.raw) {
+            return unsafe { #ir(!T = T, %p = self.raw) {
                 %q = llvm.getelementptr inbounds %p[%n] : (!llvm.ptr, index) -> !llvm.ptr, T
                 scf.yield %q : !llvm.ptr
-            }
+            } }
         }
     }
 
@@ -202,10 +202,10 @@ extend Ptr($T) {
             return self
         } else {
             neg := 0usize -% n
-            return #ir(!T = T, %p = self.raw, %off = neg) {
+            return unsafe { #ir(!T = T, %p = self.raw, %off = neg) {
                 %q = llvm.getelementptr inbounds %p[%off] : (!llvm.ptr, index) -> !llvm.ptr, T
                 scf.yield %q : !llvm.ptr
-            }
+            } }
         }
     }
 
@@ -217,10 +217,10 @@ extend Ptr($T) {
     @inline
     @unsafe
     byteAdd :: fn(self, n: usize) -> Self {
-        return #ir(%p = self.raw) {
+        return unsafe { #ir(%p = self.raw) {
             %q = llvm.getelementptr inbounds %p[%n] : (!llvm.ptr, index) -> !llvm.ptr, i8
             scf.yield %q : !llvm.ptr
-        }
+        } }
     }
 
     /// Moves this pointer backward by [`n`] bytes regardless of `T`'s size.
@@ -232,10 +232,10 @@ extend Ptr($T) {
     @unsafe
     byteSub :: fn(self, n: usize) -> Self {
         neg := 0usize -% n
-        return #ir(%p = self.raw, %off = neg) {
+        return unsafe { #ir(%p = self.raw, %off = neg) {
             %q = llvm.getelementptr inbounds %p[%off] : (!llvm.ptr, index) -> !llvm.ptr, i8
             scf.yield %q : !llvm.ptr
-        }
+        } }
     }
 }
 

@@ -53,6 +53,9 @@ impl IrConverter for CfDialect {
                 if let Some(cond) = cx.find(NodeKind::ValueUse) {
                     cx.operand(cond, Some(i1));
                 }
+                if let Some(dict) = cx.find(NodeKind::AttrDict) {
+                    cx.attrs_from(dict);
+                }
                 panic_parts(cx);
                 cx.results(&[]);
             }
@@ -148,7 +151,7 @@ pub(crate) fn switch(cx: &mut OpConv) {
 
 /// The message of `cf.assert` and `cf.panic` (`msg`, a template in its canonical text) and the labels (`labels`: a part of the source and a template, one
 /// after the other). The values the templates mention are the operands that follow the condition: the message's, then those of each label.
-fn panic_parts(cx: &mut OpConv) {
+pub(crate) fn panic_parts(cx: &mut OpConv) {
     let message = cx
         .children(cx.node())
         .into_iter()

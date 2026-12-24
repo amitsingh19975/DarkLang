@@ -1836,6 +1836,11 @@ pub(crate) const BUILTIN_DK_ATTRS: &[(&str, &str, &str)] = &[
         "```dark\n@unsafe\nfromRaw :: fn(p: Ptr(u8), len: usize) -> Slice(u8) { ... }\n```\n\nCallers must invoke this function inside an `unsafe { ... }` block.",
     ),
     (
+        "verified",
+        "Prove the function's checks and `post` while compiling",
+        "```dark\n@verified\nclampIndex :: fn(i: usize, n: usize) -> usize\npre n > 0\npost result < n\n= if i < n { i } else { n - 1 }\n```\n\nEvery check (overflow, division, assert, conversion) and each `post` is proved from the `pre` clauses, in every build; a failure is a compile error with a counterexample. Straight-line code and branches over integers and `bool` so far. `verify` and `verifyUnused` in `workspace.dk` say what is proved.",
+    ),
+    (
         "noexit",
         "Promise function does not terminate the process",
         "```dark\n@noexit\ncompute :: fn(x: i64) -> i64 = x * 2\n```\n\nPromises the function will not call `exit`/`abort` or trap unconditionally. Implied by `@pure`.",

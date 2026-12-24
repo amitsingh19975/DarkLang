@@ -6,7 +6,7 @@ use reg::ArcDialect;
 
 use crate::parser::dialects::{
     affine::AffineDialect, aggregate::AggregateDialect, arith::ArithDialect, asm::AsmDialect,
-    builtin::BuiltinDialect, cf::CfDialect, coro::CoroDialect, dyn_::DynDialect, func::FuncDialect, llvm::LlvmDialect,
+    builtin::BuiltinDialect, cf::CfDialect, contract::ContractDialect, coro::CoroDialect, dyn_::DynDialect, func::FuncDialect, llvm::LlvmDialect,
     gpu::GpuDialect, complex::ComplexDialect, index::IndexDialect, math::MathDialect, memref::MemrefDialect, rewrite::RewriteDialect, scf::ScfDialect,
     target::TargetDialect, tensor::TensorDialect, typedef::TypeDialect, ub::UbDialect,
     vector::VectorDialect,
@@ -30,6 +30,7 @@ pub fn builtins() -> Vec<ArcDialect> {
         Arc::new(MathDialect),
         Arc::new(VectorDialect),
         Arc::new(CfDialect),
+        Arc::new(ContractDialect),
         Arc::new(CoroDialect),
         Arc::new(FuncDialect),
         Arc::new(ScfDialect),

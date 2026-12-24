@@ -76,6 +76,7 @@ struct BuildInfoSchema {
     hot_reload: IdentifierId,
     link_libc: IdentifierId,
     safety_checks: IdentifierId,
+    proving: IdentifierId,
     /// The `fastMath` field, and its record's: `flags`, then one `bool` for each flag.
     fast_math: (IdentifierId, IdentifierId, [IdentifierId; 7]),
     /// The `permissions` field, and its `BuildPermissions` record's 6 `bool` fields.
@@ -168,6 +169,7 @@ fn build_info_schema(s: &Session, stages: &Stages) -> Result<BuildInfoSchema, St
         hot_reload: find_field(s, rh, "hotReload")?.0,
         link_libc: find_field(s, rh, "linkLibc")?.0,
         safety_checks: find_field(s, rh, "safetyChecks")?.0,
+        proving: find_field(s, rh, "proving")?.0,
         fast_math: fast_math_schema(s, stages, rh)?,
         permissions: permissions_schema(s, stages, rh)?,
     })
@@ -244,6 +246,7 @@ pub fn build_info_value(s: &Session, stages: &Stages) -> Result<CtValue, Stop> {
         (schema.hot_reload, CtValue::Bool(b.hot_reload)),
         (schema.link_libc, CtValue::Bool(b.link_libc)),
         (schema.safety_checks, CtValue::Bool(b.safety_checks)),
+        (schema.proving, CtValue::Bool(b.proving)),
         (fast_math, CtValue::Record(math.into())),
         (perm_field, CtValue::Record(perms_rec.into())),
     ])))

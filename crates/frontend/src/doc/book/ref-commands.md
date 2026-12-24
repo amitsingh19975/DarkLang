@@ -29,6 +29,8 @@ A `build.dk` may add commands of its own, which `dark --help` lists.
 | `--release`, `--mode debug\|release\|profile\|test` | build profile |
 | `--opt none\|size\|speed` | what to optimise for |
 | `--safety auto\|on\|off` | run-time safety checks |
+| `--verify marked\|all\|off` | which functions are proved (`@verified` ones by default) |
+| `--verify-unused` | prove the functions nothing calls too |
 | `--fast-math fast\|none\|nnan,nsz,...` | floating point freedoms |
 | `--target TRIPLE` | cross compile, such as `aarch64-macos` or `x86_64-linux-musl` |
 | `--cpu NAME` | `native`, `apple-m4`, `x86-64-v3` |

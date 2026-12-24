@@ -330,7 +330,6 @@ fn number(
     // the calls of `@semantics(check)` functions kept, by callee and arguments
     // the `cf.assert`s kept, by condition: one that another with the same condition dominates cannot fire (that one would have)
     let mut seen_asserts: AHashMap<ValueId, Vec<OpId>> = AHashMap::new();
-    let assert_name = ed.module().intern_string("cf.assert");
     let mut seen_checks: AHashMap<(dark_lang_common::value_store::IdentifierId, SmallVec<[ValueId; 4]>), Vec<OpId>> = AHashMap::new();
     // the ops kept for each expression: none dominates another
     let mut seen: AHashMap<Key, Vec<OpId>> = AHashMap::new();
@@ -366,7 +365,7 @@ fn number(
                     continue;
                 }
             }
-            if ed.module().op(op).name == assert_name {
+            if crate::parser::dialects::cf::is_assert(ed.module().get_string(ed.module().op(op).name)) {
                 if let Some(cond) = ed.module().op(op).operands.first().map(|u| u.value) {
                     let kept = seen_asserts.entry(cond).or_default();
                     match kept.iter().copied().find(|&k| dom.properly_dominates(ed.module(), k, op)) {

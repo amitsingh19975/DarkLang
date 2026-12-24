@@ -37,6 +37,7 @@ use dark_lang_diagnostics::consumer::Consumer;
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, FileId, TypeId};
 use crate::sched::Outcome;
+use crate::workspace::Verify;
 use crate::session::{Frontend, Session};
 use crate::syntax::{NodeId, NodeKind as K, Tokens, Tree};
 use crate::types::header::{FnHeader, Header};
@@ -117,6 +118,50 @@ pub fn lower(fe: &mut Frontend, roots: &[EntityId]) -> Result<Program, String> {
             }
         }
     }
+}
+
+/// The functions of `files` that are proved whether or not anything calls them (none unless `verify_unused`): they are lowered
+/// with the roots.
+pub fn proof_roots(fe: &Frontend, files: &[FileId]) -> Vec<EntityId> {
+    let (verify, unused) = (fe.session.build.verify, fe.session.build.verify_unused);
+    functions_of(fe, files)
+        .filter(|&e| {
+            unused && matches!(fe.session.entities.header(e), Some(Header::Function(h)) if match verify {
+                Verify::Marked => h.verified,
+                Verify::All => h.is_plain,
+                Verify::Off => false,
+            })
+        })
+        .collect()
+}
+
+fn functions_of<'a>(fe: &'a Frontend, files: &'a [FileId]) -> impl Iterator<Item = EntityId> + 'a {
+    (0..fe.session.entities.len()).map(|i| EntityId::new(i as i32)).filter(move |&e| {
+        let entity = fe.session.entities.get(e);
+        files.contains(&entity.file) && matches!(entity.kind, EntityKind::Function(_))
+    })
+}
+
+/// The proofs of a check, which builds nothing: what `main` and the exported functions of `program` reach is lowered and proved,
+/// where `files` have anything to prove.
+pub fn prove(fe: &mut Frontend, program: FileId, files: &[FileId]) -> Result<(), String> {
+    if fe.session.build.verify == Verify::Off || !fe.has_proofs(files) {
+        return Ok(());
+    }
+    let mut roots = proof_roots(fe, files);
+    let reached: Vec<EntityId> = functions_of(fe, &[program])
+        .filter(|&e| {
+            let name = fe.session.entities.get(e).name;
+            name.is_some_and(|n| fe.session.stores.identifiers().get(n) == "main")
+                || matches!(fe.session.entities.header(e), Some(Header::Function(h)) if h.export.is_some())
+        })
+        .filter(|e| !roots.contains(e))
+        .collect();
+    roots.extend(reached);
+    if roots.is_empty() {
+        return Ok(());
+    }
+    lower(fe, &roots).map(|_| ())
 }
 
 /// Reports (E357) every use of the context, in a contextless function written in `file`, where there is none. That is
@@ -677,6 +722,23 @@ impl LowerSession {
             let pass = dil_context::ThreadContextPass { roots, default: default.clone(), ambient: self.reuse };
             built.module.ownership_checked = check_before_split(&built, pass, &s.consumer).map_err(LowerStop::Fail)?;
         }
+        // on the lowered code as written: before anything is added to it or optimized
+        if s.build.verify != Verify::Off {
+            let all = (s.build.verify == Verify::All).then(|| {
+                lw.names
+                    .iter()
+                    .filter(|(inst, _)| {
+                        let package = s.sources.get(s.entities.get(inst.f).file).package;
+                        Some(package) != s.workspace.std && Some(package) != s.workspace.core
+                    })
+                    .map(|(_, symbol)| symbol.clone())
+                    .collect()
+            });
+            verify_contracts(&mut built, all, &s.consumer).map_err(LowerStop::Fail)?;
+        }
+        if s.build.proving {
+            strip_checks(&mut built, !s.build.safety_checks, &s.consumer).map_err(LowerStop::Fail)?;
+        }
         coro_split(&mut built, &s.consumer).map_err(LowerStop::Fail)?;
         if let Some(default) = context {
             let tctx = std::time::Instant::now();
@@ -852,6 +914,28 @@ fn check_before_split(built: &Built, pass: dil_context::ThreadContextPass, consu
         .run(&built.ctx, &mut module, consumer, &codes)
         .map(|_| true)
         .map_err(|_| "a thread or task is started with a context it may not be given".to_owned())
+}
+
+/// Proves the functions marked `verified`, or the ones named.
+fn verify_contracts(built: &mut Built, functions: Option<Vec<String>>, consumer: &Arc<dyn Consumer>) -> Result<(), String> {
+    let codes = dark_lang_diagnostics::code_registry();
+    let mut manager = PassManager::new();
+    manager.add(dark_lang_dil::parser::passes::VerifyContractsPass { functions });
+    manager
+        .run(&built.ctx, &mut built.module, consumer, &codes)
+        .map(|_| ())
+        .map_err(|_| "the proofs failed".to_owned())
+}
+
+/// Takes out the checks that were emitted only to be proved.
+fn strip_checks(built: &mut Built, safety: bool, consumer: &Arc<dyn Consumer>) -> Result<(), String> {
+    let codes = dark_lang_diagnostics::code_registry();
+    let mut manager = PassManager::new();
+    manager.add(dark_lang_dil::parser::passes::StripChecksPass { safety });
+    manager
+        .run(&built.ctx, &mut built.module, consumer, &codes)
+        .map(|_| ())
+        .map_err(|_| "failed to take the proved checks out".to_owned())
 }
 
 /// Splits any stackless coroutine/generator functions (`coro.yield`) into `cf.switch` state
@@ -2043,6 +2127,9 @@ impl Lowerer {
             f.attr("pure", Attr::unit());
         } else if h.noexit {
             f.attr("noexit", Attr::unit());
+        }
+        if h.verified {
+            f.attr("verified", Attr::unit());
         }
         if let Some(cost) = &h.cost
             && let Some(cattr) = rewrite::cost_attr(cost)

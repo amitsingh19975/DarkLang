@@ -1804,3 +1804,21 @@ pub(crate) fn parse_format_spec(
 
     Ok(out)
 }
+
+/// The words of an IR body that state something the optimizer takes on trust, so a false one is undefined behaviour.
+const ASSUMING: [&str; 10] =
+    ["assume", "assume_alignment", "unreachable", "inbounds", "nsw", "nuw", "nnan", "ninf", "exact", "disjoint"];
+
+/// The first of [`ASSUMING`] written in the IR under `body`, as an op's name (`llvm.intr.assume`), a flag (`inbounds`) or
+/// a flag's value (`{overflowFlags = "nuw"}`). Comments are not tokens, and a string with a space in it is a message.
+pub(crate) fn assuming_word(tree: &crate::syntax::Tree, tokens: &crate::syntax::Tokens, body: crate::syntax::NodeId) -> Option<&'static str> {
+    use dark_lang_common::index::Index as _;
+    let span = tree.span(body);
+    (span.start_index().index()..span.end_index().index()).find_map(|i| {
+        let text = tokens.get_token_text(dark_lang_common::lexer::token_buffer::TokenIndex::new(i as i32));
+        if text.contains(' ') {
+            return None;
+        }
+        text.trim_matches('"').split('.').find_map(|part| ASSUMING.into_iter().find(|&word| word == part))
+    })
+}

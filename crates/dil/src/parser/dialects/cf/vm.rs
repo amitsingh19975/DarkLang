@@ -29,15 +29,18 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
                 .position(|c| frame.int_of(c).is_some_and(|n| mask(n) == flag));
             frame.jump(op, taken.map_or(0, |i| i + 1))?
         }
-        CfOp::ASSERT => {
-            if frame.operand(op, 0)?.int()? != 0 {
-                return Ok(Some(Flow::Next));
-            }
-            return Err(panic(frame, op, 1));
-        }
+        CfOp::ASSERT => assert(frame, op)?,
         CfOp::PANIC => return Err(panic(frame, op, 0)),
         _ => return Ok(None),
     }))
+}
+
+/// Goes on when the first operand is true, else traps with the op's message: `cf.assert` and the `contract` clauses.
+pub(crate) fn assert(frame: &mut VmFrame<'_>, op: OpId) -> Result<Flow, String> {
+    if frame.operand(op, 0)?.int()? != 0 {
+        return Ok(Flow::Next);
+    }
+    Err(panic(frame, op, 1))
 }
 
 /// The failure of a `cf.panic` or a `cf.assert` that failed: the message is rendered from the values the op names, and the report (with the parts of the

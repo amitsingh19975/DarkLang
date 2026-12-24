@@ -94,6 +94,7 @@ fn run(
         loop_hints: Vec::new(),
         call_tailcalls: Vec::new(),
         posts: Vec::new(),
+        olds: Vec::new(),
         parallel_reduces: SmallVec::new(),
         in_reduce: false,
         closure_state: None,
@@ -673,7 +674,6 @@ fn closure_single_field_projection(
             | Kind::Let { value, .. }
             | Kind::Assign { value, .. }
             | Kind::Scope { body: value, .. }
-            | Kind::Assume(value)
             | Kind::IntAssume(value)
             | Kind::IntBase(value)
             | Kind::IntHolds { val: value, .. }
@@ -1115,6 +1115,8 @@ pub(super) struct Desugarer<'a> {
     pub(super) loop_hints: Vec<(CoreId, core::LoopHints)>,
     pub(super) call_tailcalls: Vec<(CoreId, crate::types::header::TailCallMode)>,
     pub(super) posts: Vec<(crate::desugar::core::LocalId, CoreId)>,
+    /// The local each `old(e)` call was kept in on entry.
+    pub(super) olds: Vec<(NodeId, crate::desugar::core::LocalId)>,
     /// Active `for.parallel` reduction targets: `(target_decl, target_local, contrib_local, op, ty)`.
     pub(super) parallel_reduces: SmallVec<[(NodeId, LocalId, LocalId, core::ReduceOp, TypeId); 4]>,
     /// True while desugaring statements directly inside a `for.reduce` block.
@@ -1450,6 +1452,30 @@ impl<'a> Desugarer<'a> {
     }
 
     /// A local nothing names (a `match`'s subject, an iterator).
+    /// Binds what each `old(e)` under `cond` had on entry: the `let`s to put where the `post` is written, at the top of the body.
+    fn keep_olds(&mut self, cond: NodeId) -> Result<SmallVec<[CoreId; 2]>, String> {
+        use dark_lang_common::index::Index as _;
+        let t = self.tree;
+        let mut lets = SmallVec::new();
+        for i in crate::check::first(t, cond).index()..=cond.index() {
+            let call = NodeId::new(i as i32);
+            if t.kind(call) != K::Call {
+                continue;
+            }
+            let callee = t.child(call, 0);
+            if t.kind(callee) != K::Name || self.ident(callee) != Some(self.s.common.old) {
+                continue;
+            }
+            let Some(arg) = t.nodes(call).nth(1) else { continue };
+            let value = self.expr(arg)?;
+            let ty = self.ty_of(value);
+            let local = self.hidden(call, ty, false);
+            lets.push(self.node(Kind::Let { local, value }, self.s.types.unit(), call));
+            self.olds.push((call, local));
+        }
+        Ok(lets)
+    }
+
     pub(super) fn hidden(&mut self, at: NodeId, ty: TypeId, assigned: bool) -> LocalId {
         let at = self.expansion_at.unwrap_or(at);
         self.locals.push(Local { ty, assigned, at, name: None });
@@ -2454,30 +2480,26 @@ impl<'a> Desugarer<'a> {
                 }
                 Ok(self.node(Kind::Yield(v), self.s.types.unit(), n))
             }
-            // `pre c`: checked on entry with safety checks on; without them it is a fact the optimizer may use
+            // `pre c`: checked on entry in every build, until a checker has proved it
             K::Pre => {
                 let cond = self.expr(t.child(n, 0))?;
-                let kind = if self.s.build.safety_checks {
-                    Kind::Assert { cond, msg: None, loc: None, labels: Box::default() }
-                } else {
-                    Kind::Assume(cond)
-                };
-                Ok(self.node(kind, unit, n))
+                Ok(self.node(Kind::Assert { cond, msg: None, loc: None, labels: Box::default(), clause: Some("contract.requires") }, unit, n))
             }
             // `post c`: lowered at every return, with `result` bound to what is returned
             K::Post => {
                 let binder = t.child(n, 0);
                 let ty = self.side.ty(binder).unwrap_or(unit);
                 let local = self.local(binder, ty);
+                let entry = self.keep_olds(t.child(n, 1))?;
                 let cond = self.expr(t.child(n, 1))?;
-                let kind = if self.s.build.safety_checks {
-                    Kind::Assert { cond, msg: None, loc: None, labels: Box::default() }
-                } else {
-                    Kind::Assume(cond)
-                };
+                let kind = Kind::Assert { cond, msg: None, loc: None, labels: Box::default(), clause: Some("contract.ensures") };
                 let check = self.node(kind, unit, n);
                 self.posts.push((local, check));
-                Ok(self.node(Kind::Unit, unit, n))
+                if entry.is_empty() {
+                    return Ok(self.node(Kind::Unit, unit, n));
+                }
+                let stmts = self.push_items(&entry);
+                Ok(self.node(Kind::Block { stmts, value: None }, unit, n))
             }
             K::Return => {
                 let (_, value) = t.return_parts(n);

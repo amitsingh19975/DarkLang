@@ -861,7 +861,7 @@ impl Emitter<'_> {
         let name = self.name(op);
         let xyz = ["x", "y", "z"];
         match name {
-            "gpu.terminator" | "cf.panic" | "cf.assert" => {}
+            "gpu.terminator" | "cf.panic" | "cf.assert" | "contract.requires" | "contract.ensures" => {}
             "llvm.mlir.addressof" => {
                 let r = self.module.op(op).results[0].0;
                 self.values.insert(r, Val::Scalar("0u".into(), Ty::U32));

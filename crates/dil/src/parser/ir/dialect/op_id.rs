@@ -132,6 +132,7 @@ impl DialectOpId {
             "type" => TypeOp::from_suffix(suffix),
             "rewrite" => RewriteOp::from_suffix(suffix),
             "coro" => CoroOp::from_suffix(suffix),
+            "contract" => crate::parser::dialects::contract::ContractOp::from_suffix(suffix),
             _ => None,
         };
         found.unwrap_or(Self::CUSTOM)
@@ -173,6 +174,7 @@ pub enum DialectKind {
     Type = 17,
     Rewrite = 18,
     Coro = 19,
+    Contract = 20,
 }
 
 /// Defines a dialect's packed [`DialectOpId`] constants, O(1) static `NAMES` table, and

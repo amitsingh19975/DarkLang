@@ -604,7 +604,7 @@ impl Pass for HoistGpuExtractsPass {
                     if matches!(name, "struct.extract" | "array.extract" | "llvm.getelementptr" | "llvm.load") {
                         candidates.push(op);
                     }
-                    if name == "cf.assert" {
+                    if crate::parser::dialects::cf::is_assert(name) {
                         candidates.push(op);
                     }
                     for &reg in &d.regions {
@@ -619,7 +619,7 @@ impl Pass for HoistGpuExtractsPass {
                     if !ed.module().ops.contains(op) {
                         continue;
                     }
-                    if ed.module().get_string(ed.module().op(op).name) == "cf.assert" {
+                    if crate::parser::dialects::cf::is_assert(ed.module().get_string(ed.module().op(op).name)) {
                         ed.erase_op(op);
                         hoisted = true;
                         continue;

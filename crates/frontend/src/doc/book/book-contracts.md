@@ -1,6 +1,6 @@
 # Contracts
 
-A function states what it needs and what it gives back. With safety checks on, each clause is checked while the program runs.
+A function states what it needs and what it gives back. Each clause is checked while the program runs, in release builds too.
 
 ## pre and post
 
@@ -49,6 +49,35 @@ panic: assertion failed (`pre n > 0`)
    │
 ```
 
+## old, forall and exists
+
+`old(e)` in a `post` is what `e` was on entry. `forall` and `exists` from `std.core.assert` say something of every, or some, number of a range.
+
+```dark
+use std.io.{ println }
+use std.core.assert.{ forall }
+
+bump :: fn(n: inout i64)
+post n == old(n) + 1
+{
+    n += 1
+}
+
+squares :: fn(n: i64) -> i64
+pre forall(0..n) { |i| i * i < 100 }
+= n
+
+main :: fn() {
+    x: i64 = 4
+    bump(&x)
+    println(f"{x} {squares(x)}")
+}
+```
+
+```output
+5 5
+```
+
 ## Invariants
 
 `@invariant` on a struct names a condition every value of it keeps.
@@ -71,3 +100,34 @@ panic: struct invariant violated: self.level >= 0
    ┆          ^^^^^^^^^^^^^^^^^^
    │
 ```
+
+## Proving a function
+
+`@verified` proves a function's checks and its `post` while compiling, instead of waiting for a run to reach them. It needs the
+Z3 solver: `z3` on the path, or `DARK_Z3`.
+
+```dark
+use std.io.{ println }
+
+@verified
+clampIndex :: fn(i: usize, n: usize) -> usize
+pre n > 0
+post result < n
+= if i < n { i } else { n - 1 }
+
+main :: fn() {
+    println(f"{clampIndex(7, 3)}")
+}
+```
+
+```output
+2
+```
+
+Write `n` in place of `n - 1` and the build fails with `E379` and the values that break it. Overflow, division by zero, shifts,
+conversions and `assert` are proved the same way, in release builds too. So far only straight-line code and branches over
+integers and `bool` are understood, and a call to another function is refused.
+
+Only functions the program reaches are proved. `w.setVerifyUnused(true)` in `workspace.dk`, or `--verify-unused`, proves the
+rest; `w.setVerify(.all)` tries every function, and `.off` none.
+

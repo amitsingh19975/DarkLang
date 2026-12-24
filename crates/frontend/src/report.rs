@@ -7,7 +7,7 @@ use dark_lang_diagnostics::basic::{DiagnosticBuilder, Fix};
 use dark_lang_diagnostics::diag_msg;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
-    AmbiguousName, BadArguments, TagError, WhereFalse, ComptimeFailed, EnumOpenValue, EnumValueNeeded, EnumValuePayload, EnumValueTwice, EnumValueType, ExportArguments, ExportGeneric, TwoContexts, ContextNotLast, ExportName, ExternArguments, ExternBody, ExternLibrary, InvalidCopyDecl, InvalidDropAttr, LibraryName, MissingMembers, NotATrait, NeedsVm, NotAType, NotCheckedYet, NotCompileTime,
+    AmbiguousName, BadArguments, TagError, WhereFalse, ComptimeFailed, EnumOpenValue, EnumValueNeeded, EnumValuePayload, EnumValueTwice, EnumValueType, ExportArguments, ExportGeneric, TwoContexts, ContextNotLast, UnsafeIr, ExportName, ExternArguments, ExternBody, ExternLibrary, InvalidCopyDecl, InvalidDropAttr, LibraryName, MissingMembers, NotATrait, NeedsVm, NotAType, NotCheckedYet, NotCompileTime,
     PinnedCopyConflict, SomeNeedsBound, TooDeep, TraitParamNeedsSome, UnexpectedTraitMember, UnknownBuilder, UnknownName,
 };
 use dark_lang_diagnostics::span::Span;
@@ -427,6 +427,7 @@ pub fn fold_report<'e>(
             diag_msg!("two context parameters"),
         )
         .help(diag_msg!("pass the other one as data: a " code("Context") ", by value")),
+        FoldProblem::UnsafeIr(name) => emitter.error(at, UnsafeIr::diag(name)),
         FoldProblem::ContextNotLast(name) => with_primary_label(
             emitter.error(at, ContextNotLast::diag(name)),
             at,

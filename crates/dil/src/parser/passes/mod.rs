@@ -95,6 +95,8 @@ mod threads;
 mod thread_context;
 pub use forward_context::ForwardContextPass;
 pub use thread_context::{ThreadContextPass, CELL_OR, GET_CELL, SET_CELL};
+mod strip_checks;
+pub mod verify_contracts;
 mod vrp;
 
 pub use affine_opt::{
@@ -155,6 +157,8 @@ pub(crate) use symbol_dce::find_dead;
 pub use target_eval::target_eval;
 pub use to_mlir::{CheckMlirPass, MlirFallbackPass};
 pub use tco::TcoPass;
+pub use strip_checks::StripChecksPass;
+pub use verify_contracts::VerifyContractsPass;
 pub use vrp::VrpPass;
 
 use crate::parser::{
@@ -359,6 +363,8 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("mlir-fallback", MlirFallbackPass::default)
         .register("verify-lowered", VerifyLoweredPass::default)
         .register("purity", PurityPass::default)
+        .register("strip-checks", StripChecksPass::default)
+        .register("verify-contracts", VerifyContractsPass::default)
         .register("vrp", VrpPass::default)
         .register("tco", TcoPass::default)
         .register("tco-annotated", || TcoPass { annotated_only: true })

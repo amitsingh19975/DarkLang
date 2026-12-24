@@ -28,7 +28,7 @@ use.export std.core.compiler.{
     Arch, Os, OsFamily, Env, Abi, Endian, Target, NativeSimd, FastMath, BuildInfo,
     target, host, info, inComptime, define,
     BuildMode, OptLevel, OutputKind, InfoLevel, Libs, GpuBackend,
-    TestOptions, FmtOptions, DocFormat, DocOptions, SafetyMode, LtoMode, CodeModel, RelocModel,
+    TestOptions, FmtOptions, DocFormat, DocOptions, SafetyMode, VerifyMode, LtoMode, CodeModel, RelocModel,
     FramePointerMode, DebugInfoLevel, FastMathSpec, LlvmConfig, Backend, Linker,
     LinkKind, LinkSpec, LinkOptions, CLibConfig, SwiftLibConfig, GitSource, DepSource, DepSpec, PackageOption, Permission,
     BuildPhase, DeclKind, EventKind, Change, Event, Job, Command, projectRoot, fail,
@@ -170,6 +170,10 @@ CompileOptions :: struct {
     libs: Libs = .std,
     /// Typecheck only without emitting a binary.
     checkOnly: bool = false,
+    /// Which functions are proved.
+    verify: VerifyMode = .marked,
+    /// Also prove the ones nothing calls; by default only what the program reaches is proved.
+    verifyUnused: bool = false,
 }
 
 extend CompileOptions {
@@ -184,6 +188,8 @@ extend CompileOptions {
         fastMath = .{},
         libs = .std,
         checkOnly = false,
+        verify = .marked,
+        verifyUnused = false,
     }
 
     /// Returns the output subfolder name for the active build mode (`"debug"`, `"release"`, `"profile"`, `"test"`).
@@ -353,6 +359,10 @@ BuildFlags :: struct {
     target: Option(TargetQuery) = .none,
     /// Runtime safety checks: `auto`, `on`, or `off`.
     safety: Option(SafetyMode) = .none,
+    /// Which functions to prove: `marked` (`@verified`), `all`, or `off`.
+    verify: Option(VerifyMode) = .none,
+    /// Also prove the functions nothing calls.
+    verifyUnused: bool = false,
     /// Floating-point fast-math flags (`fast`, `none`, or comma list: `nnan,nsz,...`).
     fastMath: Option(FastMathSpec) = .none,
     /// Implicit prelude: `std`, `core`, or `none`.
@@ -1127,6 +1137,16 @@ extend Workspace {
         self.options.safety = safety
     }
 
+    /// Sets which functions are proved ([`VerifyMode`]).
+    setVerify :: fn(inout self, verify: VerifyMode) {
+        self.options.verify = verify
+    }
+
+    /// Proves the functions nothing calls as well.
+    setVerifyUnused :: fn(inout self, verifyUnused: bool) {
+        self.options.verifyUnused = verifyUnused
+    }
+
     /// Sets the workspace [`FastMathSpec`].
     setFastMath :: fn(inout self, fm: FastMathSpec) {
         self.options.fastMath = fm
@@ -1325,6 +1345,8 @@ extend Workspace {
         if flags.opt is .some(o) { opts.opt = .some(o) }
         if flags.target is .some(t) { opts.target = t }
         if flags.safety is .some(s) { opts.safety = s }
+        if flags.verify is .some(v) { opts.verify = v }
+        if flags.verifyUnused { opts.verifyUnused = true }
         if flags.fastMath is .some(fm) { opts.fastMath = fm }
         if flags.lib is .some(l) { opts.libs = l }
         if flags.check { opts.checkOnly = true }
@@ -1570,6 +1592,8 @@ compileArtifactWithPkg :: fn(
         fastMath = opts.fastMath,
         libs = opts.libs,
         checkOnly = opts.checkOnly,
+        verify = opts.verify,
+        verifyUnused = opts.verifyUnused,
     )
     pkg.applyToJob(job)
 
@@ -1696,7 +1720,7 @@ runTestSuite :: fn(
 
     job := Job.new()
     opts := artifact.options
-    job.setOptions(mode = opts.mode, safety = .on, fastMath = opts.fastMath, libs = opts.libs)
+    job.setOptions(mode = opts.mode, safety = .on, fastMath = opts.fastMath, libs = opts.libs, verify = opts.verify, verifyUnused = opts.verifyUnused)
     job.setTest(testOpts)
     pkg.applyToJob(job)
     for i in 0..artifact.defines.len() {

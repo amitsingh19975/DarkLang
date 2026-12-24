@@ -293,6 +293,8 @@ pub(crate) struct JobConfig {
     pub mode: i64,
     pub opt: i64,
     pub safety: i64,
+    pub verify: i64,
+    pub verify_unused: bool,
     pub fast_math_mask: u8,
     pub libs: i64,
     pub check_only: bool,
@@ -343,6 +345,8 @@ impl JobConfig {
             mode: job.mode,
             opt: job.opt,
             safety: job.safety,
+            verify: job.verify,
+            verify_unused: job.verify_unused,
             fast_math_mask: job.fast_math_mask,
             libs: job.libs,
             check_only: job.check_only,
@@ -414,6 +418,12 @@ impl JobConfig {
                 _ => {}
             }
         }
+        build.verify = match self.verify {
+            1 => dark_lang_frontend::workspace::Verify::All,
+            2 => dark_lang_frontend::workspace::Verify::Off,
+            _ => dark_lang_frontend::workspace::Verify::Marked,
+        };
+        build.verify_unused = self.verify_unused;
         if let Some(link_libc) = self.link_libc {
             build.link_libc = link_libc;
         }
@@ -1257,6 +1267,10 @@ pub(crate) fn compile_artifact_in_process(
         return Err(format!("the build is stuck: {report:?}"));
     }
     emit_phase(event_tx, 2, file_name);
+    fe.prepare_proofs(&app_files);
+    if cfg.verify == 2 && fe.has_proofs(&app_files) {
+        eprintln!("note: the proofs were skipped (verify is off)");
+    }
 
     if cfg.doc_check {
         fe.session.report_file_docs(program);
@@ -1336,6 +1350,11 @@ pub(crate) fn compile_artifact_in_process(
         return Ok(false);
     }
     if !wants_aot {
+        // a check that builds nothing still proves what it is asked to
+        if let Err(e) = dark_lang_frontend::lower::prove(&mut fe, program, &app_files) {
+            eprintln!("error: {e}");
+            return Ok(false);
+        }
         if let Err(e) = dark_lang_frontend::lower::check_context_use(&mut fe, program) {
             eprintln!("error: {e}");
             return Ok(false);
@@ -1382,6 +1401,8 @@ pub(crate) fn compile_artifact_in_process(
         }
 
         emit_phase(event_tx, 4, file_name);
+        let proofs = dark_lang_frontend::lower::proof_roots(&fe, &app_files);
+        roots.extend(proofs.into_iter().filter(|p| !roots.contains(p)).collect::<Vec<_>>());
         let mut lowered = match dark_lang_frontend::lower::lower(&mut fe, &roots) {
             Ok(p) => p,
             Err(e) => {

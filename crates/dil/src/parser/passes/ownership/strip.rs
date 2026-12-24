@@ -1,4 +1,5 @@
 use super::*;
+use crate::parser::analysis::SymbolTableInfo;
 use std::sync::atomic::Ordering::Relaxed;
 
 /// Replaces the modes by the hints a backend can use (`noalias`, `readonly`, `writeonly`, `nocapture`;
@@ -18,6 +19,7 @@ impl Pass for StripOwnershipPass {
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
         use crate::parser::ir::dialect::op_id::{AggregateOp, FuncOp, MemrefOp};
+        let symbols = cx.analysis::<SymbolTableInfo>(target)?;
         // most programs name no mode: nothing to look for
         let (module, ctx) = (cx.module(), cx.ctx());
         let arg_attrs_k = module.attr_key("arg_attrs");
@@ -79,12 +81,18 @@ impl Pass for StripOwnershipPass {
             ArenaVec::new_in(scratch);
         if !func_ops.is_empty() {
             let by_symbol = callees(module);
+            let shared = super::globals::shared_params(module, ctx, &symbols, module.root);
             let m = Matchers::new(module, ctx);
             for &op in func_ops.as_slice() {
                 if target != module.root && !is_under(module, target, op) {
                     continue;
                 }
-                let hints = function_hints(module, ctx, &by_symbol, op);
+                let mut hints = function_hints(module, ctx, &by_symbol, op);
+                for (i, param) in hints.params.iter_mut().enumerate() {
+                    if shared.contains(&(op, i)) {
+                        param.retain(|h| *h != "noalias");
+                    }
+                }
                 for (key, per_item) in [("arg_attrs", &hints.params), ("res_attrs", &hints.results)] {
                     let Some(list) = m.attr(op, key) else {
                         continue;

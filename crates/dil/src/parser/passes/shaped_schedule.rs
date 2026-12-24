@@ -1204,6 +1204,8 @@ fn is_gpu_safe_pure_op(name: &str) -> bool {
                 | "cf.br"
                 | "cf.panic"
                 | "cf.assert"
+                | "contract.requires"
+                | "contract.ensures"
                 | "scf.yield"
                 | "scf.execute_region"
         )
@@ -2541,7 +2543,7 @@ fn lower_1d_reduction_to_gpu(ed: &mut Editor<'_>, ctx: &Context, k: &Gpu1DReduct
             if name.starts_with("llvm.intr.") && d.operands.iter().any(|u| u.value == acc_load_val) {
                 return false;
             }
-            if matches!(name, "llvm.extractvalue" | "arith.xori" | "cf.assert") {
+            if matches!(name, "llvm.extractvalue" | "arith.xori" | "cf.assert" | "contract.requires" | "contract.ensures") {
                 // Skip if its operand traces back to an excluded overflow intrinsic.
                 let uses_acc = d.operands.iter().any(|u| {
                     if u.value == acc_load_val {

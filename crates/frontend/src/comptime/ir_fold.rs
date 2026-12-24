@@ -563,6 +563,8 @@ fn is_pure_op_name(kind: &str) -> bool {
     matches!(
         kind,
         "cf.assert"
+            | "contract.requires"
+            | "contract.ensures"
             | "cf.br"
             | "cf.cond_br"
             | "gen.cast"

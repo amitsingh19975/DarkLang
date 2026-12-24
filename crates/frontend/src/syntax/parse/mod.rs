@@ -393,6 +393,8 @@ pub(super) struct Parser<'t> {
     pub(super) free_lines: bool,
     /// In an `if`, `while`, `match` or loop head: a bare `{` starts the body, never a trailing closure (`T.{ ... }` is still allowed).
     pub(super) no_brace: bool,
+    /// In a `pre` or `post` clause: no body starts with `{ |x|`, so that is a trailing closure (`forall(r) { |i| .. }`).
+    pub(super) in_clause: bool,
     /// In a closure's parameters: `|` ends them, so it is not a union type or an or-pattern.
     pub(super) no_bar: bool,
     /// How many `#code { }` quotes enclose this place (an old `#( )` here meant a splice, not a run).
@@ -468,6 +470,7 @@ impl<'t> Parser<'t> {
             end: tok_count - 1,
             free_lines: false,
             no_brace: false,
+            in_clause: false,
             quotes: 0,
             no_bar: false,
             items: true,

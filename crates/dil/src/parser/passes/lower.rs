@@ -236,6 +236,7 @@ impl Pass for VerifyLoweredPass {
                     let ok = match id.dialect() {
                         d if d == DialectKind::Arith as u16
                             || d == DialectKind::Cf as u16
+                            || d == DialectKind::Contract as u16
                             || d == DialectKind::Func as u16
                             || d == DialectKind::Ub as u16
                             || d == DialectKind::Math as u16

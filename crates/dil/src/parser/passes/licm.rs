@@ -750,6 +750,8 @@ fn has_prior_observable_effect(
             || matches!(
                 name,
                 "cf.assert"
+                    | "contract.requires"
+                    | "contract.ensures"
                     | "memref.load"
                     | "memref.store"
                     | "memref.alloca"
@@ -858,7 +860,7 @@ fn hoist_bounds_asserts(
         if !ed.module().ops.contains(op) || ed.module().op(op).parent != body {
             continue;
         }
-        if ed.module().get_string(ed.module().op(op).name) != "cf.assert" {
+        if !crate::parser::dialects::cf::is_assert(ed.module().get_string(ed.module().op(op).name)) {
             continue;
         }
         let (cond, extras_invariant, loc) = {
@@ -1526,7 +1528,7 @@ fn ptr_written_in(ed: &Editor<'_>, l: OpId, _ptr: ValueId, local_alloca: Option<
             "llvm.load" | "memref.load" | "affine.load" | "vector.load" | "vector.maskedload"
             | "vector.transfer_read" | "vector.gather" | "vector.expandload" | "memref.dim"
             | "arith.assume_range" | "llvm.intr.assume" => {}
-            "cf.assert" if local_alloca.is_some() => {}
+            name if local_alloca.is_some() && crate::parser::dialects::cf::is_assert(name) => {}
             "llvm.store" if d.operands.len() == 2 => {
                 let st_base = ptr_base(m, d.operands[1].value);
                 if let Some(la) = local_alloca {

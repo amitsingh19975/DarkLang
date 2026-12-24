@@ -1475,6 +1475,10 @@ impl<'a> Desugarer<'a> {
     /// `f(a, b)`, `a.f(b)`, `.some(x)`, `Shape.circle(r)`: the function the checker chose, with the receiver first for a
     /// method; a variant with its payload.
     fn call(&mut self, n: NodeId) -> Result<CoreId, String> {
+        if let Some(&(_, local)) = self.olds.iter().find(|&&(call, _)| call == n) {
+            let ty = self.locals[local.0 as usize].ty;
+            return Ok(self.node(Kind::Local(local), ty, n));
+        }
         let t = self.tree;
         let callee = t.child(n, 0);
         // `#known(p)`: compile-time boolean decided per instance (true when baked/constant, false at runtime).
@@ -1635,6 +1639,7 @@ impl<'a> Desugarer<'a> {
                         msg,
                         loc: explicit_loc,
                         labels: labels.into_boxed_slice(),
+                        clause: None,
                     };
                     if let Some(orig) = assert_at {
                         self.nodes.push(super::core::Node { kind, ty, at: orig });
@@ -4654,6 +4659,7 @@ impl<'a> Desugarer<'a> {
             self.collect_forced_by_ref_in_body(inner, &available_outer)
         };
         let mut child = Desugarer {
+            olds: Vec::new(),
             default_owner: None,
             posts: Vec::new(),
             s: self.s,
@@ -5432,6 +5438,7 @@ impl<'a> Desugarer<'a> {
         let none_idx = if some_idx == 1 { 0 } else { 1 };
 
         let mut child = Desugarer {
+            olds: Vec::new(),
             default_owner: None,
             posts: Vec::new(),
             s: self.s,

@@ -1303,7 +1303,7 @@ fn export_cc_and_naked_are_checked() {
 @extern(libc, cc = CallingConvention.naked) d :: fn()
 ",
     );
-    assert_eq!(codes(&report), ["E315", "E315", "E303", "E303", "E315"], "{report}");
+    assert_eq!(codes(&report), ["E315", "E315", "E315", "E303", "E303"], "{report}");
     assert!(report.contains(".naked"), "{report}");
 }
 

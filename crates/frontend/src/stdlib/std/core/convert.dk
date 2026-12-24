@@ -577,7 +577,7 @@ extend $Dst: From(_) where Integer(Dst) || Floating(Dst) {
                 #if Dst == Base(Dst) {
                     return base
                 } else {
-                    return builtin.integer.assume(Dst, base)
+                    return unsafe { builtin.integer.assume(Dst, base) }
                 }
             } else #if Dst.Info.bits > Src.Info.bits {
                 #if Signed(Src) {
@@ -683,7 +683,7 @@ extend $Dst: TryFrom(_) where Integer(Dst) && Dst.Info.lanes == 1 && !Dst.Info.f
                 return .ok(base)
             } else {
                 if builtin.integer.holds(Dst, base) {
-                    res: Dst = builtin.integer.assume(Dst, base)
+                    res: Dst = unsafe { builtin.integer.assume(Dst, base) }
                     return .ok(res)
                 }
                 return .err(RangeError.{})
@@ -730,7 +730,7 @@ extend $Dst: TryFrom(_) where Integer(Dst) && Dst.Info.lanes == 1 && !Dst.Info.f
                 return .ok(base)
             } else {
                 if builtin.integer.holds(Dst, base) {
-                    res: Dst = builtin.integer.assume(Dst, base)
+                    res: Dst = unsafe { builtin.integer.assume(Dst, base) }
                     return .ok(res)
                 }
                 return .err(RangeError.{})

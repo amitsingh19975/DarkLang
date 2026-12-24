@@ -24,8 +24,8 @@ use crate::parser::{
 };
 
 pub(crate) mod convert;
-mod cst_parser;
-mod dump;
+pub(crate) mod cst_parser;
+pub(crate) mod dump;
 
 mod mlir;
 
@@ -42,11 +42,16 @@ crate::define_dialect_ops!(
     }
 );
 
+/// An op that traps with a message when its first operand is false: `cf.assert`, and the clauses of the `contract` dialect.
+pub fn is_assert(name: &str) -> bool {
+    matches!(name, "cf.assert" | "contract.requires" | "contract.ensures")
+}
+
 #[derive(Debug, Default)]
 pub struct CfDialect;
 
-mod verify;
-mod vm;
+pub(crate) mod verify;
+pub(crate) mod vm;
 
 impl IrDialect for CfDialect {
     fn op_dialect_id(&self) -> u16 {

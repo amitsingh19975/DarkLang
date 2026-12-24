@@ -153,6 +153,20 @@ cf.switch %flag : i32, [default: ^other, 0: ^zero, 7: ^seven(%a : i32)]
 Terminators. The values passed to a block must match its arguments (`E068` count, `E069` types);
 omitted types are taken from the target block, so a branch may use a value defined later.
 
+## `contract`
+
+```text
+contract.requires %ok, "what was wrong"
+contract.ensures %ok, f"got {%n}"
+```
+
+A function's `pre` and `post` clauses, apart from the asserts it writes itself, so a verifier can tell what a caller owes
+(`requires`, at the top of the function) from what the function owes (`ensures`, before each return). Each is written,
+printed, verified and run as `cf.assert` is: `%ok` is an `i1`, the message may be a format string with labels, the VM
+traps on false, and `lower-asserts` makes it the branch to a `cf.panic` that MLIR is given. Passes that look for an
+assert take all three (`dialects::cf::is_assert`), so an optimizer may remove one it can prove. A check is made in
+every build until a verifier has proved it; none exists yet.
+
 ## `scf`
 
 ```text

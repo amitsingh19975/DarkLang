@@ -747,6 +747,16 @@ impl Diagnostic {
         b
     }
 
+    /// The file and place of what this is about, for putting diagnostics in source order: a label says it by offset, a
+    /// location that was already resolved by line.
+    pub fn position(&self) -> (&str, u32, u32) {
+        let at = self.primary_label().or_else(|| self.labels.first());
+        if let Some((source, span)) = at.and_then(|l| Some((l.source.as_ref()?, l.span?))) {
+            return (source.as_ref(), 0, span.start() as u32);
+        }
+        self.lines.first().map_or(("", 0, 0), |l| (l.filename.as_ref(), l.line, l.span().start() as u32))
+    }
+
     /// The source lines this label shows (each with its syntax-classified tokens).
     pub fn lines(&self) -> &[Location] {
         &self.lines

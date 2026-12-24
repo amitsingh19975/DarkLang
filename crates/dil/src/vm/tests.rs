@@ -5081,3 +5081,18 @@ fn a_dropped_vm_frees_the_code_of_functions_that_call_and_recurse() {
     drop(vm);
     assert_eq!(Arc::strong_count(&ctx), 1);
 }
+
+#[test]
+fn contract_clauses_trap_with_their_message_when_false() {
+    for op in ["contract.requires", "contract.ensures"] {
+        let vm = Vm::new();
+        vm.add_source(&format!(
+            "func.func @f(%n: i64) -> i64 {{\n %z = arith.constant 0 : i64\n %ok = arith.cmpi sgt, %n, %z : i64\n \
+             {op} %ok, f\"got {{%n}}\"\n func.return %n : i64\n}}"
+        ))
+        .unwrap();
+        assert_eq!(vm.call("f", &[Value::Int(3)]).unwrap(), Value::Int(3), "{op}");
+        let failed = vm.call("f", &[Value::Int(-1)]).unwrap_err();
+        assert!(failed.contains("got -1"), "{op}: {failed}");
+    }
+}

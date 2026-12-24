@@ -1354,6 +1354,14 @@ impl<'a> Checker<'a> {
             },
             // `#ir(binds) -> T { IR }`: a `T`; with no `-> T`, the type of where it goes (the IR is DIL's to check)
             BuiltinForm::IrSnippet => {
+                if let Some(word) = captures.get(2).and_then(|&body| crate::check::data::assuming_word(self.tree, self.tokens, body))
+                    && !self.in_unsafe(n)
+                {
+                    let help = format!("`{word}` lets the optimizer assume something: if it is false the behaviour is undefined");
+                    if let Err(v) = self.needs_unsafe::<()>(n, "`#ir` with an assuming op", &help) {
+                        return v;
+                    }
+                }
                 if self.tree.kind(captures[0]) != K::None {
                     for b in self.tree.nodes(captures[0]).collect::<SmallVec<[NodeId; 4]>>() {
                         match self.side.state(b) {

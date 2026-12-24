@@ -578,7 +578,6 @@ impl<'a> DropPass<'a> {
             | Kind::Assert { .. }
             | Kind::Panic { .. }
             | Kind::IntAssume(_)
-            | Kind::Assume(_)
             | Kind::IntBase(_)
             | Kind::IntHolds { .. }
             | Kind::TypeInfoField { .. }
@@ -974,7 +973,6 @@ impl<'a> DropPass<'a> {
             | Kind::VTableMeta { vtable: e, .. }
             | Kind::DynUpcast { source: e, .. }
             | Kind::IntAssume(e)
-            | Kind::Assume(e)
             | Kind::IntBase(e)
             | Kind::IntHolds { val: e, .. } => {
                 self.collect_uses_and_moves(*e, uses, moves, has_cf);
@@ -1448,11 +1446,11 @@ impl<'a> DropPass<'a> {
                     self.body.nodes[id.0 as usize].kind = Kind::GenOp { op, lhs: l2, rhs: r2 };
                 }
             }
-            Kind::Assert { cond, msg, loc, labels } => {
+            Kind::Assert { cond, msg, loc, labels, clause } => {
                 let c2 = self.process_subexpr(cond, keep_live);
                 let m2 = msg.map(|m| self.process_subexpr(m, keep_live));
                 if c2 != cond || m2 != msg {
-                    self.body.nodes[id.0 as usize].kind = Kind::Assert { cond: c2, msg: m2, loc, labels };
+                    self.body.nodes[id.0 as usize].kind = Kind::Assert { cond: c2, msg: m2, loc, labels, clause };
                 }
             }
             Kind::MakeDyn { source, concrete, trait_entity, owned } => match source {
@@ -1549,12 +1547,6 @@ impl<'a> DropPass<'a> {
                 let m2 = self.process_subexpr(m, keep_live);
                 if m2 != m {
                     self.body.nodes[id.0 as usize].kind = Kind::Panic { msg: Some(m2) };
-                }
-            }
-            Kind::Assume(e) => {
-                let e2 = self.process_subexpr(e, keep_live);
-                if e2 != e {
-                    self.body.nodes[id.0 as usize].kind = Kind::Assume(e2);
                 }
             }
             Kind::IntAssume(e) => {

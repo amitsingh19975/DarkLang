@@ -38,7 +38,7 @@ use std.core.str.{ str }
 use std.core.fmt.{ Display, Writer, Format }
 use std.core.compiler.{
     BuildMode, OptLevel, Libs,
-    SafetyMode, LtoMode, CodeModel, RelocModel, FramePointerMode, DebugInfoLevel,
+    SafetyMode, VerifyMode, LtoMode, CodeModel, RelocModel, FramePointerMode, DebugInfoLevel,
     Linker, FastMathSpec, DocFormat,
 }
 use std.core.dyn.{ Dyn }
@@ -355,6 +355,19 @@ extend SafetyMode: Field {
         if text == "on" || text == "true" { self = .on; return .ok(()) }
         if text == "off" || text == "false" { self = .off; return .ok(()) }
         return .err("expected auto, on, or off")
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend VerifyMode: Field {
+    empty :: fn() -> Self = .marked
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
+        if text == "marked" { self = .marked; return .ok(()) }
+        if text == "all" { self = .all; return .ok(()) }
+        if text == "off" { self = .off; return .ok(()) }
+        return .err("expected marked, all, or off")
     }
     flag :: fn() -> bool = false
     required :: fn() -> bool = true

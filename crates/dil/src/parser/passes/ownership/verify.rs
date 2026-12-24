@@ -308,6 +308,8 @@ impl Pass for OwnershipVerifyPass {
         {
             checks.function(f, &mut found);
         }
+        let checked: Vec<OpId> = functions.iter().copied().filter(|f| !self.instances || wanted.contains(f)).collect();
+        super::globals::check(module, ctx, &checks.symbols, &checks.sigs, target, &checked, &mut found);
         let explained = checks.explain.map(|t| t.into_inner());
         let failed = !found.is_empty();
         for report in &found {

@@ -636,6 +636,10 @@ total := #ir(%p = &count) -> index {      // explicit bindings: addresses, expre
   must equal the IR type that `T` maps to; because of `@repr(transparent)`, the context's language type decides the meaning.
 - **Verification.** The snippet is inlined into the enclosing function and the normal checks (types, dominance,
   ownership) run on the whole function. Diagnostics point at the exact line inside the snippet.
+- **Assuming ops need `unsafe`.** IR that states something the optimizer takes on trust (`llvm.intr.assume`, `llvm.unreachable`, `inbounds`,
+  `nsw`, `nuw`, `exact`, `disjoint`, `nnan`, `ninf`, `assume_alignment`) is undefined behaviour when it is false. A `#ir` holding one is
+  written in `unsafe { }` (`E294`), and an `fn.ir` holding one is `@unsafe` (`E377`). Other IR, raw loads and stores included, is not
+  asked for it.
 - **Symbols.** `@name` inside the IR region resolves through the language's scope and explicit imports to the mangled
   symbol.
 - It is allowed in runtime and comptime code, and not in a `fn.syntax` body under the v1 body restriction.
@@ -2242,6 +2246,8 @@ The code is `crates/frontend/src/stdlib/core/base.dk` (`ops.dk` declares the ope
   - Restricting a restricted type intersects the ranges; if the result is not one run, it is an error.
   - A restricted type converts to its base type for free (same storage). The other way is checked: `NonZero(u32).new(x)` gives
     `Option(NonZero(u32))`, and `unsafe` skips the check (the VM asserts the range in a debug build, as it checks other unsafe code).
+    `x.to(T)` into a restricted `T` traps on a value outside the range in every build, `--safety off` included, since the range is
+    taken as true from there on; `.to(T, .clamp)` and `.to(T, .try)` do not trap.
   - **Operators give back the base type**: `a + b` of two `NonZero(u32)` can be 0, so the integer operators take the base of
     their operands (`(a: Integer, b: Base(a.Type)) -> Base(a.Type)`) and the range is lost unless a library overload keeps it
     (a checked `*` of non-zero unsigned integers is non-zero).
@@ -2455,6 +2461,15 @@ argument where it changes meaning, in Hylo's spelling with interchangeable keywo
 | `inout` | exclusive, may change | `f(&x)` or `f(inout x)` (or bare `x` when forwarding an `inout` place) | `{mut}` | `noalias` |
 | `out` | uninitialized on entry, the callee writes it | `f(&x)` or `f(out x)` (or bare `x` when forwarding an `out` param) | `{out}` | write-only |
 | `move` | the callee takes ownership | `f(move x)` | `{own}` | |
+
+**A global and an exclusive parameter.** While a call runs, what an `inout` or `out` parameter points at is reached through it alone. So a
+global (or a part of one) is not passed to a function that also uses that global by name, directly or through what it calls (`E378`); one
+passed by the default (read-only) mode is not passed to a function that writes it by name. A call of a function value or trait object
+counts as reaching every function whose address is taken.
+
+The call is accepted where the bytes reached by name are provably not the ones passed: fields and elements at indices known while
+compiling, followed through the calls (`take(&limits[1])` where `take` reads `limits[0]`). Such a parameter is then not marked `noalias`.
+Anything not followed, an index only known at run time included, is refused; pass a local copy and store it back instead.
 
 ```text
 push    :: fn(self: inout Vec($T), x: move T)
@@ -4593,8 +4608,8 @@ pre r.hi <= limit
 }
 ```
 
-`cond` is any `bool` expression over the parameters and what is in scope (`context` included). With safety checks on it is an `assert` on entry;
-without them it is a fact the optimizer may use, and false is undefined behaviour. `pre` is a word only there. A body written `= expr` takes
+`cond` is any `bool` expression over the parameters and what is in scope (`context` included). It is checked on entry in every build,
+`--safety off` included (a verifier, once there is one, may drop a check it has proved). `pre` is a word only there. A body written `= expr` takes
 clauses too: `half :: fn(n: i64) -> i64 pre n > 0 = n / 2`.
 
 `post cond` is what the function owes, with `result` naming the returned value. It is checked wherever the function returns (`return`, `?`, the
@@ -4607,6 +4622,17 @@ post result >= 0
     if n < 0 { return -n }
     return n
 }
+```
+
+`old(e)` in a `post` is the value `e` had on entry: `post n == old(n) + 1` for an `inout n`. What it keeps is a copy made on entry, so `e`
+is a plain value (not a view or an owner), and cannot name `result` or another `old`.
+
+`forall(a..b) { |i| c }` and `exists(a..b) { |i| c }` (`std.core.assert`) say that `c` holds of every, or of some, `i` of the range. They are
+loops, so a clause that uses one costs as much as the loop.
+
+```dark ignore
+push :: fn(inout self, x: i64)
+post self.len() == old(self.len()) + 1
 ```
 
 A declaration with no body (a trait requirement, `@compiler`, extern) takes clauses that are comparisons with constants joined by `&&`

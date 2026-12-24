@@ -9,7 +9,8 @@ use crate::parser::{
 
 pub fn lower_asserts() -> PatternPass {
     let mut set = PatternSet::new();
-    set.on("cf.assert").named("lower-assert").run(|rw, op| {
+    for name in ["cf.assert", "contract.requires", "contract.ensures"] {
+    set.on(name).named("lower-assert").run(|rw, op| {
         let data = rw.module().op(op);
         let (cond, values) = (
             data.operands.first()?.value,
@@ -85,6 +86,7 @@ pub fn lower_asserts() -> PatternPass {
         rw.erase(op);
         Some(())
     });
+    }
     PatternPass::new("lower-asserts", set).with_config(GreedyConfig {
         reseed: false,
         erase_trivially_dead: false,

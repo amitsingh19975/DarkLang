@@ -103,6 +103,16 @@ pub trait CfOps {
         values: &[Value],
         labels: &[(&str, &Template, &[Value])],
     );
+    /// [`assert`](Self::assert) as the op `name`, one of those [`is_assert`](crate::parser::dialects::cf::is_assert) knows.
+    #[track_caller]
+    fn trap_unless(
+        &mut self,
+        name: &'static str,
+        cond: Value,
+        message: &Template,
+        values: &[Value],
+        labels: &[(&str, &Template, &[Value])],
+    );
 }
 
 impl Builder {
@@ -194,15 +204,27 @@ impl CfOps for Builder {
         values: &[Value],
         labels: &[(&str, &Template, &[Value])],
     ) {
+        self.trap_unless("cf.assert", cond, message, values, labels);
+    }
+
+    #[track_caller]
+    fn trap_unless(
+        &mut self,
+        name: &'static str,
+        cond: Value,
+        message: &Template,
+        values: &[Value],
+        labels: &[(&str, &Template, &[Value])],
+    ) {
         let at = Location::caller();
         if cond.is_poison() {
             return;
         }
-        let Some((all, msg, labels)) = self.message_parts("cf.assert", message, values, labels, at)
+        let Some((all, msg, labels)) = self.message_parts(name, message, values, labels, at)
         else {
             return;
         };
-        let mut op = OpBuilder::start(self, "cf.assert", at)
+        let mut op = OpBuilder::start(self, name, at)
             .operand(cond)
             .operands(&all)
             .attr("msg", msg);

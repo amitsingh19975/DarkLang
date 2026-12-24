@@ -261,7 +261,8 @@ extend $T where Floating(T) {
     ///
     /// In debug and test builds with safety checks enabled, scalar conversions assert that the
     /// value is not NaN and lies within `U`'s representable range (use `.to(U, .clamp)` to saturate
-    /// or `.to(U, .try)` for a fallible `Result`).
+    /// or `.to(U, .try)` for a fallible `Result`). A `within` target is checked in every build,
+    /// release included.
     ///
     /// # Examples
     ///
@@ -272,16 +273,24 @@ extend $T where Floating(T) {
     @inline
     to :: fn(self, @written $U: type) -> U where Integer(U) && sameFloatLaneShape(T, U) {
         #if T.Info.lanes == 1 && !T.Info.flags.scalable {
-            checked: T = #if (info().isDebug() || info().isTest()) && info().safetyChecks && U.Info.bits <= 1023 {
+            // a `within` target is checked in every build: the compiler takes its range as true from here on
+            checked: T = #if (U != Base(U) || ((info().isDebug() || info().isTest()) && info().safetyChecks) || info().proving) && U.Info.bits <= 1023 {
                 // in `f32` where the bounds are exact in it, so this runs on a GPU without `f64`
                 ok: bool = #if T.Info.bits <= 32 && U.Info.bits <= 127 {
                     inIntRange(floatAsF32(self.trunc()), Base(U))
                 } else {
                     inIntRange(floatAsF64(self.trunc()), Base(U))
                 }
-                #ir(!F = T, %ok = ok) {
-                    cf.assert %ok, "float-to-integer conversion out of range or NaN (use `.to(T, .clamp)` or `.to(T, .try)`)"
-                    scf.yield %self : F
+                #if U == Base(U) {
+                    #ir(!F = T, %ok = ok) {
+                        cf.assert %ok, "float-to-integer conversion out of range or NaN (use `.to(T, .clamp)` or `.to(T, .try)`)" {debugCheck}
+                        scf.yield %self : F
+                    }
+                } else {
+                    #ir(!F = T, %ok = ok) {
+                        cf.assert %ok, "float-to-integer conversion out of range or NaN (use `.to(T, .clamp)` or `.to(T, .try)`)"
+                        scf.yield %self : F
+                    }
                 }
             } else {
                 self
@@ -290,16 +299,12 @@ extend $T where Floating(T) {
             #if U == Base(U) {
                 return base
             } else {
-                bounded: Base(U) = #if (info().isDebug() || info().isTest()) && info().safetyChecks {
-                    inRange := builtin.integer.holds(U, base)
-                    #ir(!R = Base(U), %ok = inRange, %b = base) {
-                        cf.assert %ok, "float-to-integer conversion outside `within` range (use `.to(T, .clamp)` or `.to(T, .try)`)"
-                        scf.yield %b : R
-                    }
-                } else {
-                    base
+                inRange := builtin.integer.holds(U, base)
+                bounded: Base(U) = #ir(!R = Base(U), %ok = inRange, %b = base) {
+                    cf.assert %ok, "float-to-integer conversion outside `within` range (use `.to(T, .clamp)` or `.to(T, .try)`)"
+                    scf.yield %b : R
                 }
-                res: U = builtin.integer.assume(U, bounded)
+                res: U = unsafe { builtin.integer.assume(U, bounded) }
                 return res
             }
         } else {
@@ -343,7 +348,7 @@ extend $T where Floating(T) {
             return base
         } else {
             clamped := base.clamp(lowOf(U), highOf(U))
-            res: U = builtin.integer.assume(U, clamped)
+            res: U = unsafe { builtin.integer.assume(U, clamped) }
             return res
         }
     }

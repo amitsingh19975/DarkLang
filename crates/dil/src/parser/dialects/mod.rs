@@ -5,6 +5,7 @@ pub mod asm;
 pub mod builtin;
 pub mod cf;
 pub mod complex;
+pub mod contract;
 pub mod coro;
 /// The `dyn` dialect (`dyn` is a keyword in Rust).
 pub mod dyn_;

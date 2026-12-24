@@ -242,6 +242,8 @@ fn control_cases() -> Vec<(String, String)> {
         raw("cf.cond_br", "func.func @f(%c: i1, %a: i32, %b: i32) -> i32 {\n cf.cond_br %c, ^t(%a : i32), ^e(%b : i32)\n^t(%x: i32):\n func.return %x : i32\n^e(%y: i32):\n func.return %y : i32\n}"),
         raw("cf.switch", "func.func @f(%x: i32) -> i32 {\n cf.switch %x : i32, [default: ^d, 1: ^a, 2: ^b]\n^a:\n %r = arith.constant 10 : i32\n func.return %r : i32\n^b:\n %s = arith.constant 20 : i32\n func.return %s : i32\n^d:\n %z = arith.constant 0 : i32\n func.return %z : i32\n}"),
         raw("cf.assert", "func.func @f(%c: i1, %n: i64) {\n cf.assert %c, f\"bad {%n}\"\n func.return\n}"),
+        raw("contract.requires", "func.func @f(%c: i1, %n: i64) {\n contract.requires %c, f\"bad {%n}\"\n func.return\n}"),
+        raw("contract.ensures", "func.func @f(%c: i1) {\n contract.ensures %c, \"bad\"\n func.return\n}"),
         raw("cf.panic", "func.func @f(%n: i64) {\n cf.panic f\"stopped {%n}\"\n}"),
         raw("func.func", "func.func @f(%a: i64, %b: f64) -> (i64, f64) {\n func.return %a, %b : i64, f64\n}"),
         raw("func.return", "func.func @f() {\n func.return\n}"),
@@ -255,10 +257,10 @@ fn control_cases() -> Vec<(String, String)> {
 #[test]
 fn control_flow_func_and_ub_ops_lower() {
     let mut cases = control_cases();
-    for dialect in ["cf", "func", "ub"] {
+    for dialect in ["cf", "contract", "func", "ub"] {
         assert_eq!(missing(dialect, &cases), Vec::<&str>::new(), "{dialect} ops without a case");
     }
-    check("cf, func, ub", &cases);
+    check("cf, contract, func, ub", &cases);
     cases.clear();
 }
 
