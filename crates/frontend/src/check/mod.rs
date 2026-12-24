@@ -420,6 +420,7 @@ pub enum Problem {
     Arguments(String),
     /// A `post` clause that names a parameter moved into the function.
     PostNamesMoved(String),
+    InvariantFieldWrite(String, String),
     PinnedMove(String),
     BadArgMode(String),
     BadPositionalParam(String),

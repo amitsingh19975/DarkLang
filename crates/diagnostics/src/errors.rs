@@ -625,6 +625,12 @@ pub mod diganostic_error {
                      "\ntake it as " code("in") " or " code("inout") ", or say this of " code("result") " or in a " code("pre") " clause"]
             , class: User
         };
+        InvariantFieldWrite("E375", field: &str, ty: &str) {
+            msg: [code(field) " cannot be written here: an " code("@invariant") " of " code(ty) " names it"]
+            , help: ["only the package that declares the type writes such a field, as it is the one that keeps the invariant"
+                     "\nadd a method to the type that makes the change, and call it"]
+            , class: User
+        };
         OverwriteOwned("E175", name: &str, field: &str) {
             msg: ["the field " code(field) " of " code(name) " owns a buffer, and this overwrites it"]
             , help: ["nothing freed or moved the buffer in " code(field) ", so replacing it leaks it"

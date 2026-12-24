@@ -636,6 +636,15 @@ impl<'a> FnCx<'a> {
             let core = self.core;
             let node = core.node(id);
             let (at, ty) = (node.at, node.ty);
+            self.find_restores(lw, at)?;
+            if let Some(restore) = &self.restore {
+                if restore.has_after(id) {
+                    return self.lower_then_assert(lw, b, source, id);
+                }
+                if restore.has_before(id) {
+                    self.assert_before(lw, b, source, at, id)?;
+                }
+            }
             self.locate_core(b, source, id, at);
             return match &node.kind {
             Kind::Unit => Ok(None),
@@ -2015,6 +2024,8 @@ impl<'a> FnCx<'a> {
             return Ok(Some(b.struct_make(field_ir, &[])));
         }
         let pure_base = matches!(core.node(base).kind, Kind::Local(_) | Kind::Param(_));
+        // an invariant is a fact only where it is shown: with safety checks on, and not of a struct written here
+        let assumed = self.s.build.safety_checks && !self.restore.as_ref().is_some_and(|r| r.written.contains(&entity));
         // Zero-copy fast path: when `base` lives in memory (`!llvm.ptr`) and is not bit-packed, GEP straight to the field and load only it.
         if !h.repr.contains(&self.s.common.packed) && self.can_expr_ptr(base) {
             let base_ptr = self.expr_ptr(lw, b, source, base)?;
@@ -2028,8 +2039,10 @@ impl<'a> FnCx<'a> {
                 return Ok(None);
             };
             let mut out = self.emit_range_hint(b, ty, loaded);
-            out = self.emit_field_invariant_range_hint(b, h, name, ty, out);
-            if pure_base && !h.invariants.is_empty() {
+            if assumed {
+                out = self.emit_field_invariant_range_hint(b, h, name, ty, out);
+            }
+            if assumed && pure_base && !h.invariants.is_empty() {
                 self.emit_relational_invariant_assumes_from_ptr(lw, b, at, entity, h, args, bty, base_ptr, name, ty, out)?;
             }
             return Ok(Some(out));
@@ -2037,14 +2050,18 @@ impl<'a> FnCx<'a> {
         let value = self.lower(lw, b, source, base)?.ok_or_else(|| self.not_yet(at, "a struct of no run-time value"))?;
         if self.transparent(h) {
             let mut out = self.emit_range_hint(b, ty, value);
-            out = self.emit_field_invariant_range_hint(b, h, name, ty, out);
+            if assumed {
+                out = self.emit_field_invariant_range_hint(b, h, name, ty, out);
+            }
             return Ok(Some(out));
         }
         self.locate(b, source, at);
         let extracted = b.struct_extract(value, self.s.stores.identifiers().get(name));
         let mut out = self.emit_range_hint(b, ty, extracted);
-        out = self.emit_field_invariant_range_hint(b, h, name, ty, out);
-        if pure_base && !h.invariants.is_empty() {
+        if assumed {
+            out = self.emit_field_invariant_range_hint(b, h, name, ty, out);
+        }
+        if assumed && pure_base && !h.invariants.is_empty() {
             self.emit_relational_invariant_assumes_from_val(entity, h, args, b, value, name, ty, out);
         }
         Ok(Some(out))
@@ -2622,7 +2639,7 @@ impl<'a> FnCx<'a> {
             }
             self.lower(lw, b, source, check)?;
         }
-        Ok(())
+        self.assert_at_exit(lw, b, source)
     }
 
     fn lower_return(
@@ -4867,7 +4884,14 @@ impl<'a> FnCx<'a> {
         source: u32,
         id: CoreId,
     ) -> Result<Value, String> {
-        self.expr_ptr_inner(lw, b, source, id, false)
+        let ptr = self.expr_ptr_inner(lw, b, source, id, false)?;
+        if let Some(restore) = &mut self.restore
+            && let Some((watched, seen)) = &mut restore.watch
+            && *watched == id
+        {
+            *seen = Some(ptr);
+        }
+        Ok(ptr)
     }
 
     /// Like [`expr_ptr`](Self::expr_ptr), but when a read-only `-> in T` projection call returns a
@@ -4894,6 +4918,10 @@ impl<'a> FnCx<'a> {
         let core = self.core;
         let node = core.node(id);
         let at = node.at;
+        self.find_restores(lw, at)?;
+        if self.restore.as_ref().is_some_and(|r| r.has_before(id)) {
+            self.assert_before(lw, b, source, at, id)?;
+        }
         self.locate_core(b, source, id, at);
         match &node.kind {
             Kind::TypeInfo { ty_node, target_ty } => {
@@ -5263,6 +5291,13 @@ impl<'a> FnCx<'a> {
         let node = core.node(id);
         let at = node.at;
         let ty = self.concrete(node.ty);
+        // a plain read goes on to `lower`, which asserts for itself
+        if !matches!(node.kind, Kind::Local(_) | Kind::Param(_) | Kind::Field { .. }) {
+            self.find_restores(lw, at)?;
+            if self.restore.as_ref().is_some_and(|r| r.has_before(id)) {
+                self.assert_before(lw, b, source, at, id)?;
+            }
+        }
         match &node.kind {
             Kind::Struct(fields) => {
                 let (entity, h, args) = self
@@ -5485,7 +5520,7 @@ impl<'a> FnCx<'a> {
     }
 
     /// GEPs `base_ptr` (pointing to `root_ty`) across struct `fields` by their layout byte offset.
-    fn gep_field_offset(
+    pub(super) fn gep_field_offset(
         &self,
         b: &mut Builder,
         at: NodeId,
@@ -7375,6 +7410,19 @@ impl<'a> FnCx<'a> {
         }
     }
 
+    /// Whether `ty` is a view of zero-sized elements. Such a view holds no storage, and a container may count more elements
+    /// than it is long (a `Vec` of them never allocates), so an `@invariant` term over its `.len()` is neither asserted
+    /// nor assumed.
+    fn views_zero_sized(&self, ty: TypeId) -> bool {
+        let Type::Nominal { args, .. } = self.s.types.get(self.concrete(ty)) else {
+            return false;
+        };
+        let Some(&CtValue::Type(elem)) = args.first() else {
+            return false;
+        };
+        self.sizer_self().type_layout(self.concrete(elem)).is_ok_and(|l| l.size == 0)
+    }
+
     /// Evaluates one `@invariant(...)` term against constructed struct field values.
     fn eval_invariant_term(
         &self,
@@ -7390,7 +7438,10 @@ impl<'a> FnCx<'a> {
                 Some((val, signed))
             }
             T::FieldLen(fid) => {
-                let &(_, _, val) = fields.iter().find(|(n, _, _)| *n == *fid)?;
+                let &(_, fty, val) = fields.iter().find(|(n, _, _)| *n == *fid)?;
+                if self.views_zero_sized(fty) {
+                    return None;
+                }
                 if !matches!(
                     self.s.vm.context().get_type(val.ty().ir().base()),
                     Some(dark_lang_dil::parser::ir::types::Type::Memref { .. })
@@ -7416,7 +7467,7 @@ impl<'a> FnCx<'a> {
 
     /// Emits `cf.assert` checks for all `@invariant(...)` predicates on struct literal construction
     /// (called only when `self.s.safety_checks` is enabled).
-    fn emit_struct_invariant_checks(
+    pub(super) fn emit_struct_invariant_checks(
         &self,
         b: &mut Builder,
         h: &crate::types::header::RecordHeader,
@@ -7548,6 +7599,9 @@ impl<'a> FnCx<'a> {
                 continue;
             };
             let (rhs_val, rhs_signed) = if want_len {
+                if self.views_zero_sized(ofty) {
+                    continue;
+                }
                 if !matches!(
                     self.s.vm.context().get_type(loaded.ty().ir().base()),
                     Some(dark_lang_dil::parser::ir::types::Type::Memref { .. })
@@ -7612,6 +7666,9 @@ impl<'a> FnCx<'a> {
             let ofty = crate::types::subst::subst(self.s, ofl.ty, entity, args);
             let extracted = b.struct_extract(struct_val, ids.get(other_fid));
             let (rhs_val, rhs_signed) = if want_len {
+                if self.views_zero_sized(ofty) {
+                    continue;
+                }
                 if !matches!(
                     self.s.vm.context().get_type(extracted.ty().ir().base()),
                     Some(dark_lang_dil::parser::ir::types::Type::Memref { .. })

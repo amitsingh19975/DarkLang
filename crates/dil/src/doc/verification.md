@@ -22,15 +22,14 @@ Not covered: running out of memory or stack, timing, deadlock, floating-point pr
 |---|---|
 | `pre`, `post` on functions | built: an assert with safety checks on, `llvm.intr.assume` without |
 | ranges in a bodiless declaration's clauses | built: trusted; the VM checks them, native code does not |
-| `@invariant` on structs | built: checked at construction, **assumed at every field read** |
+| `@invariant` on structs | built: checked at construction and after writes, assumed on reads (section 6) |
 | `within`, `NonZero` | built: checked conversions; `newUnchecked` is unsafe |
 | `assert`, `assume`, `unreachable` | built (`std.core.assert`) |
 | run-time checks | `cf.assert` with a message and source places |
 | a decision procedure | `smt_solver.rs`, bit-blasting to SAT |
 
-`@invariant` is unsound today. `s := Small.{ val = 1 }; s.val = 50` breaks `@invariant(self.val <= 10)` with no check, and the next read
-tells the compiler `val <= 10`. In the VM this panics with "the program promised"; in optimized native code a false assumption is undefined
-behaviour. Phase 0 fixes it.
+`@invariant` was unsound until phase 0: it was checked only at construction, so `s.val = 50` broke `@invariant(self.val <= 10)` and the next
+read still told the compiler `val <= 10`. Section 6 says what holds now.
 
 ## 3. Syntax
 
@@ -162,22 +161,25 @@ rejected at first.
 
 ## 6. Type invariants
 
-`@invariant` states a fact about every value that code outside the type's own module can see.
+`@invariant` states a fact about every value that code outside the type's own package can see. **Built** (phase 0).
 
-- It is proved where a value is constructed.
-- Fields it names may be written only inside the module that declares the type.
-- A function that takes `self` assumes it on entry.
-- From a write to such a field, the invariant of that value is not assumed until it is shown again. It must be shown at every return (for a
-  value that lives on) and before the whole value is passed or stored anywhere.
-- Elsewhere it may be assumed on any read.
+- It is asserted where a value is constructed.
+- A field it names is written only inside the package that declares the type, as `@private` reaches. A write from another package is `E375`.
+- A function that writes such a field assumes nothing about that type.
+- After a write the value may be broken, so two fields can change one after the other. The invariant is asserted before the value is used
+  whole (passed, stored, returned, dropped) and, for a parameter the caller keeps, at every return. A value that is only read and then dies is
+  never asserted.
+- A write through a projection, a pointer, a global or a key path is asserted at once.
+- Elsewhere it is assumed on reads.
+- A term over the `.len()` of a view of zero-sized elements is neither asserted nor assumed: such a view holds no storage, and `Vec` counts
+  more of them than its buffer is long.
+- With safety checks off nothing is asserted, so **no invariant is assumed**: construction is unchecked too.
 
-This lets `len` and `buf` change one after the other. It is stricter than today: a write from outside the module becomes an error, in
-unverified code too, since unverified code relies on the fact as well. "Shown" means proved in verified code. In unverified code with safety
-checks on it is an assert at those same points.
+Once there is a verifier, "asserted" becomes "proved" in verified code, and an invariant may be assumed with safety checks off where every
+writer is verified.
 
-With safety checks off an unverified writer is checked by nothing. So a type's invariant is assumed only if every function that writes its
-fields is verified or keeps the check; otherwise no read of that type assumes it. All writers are in one module, so this is known when that
-module is compiled, and it is recorded on the type in the IR for other units.
+Not covered, and so trusted: writes through raw pointers (`@unsafe`), and structs held in an array that a key path reaches by index. Writes
+through a key path or a `#insert`ed member name are asserted but not refused from another package.
 
 ## 7. Trust
 
@@ -241,7 +243,7 @@ Each phase ships only when what it does not support is rejected.
 
 | Phase | Adds | Done when |
 |---|---|---|
-| 0. Close trust holes | section 6 for `@invariant`; a list of every place an assumption is made | the program in section 2 returns 111 in every build |
+| 0. Close trust holes | section 6 for `@invariant`; a list of every place an assumption is made | the invariant part is built; the list is not |
 | 1. Straight-line proofs | `@verified`, `--verify`, `pre`/`post`, integers and `bool`, branches, checks; no loops, no calls | `clampIndex` proves; with `n - 1` changed to `n` it fails with a counterexample |
 | 2. Calls and loops | contracts across calls and units, `invariant`, `decreases`, recursion | a binary search on two indices proves overflow-free and terminating |
 | 3. Data | structs, enums, `Slice`, `old`, `forall`, `exists`, type invariants as facts | `find` above proves |
@@ -262,8 +264,8 @@ interface in `crates/dil`.
 
 | Question | Decision |
 |---|---|
-| Who may write the fields of an `@invariant`? | only the declaring module (section 6) |
-| What is assumed about such a type with safety checks off? | the invariant, only if every writer is verified or keeps the check (section 6) |
+| Who may write the fields of an `@invariant`? | only the declaring package (section 6) |
+| What is assumed about such a type with safety checks off? | the invariant, only if every writer is verified or keeps the check; with no verifier yet that is nothing (section 6) |
 | May `@verified` code call unverified functions with no contract? | yes: results and writes are arbitrary, and the call is reported as trusted (section 7) |
 | Overflow inside a clause | a proof error; clauses use machine arithmetic (section 4) |
 | When do proofs run? | every build, cached (section 3) |

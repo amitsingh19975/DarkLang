@@ -16,7 +16,7 @@ use crate::comptime::value::{CtValue, CtVisibility};
 use crate::ids::{EntityId, FileId, TypeId};
 use crate::names::scope::{Lookup, Offered, offered, suggest, suggest_offered};
 use crate::syntax::{NodeId, NodeKind as K, Tok};
-use crate::types::header::{Header, Mode, RecordHeader};
+use crate::types::header::{Header, InvariantTerm, Mode, RecordHeader};
 use crate::types::ty::Type;
 use crate::units::entity::{EntityKind, Import};
 
@@ -1650,16 +1650,60 @@ impl<'a> Checker<'a> {
     /// Place check with explicit caller context (`Assign`, `AmpArg`, or `MutIter`), emitting rich
     /// `E281` diagnostics directly through `Emitter<'_, CheckLoc>`.
     pub(super) fn place_in(&mut self, n: NodeId, ctx: PlaceCtx) -> Result<TypeId, Visit> {
+        let ty = self.place_rec(n, ctx)?;
+        self.writes_invariant_field(n)?;
+        Ok(ty)
+    }
+
+    /// A field an `@invariant` names is written only by the package of its type (`verification.md`, section 6). `n` is the
+    /// place written; a field only stepped through on the way to it is not.
+    fn writes_invariant_field(&mut self, mut n: NodeId) -> Result<(), Visit> {
+        let t = self.tree;
+        while matches!(t.kind(n), K::Paren | K::WithMode) {
+            n = t.child(n, 0);
+        }
+        if t.kind(n) != K::Member {
+            return Ok(());
+        }
+        let (base, field) = (t.child(n, 0), t.child(n, 1));
+        let (Some(at), Val::Typed(mut ty)) = (t.token(field), self.value(base)?) else {
+            return Ok(());
+        };
+        for _ in 0..self.side.deref_plan(n).map_or(0, |plan| plan.steps.len()) {
+            let Some(step) = self.deref_step(ty)? else { break };
+            ty = step.target;
+        }
+        let Type::Nominal { entity, .. } = *self.s.types.get(ty) else {
+            return Ok(());
+        };
+        let Some(Header::Record(h)) = self.s.entities.header(entity) else {
+            return Ok(());
+        };
+        if h.invariants.is_empty() || self.field_visible(entity, CtVisibility::Package) {
+            return Ok(());
+        }
+        let name = self.tokens.get_identifier(at);
+        let named = |term: &InvariantTerm| matches!(term, InvariantTerm::Field(f) | InvariantTerm::FieldLen(f) if *f == name);
+        if !h.invariants.iter().any(|i| named(&i.lhs) || named(&i.rhs)) {
+            return Ok(());
+        }
+        let field_name = self.s.stores.identifiers().get(name).to_owned();
+        let ty_name = self.ty_name(ty);
+        Err(self.report(field, Problem::InvariantFieldWrite(field_name, ty_name)))
+    }
+
+    /// The place check itself, down to the root.
+    fn place_rec(&mut self, n: NodeId, ctx: PlaceCtx) -> Result<TypeId, Visit> {
         let t = self.tree;
         match t.kind(n) {
-            K::Paren => self.place_in(t.child(n, 0), ctx),
+            K::Paren => self.place_rec(t.child(n, 0), ctx),
             K::WithMode
                 if self
                     .arg_mode_marker(n)
                     .is_some_and(|(m, _)| matches!(m, super::expr::CallArgMarker::Inout))
                     && self.in_closure_body(n) =>
             {
-                self.place_in(t.child(n, 0), ctx)
+                self.place_rec(t.child(n, 0), ctx)
             }
             K::Name => {
                 let id = self.tokens.get_identifier(t.token(n).expect("a name"));
@@ -1753,7 +1797,7 @@ impl<'a> Checker<'a> {
             }
             // `&x.#insert(m.ident())`: the spliced name is read as it is elsewhere, and the base must be writable
             K::Member if t.kind(t.child(n, 1)) == K::Insert => {
-                self.place_in(t.child(n, 0), ctx)?;
+                self.place_rec(t.child(n, 0), ctx)?;
                 match self.value(n)? {
                     Val::Typed(ty) => Ok(ty),
                     _ => Err(Visit::Error),
@@ -1817,7 +1861,7 @@ impl<'a> Checker<'a> {
                         .transpose()?;
                     let direct_tuple = self.tuple_field(ty, field).is_some();
                     if matches!(own, Some(FieldLookup::Found(_))) || direct_tuple {
-                        let base = self.place_in(base_node, ctx)?;
+                        let base = self.place_rec(base_node, ctx)?;
                         if let Some(r) = self.tuple_field(base, field) {
                             return r;
                         }
@@ -1849,7 +1893,7 @@ impl<'a> Checker<'a> {
                                 return self.needs_unsafe(n, "mutating through a pointer", help);
                             }
                             if i == 0 && step.mut_requires_inout_self {
-                                self.place_in(base_node, ctx)?;
+                                self.place_rec(base_node, ctx)?;
                             }
                             deref_steps.push(step.action(super::side::DerefUseMode::Mut));
                             cur_ty = step.target;
@@ -1885,7 +1929,7 @@ impl<'a> Checker<'a> {
                         return self.problem(field, p);
                     }
                 }
-                let base = self.place_in(base_node, ctx)?;
+                let base = self.place_rec(base_node, ctx)?;
                 if let Some(r) = self.tuple_field(base, field) {
                     return r;
                 }
@@ -1919,10 +1963,10 @@ impl<'a> Checker<'a> {
                         if let Some(step0) = self.deref_step(ty)?
                             && step0.mut_requires_inout_self
                         {
-                            self.place_in(base, ctx)?;
+                            self.place_rec(base, ctx)?;
                         }
                     } else {
-                        self.place_in(base, ctx)?;
+                        self.place_rec(base, ctx)?;
                     }
                 }
                 match self.side.state(n) {
@@ -1951,7 +1995,7 @@ impl<'a> Checker<'a> {
                                     t.nodes(n).nth(1)
                                 };
                                 if let Some(rn) = recv_node {
-                                    self.place_in(rn, ctx)?;
+                                    self.place_rec(rn, ctx)?;
                                 }
                             }
                             true
@@ -1995,7 +2039,7 @@ impl<'a> Checker<'a> {
                                 if self_has_mb
                                     && let Some(rn) = recv_node
                                 {
-                                    self.place_in(rn, ctx)?;
+                                    self.place_rec(rn, ctx)?;
                                 }
                                 self.side.set_call_mode(
                                     n,
@@ -2038,7 +2082,7 @@ impl<'a> Checker<'a> {
                                         }
                                     }
                                     if args_ok && self.any_method_fits_vals(n, &mut_ms, &vals)? {
-                                        self.place_in(recv_node, ctx)?;
+                                        self.place_rec(recv_node, ctx)?;
                                         let _ = self.resolve_methods(n, super::CalleeDesc::Method(mname), &mut_ms, &vals)?;
                                         true
                                     } else {
@@ -2097,7 +2141,7 @@ impl<'a> Checker<'a> {
                             return self.needs_unsafe(n, "mutating through a pointer", help);
                         }
                         if step.mut_requires_inout_self {
-                            self.place_in(operand, ctx)?;
+                            self.place_rec(operand, ctx)?;
                         }
                         self.side.set_deref_plan(
                             n,

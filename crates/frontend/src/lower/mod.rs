@@ -13,6 +13,7 @@ pub(crate) mod diagnostics;
 mod dyn_;
 mod expr;
 mod generic;
+mod invariant;
 mod rewrite;
 pub(crate) mod types;
 pub(crate) mod typeinfo;
@@ -1779,6 +1780,7 @@ impl Lowerer {
             dil_value_params: smallvec::SmallVec::new(),
             dil_unsigned_mask: 0,
             closure_param_by_ptr: None,
+            restore: None,
             core,
             params: Vec::new(),
             slots: Vec::new(),
@@ -2423,6 +2425,7 @@ impl Lowerer {
             dil_value_params: smallvec::SmallVec::new(),
             dil_unsigned_mask: 0,
                 closure_param_by_ptr: None,
+                restore: None,
                 core: &cl.body,
                 params: Vec::new(),
                 slots: Vec::new(),
@@ -2654,6 +2657,9 @@ impl Lowerer {
                     failed = Some(e);
                 } else if !b.is_terminated() {
                     if result.is_none() {
+                        if let Err(e) = fx.lower_posts(self, b, source, None, false) {
+                            failed = Some(e);
+                        }
                         b.ret(&[]);
                     } else {
                         b.op("llvm.unreachable").build();
@@ -2841,6 +2847,8 @@ pub(super) struct FnCx<'a> {
     pub(super) dil_unsigned_mask: u64,
     /// Per-parameter by-ptr flags when lowering a [`ClosureBody`] (`param 0 = %env` is `false`).
     pub(super) closure_param_by_ptr: Option<smallvec::SmallVec<[bool; 4]>>,
+    /// Where this body shows the `@invariant`s it breaks again (found when first needed).
+    pub(super) restore: Option<Box<invariant::Restore>>,
     /// The body without its sugar: what is lowered.
     pub(super) core: &'a crate::desugar::core::Body,
     pub(super) params: Vec<Option<Value>>,
