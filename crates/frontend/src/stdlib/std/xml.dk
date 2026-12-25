@@ -460,6 +460,9 @@ Reader :: struct {
     /// Set after `<a/>`, whose `end` event is still to come.
     @private(file)
     pendingEnd: bool,
+    /// Whether a `<!DOCTYPE` before the root is still to be skipped, not rejected.
+    @private(file)
+    skipDoctype: bool,
 }
 
 extend Reader {
@@ -473,7 +476,15 @@ extend Reader {
             attrs = Vec(Attribute).new(),
             seenRoot = false,
             pendingEnd = false,
+            skipDoctype = false,
         }
+    }
+
+    /// Skips one `<!DOCTYPE ...>` before the root, where files written by drawing tools have one,
+    /// in place of rejecting it. Nothing it declares is read, so a reference to an entity of its
+    /// own is still an error.
+    allowDoctype :: fn(inout self) {
+        self.skipDoctype = true
     }
 
     /// The attributes of the last `start` event.
@@ -602,7 +613,13 @@ extend Reader {
                 return self.cdataSection()
             }
             if self.matches(self.pos, "<!DOCTYPE") {
-                return self.err(.doctypeUnsupported, self.pos)
+                if !self.skipDoctype || self.seenRoot {
+                    return self.err(.doctypeUnsupported, self.pos)
+                }
+                // only one, so this goes one call deep
+                self.skipDoctype = false
+                self.passDoctype()?
+                return self.next()
             }
             return self.err(.unexpectedChar, self.pos + 1usize)
         }
@@ -610,6 +627,37 @@ extend Reader {
             return self.instruction()
         }
         return self.startTag()
+    }
+
+    /// Moves past the `<!DOCTYPE` here: to the `>` outside its quotes, comments and `[...]`.
+    @private(file)
+    passDoctype :: fn(inout self) -> Result(bool, XmlError) {
+        n := self.src.len()
+        quote := 0u8
+        subset := false
+        i := self.pos + 9usize
+        while i < n {
+            b := self.at(i)
+            if quote != 0u8 {
+                if b == quote {
+                    quote = 0u8
+                }
+            } else if b == b'"' || b == b'\'' {
+                quote = b
+            } else if b == b'[' {
+                subset = true
+            } else if b == b']' {
+                subset = false
+            } else if b == b'>' && !subset {
+                self.pos = i + 1usize
+                return .ok(true)
+            } else if self.matches(i, "<!--") {
+                found := self.findClose(i + 4usize, b'-', "-->")?
+                i = found.0 + 2usize
+            }
+            i += 1usize
+        }
+        return .err(XmlError.{ kind = .unexpectedEof, offset = n })
     }
 
     @private(file)
@@ -1769,4 +1817,20 @@ refuses :: fn(node: move Node, expected: XmlWriteError) -> bool {
     ctrl := Node.element("a")
     ctrl.append(Node.text("\u{1}"))
     assert(refuses(ctrl, .invalidChar))
+}
+
+#[test]
+`xml reader skips a doctype when asked` :: fn() {
+    src := "<?xml version='1.0'?><!DOCTYPE a PUBLIC \"x>y\" [<!ENTITY e \">]\"><!-- ]> ' -->]><a/>"
+    assert(fails(src, .doctypeUnsupported))
+    reader := Reader.new(src)
+    reader.allowDoctype()
+    assert(reader.next() is .ok(.instruction(_)))
+    assert(reader.next() is .ok(.start("a")))
+    twice := Reader.new("<!DOCTYPE a><!DOCTYPE a><a/>")
+    twice.allowDoctype()
+    assert(twice.next() is .err(_))
+    cut := Reader.new("<!DOCTYPE a [")
+    cut.allowDoctype()
+    assert(cut.next() is .err(_))
 }

@@ -18,12 +18,14 @@ use std.core.base
 use std.core.geom.{ Affine2, Rect, Size }
 use std.core.geom.vec
 use std.core.option.{ Option }
+use std.core.slice.{ Slice }
 use std.core.test.{ test }
 use.syntax std.core.syntax
 use std.gfx.color.{ Color, CornerRadius, LineCap, LineJoin, Paint, Stroke }
 use std.gfx.display_list.{ Canvas }
 use std.gfx.path.{ Path }
 use std.string.{ String }
+use std.xml.{ Attribute, Reader }
 
 // MARK: SVG Paint & Shape Model
 
@@ -576,50 +578,30 @@ parseSvgColor :: fn(s: str) -> SvgColor {
     return .currentColor
 }
 
+/// The decoded value of the attribute called `name`.
 @private(file)
-findAttr :: fn(tag: str, name: str) -> Option(str) {
-    tb := tag.asBytes()
-    nb := name.asBytes()
-    if nb.len() == 0usize || tb.len() < nb.len() + 3usize { return .none }
-    i := 0usize
-    while i + nb.len() + 2usize <= tb.len() {
-        // Ensure attribute name starts on a whitespace boundary.
-        if i > 0usize && !isWs(tb[i - 1usize]) {
-            i += 1usize
-            continue
+findAttr :: fn(attrs: Slice(Attribute), name: str) -> Option(String) {
+    for i in 0usize..attrs.len() {
+        if attrs[i].name == name {
+            return .some(attrs[i].value.decode())
         }
-        matched := true
-        for j in 0usize..nb.len() {
-            if tb[i + j] != nb[j] {
-                matched = false
-                break
-            }
-        }
-        if matched {
-            p := i + nb.len()
-            while p < tb.len() && isWs(tb[p]) { p += 1usize }
-            if p < tb.len() && tb[p] == b'=' {
-                p += 1usize
-                while p < tb.len() && isWs(tb[p]) { p += 1usize }
-                if p < tb.len() && (tb[p] == b'"' || tb[p] == b'\'') {
-                    quote := tb[p]
-                    p += 1usize
-                    valStart := p
-                    while p < tb.len() && tb[p] != quote { p += 1usize }
-                    return .some(tag.slice(valStart, p))
-                }
-            }
-        }
-        i += 1usize
     }
     return .none
 }
 
 @private(file)
-parseAttrF32 :: fn(tag: str, name: str, fallback: f32) -> f32 {
-    if findAttr(tag, name) is .some(v) {
+parseCap :: fn(s: str) -> LineCap =
+    if s == "round" { LineCap.round } else if s == "square" { LineCap.square } else { LineCap.butt }
+
+@private(file)
+parseJoin :: fn(s: str) -> LineJoin =
+    if s == "round" { LineJoin.round } else if s == "bevel" { LineJoin.bevel } else { LineJoin.miter }
+
+@private(file)
+parseAttrF32 :: fn(attrs: Slice(Attribute), name: str, fallback: f32) -> f32 {
+    if findAttr(attrs, name) is .some(v) {
         pos := 0usize
-        if parseSvgNumber(v.asBytes(), &pos) is .some(n) {
+        if parseSvgNumber(v.view().asBytes(), &pos) is .some(n) {
             return n
         }
     }
@@ -650,10 +632,12 @@ parsePointsPath :: fn(pts: str, closed: bool) -> Path {
 
 extend SvgDocument {
     /// Parses a complete `<svg>...</svg>` XML string into an [`SvgDocument`].
+    ///
+    /// A document that stops being well-formed XML part way keeps the shapes before that point.
     parse :: fn(xml: str) -> Self {
         doc := SvgDocument.{}
-        b := xml.asBytes()
-        pos := 0usize
+        reader := Reader.new(xml)
+        reader.allowDoctype()
 
         // Root inherited defaults from `<svg ...>`.
         rootFill := SvgColor.currentColor
@@ -662,46 +646,17 @@ extend SvgDocument {
         rootCap := LineCap.butt
         rootJoin := LineJoin.miter
 
-        while pos < b.len() {
-            while pos < b.len() && b[pos] != b'<' { pos += 1usize }
-            if pos >= b.len() { break }
-            pos += 1usize
-            if pos >= b.len() { break }
-            if b[pos] == b'/' || b[pos] == b'!' || b[pos] == b'?' {
-                while pos < b.len() && b[pos] != b'>' { pos += 1usize }
-                if pos < b.len() { pos += 1usize }
-                continue
+        while reader.next() is .ok(event) && !(event is .eof) {
+            tagName := match event {
+                .start(name) => name,
+                _ => continue,
             }
-
-            tagStart := pos
-            inQuote := 0u8
-            while pos < b.len() {
-                c := b[pos]
-                if inQuote != 0u8 {
-                    if c == inQuote { inQuote = 0u8 }
-                } else {
-                    if c == b'"' || c == b'\'' {
-                        inQuote = c
-                    } else if c == b'>' {
-                        break
-                    }
-                }
-                pos += 1usize
-            }
-            tagStr := xml.slice(tagStart, pos)
-            if pos < b.len() { pos += 1usize }
-
-            tb := tagStr.asBytes()
-            nameEnd := 0usize
-            while nameEnd < tb.len() && !isWs(tb[nameEnd]) && tb[nameEnd] != b'/' {
-                nameEnd += 1usize
-            }
-            tagName := tagStr.slice(0usize, nameEnd)
+            attrs := reader.attributes()
 
             if tagName == "svg" {
-                if findAttr(tagStr, "viewBox") is .some(vb) {
+                if findAttr(attrs, "viewBox") is .some(vb) {
                     vp := 0usize
-                    vbb := vb.asBytes()
+                    vbb := vb.view().asBytes()
                     if parseSvgNumber(vbb, &vp) is .some(vx)
                         && parseSvgNumber(vbb, &vp) is .some(vy)
                         && parseSvgNumber(vbb, &vp) is .some(vw)
@@ -710,18 +665,18 @@ extend SvgDocument {
                         doc.viewBox = Rect.new(vx, vy, vw.max(0.001), vh.max(0.001))
                     }
                 } else {
-                    w := parseAttrF32(tagStr, "width", 24.0)
-                    h := parseAttrF32(tagStr, "height", 24.0)
+                    w := parseAttrF32(attrs, "width", 24.0)
+                    h := parseAttrF32(attrs, "height", 24.0)
                     doc.viewBox = Rect.new(0.0, 0.0, w.max(0.001), h.max(0.001))
                 }
-                if findAttr(tagStr, "fill") is .some(f) { rootFill = parseSvgColor(f) }
-                if findAttr(tagStr, "stroke") is .some(st) { rootStroke = parseSvgColor(st) }
-                rootStrokeW = parseAttrF32(tagStr, "stroke-width", rootStrokeW)
-                if findAttr(tagStr, "stroke-linecap") is .some(lc) {
-                    rootCap = if lc == "round" { LineCap.round } else if lc == "square" { LineCap.square } else { LineCap.butt }
+                if findAttr(attrs, "fill") is .some(f) { rootFill = parseSvgColor(f.view()) }
+                if findAttr(attrs, "stroke") is .some(st) { rootStroke = parseSvgColor(st.view()) }
+                rootStrokeW = parseAttrF32(attrs, "stroke-width", rootStrokeW)
+                if findAttr(attrs, "stroke-linecap") is .some(lc) {
+                    rootCap = parseCap(lc.view())
                 }
-                if findAttr(tagStr, "stroke-linejoin") is .some(lj) {
-                    rootJoin = if lj == "round" { LineJoin.round } else if lj == "bevel" { LineJoin.bevel } else { LineJoin.miter }
+                if findAttr(attrs, "stroke-linejoin") is .some(lj) {
+                    rootJoin = parseJoin(lj.view())
                 }
                 continue
             }
@@ -729,23 +684,23 @@ extend SvgDocument {
             shapePath := Path.new()
             hasShape := false
             if tagName == "path" {
-                if findAttr(tagStr, "d") is .some(d) {
-                    shapePath = parseSvgPath(d)
+                if findAttr(attrs, "d") is .some(d) {
+                    shapePath = parseSvgPath(d.view())
                     hasShape = !shapePath.isEmpty()
                 }
             } else if tagName == "circle" {
-                cx := parseAttrF32(tagStr, "cx", 0.0)
-                cy := parseAttrF32(tagStr, "cy", 0.0)
-                r := parseAttrF32(tagStr, "r", 0.0)
+                cx := parseAttrF32(attrs, "cx", 0.0)
+                cy := parseAttrF32(attrs, "cy", 0.0)
+                r := parseAttrF32(attrs, "r", 0.0)
                 if r > 0.0 {
                     shapePath.addCircle(f32x2.new(cx, cy), r)
                     hasShape = true
                 }
             } else if tagName == "ellipse" {
-                cx := parseAttrF32(tagStr, "cx", 0.0)
-                cy := parseAttrF32(tagStr, "cy", 0.0)
-                rx := parseAttrF32(tagStr, "rx", 0.0)
-                ry := parseAttrF32(tagStr, "ry", 0.0)
+                cx := parseAttrF32(attrs, "cx", 0.0)
+                cy := parseAttrF32(attrs, "cy", 0.0)
+                rx := parseAttrF32(attrs, "rx", 0.0)
+                ry := parseAttrF32(attrs, "ry", 0.0)
                 if rx > 0.0 && ry > 0.0 {
                     shapePath.moveTo(f32x2.new(cx + rx, cy))
                     appendSvgArc(&shapePath, cx + rx, cy, rx, ry, 0.0, false, true, cx - rx, cy)
@@ -754,11 +709,11 @@ extend SvgDocument {
                     hasShape = true
                 }
             } else if tagName == "rect" {
-                x := parseAttrF32(tagStr, "x", 0.0)
-                y := parseAttrF32(tagStr, "y", 0.0)
-                w := parseAttrF32(tagStr, "width", 0.0)
-                h := parseAttrF32(tagStr, "height", 0.0)
-                rx := parseAttrF32(tagStr, "rx", 0.0)
+                x := parseAttrF32(attrs, "x", 0.0)
+                y := parseAttrF32(attrs, "y", 0.0)
+                w := parseAttrF32(attrs, "width", 0.0)
+                h := parseAttrF32(attrs, "height", 0.0)
+                rx := parseAttrF32(attrs, "rx", 0.0)
                 if w > 0.0 && h > 0.0 {
                     if rx > 0.0 {
                         shapePath.addRoundedRect(Rect.new(x, y, w, h), CornerRadius.all(rx))
@@ -768,46 +723,46 @@ extend SvgDocument {
                     hasShape = true
                 }
             } else if tagName == "line" {
-                x1 := parseAttrF32(tagStr, "x1", 0.0)
-                y1 := parseAttrF32(tagStr, "y1", 0.0)
-                x2 := parseAttrF32(tagStr, "x2", 0.0)
-                y2 := parseAttrF32(tagStr, "y2", 0.0)
+                x1 := parseAttrF32(attrs, "x1", 0.0)
+                y1 := parseAttrF32(attrs, "y1", 0.0)
+                x2 := parseAttrF32(attrs, "x2", 0.0)
+                y2 := parseAttrF32(attrs, "y2", 0.0)
                 shapePath.moveTo(f32x2.new(x1, y1))
                 shapePath.lineTo(f32x2.new(x2, y2))
                 hasShape = true
             } else if tagName == "polyline" {
-                if findAttr(tagStr, "points") is .some(pts) {
-                    shapePath = parsePointsPath(pts, false)
+                if findAttr(attrs, "points") is .some(pts) {
+                    shapePath = parsePointsPath(pts.view(), false)
                     hasShape = !shapePath.isEmpty()
                 }
             } else if tagName == "polygon" {
-                if findAttr(tagStr, "points") is .some(pts) {
-                    shapePath = parsePointsPath(pts, true)
+                if findAttr(attrs, "points") is .some(pts) {
+                    shapePath = parsePointsPath(pts.view(), true)
                     hasShape = !shapePath.isEmpty()
                 }
             }
 
             if hasShape {
-                fill := match findAttr(tagStr, "fill") {
-                    .some(f) => parseSvgColor(f),
+                fill := match findAttr(attrs, "fill") {
+                    .some(f) => parseSvgColor(f.view()),
                     .none => rootFill,
                 }
-                stroke := match findAttr(tagStr, "stroke") {
-                    .some(st) => parseSvgColor(st),
+                stroke := match findAttr(attrs, "stroke") {
+                    .some(st) => parseSvgColor(st.view()),
                     .none => rootStroke,
                 }
-                sw := parseAttrF32(tagStr, "stroke-width", rootStrokeW)
-                cap := match findAttr(tagStr, "stroke-linecap") {
-                    .some(lc) => if lc == "round" { LineCap.round } else if lc == "square" { LineCap.square } else { LineCap.butt },
+                sw := parseAttrF32(attrs, "stroke-width", rootStrokeW)
+                cap := match findAttr(attrs, "stroke-linecap") {
+                    .some(lc) => parseCap(lc.view()),
                     .none => rootCap,
                 }
-                join := match findAttr(tagStr, "stroke-linejoin") {
-                    .some(lj) => if lj == "round" { LineJoin.round } else if lj == "bevel" { LineJoin.bevel } else { LineJoin.miter },
+                join := match findAttr(attrs, "stroke-linejoin") {
+                    .some(lj) => parseJoin(lj.view()),
                     .none => rootJoin,
                 }
-                op := parseAttrF32(tagStr, "opacity", 1.0).clamp(0.0, 1.0)
-                fOp := parseAttrF32(tagStr, "fill-opacity", 1.0).clamp(0.0, 1.0)
-                sOp := parseAttrF32(tagStr, "stroke-opacity", 1.0).clamp(0.0, 1.0)
+                op := parseAttrF32(attrs, "opacity", 1.0).clamp(0.0, 1.0)
+                fOp := parseAttrF32(attrs, "fill-opacity", 1.0).clamp(0.0, 1.0)
+                sOp := parseAttrF32(attrs, "stroke-opacity", 1.0).clamp(0.0, 1.0)
                 doc.shapes.push(SvgShape.{
                     path = shapePath,
                     fill = fill,
@@ -933,4 +888,18 @@ drawSvgPath :: fn(
     doc.draw(&c, Rect.new(0.0, 0.0, 48.0, 48.0), tint = Color.white())
     dl := c.finish()
     assert(dl.cmdCount() == 4usize) // pushTransform + 2 strokePath + popTransform
+}
+
+#[test]
+`svg document parser reads what drawing tools write` :: fn() {
+    xml := "<?xml version=\"1.0\"?><!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"svg11.dtd\"><!-- a > <path d=\"M0 0L9 9\"/> --><svg viewBox=\"0 0 8 8\"><circle r=\"&#50;\"/></svg>"
+    doc := SvgDocument.parse(xml)
+    assert(doc.viewBox.w == 8.0)
+    assert(doc.shapes.len() == 1usize)
+}
+
+#[test]
+`svg document parser keeps the shapes before an error` :: fn() {
+    doc := SvgDocument.parse("<svg><circle r=\"2\"/><path d=\"M0 0L1")
+    assert(doc.shapes.len() == 1usize)
 }
