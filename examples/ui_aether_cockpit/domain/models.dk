@@ -30,7 +30,7 @@ fmtTokensK :: fn(tokens: i64) -> String {
 // MARK: Screens in replies
 
 /// What a button in an agent's screen may ask for. None of them runs anything.
-AGENT_ACTIONS: const [3]str = ["plan.approve", "plan.revise", "changes.review"]
+AGENT_ACTIONS: [3]str : ["plan.approve", "plan.revise", "changes.review"]
 
 /// The part of an agent's instructions that says how to send a screen.
 agentScreenRules :: fn() -> String {
