@@ -4,7 +4,9 @@
 //! highlighter and stylesheet of the API reference. They are written flat (`book-*.html`,
 //! `tutorial-*.html`) so the shared asset paths work from a `file://` URL.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
+use std::sync::LazyLock;
 
 use super::render::{html_escape, inline_md_to_html, markdown_to_html, render_layout};
 
@@ -13,18 +15,21 @@ struct Book {
     home: &'static str,
     title: &'static str,
     summary: &'static str,
+    /// The books of one family share a sidebar: the language's, or the IR's.
+    ir: bool,
     /// `(page, Markdown)` in reading order. A chapter starts with its `# Title`.
-    chapters: &'static [(&'static str, &'static str)],
+    chapters: Vec<(Cow<'static, str>, Cow<'static, str>)>,
 }
 
 macro_rules! chapters {
     ($($page:literal),* $(,)?) => {
-        &[$(($page, include_str!(concat!("book/", $page, ".md")))),*]
+        vec![$((Cow::Borrowed($page), Cow::Borrowed(include_str!(concat!("book/", $page, ".md"))))),*]
     };
 }
 
-const BOOKS: &[Book] = &[
+static BOOKS: LazyLock<Vec<Book>> = LazyLock::new(|| vec![
     Book {
+        ir: false,
         home: "book",
         title: "The Dark Guide",
         summary: "The language, one topic at a time: from the first program to ownership, generics and concurrency.",
@@ -67,6 +72,7 @@ const BOOKS: &[Book] = &[
         ],
     },
     Book {
+        ir: false,
         home: "comptime",
         title: "Compile time",
         summary: "Run code while compiling, inspect types, and build code: #run, #if, #for, #code and #insert.",
@@ -81,6 +87,7 @@ const BOOKS: &[Book] = &[
         ],
     },
     Book {
+        ir: false,
         home: "project",
         title: "Projects and packages",
         summary: "Configure a build with build.dk and share code with pkg.dk.",
@@ -91,6 +98,7 @@ const BOOKS: &[Book] = &[
         ],
     },
     Book {
+        ir: false,
         home: "tutorial",
         title: "Tutorial",
         summary: "Build a small to-do list step by step.",
@@ -104,6 +112,7 @@ const BOOKS: &[Book] = &[
         ],
     },
     Book {
+        ir: false,
         home: "reference",
         title: "Reference",
         summary: "A cheat sheet, the commands, and where to find things in the standard library.",
@@ -113,7 +122,36 @@ const BOOKS: &[Book] = &[
             "std-overview",
         ],
     },
-];
+    Book {
+        ir: true,
+        home: "ir",
+        title: "The IR guide",
+        summary: "DIL, the compiler's intermediate representation: write it, check it and run it.",
+        chapters: chapters![
+            "ir-getting-started",
+            "ir-syntax",
+            "ir-values-and-types",
+            "ir-control-flow",
+            "ir-memory",
+            "ir-attributes",
+            "ir-passes",
+        ],
+    },
+    Book {
+        ir: true,
+        home: "irref",
+        title: "IR reference",
+        summary: "The syntax, the verifier, the passes, the VM and the JIT, and how to write a dialect.",
+        chapters: super::ir::reference_chapters(),
+    },
+    Book {
+        ir: true,
+        home: "ops",
+        title: "IR operations",
+        summary: "Every operation of every dialect, taken from the dialects themselves.",
+        chapters: super::ir::dialect_chapters(),
+    },
+]);
 
 /// The `# Title` of a chapter and the Markdown after it.
 fn split_title(md: &str) -> (&str, &str) {
@@ -156,17 +194,18 @@ fn to_html(md: &str) -> String {
     markdown_to_html(md, &[], &Default::default())
 }
 
-fn sidebar(active: &str) -> String {
+fn sidebar(active: &str, ir: bool) -> String {
     let mut out = String::new();
-    for book in BOOKS {
+    let (other, title) = if ir { ("book", "The language") } else { ("ir", "The IR (DIL)") };
+    for book in BOOKS.iter().filter(|b| b.ir == ir) {
         let _ = writeln!(
             out,
             "<div class=\"nav-group\">\n  <div class=\"nav-group-title\"><a href=\"{}.html\">{}</a></div>\n  <ul class=\"nav-list\">",
             book.home,
             html_escape(book.title)
         );
-        for (page, md) in book.chapters {
-            let class = if *page == active { " is-active" } else { "" };
+        for (page, md) in &book.chapters {
+            let class = if page == active { " is-active" } else { "" };
             let _ = writeln!(
                 out,
                 "    <li><a class=\"nav-link{class}\" href=\"{page}.html\"><span class=\"nav-link-name\">{}</span></a></li>",
@@ -175,6 +214,7 @@ fn sidebar(active: &str) -> String {
         }
         out.push_str("  </ul>\n</div>\n");
     }
+    let _ = writeln!(out, "<div class=\"nav-group\">\n  <div class=\"nav-group-title\"><a href=\"{other}.html\">{title} →</a></div>\n</div>");
     out
 }
 
@@ -207,7 +247,7 @@ pub(super) fn index_cards() -> String {
     let mut out = String::from(
         "<section class=\"pkg-section\">\n  <div class=\"pkg-section-head\"><h2>Learn Dark</h2></div>\n  <div class=\"module-grid\">\n",
     );
-    for book in BOOKS {
+    for book in BOOKS.iter() {
         card(&mut out, book.home, book.title, book.summary);
     }
     out.push_str("  </div>\n</section>\n");
@@ -217,8 +257,8 @@ pub(super) fn index_cards() -> String {
 /// `(name, href)` of every chapter and section, for the search box.
 pub(super) fn search_entries() -> Vec<(String, String)> {
     let mut entries = Vec::new();
-    for book in BOOKS {
-        for (page, md) in book.chapters {
+    for book in BOOKS.iter() {
+        for (page, md) in &book.chapters {
             let (title, body) = split_title(md);
             let title = title.to_owned();
             for (heading, _) in sections(body).1 {
@@ -233,13 +273,13 @@ pub(super) fn search_entries() -> Vec<(String, String)> {
 /// The home page of each book and a page for each chapter.
 pub(super) fn pages(site_name: &str) -> Vec<(String, String)> {
     let mut files = Vec::new();
-    for book in BOOKS {
+    for book in BOOKS.iter() {
         let mut body = format!(
             "<div class=\"page-eyebrow\">Learn Dark</div>\n<h1>{}</h1>\n<div class=\"lead\"><p>{}</p></div>\n<div class=\"module-grid\">\n",
             html_escape(book.title),
             html_escape(book.summary)
         );
-        for (page, md) in book.chapters {
+        for (page, md) in &book.chapters {
             let (title, rest) = split_title(md);
             let first = sections(rest).0;
             let summary = first.trim().split("\n\n").next().unwrap_or("");
@@ -260,13 +300,14 @@ pub(super) fn pages(site_name: &str) -> Vec<(String, String)> {
             };
             (
                 format!("{page}.html"),
-                render_layout(&format!("{title} — {}", book.title), site_name, class, &crumb, &sidebar(page), body, toc, pager),
+                render_layout(&format!("{title} — {}", book.title), site_name, class, &crumb, &sidebar(page, book.ir), body, toc, pager),
             )
         };
-        let first = book.chapters.first().copied();
+        let first = book.chapters.first().map(|(p, m)| (p.as_ref(), m.as_ref()));
         files.push(layout(book.home, book.title, "is-index", &body, "", &pager(None, first)));
 
         for (i, (page, md)) in book.chapters.iter().enumerate() {
+            let at = |j: usize| book.chapters.get(j).map(|(p, m)| (p.as_ref(), m.as_ref()));
             let (title, rest) = split_title(md);
             let (lead, parts) = sections(rest);
             let mut body = format!(
@@ -291,8 +332,8 @@ pub(super) fn pages(site_name: &str) -> Vec<(String, String)> {
                     "<aside class=\"toc\" aria-label=\"On this page\">\n  <div class=\"toc-title\">On this page</div>\n  <ul class=\"toc-list\">\n{toc}  </ul>\n</aside>\n"
                 );
             }
-            let prev = i.checked_sub(1).map(|j| book.chapters[j]);
-            let next = book.chapters.get(i + 1).copied();
+            let prev = i.checked_sub(1).and_then(at);
+            let next = at(i + 1);
             files.push(layout(page, title, "is-book", &body, &toc, &pager(prev, next)));
         }
     }

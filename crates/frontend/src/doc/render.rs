@@ -2873,6 +2873,65 @@ fn highlight_dark(src: &str) -> String {
     highlight_dark_linked(src, None)
 }
 
+/// Highlights DIL: `%values`, `@symbols`, `^blocks`, `!types` and `#attributes`, operation names, builtin types,
+/// numbers, strings and comments.
+fn highlight_dil(src: &str) -> String {
+    let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$');
+    let scalar = |w: &str| {
+        matches!(w, "index" | "none" | "bf16" | "tf32" | "memref" | "tensor" | "vector" | "tuple" | "complex")
+            || w.strip_prefix(['i', 'f']).is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    let mut out = String::with_capacity(src.len() * 2);
+    let mut rest = src;
+    while let Some(first) = rest.chars().next() {
+        let run = |from: usize, keep: &dyn Fn(char) -> bool| rest[from..].find(|c: char| !keep(c)).map_or(rest.len(), |n| from + n);
+        let (len, class) = if rest.starts_with("//") {
+            (rest.find('\n').unwrap_or(rest.len()), "tok-cmt")
+        } else if first == '"' {
+            let mut escaped = false;
+            let close = rest[1..].find(|c| {
+                let close = c == '"' && !escaped;
+                escaped = c == '\\' && !escaped;
+                close
+            });
+            (close.map_or(rest.len(), |n| n + 2), "tok-str")
+        } else if matches!(first, '%' | '@' | '^' | '!' | '#') {
+            let class = match first {
+                '@' => "tok-fn",
+                '!' => "tok-type",
+                '#' => "tok-attr",
+                '^' => "tok-kw",
+                _ => "",
+            };
+            (run(1, &word), class)
+        } else if first.is_ascii_digit() {
+            // a number, or a shape such as `2x3xi32`
+            (run(0, &|c| c.is_ascii_alphanumeric() || c == '.' || c == '_'), "tok-num")
+        } else if first.is_ascii_alphabetic() || first == '_' {
+            let len = run(0, &word);
+            let w = &rest[..len];
+            let class = if w.contains('.') {
+                "tok-kw"
+            } else if scalar(w) {
+                "tok-type"
+            } else {
+                ""
+            };
+            (len, class)
+        } else {
+            (first.len_utf8(), "")
+        };
+        let text = html_escape(&rest[..len]);
+        if class.is_empty() {
+            out.push_str(&text);
+        } else {
+            let _ = write!(out, "<span class=\"{class}\">{text}</span>");
+        }
+        rest = &rest[len..];
+    }
+    out
+}
+
 /// Highlights Dark code and wraps recognized type identifiers in clickable `<a>` links when
 /// `type_links` maps the type name to its documentation href.
 fn highlight_dark_linked(src: &str, type_links: Option<&HashMap<String, String>>) -> String {
@@ -3085,6 +3144,8 @@ pub(super) fn markdown_to_html(
             let is_dark = parsed_lang.is_empty() || parsed_lang == "dark";
             let rendered_code = if is_dark {
                 highlight_dark_linked(&code, Some(type_links))
+            } else if parsed_lang == "dil" {
+                highlight_dil(&code)
             } else {
                 html_escape(&code)
             };
@@ -3315,7 +3376,8 @@ pub(super) fn inline_md_to_html(text: &str, links: &[(String, String)]) -> Strin
         if bytes[i] == b'[' && bytes.get(i + 1) == Some(&b'`') {
             if let Some(end_tick) = text[i + 2..].find('`') {
                 let end = i + 2 + end_tick;
-                if bytes.get(end + 1) == Some(&b']') {
+                // followed by `(`, it is a Markdown link whose label is code
+                if bytes.get(end + 1) == Some(&b']') && bytes.get(end + 2) != Some(&b'(') {
                     let target = text[i + 2..end].trim();
                     if let Some((_, href)) = links.iter().find(|(k, _)| k == target) {
                         let _ = write!(
@@ -3339,8 +3401,16 @@ pub(super) fn inline_md_to_html(text: &str, links: &[(String, String)]) -> Strin
             && let Some(end) = text[i + 3 + mid..].find(')')
         {
             let label = inline_md_to_html(&text[i + 1..i + 1 + mid], &[]);
-            let href = &text[i + 3 + mid..i + 3 + mid + end];
-            let _ = write!(out, "<a href=\"{}\">{label}</a>", html_escape(href));
+            let target = &text[i + 3 + mid..i + 3 + mid + end];
+            // an item's name (`Self.raw`) in place of an address: its page if it is a known link, else no link
+            let is_address = target.contains('/') || target.contains('#') || target.ends_with(".html");
+            let href = links.iter().find(|(k, _)| k == target).map(|(_, href)| href.as_str()).or(is_address.then_some(target));
+            match href {
+                Some(href) => {
+                    let _ = write!(out, "<a href=\"{}\">{label}</a>", html_escape(href));
+                }
+                None => out.push_str(&label),
+            }
             i += 4 + mid + end;
             continue;
         }

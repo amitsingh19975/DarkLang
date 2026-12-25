@@ -23,6 +23,7 @@ use crate::ids::{EntityId, FileId};
 use crate::syntax::Tokens;
 
 mod book;
+mod ir;
 pub mod extract;
 pub mod facts;
 pub mod links;

@@ -2,11 +2,17 @@
 //! refused, for `dark error`, with its code for `dark error(E1)`, or stops, for `dark panic`; `dark ignore` is a
 //! fragment that is only shown), and the ```` ```output ```` block under it
 //! is what it really printed.
+//! A ```` ```dil ```` sample is IR: it runs `@main`, or is only checked without one; `dil pass(P)` shows the
+//! program after the passes `P`.
 
 use std::path::Path;
 use std::process::Command;
 
 struct Sample {
+    /// Whether it is IR (a `dil` fence).
+    ir: bool,
+    /// The passes of a `dil pass(..)` sample.
+    passes: Option<String>,
     /// `""`, `"error"` or `"panic"`.
     kind: String,
     /// The diagnostic a refused program must report.
@@ -26,8 +32,14 @@ fn samples(markdown: &str) -> Vec<Sample> {
             continue;
         };
         let body: String = lines.by_ref().take_while(|l| *l != "```").map(|l| format!("{l}\n")).collect();
-        if let Some(kind) = info.strip_prefix("dark") {
+        let ir = info.strip_prefix("dil");
+        if let Some(kind) = ir.or_else(|| info.strip_prefix("dark")) {
             let mut kind = kind.trim().to_owned();
+            let mut passes = None;
+            if let Some(list) = kind.strip_prefix("pass(").and_then(|k| k.strip_suffix(')')) {
+                passes = Some(list.to_owned());
+                kind = String::new();
+            }
             let mut error = None;
             if let Some(code) = kind.strip_prefix("error(").and_then(|k| k.strip_suffix(')')) {
                 error = Some(code.to_owned());
@@ -37,7 +49,7 @@ fn samples(markdown: &str) -> Vec<Sample> {
                 after_sample = false;
                 continue;
             }
-            samples.push(Sample { kind, error, code: body, output: String::new() });
+            samples.push(Sample { ir: ir.is_some(), passes, kind, error, code: body, output: String::new() });
             after_sample = true;
             continue;
         }
@@ -56,6 +68,7 @@ fn shown(sample: &Sample, stdout: &str, stderr: &str) -> String {
         "error" => stderr.to_owned(),
         "panic" => stderr.split("\nbacktrace").next().unwrap_or_default().to_owned(),
         _ if sample.code.contains("#[test]") => String::new(),
+        _ if sample.ir => stdout.to_owned(),
         _ => stdout
             .lines()
             .filter(|l| !(l.starts_with("main$") || l.starts_with("__start$")))
@@ -83,10 +96,23 @@ fn guide_samples_do_what_the_pages_say() {
             count += 1;
             let dir = out.join(format!("{chapter}_{i}"));
             std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("main.dk"), &sample.code).unwrap();
+            let file = if sample.ir { "main.dil" } else { "main.dk" };
+            std::fs::write(dir.join(file), &sample.code).unwrap();
             let mut dark = Command::new(env!("CARGO_BIN_EXE_dark"));
-            dark.arg("main.dk").current_dir(&dir);
-            if sample.code.contains("\nmain ::") || sample.code.starts_with("main ::") {
+            dark.current_dir(&dir);
+            if sample.ir {
+                dark.arg("dil");
+            }
+            dark.arg(file);
+            if let Some(passes) = &sample.passes {
+                dark.args(["--pipeline", passes, "--dump-ir"]);
+            } else if sample.ir {
+                if sample.kind != "error" && sample.code.contains("func.func @main(") {
+                    dark.args(["--run", "main"]);
+                } else {
+                    dark.arg("--check");
+                }
+            } else if sample.code.contains("\nmain ::") || sample.code.starts_with("main ::") {
                 dark.args(["--run", "main"]);
                 if sample.kind.is_empty() {
                     dark.arg("--fail-on-leaks");
@@ -113,4 +139,35 @@ fn guide_samples_do_what_the_pages_say() {
     }
     assert!(count > 80, "found only {count} samples");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The examples on the dialects' pages: each, put into what its page's `dil setup` block declares, passes `--check`.
+#[test]
+fn every_dialect_example_checks() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/src/doc/dialects");
+    let out = std::env::temp_dir().join(format!("dark-dialect-examples-{}.dil", std::process::id()));
+    // what may stand at the top of a module, and so is not put inside a function
+    const TOP: [&str; 7] = ["func.func", "memref.global", "gen.trait", "type.def", "type.trait", "module", "rewrite."];
+    let mut wrong = Vec::new();
+    for entry in std::fs::read_dir(dir).expect("the dialect pages") {
+        let path = entry.expect("a page").path();
+        let md = std::fs::read_to_string(&path).expect("a readable page");
+        let block = |text: &str, fence: &str| text.split_once(fence).and_then(|(_, rest)| rest.split_once("```")).map(|(b, _)| b.to_owned());
+        let setup = block(&md, "```dil setup\n").unwrap_or_else(|| "func.func @example()\n".to_owned());
+        let lines: Vec<&str> = setup.lines().collect();
+        let Some((head, declarations)) = lines.split_last() else { continue };
+        for section in md.split("\n## ").skip(1) {
+            let Some(example) = block(section, "```dil\n") else { continue };
+            let whole = TOP.iter().any(|t| example.starts_with(t)) || example.contains("func.func");
+            let declarations = declarations.join("\n");
+            let text = if whole { format!("{declarations}\n{example}") } else { format!("{declarations}\n{head} {{\n{example}  func.return\n}}\n") };
+            std::fs::write(&out, text).expect("a temporary file");
+            let run = std::process::Command::new(env!("CARGO_BIN_EXE_dark")).args(["dil", "--check"]).arg(&out).output().expect("run dark");
+            if !run.status.success() {
+                wrong.push(format!("{}: {}", section.lines().next().unwrap_or_default(), String::from_utf8_lossy(&run.stderr)));
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&out);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

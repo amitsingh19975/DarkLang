@@ -356,6 +356,29 @@ pub fn run_source_with(source: String, job: Job, format: PanicFormat) -> Result<
     run_job_source(source, job)
 }
 
+/// Prints what a run returned: for an IR file the value itself.
+fn show(file: &str, function: &str, args: &[Value], result: &Value) {
+    if file.ends_with(".dil") {
+        println!("{}", plain(result));
+    } else {
+        println!("{function}({args:?}) = {result:?}");
+    }
+}
+
+/// A value as IR writes it: a number, or its fields or lanes in brackets.
+fn plain(value: &Value) -> String {
+    let list = |all: &mut dyn Iterator<Item = Value>| all.map(|v| plain(&v)).collect::<Vec<_>>().join(", ");
+    match value {
+        Value::Int(v) => v.to_string(),
+        Value::Float(v) => format!("{v:?}"),
+        Value::Wide(v) => v.to_string(),
+        Value::BigFloat(v) => v.to_string(),
+        Value::Struct(fields) => format!("{{{}}}", list(&mut fields.iter().cloned())),
+        Value::Vector(lanes) => format!("[{}]", list(&mut lanes.iter().cloned())),
+        Value::Simd(_) => format!("{value:?}"),
+    }
+}
+
 /// Loads `built` into `vm`, as what `job` says it is.
 fn load(vm: &Vm, built: &dark_lang_dil::builder::Built, job: &Job) -> Result<(), String> {
     if job.optimized { vm.add_optimized_named(built, &job.file) } else { vm.add_built_named(built, &job.file) }.map(drop)
@@ -400,7 +423,7 @@ pub fn run_built_with(
             vm.set_leak_report(false);
             stopped(&vm, &e)
         })?;
-        println!("{}({:?}) = {:?}", job.function, job.args, result);
+        show(&job.file, &job.function, &job.args, &result);
         return Ok(job.memory.finish(&vm)?);
     }
     if job.mode == Mode::Dap {
@@ -538,7 +561,7 @@ fn run_job_source(source: String, job: Job) -> Result<(), Failure> {
             vm.set_leak_report(false);
             stopped(&vm, &e)
         })?;
-        println!("{function}({values:?}) = {result:?}");
+        show(&file, &function, &values, &result);
         return Ok(memory.finish(&vm)?);
     }
     if mode == Mode::Dap {
@@ -832,7 +855,7 @@ fn run_tiered_built(
         vm.set_leak_report(false);
         stopped(&vm, &e)
     })?;
-    println!("{function}({args:?}) = {result:?}");
+    show(file, function, args, &result);
     Ok(memory.finish(&vm)?)
 }
 
@@ -876,6 +899,6 @@ fn run_tiered(
         vm.set_leak_report(false);
         stopped(&vm, &e)
     })?;
-    println!("{function}({args:?}) = {result:?}");
+    show(file, function, args, &result);
     Ok(memory.finish(&vm)?)
 }
