@@ -1111,6 +1111,19 @@ impl<'a> Checker<'a> {
             // (condition, ...): the condition is a boolean
             // `#if` waiting for its instance: no arm checked yet
             BuiltinForm::CtIf if self.side.known(captures[0]).is_none() => Visit::Soft,
+            BuiltinForm::LoopCheck => {
+                if self.tokens.get_token_text(self.tree.token(n).expect("a clause's word")) != "invariant" {
+                    return self.measured(&captures);
+                }
+                let bool_ty = match self.default_type(DefaultType::Bool) {
+                    Ok(b) => b,
+                    Err(v) => return v,
+                };
+                match self.expect(captures[0], bool_ty) {
+                    Ok(()) => Visit::Done(self.unit()),
+                    Err(v) => v,
+                }
+            }
             BuiltinForm::If | BuiltinForm::CtIf | BuiltinForm::ElseIf | BuiltinForm::While => {
                 let bool_ty = match self.default_type(DefaultType::Bool) {
                     Ok(b) => b,

@@ -655,6 +655,11 @@ pub mod diganostic_error {
             , help: ["pass a local copy and store it back, or have the function reach " code(name) " only through the parameter"]
             , class: User
         };
+        BadMeasure("E384", ty: &str) {
+            msg: [code("decreases") " and " code("increases") " take an unsigned integer, not " code(ty)]
+            , help: ["give it one that moves one way on every recursive call or loop, such as an unsigned counter"]
+            , class: User
+        };
         OldValue("E376", why: &str) {
             msg: [code("old(..)") " " val(why)]
             , help: ["write " code("old(x)") " in a " code("post") ", of a number or a struct of numbers, to compare with what it was on entry"]

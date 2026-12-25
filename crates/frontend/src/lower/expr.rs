@@ -1207,6 +1207,9 @@ impl<'a> FnCx<'a> {
                 b.br(targets.next, &[]);
                 Ok(None)
             }
+            // (run by the loop, in its header)
+            Kind::Assert { clause: Some("loopChecks"), .. } => Ok(None),
+            Kind::Assert { cond, msg: bound, clause: Some(tag @ ("measureDown" | "measureUp" | "measureUpTo")), .. } => self.lower_measure(lw, b, source, at, tag, *cond, *bound),
             Kind::Assert { cond, msg, loc, labels, clause, stripped } => match *stripped {
                 false => self.lower_assert(lw, b, source, id, at, *cond, *msg, *loc, labels, *clause),
                 // in a structured region there is no branch to take it out by, and nothing there is proved
@@ -2485,6 +2488,33 @@ impl<'a> FnCx<'a> {
             }
         } else {
             emit_assert_body(self, b, sink_trap)?;
+        }
+        Ok(None)
+    }
+
+    /// What a loop says goes down, or up to a bound: a comparison the verifier reads the two sides of. Going up, never
+    /// passing the bound is checked like an `invariant`; going down needs no check.
+    #[inline(never)]
+    fn lower_measure(&mut self, lw: &mut Lowerer, b: &mut Builder, source: u32, at: NodeId, tag: &'static str, value: CoreId, bound: Option<CoreId>) -> Result<Option<Value>, String> {
+        let none = || self.not_yet(at, "a measure of no value");
+        let (missing, value) = (none(), self.lower(lw, b, source, value)?);
+        let value = value.ok_or(missing)?;
+        let bound = match bound {
+            Some(bound) => {
+                let (missing, bound) = (self.not_yet(at, "a measure of no value"), self.lower(lw, b, source, bound)?);
+                Some(bound.ok_or(missing)?)
+            }
+            None => None,
+        };
+        let i1 = b.i1();
+        let (other, predicate) = match bound {
+            Some(bound) => (bound, "ule"),
+            None => (b.const_int(value.ty(), 0), "uge"),
+        };
+        let held = b.op("arith.cmpi").operand(value).operand(other).attr("predicate", Attr::str(predicate)).attr(tag, Attr::unit()).result(i1).build().one();
+        if bound.is_some() {
+            use dark_lang_dil::parser::ir::template::Template;
+            b.trap_unless("contract.requires", held, &Template::new().text("the loop's measure passed its bound"), &[], &[]);
         }
         Ok(None)
     }

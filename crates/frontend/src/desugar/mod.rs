@@ -96,6 +96,8 @@ fn run(
         posts: Vec::new(),
         contract: Vec::new(),
         entry_olds: Vec::new(),
+        measure: None,
+        pending_checks: None,
         olds: Vec::new(),
         parallel_reduces: SmallVec::new(),
         in_reduce: false,
@@ -199,6 +201,7 @@ fn run(
         posts: d.posts.into_boxed_slice(),
         contract: d.contract.into_boxed_slice(),
         olds: d.entry_olds.into_boxed_slice(),
+        measure: d.measure,
         root,
     };
     mark_closure_escapes(s, &mut body);
@@ -1137,6 +1140,9 @@ pub(super) struct Desugarer<'a> {
     /// The body's own `pre`, and the bindings of the `old`s of its `post`s (see `Body::contract`).
     pub(super) contract: Vec<CoreId>,
     pub(super) entry_olds: Vec<CoreId>,
+    pub(super) measure: Option<(CoreId, Option<CoreId>, bool)>,
+    /// The `invariant`s and the rest of the `for` being desugared, as written.
+    pub(super) pending_checks: Option<NodeId>,
     /// The local each `old(e)` call was kept in on entry.
     pub(super) olds: Vec<(NodeId, crate::desugar::core::LocalId)>,
     /// Active `for.parallel` reduction targets: `(target_decl, target_local, contrib_local, op, ty)`.
@@ -1969,21 +1975,25 @@ impl<'a> Desugarer<'a> {
 
     // MARK: Statements
 
-    /// The leading `assert`s of the body `block` that count as the function's `pre`: where it is to be proved, each one before
-    /// any other statement whose condition only reads integer and `bool` parameters.
-    fn liftable_asserts(&self, block: NodeId) -> Option<Lift> {
+    /// Whether this function is to be proved.
+    pub(super) fn proved(&self) -> bool {
         use crate::workspace::Verify;
-        let proved = match self.s.build.verify {
+        match self.s.build.verify {
             Verify::Marked => self.h.verified,
             Verify::All => !self.h.is_test && self.h.is_plain,
             Verify::Off => false,
-        };
-        if !proved {
+        }
+    }
+
+    /// The leading `assert`s of the body `block` that count as the function's `pre`: where it is to be proved, each one before
+    /// any other statement whose condition only reads integer and `bool` parameters.
+    fn liftable_asserts(&self, block: NodeId) -> Option<Lift> {
+        if !self.proved() {
             return None;
         }
         let t = self.tree;
         let statements = t.nodes(block).count();
-        let from = t.nodes(block).take_while(|&st| matches!(t.kind(st), K::Pre | K::Post)).count();
+        let from = t.nodes(block).take_while(|&st| matches!(t.kind(st), K::Pre | K::Post | K::Decreases | K::Increases)).count();
         let to = from + t.nodes(block).skip(from).take_while(|&st| self.is_liftable_assert(st)).count();
         // a body of asserts only proves nothing by them, and has no statement to close the bracket at
         (to > from && to < statements).then(|| Lift { body: block, from, to, unchecked: !self.s.build.safety_checks })
@@ -2599,6 +2609,18 @@ impl<'a> Desugarer<'a> {
                 let end = self.node(Kind::Lifting { begin: false, unchecked: false, owed: true }, unit, n);
                 let stmts = self.push_items(&[begin, check, end]);
                 Ok(self.node(Kind::Block { stmts, value: None }, unit, n))
+            }
+            K::Decreases | K::Increases => {
+                if self.inline_frames.is_empty() {
+                    let value = self.expr(t.child(n, 0))?;
+                    let up = t.kind(n) == K::Increases;
+                    let bound = match t.nodes(n).nth(1) {
+                        Some(bound) if up && t.kind(bound) != K::None => Some(self.expr(bound)?),
+                        _ => None,
+                    };
+                    self.measure = Some((value, bound, up));
+                }
+                Ok(self.node(Kind::Unit, unit, n))
             }
             // `post c`: lowered at every return, with `result` bound to what is returned
             K::Post => {

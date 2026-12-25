@@ -1567,6 +1567,7 @@ impl<'a> Desugarer<'a> {
             posts: Box::default(),
             contract: Box::default(),
             olds: Box::default(),
+            measure: None,
             file: self.file,
             locals: child_locals,
             nodes: ctx.nodes,

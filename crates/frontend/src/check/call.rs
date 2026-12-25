@@ -1419,6 +1419,37 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `decreases e` or `increases e to n`: unsigned integers. One that goes down has a least value, one that goes up is given a
+    /// most, so neither can go on for ever.
+    pub(super) fn measure(&mut self, n: NodeId) -> Visit {
+        let parts: SmallVec<[NodeId; 2]> = self.tree.nodes(n).collect();
+        self.measured(&parts)
+    }
+
+    pub(super) fn measured(&mut self, parts: &[NodeId]) -> Visit {
+        let Some(&e) = parts.first() else { return Visit::Error };
+        let value = match self.value(e) {
+            Ok(v) => v,
+            Err(v) => return v,
+        };
+        let ty = match self.settle(e, value) {
+            Ok(ty) => ty,
+            Err(v) => return v,
+        };
+        use crate::types::ty::Type;
+        if !matches!(self.s.types.get(ty), Type::Int { signed: false, lanes: 1, .. } | Type::Index { signed: false }) {
+            let shown = self.ty_name(ty);
+            return self.report(e, Problem::Measure(shown));
+        }
+        if let Some(&bound) = parts.get(1)
+            && self.tree.kind(bound) != K::None
+            && let Err(v) = self.expect(bound, ty)
+        {
+            return v;
+        }
+        Visit::Done(self.unit())
+    }
+
     /// `post c`: a `bool` the function owes. It is checked after the body has run, so it cannot name a parameter the body was given
     /// by `move` (it may be gone by then).
     pub(super) fn post(&mut self, n: NodeId) -> Visit {

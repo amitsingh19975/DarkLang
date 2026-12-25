@@ -1,4 +1,4 @@
-# Verification (design, not built)
+# Verification (design; phases 0 to 2 built)
 
 The compiler proves that a marked function meets its contract and cannot fail a run-time check. If it cannot prove it, the program does not
 compile. The model is Floyd-Hoare logic with weakest preconditions, one function at a time, discharged by an SMT solver (as in Dafny, Verus and
@@ -65,6 +65,7 @@ run on every build, debug and release. The solver's answers are remembered for e
 | `post c` | after the signature (as now) | the function owes `c`; `result` is the returned value |
 | `invariant c` | between a loop's header and its `{` | true on entry and after every iteration |
 | `decreases e` | after a signature or a loop header | a measure that gets smaller |
+| `increases e [to n]` | the same places | a measure that gets larger; with `to n`, never past `n` |
 | `@invariant(c)` | on a struct (as now) | true of every value of the type (section 6) |
 | `old(x)` | in `post` and `invariant` | the value `x` had on entry |
 | `forall(range) { \|i\| c }`, `exists(..)` | in any clause | quantifiers, erased at run time |
@@ -72,7 +73,8 @@ run on every build, debug and release. The solver's answers are remembered for e
 | `assume(c)` | statement | **trusted**: known without proof, and reported |
 | `@trusted` | on a function | its contract is taken as given, its body is not checked, and it is reported |
 
-`invariant`, `decreases` and `old` are words only in these places, as `pre` is.
+`invariant`, `decreases`, `increases`, `to` and `old` are words only in these places, as `pre` is. Built for loops of one range
+(`for k in a..b`), `while` and `for { }`; of the example below, `xs` and `forall` in an `invariant` are phase 3.
 
 ```text
 @verified
@@ -149,10 +151,19 @@ see the body (decided 2026-12-25). So a library function that can panic needs a 
 
 ### Termination
 
-Every loop and every recursive cycle in verified code has a `decreases e`: `e` is an unsigned integer, or a tuple of them compared in order,
-strictly smaller at each next iteration or recursive call. A `for` over a range or a slice needs none. A function or loop that is meant to run
-forever is marked (`@noexit`, a `for { }` with no `break`); its guarantee drops the last point of section 1. A function called from a clause
-may not be marked so, since a function that never returns can be given any `post`.
+Every loop and every recursive cycle in verified code moves one way through the values of an unsigned integer: `decreases e`, or
+`increases e`. An integer has finitely many values, so either ends without a bound. `to n` is not for termination: it says `e <= n`,
+checked in the header of a loop (an `invariant`) or at each recursive call. Every function of a cycle is verified and measures the
+same way. Tuples compared in order are not built. A `for` over a range needs nothing. A function or loop that is meant to run
+forever is to be marked (`@noexit`, a `for { }` with no `break`; not built); its guarantee drops the last point of section 1. A
+function called from a clause may not be marked so, since a function that never returns can be given any `post`.
+
+**Inferred from the condition** (built). A loop that says neither has its condition read, when it compares a variable the loop
+writes with something it does not: in `while i < n`, the measure is that `i` goes up each time round, and `i <= n` is tried as an
+`invariant`. `>`, `!=` and the turned-round forms are read too. The invariant is assumed only if it holds on entry and is found to
+hold again at the end of the body; otherwise the function is proved again without it, so `while i < n { i += 2 }` proves and only
+loses what `i <= n` would have told the code after it. A range `for` has its counter's lower and upper limit this way. Nothing
+inferred is a run-time check.
 
 ### Generics, traits, closures
 
@@ -243,13 +254,19 @@ is still satisfiable after it; if not, it is an error.
 ## 8. Where it runs
 
 1. Built: the front end lowers `pre` to `contract.requires` at the top of the function and `post` to `contract.ensures` before each return,
-   each with its condition as an `i1` operand, computed by the ordinary ops before it. `invariant` and `decreases` are to get ops of their own.
+   each with its condition as an `i1` operand, computed by the ordinary ops before it. A loop's `invariant`s are
+   `contract.requires` in an `scf.execute_region` marked `loopChecks`, first in the loop's header, so they are checks at run time
+   too; `decreases` and `increases` are a marked `arith.cmpi` there, and `f$measure(params)` for a function. A verified
+   function's loops are all lowered to jumps, so that each has a header.
 2. Built for calls within a build, of integers and `bool`s: a function with a contract has it lowered again as functions of its
    own, `f$pre(params)` (the clauses, then the leading asserts) and `f$post(params, result)`, which `f` names (`contract_pre`,
    `contract_post`). At a call the verifier runs `f$pre`, proving every check in it, takes an arbitrary result, then runs
    `f$post` taking its `contract.ensures` as given and nothing else in it. Both are erased afterwards. A call that leads back to
-   the function being proved is refused until `decreases` exists, as a `post` says nothing of a call that never returns. Not
-   built: `inout` and other arguments that can be written, and contracts in a `.dilm` for callers in another unit.
+   the function being proved has to bring its measure closer to the end, as a `post` says nothing of a call that never returns.
+   An `inout` argument is anything after the call, but for what the `post` says of it, with `old` read from before. A declaration
+   with no body has no functions to run: its `pre` ranges are proved and its `post` ranges assumed (`declared_pre`,
+   `declared_post`). The modules of a `.dk` build are one IR module, so calls across them are no different. Not built: contracts
+   in a `.dilm` for callers in another unit.
 3. The `verify-contracts` pass runs on the lowered IR **with all checks on**, whatever the build's safety setting, after specialization and
    before optimization.
 4. A lowering pass then turns the contract ops into asserts, assumes or nothing, as the build asks. A check is removed only if it was proved.
@@ -284,10 +301,14 @@ support is an error that names it; it is never skipped. Codes are assigned when 
 
 ### What phase 1 proves (built)
 
-`verify-contracts` runs on the lowered IR, before any optimization. A function is refused (`E380`) for a loop, a recursive call,
-a call passing more than integers and `bool`s, or any op outside: integer and `bool` arithmetic, comparisons, casts, branches, local variables, the
-overflow intrinsics, `cf.assert` and the contract clauses. A proof that fails is `E379` with a counterexample in parameter names,
-`pre`s that cannot all hold are `E381`, a solver that cannot be used is `E382`.
+`verify-contracts` runs on the lowered IR, before any optimization. A function is refused (`E380`) for any op outside: integer
+and `bool` arithmetic, comparisons, casts, branches, loops, local variables, `inout` parameters, calls, the overflow intrinsics,
+`cf.assert` and the contract clauses. So structs, enums, slices and floats cannot be computed with yet, only passed on. A proof
+that fails is `E379` with a counterexample in parameter names, `pre`s that cannot all hold are `E381`, a solver that cannot be
+used is `E382`. A measure that is no unsigned integer is `E384`.
+
+`--verify-report` prints the functions a proof relies on without proving them: not to panic, and for a declaration with no body
+its `post`. It does not yet list the other rows of the table in section 7.
 
 A release build leaves overflow checks and asserts out. They are written into the IR all the same, tagged `debugCheck` or
 `safetyCheck`, so the verifier always sees them, and `strip-checks` removes them after the proofs: a `cf.assert` with the
@@ -301,7 +322,7 @@ Each phase ships only when what it does not support is rejected.
 |---|---|---|
 | 0. Close trust holes | section 6 for `@invariant`; a list of every place an assumption is made | built: the invariant part, the list (section 7) and the two holes it listed |
 | 1. Straight-line proofs | `@verified`, `--verify`, `pre`/`post`, integers and `bool`, branches, checks; no loops | `clampIndex` proves; with `n - 1` changed to `n` it fails with a counterexample |
-| 2. Calls and loops | contracts across calls and units, `invariant`, `decreases`, recursion | a binary search on two indices proves overflow-free and terminating |
+| 2. Calls and loops | contracts across calls and units, `invariant`, `decreases`, recursion | built but for contracts in a `.dilm`: a binary search on two indices proves overflow-free and terminating |
 | 3. Data | structs, enums, `Slice`, `old`, `forall`, `exists`, type invariants as facts | `find` above proves |
 | 4. Abstraction | trait contracts, generic proofs from bounds, `@open` and proof-only functions, check removal | a small collection verifies against its contract |
 | 5. Own solver | our solver in place of Z3 | it proves every accepted query of the recorded corpus, within the resource limit, and never says unsat where Z3 finds a model |

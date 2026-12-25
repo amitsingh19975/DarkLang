@@ -422,6 +422,8 @@ pub enum Problem {
     Arguments(String),
     /// A `post` clause that names a parameter moved into the function.
     PostNamesMoved(String),
+    /// A `decreases` of something that is no unsigned integer, with its type.
+    Measure(String),
     /// What is wrong with an `old(..)`.
     Old(&'static str),
     InvariantFieldWrite(String, String),
@@ -2030,6 +2032,7 @@ impl<'a> Checker<'a> {
             K::Defer => Visit::Done(self.unit()),
             K::Pre => self.pre(n),
             K::Post => self.post(n),
+            K::Decreases | K::Increases => self.measure(n),
             K::ResultName => Visit::Done(self.header.result.unwrap_or_else(|| self.unit())),
             K::Unsafe | K::Scoped => self.unsafe_(n),
             K::Is | K::NotIs => self.is(n),

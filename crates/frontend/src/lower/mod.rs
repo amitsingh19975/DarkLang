@@ -736,7 +736,7 @@ impl LowerSession {
                     .map(|(_, symbol)| symbol.clone())
                     .collect()
             });
-            verify_contracts(&mut built, all, s.build.proof_cache.clone(), &s.consumer).map_err(LowerStop::Fail)?;
+            verify_contracts(&mut built, all, s.build.proof_cache.clone(), s.build.verify_report, &s.consumer).map_err(LowerStop::Fail)?;
         }
         // every check is written into the IR; the ones this build leaves out go now, after any proofs of them
         if !s.build.safety_checks || !s.build.keeps_debug_checks() {
@@ -920,10 +920,10 @@ fn check_before_split(built: &Built, pass: dil_context::ThreadContextPass, consu
 }
 
 /// Proves the functions marked `verified`, or the ones named.
-fn verify_contracts(built: &mut Built, functions: Option<Vec<String>>, cache: Option<std::path::PathBuf>, consumer: &Arc<dyn Consumer>) -> Result<(), String> {
+fn verify_contracts(built: &mut Built, functions: Option<Vec<String>>, cache: Option<std::path::PathBuf>, report: bool, consumer: &Arc<dyn Consumer>) -> Result<(), String> {
     let codes = dark_lang_diagnostics::code_registry();
     let mut manager = PassManager::new();
-    manager.add(dark_lang_dil::parser::passes::VerifyContractsPass { functions, cache });
+    manager.add(dark_lang_dil::parser::passes::VerifyContractsPass { functions, cache, report });
     manager
         .run(&built.ctx, &mut built.module, consumer, &codes)
         .map(|_| ())
@@ -1991,6 +1991,14 @@ impl Lowerer {
             }
             f.attr("cc", Attr::str(ext.cc.as_str()))
                 .attr("symbol", Attr::str(ext.symbol.as_str()));
+            // nothing checks a declaration's clauses in native code: a verified caller proves the `pre` ranges and takes the
+            // `post` ranges on trust. (Attributes of their own: the optimizer is told nothing)
+            if let Some(facts) = fx.semantic_facts(&h.pre, false) {
+                f.attr("declared_pre", Attr::str(&facts));
+            }
+            if let Some(facts) = fx.semantic_facts(&h.post, true) {
+                f.attr("declared_post", Attr::str(&facts));
+            }
             if ext.pure {
                 f.attr("pure", Attr::unit());
             } else if h.noexit {
@@ -2116,17 +2124,26 @@ impl Lowerer {
         }
         f.args(&args).returns(&returns);
         // for verified callers: the contract as functions of its own, which `verify-contracts` reads at a call and then
-        // erases. Only of integers and `bool`s yet
-        let scalars = !comptime && s.build.verify != Verify::Off && {
-            let ctx = s.vm.context();
-            params.iter().flatten().chain(&result).all(|t| {
-                use dark_lang_dil::parser::ir::types::Type;
-                matches!(ctx.get_type(t.ir()), Some(Type::Integer(_) | Type::Index { .. }))
-            })
+        // erases. Not where a parameter is given away (the copy would have to drop it), and a `post` only of an integer or
+        // a `bool` result, as the verifier knows nothing of others
+        let apart = !comptime && s.build.verify != Verify::Off && h.params.iter().all(|p| p.mode != crate::types::header::Mode::Move);
+        let plain_result = result.is_none_or(|t| {
+            use dark_lang_dil::parser::ir::types::Type;
+            matches!(s.vm.context().get_type(t.ir()), Some(Type::Integer(_) | Type::Index { .. }))
+        });
+        let pre_name = (apart && !core.contract.is_empty()).then(|| format!("{name}$pre"));
+        let post_name = (apart && plain_result && !core.posts.is_empty()).then(|| format!("{name}$post"));
+        let measure = match core.measure {
+            Some((value, bound, up)) if !comptime && s.build.verify != Verify::Off => {
+                let node = core.node(value);
+                let ty = fx.concrete(node.ty);
+                let values: smallvec::SmallVec<[_; 2]> = std::iter::once(value).chain(bound).collect();
+                fx.ir(self, node.at, ty).map_err(FnFail::Fail)?.map(|ty| (values, ty, format!("{name}$measure"), up))
+            }
+            _ => None,
         };
-        let pre_name = (scalars && !core.contract.is_empty()).then(|| format!("{name}$pre"));
-        let post_name = (scalars && !core.posts.is_empty()).then(|| format!("{name}$post"));
-        for (key, function) in [("contract_pre", &pre_name), ("contract_post", &post_name)] {
+        let measure_name = measure.as_ref().map(|m| m.2.clone());
+        for (key, function) in [("contract_pre", &pre_name), ("contract_post", &post_name), ("contract_measure", &measure_name)] {
             if let Some(function) = function {
                 f.attr(key, Attr::sym(function));
             }
@@ -2476,6 +2493,27 @@ impl Lowerer {
                 Values::new()
             }));
         }
+        if let Some((parts, ty, measure, up)) = &measure
+            && failed.is_none()
+        {
+            let mut g = b.func(measure);
+            let returns: smallvec::SmallVec<[Ty; 2]> = parts.iter().map(|_| *ty).collect();
+            g.private().args(&args).returns(&returns).attr("contract_of", Attr::sym(name));
+            if *up {
+                g.attr("increases", Attr::unit());
+            }
+            emitted.push(g.define(|b, values| {
+                let mut given = values.iter().copied();
+                fx.params = params.iter().map(|t| t.and_then(|_| given.next())).collect();
+                let lowered = fx.slots(self, b).and_then(|()| parts.iter().map(|&p| fx.lower(self, b, source, p)).collect::<Result<smallvec::SmallVec<[Option<Value>; 2]>, String>>());
+                match lowered.map(|values| values.into_iter().collect::<Option<smallvec::SmallVec<[Value; 2]>>>()) {
+                    Ok(Some(values)) => b.ret(&values),
+                    Ok(None) => failed = Some("a measure of no run-time value".to_owned()),
+                    Err(e) => failed = Some(e),
+                }
+                Values::new()
+            }));
+        }
         if let Some(post) = &post_name
             && failed.is_none()
         {
@@ -2491,6 +2529,9 @@ impl Lowerer {
                     for &st in &core.olds {
                         fx.lower(self, b, source, st)?;
                     }
+                    // what comes after reads memory as the call left it
+                    let i1 = b.i1();
+                    b.op("arith.constant").attr("value", Attr::Bool(true)).attr("oldsRead", Attr::unit()).result(i1).build();
                     for &(local, check) in &core.posts {
                         if let Some(v) = returned {
                             fx.slots[local.0 as usize] = Slot::Value(v);
@@ -2954,6 +2995,7 @@ static EMPTY: std::sync::LazyLock<crate::desugar::core::Body> = std::sync::LazyL
     posts: Box::default(),
     contract: Box::default(),
     olds: Box::default(),
+    measure: None,
     file: FileId::INVALID,
     nodes: vec![crate::desugar::core::Node {
         kind: crate::desugar::core::Kind::Return(None),

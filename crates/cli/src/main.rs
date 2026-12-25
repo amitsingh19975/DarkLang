@@ -391,6 +391,10 @@ struct Args {
     #[arg(long, default_value_t = false, conflicts_with = "safety_checks")]
     no_safety_checks: bool,
 
+    /// Print what the proofs of `@verified` functions took on trust.
+    #[arg(long, default_value_t = false)]
+    verify_report: bool,
+
     /// For a `.dk` program: the fast-math flags float code may use (`reassoc,nnan,ninf,nsz,arcp,contract,afn`; all of
     /// them with no value). `info().fastMath` says which are on.
     #[arg(long, value_name = "FLAGS", num_args = 0..=1, require_equals = true, default_missing_value = "fast")]
@@ -1092,6 +1096,9 @@ fn run_frontend(args: &Args) {
     let t_start = std::time::Instant::now();
     let consumer = Arc::new(ErrorTrackingConsumer::new(StreamConsumer::stderr(ColorChoice::Auto)));
     let mut fe = Frontend::new(consumer.clone());
+    if args.verify_report {
+        dark_lang_frontend::workspace::enable_verify_report();
+    }
     let mut build = BuildConfig::host();
     if let Some(spec) = &args.target {
         let parsed: dark_lang_features::target::TargetSpec = spec.parse().unwrap_or_else(|e| {

@@ -139,6 +139,8 @@ pub enum BuiltinForm {
     Loop,
     For,
     LoopClause,
+    /// `invariant c`, `decreases e` or `increases e to n` of a loop.
+    LoopCheck,
     IrSnippet,
     IrBind,
     IrTypeBind,
@@ -172,6 +174,7 @@ impl BuiltinForm {
             "loop" => BuiltinForm::Loop,
             "for" => BuiltinForm::For,
             "loopClause" => BuiltinForm::LoopClause,
+            "loopCheck" => BuiltinForm::LoopCheck,
             "irSnippet" => BuiltinForm::IrSnippet,
             "irBind" => BuiltinForm::IrBind,
             "irTypeBind" => BuiltinForm::IrTypeBind,

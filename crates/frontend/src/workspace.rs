@@ -106,6 +106,13 @@ pub enum Verify {
     Off,
 }
 
+static VERIFY_REPORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Has every build of this process report what its proofs took on trust (`--verify-report`).
+pub fn enable_verify_report() {
+    VERIFY_REPORT.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Target and build metadata exposed to user code via `core.build` (`@compiler(Target.*)`).
 #[derive(Debug, Clone)]
 pub struct BuildConfig {
@@ -133,6 +140,8 @@ pub struct BuildConfig {
     pub verify: Verify,
     /// Whether a function nothing calls is proved too (`verifyUnused` in `workspace.dk`).
     pub verify_unused: bool,
+    /// Whether the proofs say what they took on trust (`--verify-report`).
+    pub verify_report: bool,
     /// Where proofs are remembered; `None` proves afresh.
     pub proof_cache: Option<std::path::PathBuf>,
     /// The fast-math flags the build allows float code to use (`core.build.info().fastMath`); none by default.
@@ -166,6 +175,7 @@ impl BuildConfig {
             safety_checks: Self::default_safety_checks(BuildMode::Debug),
             verify: Verify::Marked,
             verify_unused: false,
+            verify_report: VERIFY_REPORT.load(std::sync::atomic::Ordering::Relaxed),
             proof_cache: dark_lang_dil::parser::passes::proof_cache_dir(),
             fast_math: Default::default(),
             permissions: BuildPermissions::all(),

@@ -12,7 +12,7 @@ use dark_lang_diagnostics::converter::LocationConverter;
 use dark_lang_diagnostics::diag_msg;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
-    AmbiguousOverload, BadArgMode, BadArguments, BadPositionalParam, BreakValues, InvariantFieldWrite, OldValue, PostNamesMoved,
+    AmbiguousOverload, BadArgMode, BadArguments, BadMeasure, BadPositionalParam, BreakValues, InvariantFieldWrite, OldValue, PostNamesMoved,
     ClosureCaptureNotAllowed, ClosureEscape, ClosureModeViolation, ClosureNeedsTypes,
     ContinueBlock, DeferEscape, GpuOnly, GpuUnsupportedType, IndexOutOfBounds, InterpIntoStr, IsBindingHere, NotCompileTime, NotInCheck, IrAttribute, MissingReturn, IrSpread, NoFallback, HandlerName, ErrorName, RunReadsLocal, NoContextHere,
     AmbiguousResult, CtIfUnknown, IsMatchesAll, NeedsUnsafe, NotAPrefix, NotASuffix, NotAPointer, NotIndexable, OutsideLoop, UnknownLabel, LiteralDoesntFit, MemberNeedsType,
@@ -349,6 +349,7 @@ fn checked_report<'e>(
             diag_msg!("written outside its package"),
         ),
         Problem::Old(why) => attach(emitter.error(at, OldValue::diag(why)), diag_msg!("this `old`")),
+        Problem::Measure(ty) => attach(emitter.error(at, BadMeasure::diag(&ty)), diag_msg!("not an unsigned integer")),
         Problem::PostNamesMoved(name) => attach(emitter.error(at, PostNamesMoved::diag(&name)), diag_msg!("moved into the function")),
         Problem::Arguments(what) => attach(
             emitter.error(at, BadArguments::diag(&what)),

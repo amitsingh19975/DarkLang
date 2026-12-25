@@ -253,6 +253,9 @@ pub struct Body {
     pub contract: Box<[CoreId]>,
     /// The bindings of the `old` values its `post`s read.
     pub olds: Box<[CoreId]>,
+    /// What `decreases` names: never run, only proved smaller at each recursive call.
+    /// (with whether it is `increases`, and its `to`)
+    pub measure: Option<(CoreId, Option<CoreId>, bool)>,
     /// Sparse loop optimization hints (`with .{ unroll = ..., vectorize = ... }`) keyed by `CoreId`.
     pub loop_hints: Box<[(CoreId, LoopHints)]>,
     /// Sparse call-site `@tailcall` annotations keyed by `CoreId`.

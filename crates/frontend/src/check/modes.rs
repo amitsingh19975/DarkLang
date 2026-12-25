@@ -2743,7 +2743,8 @@ impl<'a> Checker<'a> {
                 self.mode_node(subject, state, closures, linear);
             }
             // a clause is an expression like any other: what a `pre` moves is gone for the body
-            K::Pre => self.mode_node(t.child(n, 0), state, closures, linear),
+            K::Pre | K::Decreases => self.mode_node(t.child(n, 0), state, closures, linear),
+            K::Increases => t.nodes(n).for_each(|e| self.mode_node(e, state, closures, linear)),
             K::Post => self.mode_node(t.child(n, 1), state, closures, linear),
             K::Form => self.mode_form(n, state, closures, linear),
             _ => {}
@@ -3521,11 +3522,12 @@ impl<'a> Checker<'a> {
             }
             Some(BuiltinForm::While) => {
                 let captures: SmallVec<[NodeId; 3]> = t.nodes(n).collect();
-                if captures.len() < 3 {
+                if captures.len() < 4 {
                     return;
                 }
                 self.mode_node(captures[0], state, closures, linear);
-                self.mode_loop_body(n, captures[2], true, state, closures, linear);
+                self.mode_node(captures[2], state, closures, linear);
+                self.mode_loop_body(n, captures[3], true, state, closures, linear);
             }
             Some(BuiltinForm::For) => {
                 let captures: SmallVec<[NodeId; 4]> = t.nodes(n).collect();
@@ -7079,11 +7081,12 @@ impl<'a> LinearInstChecker<'a> {
             }
             Some(BuiltinForm::While) => {
                 let caps: SmallVec<[NodeId; 3]> = t.nodes(n).collect();
-                if caps.len() >= 3 {
+                if caps.len() >= 4 {
                     self.walk(caps[0], state, linear);
                     let mut iter = state.clone();
                     linear.exits.push((linear.scopes.len(), None, true));
                     self.walk(caps[2], &mut iter, linear);
+                    self.walk(caps[3], &mut iter, linear);
                     linear.exits.pop();
                 }
             }

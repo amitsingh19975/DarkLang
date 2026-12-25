@@ -927,23 +927,48 @@ loopClause :: fn.syntax(p: .pat, in, it: .expr) {
 }
 
 @private
+loopInvariant :: fn.syntax(invariant, c: .expr) {
+    builtin.node.loopCheck(c)
+}
+
+@private
+loopDecreases :: fn.syntax(decreases, e: .expr) {
+    builtin.node.loopCheck(e)
+}
+
+@private
+loopBound :: fn.syntax(to, n: .expr) {
+    n
+}
+
+@private
+loopIncreases :: fn.syntax(increases, e: .expr, bound: .opt(loopBound)) {
+    builtin.node.loopCheck(e, bound)
+}
+
+@private
 loopWith :: fn.syntax(with, opts: .expr) {
     opts
 }
 
 /// Iterator/counted `for` loop (`for p in it [with opts] { ... }`), evaluating to `Option(T)` when broken with a value.
-_ :: fn.syntax(for, clauses: .some(loopClause, ","), opts: .opt(loopWith), body: .block) -> expr {
-    builtin.node.for(clauses, opts, body)
+_ :: fn.syntax(for, clauses: .some(loopClause, ","), opts: .opt(loopWith), checks: .many(.oneOf(loopInvariant, loopDecreases, loopIncreases)), body: .block) -> expr {
+    builtin.node.for(clauses, opts, checks, body)
 }
 
 /// Condition-controlled `while` loop (`while c [with opts] { ... }`), evaluating to `Option(T)` when broken with a value.
-_ :: fn.syntax(while, c: .expr, opts: .opt(loopWith), body: .block) -> expr {
-    builtin.node.while(c, opts, body)
+_ :: fn.syntax(while, c: .expr, opts: .opt(loopWith), checks: .many(.oneOf(loopInvariant, loopDecreases, loopIncreases)), body: .block) -> expr {
+    builtin.node.while(c, opts, checks, body)
 }
 
 /// Infinite loop (`for { ... }`) exiting only via `break` (evaluates to the `break` value type, or `never`).
 _ :: fn.syntax(for, body: .block) -> expr {
     builtin.node.loop(body)
+}
+
+/// Infinite loop that says what it keeps true and what brings it to an end, for a `@verified` function.
+_ :: fn.syntax(for, checks: .some(.oneOf(loopInvariant, loopDecreases, loopIncreases)), body: .block) -> expr {
+    builtin.node.loop(checks, body)
 }
 
 /// Compile-time unrolled loop (`#for p in it { ... }`) over tuples, parameter packs, or compile-time arrays.

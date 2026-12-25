@@ -40,6 +40,11 @@ pub fn project(command: &str, words: &[String], lib_dir: &str) -> Result<i32, St
             // driver-level options consumed before forwarding to build.dk
             "--lib-dir" => lib_dir = words.next().ok_or("`--lib-dir` takes a folder")?.clone(),
             "--no-cache" => no_cache = true,
+            // (a build taken from the cache proves nothing, and would have nothing to report)
+            "--verify-report" => {
+                no_cache = true;
+                dark_lang_frontend::workspace::enable_verify_report();
+            }
             "--no-open" if command == "doc" => open = false,
             "--timing" => dark_lang_frontend::profile::enable(),
             "--" => {

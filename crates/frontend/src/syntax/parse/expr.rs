@@ -912,6 +912,9 @@ impl Parser<'_> {
                     || w == self.w.where_
                     || w == self.w.pre
                     || w == self.w.post
+                    || w == self.w.decreases
+                    || w == self.w.increases
+                    || w == self.w.to
                     || w == self.w.within
                     || w == self.w.in_
                     || w == self.w.return_
@@ -1021,8 +1024,17 @@ impl Parser<'_> {
 
     /// `pre c` and `post c`, one after another, in the scope that is open.
     fn clauses(&mut self) {
-        while self.at_word(self.w.pre) || self.at_word(self.w.post) {
+        while self.at_word(self.w.pre) || self.at_word(self.w.post) || self.at_word(self.w.decreases) || self.at_word(self.w.increases) {
             let post = self.at_word(self.w.post);
+            let kind = if post {
+                K::Post
+            } else if self.at_word(self.w.decreases) {
+                K::Decreases
+            } else if self.at_word(self.w.increases) {
+                K::Increases
+            } else {
+                K::Pre
+            };
             let clause = self.mark();
             self.bump();
             if post {
@@ -1036,12 +1048,18 @@ impl Parser<'_> {
             let in_clause = std::mem::replace(&mut self.in_clause, true);
             // (a `=` after it starts an `= expr` body, not an assignment)
             pratt::expr_bp(self, &Expr, NO_ASSIGN);
+            if kind == K::Increases {
+                if self.at_word(self.w.to) {
+                    self.bump();
+                    pratt::expr_bp(self, &Expr, NO_ASSIGN);
+                }
+            }
             self.in_clause = in_clause;
             self.no_brace = no_brace;
             if post {
                 self.close_scope();
             }
-            self.finish(clause, if post { K::Post } else { K::Pre });
+            self.finish(clause, kind);
         }
     }
 
@@ -1068,7 +1086,7 @@ impl Parser<'_> {
                 let ends = |k: Tok| matches!(k, Tok::Identifier | Tok::RParen | Tok::RBracket | Tok::IntLiteral | Tok::StringLiteral | Tok::TrueLiteral | Tok::FalseLiteral | Tok::CharLiteral);
                 if i > self.pos
                     && self.newline_before(i)
-                    && !matches!(self.word_at(i), Some(w) if w == self.w.pre || w == self.w.post)
+                    && !matches!(self.word_at(i), Some(w) if w == self.w.pre || w == self.w.post || w == self.w.decreases || w == self.w.increases)
                     && matches!(kind, Tok::Identifier | Tok::At)
                     && ends(self.kind_at(i - 1))
                 {

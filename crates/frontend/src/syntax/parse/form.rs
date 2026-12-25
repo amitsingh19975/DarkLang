@@ -49,6 +49,13 @@ impl Parser<'_> {
                 .may_start_word(self.t.get_identifier(self.tok(self.pos)))
     }
 
+    /// At `invariant`, `decreases` or `increases` of a loop rather than at a pattern of that name: a line of its own after a
+    /// `for`'s clauses is not one more of them.
+    fn at_loop_check(&self) -> bool {
+        (self.at_word(self.w.invariant) || self.at_word(self.w.decreases) || self.at_word(self.w.increases))
+            && self.word_at(self.pos + 1) != Some(self.w.in_)
+    }
+
     #[inline(never)]
     fn form_slow(&mut self, cats: &[Category]) -> Option<NodeId> {
         if let Some((at, f)) = self.chosen.take()
@@ -472,7 +479,7 @@ impl Parser<'_> {
                             // (inside `{ }`, not `( )` or `[ ]`), when the next element starts on a new line (section 37)
                             Some(_) => {
                                 self.t.get_kind(self.tok(self.pos - 1)) == Tok::RBrace
-                                    || (!self.free_lines && self.pos < self.end && self.newline_before(self.pos))
+                                    || (!self.free_lines && self.pos < self.end && self.newline_before(self.pos) && !self.at_loop_check())
                             }
                         };
                     let p = &parts[part as usize];

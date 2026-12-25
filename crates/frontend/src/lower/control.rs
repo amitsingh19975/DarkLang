@@ -1245,6 +1245,54 @@ impl<'a> FnCx<'a> {
     /// A loop something leaves (`break`, `continue`, `return`): `cf` blocks. A counted one keeps its counter in a slot and
     /// tests the end before stepping, so `a..=MAX` ends.
     #[allow(clippy::too_many_arguments)]
+    /// The checks a loop's body begins with, which its header runs.
+    fn loop_checks_of(&self, body: CoreId) -> Option<CoreId> {
+        match &self.core.node(body).kind {
+            Kind::Assert { cond, clause: Some("loopChecks"), .. } => Some(*cond),
+            Kind::Block { stmts, value } => self.loop_checks_of(self.core.items(*stmts).first().copied().or(*value)?),
+            _ => None,
+        }
+    }
+
+    /// The header's checks in a region of their own, marked, which the verifier runs on entry, assumes, and runs again where
+    /// the loop goes round. A counter stepping by one also stays on its side of the start, and reaches the end.
+    fn loop_checks(&mut self, lw: &mut Lowerer, b: &mut Builder, source: u32, checks: CoreId, counter: Option<(Counted, Slot, Value)>) -> Result<(), String> {
+        use dark_lang_dil::parser::ir::template::Template;
+        let bounded = counter.filter(|(c, ..)| c.step == 1 || c.step == -1).map(|(c, slot, start)| {
+            let signed = crate::types::ty::int_base_info(self.s, self.concrete(self.core.local(c.var).ty)).is_some_and(|(_, _, s)| s);
+            (c, slot, start, signed)
+        });
+        let saved = (self.single_block, self.top);
+        (self.single_block, self.top) = (false, false);
+        let mut failed = None;
+        b.execute_region(&[], |b| {
+            let i1 = b.i1();
+            b.op("arith.constant").attr("value", Attr::Bool(true)).attr("loopChecks", Attr::unit()).result(i1).build();
+            if let Some((c, slot, start, signed)) = bounded {
+                let current = match slot {
+                    Slot::Mem(m) => b.load(m, &[]),
+                    Slot::Ptr(p, ty) => b.op("llvm.load").operand(p).result(ty).build().one(),
+                    _ => unreachable!("a counter with a slot"),
+                };
+                let predicate = match (c.step > 0, signed) {
+                    (true, true) => IntPredicate::Sge,
+                    (true, false) => IntPredicate::Uge,
+                    (false, true) => IntPredicate::Sle,
+                    (false, false) => IntPredicate::Ule,
+                };
+                let held = b.cmpi(predicate, current, start);
+                b.op("arith.constant").attr("value", Attr::Bool(true)).attr("measureBounded", Attr::unit()).result(i1).build();
+                b.trap_unless("contract.requires", held, &Template::new().text("the counter left its range"), &[], &[]);
+            }
+            if let Err(e) = self.lower(lw, b, source, checks) {
+                failed = Some(e);
+            }
+            Values::new()
+        });
+        (self.single_block, self.top) = saved;
+        failed.map_or(Ok(()), Err)
+    }
+
     pub(super) fn cf_loop(
         &mut self,
         lw: &mut Lowerer,
@@ -1273,7 +1321,7 @@ impl<'a> FnCx<'a> {
             (self.single_block, self.top) = saved;
             return failed.map_or(Ok(out.iter().next().copied()), Err);
         }
-        let mut counter = None;
+        let (mut counter, mut first) = (None, None);
         if let Some(c) = counted {
             let at = self.core.node(c.start).at;
             let start = self.lower(lw, b, source, c.start)?.ok_or_else(|| self.not_yet(at, "a bound of no value"))?;
@@ -1292,6 +1340,7 @@ impl<'a> FnCx<'a> {
             )
             .is_some_and(|(_, _, s)| s);
             counter = Some((c, slot, end, signed));
+            first = Some(start);
         }
         let header = b.block(&[]);
         let body_block = b.block(&[]);
@@ -1306,6 +1355,9 @@ impl<'a> FnCx<'a> {
         let latch = if counter.is_some() { b.block(&[]) } else { header };
         b.br(header, &[]);
         b.at(header);
+        if let Some(checks) = self.loop_checks_of(body) {
+            self.loop_checks(lw, b, source, checks, counter.zip(first).map(|((c, slot, ..), start)| (c, slot, start)))?;
+        }
         let go = match (counter, cond) {
             (Some((c, slot, end, signed)), _) => {
                 let cur = match slot {

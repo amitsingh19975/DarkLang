@@ -304,6 +304,10 @@ node_kinds! {
     Pre,
     /// `post c` before a body: what the function owes, checked wherever it returns: (`ResultName`, `c`).
     Post,
+    /// `decreases e`: what gets smaller on each recursive call.
+    Decreases,
+    /// `increases e to n`: what gets larger on each recursive call, and the most it may be.
+    Increases,
     /// The clauses of a declaration with no body: a sixth child of its `Fn`, after the `None` body: (`Pre` | `Post` ...).
     Clauses,
     /// The `result` a `post` clause declares (no token of its own).

@@ -1053,11 +1053,12 @@ impl<'a> Desugarer<'a> {
                 Some(BuiltinForm::Match) => self.match_(n),
                 Some(BuiltinForm::While) => {
                     let captures: SmallVec<[NodeId; 3]> = t.nodes(n).collect();
-                    self.while_loop(n, Some(captures[0]), Some(captures[1]), captures[2])
+                    self.while_loop(n, Some(captures[0]), Some(captures[1]), Some(captures[2]), captures[3])
                 }
                 Some(BuiltinForm::Loop) => {
-                    let body = t.nodes(n).last().expect("a loop's body");
-                    self.while_loop(n, None, None, body)
+                    let captures: SmallVec<[NodeId; 2]> = t.nodes(n).collect();
+                    let checks = (captures.len() > 1).then(|| captures[0]);
+                    self.while_loop(n, None, None, checks, captures[captures.len() - 1])
                 }
                 Some(BuiltinForm::For) => self.for_loop(n),
                 Some(BuiltinForm::ForParallel) => self.for_parallel(n),
@@ -3915,6 +3916,7 @@ impl<'a> Desugarer<'a> {
                 posts: Box::default(),
                 contract: Box::default(),
                 olds: Box::default(),
+                measure: None,
                 file: self.file,
                 nodes,
                 locals: Default::default(),
@@ -4681,12 +4683,14 @@ impl<'a> Desugarer<'a> {
             self.collect_forced_by_ref_in_body(inner, &available_outer)
         };
         let mut child = Desugarer {
+                            pending_checks: None,
             olds: Vec::new(),
             lift: None,
             default_owner: None,
             posts: Vec::new(),
             contract: Vec::new(),
             entry_olds: Vec::new(),
+            measure: None,
             s: self.s,
             me: self.me,
             file: self.file,
@@ -5070,6 +5074,7 @@ impl<'a> Desugarer<'a> {
             posts: Box::default(),
             contract: Box::default(),
             olds: Box::default(),
+            measure: None,
             file: child.file,
             nodes: child.nodes,
             locals: child.locals,
@@ -5466,12 +5471,14 @@ impl<'a> Desugarer<'a> {
         let none_idx = if some_idx == 1 { 0 } else { 1 };
 
         let mut child = Desugarer {
+                            pending_checks: None,
             olds: Vec::new(),
             lift: None,
             default_owner: None,
             posts: Vec::new(),
             contract: Vec::new(),
             entry_olds: Vec::new(),
+            measure: None,
             s: self.s,
             me: self.me,
             file: self.file,
@@ -5805,6 +5812,7 @@ impl<'a> Desugarer<'a> {
             posts: Box::default(),
             contract: Box::default(),
             olds: Box::default(),
+            measure: None,
             file: child.file,
             nodes: child.nodes,
             locals: child.locals,

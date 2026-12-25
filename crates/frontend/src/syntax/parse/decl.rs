@@ -34,6 +34,8 @@ impl Parser<'_> {
                 w != self.w.where_
                     && w != self.w.pre
                     && w != self.w.post
+                    && w != self.w.decreases
+                    && w != self.w.increases
                     && w != self.w.within
                     && w != self.w.is
                     && w != self.w.else_
@@ -225,7 +227,7 @@ impl Parser<'_> {
         self.where_();
         if self.at(Tok::IrFnBegin) {
             self.ir_region();
-        } else if (self.at_word(self.w.pre) || self.at_word(self.w.post)) && !self.no_brace {
+        } else if (self.at_word(self.w.pre) || self.at_word(self.w.post) || self.at_word(self.w.decreases) || self.at_word(self.w.increases)) && !self.no_brace {
             if self.clauses_have_body() {
                 self.clause_block();
             } else {

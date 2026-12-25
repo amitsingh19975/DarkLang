@@ -217,6 +217,7 @@ impl<'a> Desugarer<'a> {
         n: NodeId,
         cond: Option<NodeId>,
         opts: Option<NodeId>,
+        checks: Option<NodeId>,
         body: NodeId,
     ) -> Result<CoreId, String> {
         let kw = if cond.is_some() { self.s.common.while_ } else { self.s.common.for_ };
@@ -231,9 +232,18 @@ impl<'a> Desugarer<'a> {
             Some(c) => Some(self.expr(c)?),
             None => None,
         };
+        // (checked in the order they are run: what the header says, then the body)
+        let checks = self.loop_checks(n, checks);
         let body = self.block(body).map(|b| self.discard(b, n));
-        let exits = self.leave();
-        let body = body?;
+        let mut exits = self.leave();
+        let (checks, mut body) = (checks?, body?);
+        // the header's checks need a header of their own, which only a loop of jumps has
+        if let Some(checks) = checks {
+            let stmts = self.push_items(&[checks, body]);
+            body = self.node(Kind::Block { stmts, value: None }, unit, n);
+            exits = true;
+        }
+        exits |= self.proved() && cond.is_some();
         // a loop with a value (`break v`) is left by its `break`s
         let node = self.node(Kind::While { id, cond, body, exits: exits || ty != unit }, ty, n);
         if !hints.is_empty() {
@@ -246,10 +256,20 @@ impl<'a> Desugarer<'a> {
     pub(super) fn for_loop(&mut self, n: NodeId) -> Result<CoreId, String> {
         let t = self.tree;
         let captures: SmallVec<[NodeId; 3]> = t.nodes(n).collect();
-        let (clauses, opts, body) = (captures[0], captures[1], captures[2]);
+        let (clauses, opts, checks, body) = (captures[0], captures[1], captures[2], captures[3]);
         let hints = self.extract_loop_hints(opts);
         let body = self.unwrap_loop_body(body);
         let clauses: SmallVec<[NodeId; 2]> = t.nodes(clauses).collect();
+        let written = t.nodes(checks).next().is_some();
+        let single_range = clauses.len() == 1 && {
+            let ty = self.ty(t.child(clauses[0], 1))?;
+            matches!(self.s.types.get(ty), Type::Nominal { entity, .. }
+                if Some(*entity) == self.s.well_known.range || Some(*entity) == self.s.well_known.range_inclusive)
+        };
+        if written && !single_range {
+            return Err(self.not_yet(checks, "`invariant`, `decreases` or `increases` on a `for` that is not over one range"));
+        }
+        self.pending_checks = Some(checks);
         let out = self.clauses(n, &clauses, body, true)?;
         if !hints.is_empty() {
             // Attach hints to the outermost Counted/While loop node (which may sit inside a Block of pre-stmts).
@@ -262,6 +282,40 @@ impl<'a> Desugarer<'a> {
             self.loop_hints.push((target, hints));
         }
         Ok(out)
+    }
+
+    /// What the header of a loop checks, from its `invariant`, `decreases` and `increases`; where the function is to be proved
+    /// there is one even when none is written, for what the loop itself can say.
+    /// An [`Kind::Assert`] that says something other than to check `cond`, named by `tag`: whatever walks the body sees what
+    /// it reads.
+    fn clause_node(&mut self, tag: &'static str, cond: CoreId, msg: Option<CoreId>, n: NodeId) -> CoreId {
+        let unit = self.unit();
+        self.node(Kind::Assert { cond, msg, loc: None, labels: Box::default(), clause: Some(tag), stripped: false }, unit, n)
+    }
+
+    fn loop_checks(&mut self, n: NodeId, list: Option<NodeId>) -> Result<Option<CoreId>, String> {
+        let t = self.tree;
+        let unit = self.unit();
+        let mut checks = SmallVec::<[CoreId; 4]>::new();
+        for clause in list.into_iter().flat_map(|list| t.nodes(list)) {
+            let parts: SmallVec<[NodeId; 2]> = t.nodes(clause).collect();
+            let value = self.expr(parts[0])?;
+            let word = self.tokens.get_token_text(t.token(clause).expect("a clause's word"));
+            let bound = parts.get(1).copied().filter(|&b| t.kind(b) != K::None);
+            let (tag, bound) = match (word.as_ref(), bound) {
+                ("invariant", _) => ("contract.requires", None),
+                ("decreases", _) => ("measureDown", None),
+                (_, None) => ("measureUp", None),
+                (_, Some(bound)) => ("measureUpTo", Some(self.expr(bound)?)),
+            };
+            checks.push(self.clause_node(tag, value, bound, clause));
+        }
+        if checks.is_empty() && !self.proved() {
+            return Ok(None);
+        }
+        let stmts = self.push_items(&checks);
+        let block = self.node(Kind::Block { stmts, value: None }, unit, n);
+        Ok(Some(self.clause_node("loopChecks", block, None, n)))
     }
 
     fn clauses(&mut self, n: NodeId, clauses: &[NodeId], body: NodeId, head: bool) -> Result<CoreId, String> {
@@ -499,6 +553,8 @@ impl<'a> Desugarer<'a> {
             }
         };
         coord_vars.push(var);
+        // (read here, where the counter has its name and the body has not yet run)
+        let checks = self.pending_checks.map(|list| self.loop_checks(n, Some(list)));
 
         let is_head = is_outer && outer_head;
         let loop_ty = if is_head {
@@ -616,9 +672,17 @@ impl<'a> Desugarer<'a> {
         })();
         let exits = self.leave();
         coord_vars.pop();
-        let loop_body = loop_body?;
+        let mut loop_body = loop_body?;
+        let checks = match checks {
+            Some(checks) => checks?,
+            None => None,
+        };
+        if let Some(checks) = checks {
+            let stmts = self.push_items(&[checks, loop_body]);
+            loop_body = self.node(Kind::Block { stmts, value: None }, unit, n);
+        }
         Ok(self.node(
-            Kind::Counted { id, var, start, end, step: 1, inclusive, body: loop_body, exits: exits || loop_ty != unit },
+            Kind::Counted { id, var, start, end, step: 1, inclusive, body: loop_body, exits: exits || loop_ty != unit || checks.is_some() },
             loop_ty,
             n,
         ))

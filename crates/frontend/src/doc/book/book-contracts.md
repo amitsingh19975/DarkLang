@@ -125,8 +125,8 @@ main :: fn() {
 ```
 
 Write `n` in place of `n - 1` and the build fails with `E379` and the values that break it. Overflow, division by zero, shifts,
-conversions and `assert` are proved the same way, in release builds too. So far only straight-line code and branches over
-integers and `bool` are understood.
+conversions and `assert` are proved the same way, in release builds too. So far it computes with integers and `bool`s only: other
+values can be passed on, not looked into.
 
 A check that was proved is deleted, in debug builds too: overflow and bounds checks, `assert`s and `post`s cost nothing in a
 verified function. Three things stay. Its `pre` is still checked, as callers may have proved nothing. So are its leading
@@ -173,8 +173,126 @@ main :: fn() {
 5
 ```
 
-`@inline` is how a function lets its callers see the body. A call that takes or gives anything but integers and `bool`s,
-and a recursive one, are refused for now.
+`@inline` is how a function lets its callers see the body. A variable passed as `inout` can be anything after the call, but for
+what the `post` says of it:
+
+```dark
+use std.io.{ println }
+
+bump :: fn(inout n: u32)
+pre n < 100
+post n == old(n) + 1
+{
+    n = n + 1
+}
+
+@verified
+twice :: fn(a: u32) -> u32
+pre a < 50
+post result == a + 2
+{
+    x := a
+    bump(&x)
+    bump(&x)
+    return x
+}
+
+main :: fn() {
+    println(f"{twice(1)}")
+}
+```
+
+```output
+3
+```
+
+A declaration with no body, such as an `@extern` one, has clauses nothing checks. Its `pre` is the caller's to prove and its
+`post` is taken on trust. `--verify-report` prints what the proofs rely on without proving.
+
+### Loops and recursion
+
+A proof does not run a loop. It takes an arbitrary time round, knowing only what the header says, so a loop that is to leave
+something behind says it with `invariant`, which has to hold on the way in and again after each time round:
+
+```dark
+use std.io.{ println }
+
+@verified
+count :: fn(n: u32) -> u32
+pre n < 100
+post result == n
+{
+    s: u32 = 0
+    for k in 0..n
+    invariant s == k
+    {
+        s += 1
+    }
+    return s
+}
+
+@verified
+clearBits :: fn(n: u32) -> u32
+post result == 0
+{
+    x := n
+    while x > 0 {
+        x /= 2
+    }
+    return x
+}
+
+main :: fn() {
+    println(f"{count(9)} {clearBits(9)}")
+}
+```
+
+```output
+9 0
+```
+
+A loop also has to end. `clearBits` says nothing, as its condition does: `x > 0` with `x` written in the loop means `x` comes down.
+In `while i < n` the proof reads that `i` goes up, and that it stays within `n`. Where the condition does not say, write
+`decreases e` or `increases e` after the header, or after the signature of a recursive function:
+
+```dark
+use std.io.{ println }
+
+@verified
+sumDown :: fn(n: u32) -> u32
+pre n <= 100
+post result <= n * 100
+decreases n
+{
+    if n == 0 { return 0 }
+    return sumDown(n - 1) + 100
+}
+
+@verified
+firstFrom :: fn(n: u32) -> u32
+pre n <= 100
+{
+    i: u32 = 0
+    for
+    increases i to n
+    {
+        if i == n { break }
+        i += 1
+    }
+    return i
+}
+
+main :: fn() {
+    println(f"{sumDown(3)} {firstFrom(4)}")
+}
+```
+
+```output
+300 4
+```
+
+The measure is an unsigned integer. `to n` adds that it never passes `n`. An `invariant`, and the `to`, are checks as a `pre`
+is: an unverified function checks them as it runs.
 
 Only functions the program reaches are proved. `w.setVerifyUnused(true)` in `workspace.dk`, or `--verify-unused`, proves the
 rest; `w.setVerify(.all)` tries every function, and `.off` none.
