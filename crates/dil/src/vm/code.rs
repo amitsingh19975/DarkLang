@@ -688,24 +688,62 @@ pub struct BlockCode {
 }
 
 /// A function: its blocks (the first is the entry) and the size of its register file.
-/// Maps each `ValueId` defined in a function to a dense register slot `0..slots`.
+/// Maps the ids of a function's values, or of its blocks, to dense places `0..n`.
+///
+/// Ids are numbered over the whole module, so a function's own can lie anywhere in it (inlined code gets the last ones). A table
+/// from its lowest to its highest would then be as long as the module, once for every function: ids far apart are looked up.
 #[derive(Clone)]
 pub(crate) enum SlotMap {
-    /// Contiguous range (`high - low + 1 <= 2 * count + 16`): O(1) subtraction, zero hashing.
+    /// Ids close together, each at its distance from the lowest: a subtraction, no table.
     Dense { base: u32, len: usize },
-    /// Sparse `ValueId`s (e.g. builder-declared params + late pass-inserted values): compact `0..N` slots.
+    /// Ids close together but placed by their order: a table from the lowest to the highest (`u32::MAX`: not one of them).
+    Table { base: u32, places: Vec<u32> },
+    /// Ids far apart.
     Sparse(dark_lang_adt::map::FastMap<u32, u32>),
 }
 
 impl SlotMap {
+    /// The lowest of `ids` and how many numbers there are from it to the highest, if that is not many more than the ids.
+    fn close(ids: &[u32]) -> Option<(u32, usize)> {
+        let (low, high) = (*ids.iter().min()?, *ids.iter().max()?);
+        let span = (high - low) as usize + 1;
+        (span <= ids.len().saturating_mul(2).saturating_add(16)).then_some((low, span))
+    }
+
+    /// For values, whose places need not be in any order: the map and how many places it has.
+    fn of_values(ids: &[u32]) -> (SlotMap, usize) {
+        match Self::close(ids) {
+            Some((base, len)) => (SlotMap::Dense { base, len }, len),
+            None => (Self::sparse(ids), ids.len()),
+        }
+    }
+
+    /// Each of `ids`, all different, to where it is among them.
+    fn in_order(ids: &[u32]) -> SlotMap {
+        let Some((base, len)) = Self::close(ids) else { return Self::sparse(ids) };
+        let mut places = vec![u32::MAX; len];
+        for (place, &id) in ids.iter().enumerate() {
+            places[(id - base) as usize] = place as u32;
+        }
+        SlotMap::Table { base, places }
+    }
+
+    fn sparse(ids: &[u32]) -> SlotMap {
+        SlotMap::Sparse(ids.iter().enumerate().map(|(place, &id)| (id, place as u32)).collect())
+    }
+
     #[inline(always)]
-    pub(crate) fn get(&self, value: ValueId) -> Option<usize> {
+    pub(crate) fn get(&self, id: u32) -> Option<usize> {
         match self {
             SlotMap::Dense { base, len } => {
-                let at = value.index().checked_sub(*base)? as usize;
+                let at = id.checked_sub(*base)? as usize;
                 (at < *len).then_some(at)
             }
-            SlotMap::Sparse(map) => map.get(&value.index()).map(|&s| s as usize),
+            SlotMap::Table { base, places } => match *places.get(id.checked_sub(*base)? as usize)? {
+                u32::MAX => None,
+                place => Some(place as usize),
+            },
+            SlotMap::Sparse(map) => map.get(&id).map(|&place| place as usize),
         }
     }
 }
@@ -717,8 +755,8 @@ pub struct FuncCode {
     /// The values the function defines, with their slots (what a debugger shows).
     pub defined: Vec<(ValueId, usize)>,
     slot_map: SlotMap,
-    block_base: u32,
-    block_index: Vec<u32>,
+    /// Where each block is in `blocks`.
+    block_map: SlotMap,
     /// How many times each block was entered by a branch, and how many times the function was called, in the interpreter (what a JIT reads to find the
     /// blocks that never run, see [`super::osr`]'s sibling, `deopt`).
     pub entries: Vec<std::sync::atomic::AtomicU32>,
@@ -768,14 +806,9 @@ impl FuncCode {
         if blocks.is_empty() {
             return Err("a function with no body".into());
         }
-        // the range of value ids the function defines (nested regions too)
-        let (mut low, mut high) = (u32::MAX, 0u32);
+        // the values the function defines (nested regions too)
         let mut ids: Vec<ValueId> = Vec::new();
-        let mut note = |v: ValueId| {
-            low = low.min(v.index());
-            high = high.max(v.index());
-            ids.push(v);
-        };
+        let mut note = |v: ValueId| ids.push(v);
         fn walk(
             module: &Module,
             region: crate::parser::ir::ids::RegionId,
@@ -794,40 +827,16 @@ impl FuncCode {
         walk(module, region, &mut note);
         let (slot_map, slots) = match outer {
             Some(outer) => (outer.slot_map.clone(), outer.slots),
-            None if low == u32::MAX => (SlotMap::Dense { base: 0, len: 0 }, 0),
-            None => {
-                let span = (high - low + 1) as usize;
-                if span <= ids.len().saturating_mul(2).saturating_add(16) {
-                    (SlotMap::Dense { base: low, len: span }, span)
-                } else {
-                    let mut map = dark_lang_adt::map::FastMap::with_capacity_and_hasher(
-                        ids.len(),
-                        Default::default(),
-                    );
-                    let mut next = 0u32;
-                    for &v in &ids {
-                        map.entry(v.index()).or_insert_with(|| {
-                            let s = next;
-                            next += 1;
-                            s
-                        });
-                    }
-                    (SlotMap::Sparse(map), next as usize)
-                }
-            }
+            None => SlotMap::of_values(&ids.iter().map(|v| v.index()).collect::<Vec<_>>()),
         };
-
-        let block_base = blocks.iter().map(|b| b.index()).min().expect("not empty");
-        let block_top = blocks.iter().map(|b| b.index()).max().expect("not empty");
-        let mut block_index = vec![u32::MAX; (block_top - block_base + 1) as usize];
+        let block_map = SlotMap::in_order(&blocks.iter().map(|b| b.index()).collect::<Vec<_>>());
         let mut out = Vec::with_capacity(blocks.len());
-        for (i, &block) in blocks.iter().enumerate() {
-            block_index[(block.index() - block_base) as usize] = i as u32;
+        for &block in &blocks {
             let args = module
                 .block(block)
                 .args
                 .iter()
-                .map(|&a| slot_map.get(a).expect("block arg in slot_map"))
+                .map(|&a| slot_map.get(a.index()).expect("block arg in slot_map"))
                 .collect();
             let instrs = module
                 .block_ops(block)
@@ -852,7 +861,7 @@ impl FuncCode {
             Some(outer) => outer.defined.clone(),
             None => ids
                 .iter()
-                .map(|&v| (v, slot_map.get(v).expect("defined value in slot_map")))
+                .map(|&v| (v, slot_map.get(v.index()).expect("defined value in slot_map")))
                 .collect(),
         };
         let n_blocks = out.len();
@@ -861,8 +870,7 @@ impl FuncCode {
             slots,
             defined,
             slot_map,
-            block_base,
-            block_index,
+            block_map,
             entries: (0..n_blocks).map(|_| Default::default()).collect(),
             calls: Default::default(),
             uses_stack: true,
@@ -1240,17 +1248,13 @@ impl FuncCode {
 
     /// The position of `block` in [`FuncCode::blocks`].
     pub fn block(&self, block: BlockId) -> Option<usize> {
-        let at = block.index().checked_sub(self.block_base)? as usize;
-        match *self.block_index.get(at)? {
-            u32::MAX => None,
-            i => Some(i as usize),
-        }
+        self.block_map.get(block.index())
     }
 
     /// The slot of a value of this function.
     #[inline(always)]
     pub fn slot(&self, value: ValueId) -> Option<usize> {
-        self.slot_map.get(value)
+        self.slot_map.get(value.index())
     }
 
     /// The plan for native code that continues the function from block number `header`, made once.
@@ -1340,4 +1344,23 @@ pub(super) fn attr_integer(ctx: &Context, module: &Module, op: OpId, key: &str) 
         }
     }
     of(ctx, module, attr_of(ctx, module, op, key)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SlotMap;
+
+    /// Ids at both ends of a module take what there are of them, not what lies between.
+    #[test]
+    fn ids_far_apart_are_looked_up_not_tabled() {
+        let ids = [3, 4, 4_000_000, 4_000_001];
+        for map in [SlotMap::in_order(&ids), SlotMap::of_values(&ids).0] {
+            assert!(matches!(&map, SlotMap::Sparse(map) if map.len() == ids.len()));
+            assert_eq!(ids.map(|id| map.get(id)), [0, 1, 2, 3].map(Some));
+            assert_eq!(map.get(5), None);
+        }
+        let close = SlotMap::in_order(&[9, 7, 8]);
+        assert!(matches!(&close, SlotMap::Table { places, .. } if places.len() == 3));
+        assert_eq!([7, 8, 9, 6, 10].map(|id| close.get(id)), [Some(1), Some(2), Some(0), None, None]);
+    }
 }
