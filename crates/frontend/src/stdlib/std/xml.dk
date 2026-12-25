@@ -30,6 +30,7 @@
 //! ```
 
 use std.core.base
+use std.core.arith.{ BitOr }
 use std.core.ascii.{ digitValue }
 use std.core.char.{ char }
 mem :: use std.core.mem
@@ -573,42 +574,185 @@ nameEnd :: fn(src: str, start: usize) -> usize {
 textSpan :: fn(src: str, start: usize, end: usize, kind: TextKind, needsDecode: bool) -> XmlText =
     .{ raw = unsafe { src.sliceUnchecked(start, end) }, kind = kind, needsDecode = needsDecode }
 
+/// What a tag is to the tree rules: an element by name, or a property several share.
 @private(file)
-VOID_ELEMENTS :: "area base br col embed hr img input link meta source track wbr"
-
-/// Elements whose content is text up to their end tag, whatever it looks like.
-@private(file)
-RAW_ELEMENTS :: "script style textarea title iframe noembed noframes xmp"
-
-/// Whether `name` is one of the words of `list`, in any case.
-@private(file)
-oneOf :: fn(name: str, list: str) -> bool {
-    words := list.splitAsciiWhitespace()
-    while words.next() is .some(word) {
-        if word.eqIgnoreAsciiCase(name) {
-            return true
-        }
-    }
-    return false
+Tag :: enum: u8 {
+    li, dt, dd, p, ul, ol, dl, option, optgroup, select, datalist, td, th, tr, table, thead, tbody, tfoot,
+    caption, colgroup, button, object, template,
+    /// h1 to h6
+    heading,
+    /// closes an open `p`
+    block,
+    /// has no content and no end tag
+    void,
+    /// holds text up to its end tag
+    raw,
+    /// raw, but with references
+    textOnly,
+    /// drops a newline right after its start tag
+    pre,
+    /// `svg` and `math`
+    foreign,
+    /// an element even where only its end tag is written
+    strayEnd,
 }
 
+/// Several [`Tag`]s, one bit each.
 @private(file)
-isHeading :: fn(name: str) -> bool = oneOf(name, "h1 h2 h3 h4 h5 h6")
+TagSet :: struct {
+    bits: u64,
+}
 
-/// The open elements the start of `name` ends, and those that stop the search for them.
+extend Tag {
+    @private(file)
+    @inline
+    set :: fn(self) -> TagSet = .{ bits = 1u64 << self.tag().to(u64) }
+}
+
+extend Tag: BitOr {
+    Output :: TagSet
+    @inline
+    bitOr :: fn(in self, rhs: in Tag) -> TagSet = .{ bits = self.set().bits | rhs.set().bits }
+}
+
+extend TagSet: BitOr(Tag) {
+    Output :: TagSet
+    @inline
+    bitOr :: fn(in self, rhs: in Tag) -> TagSet = .{ bits = self.bits | rhs.set().bits }
+}
+
+extend TagSet {
+    @private(file)
+    @inline
+    has :: fn(self, tag: Tag) -> bool = self.bits & tag.set().bits != 0u64
+
+    @private(file)
+    @inline
+    intersects :: fn(self, other: TagSet) -> bool = self.bits & other.bits != 0u64
+
+    @private(file)
+    @inline
+    isEmpty :: fn(self) -> bool = self.bits == 0u64
+
+    @private(file)
+    none :: fn() -> TagSet = .{ bits = 0u64 }
+}
+
+/// What the HTML tree rules need to know of the element `name`, in any case; none for most.
 @private(file)
-closingRule :: fn(name: str) -> (str, str) {
-    if oneOf(name, "li") { return ("li p", "ul ol") }
-    if oneOf(name, "dt dd") { return ("dt dd p", "dl") }
-    if oneOf(name, "option") { return ("option", "select optgroup datalist") }
-    if oneOf(name, "optgroup") { return ("option optgroup", "select") }
-    if oneOf(name, "td th") { return ("td th", "tr table") }
-    if oneOf(name, "tr") { return ("tr td th caption colgroup", "table thead tbody tfoot") }
-    if oneOf(name, "thead tbody tfoot") { return ("thead tbody tfoot tr td th caption colgroup", "table") }
-    if oneOf(name, "address article aside blockquote details div dl fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hr main menu nav ol p pre section table ul") {
-        return ("p", "button td th caption table object template")
+tagsOf :: fn(name: str) -> TagSet {
+    match name.len() {
+        1usize => {
+            if name.eqIgnoreAsciiCase("p") { return Tag.p | Tag.block | Tag.strayEnd }
+        }
+        2usize => {
+            if name.eqIgnoreAsciiCase("br") { return Tag.void | Tag.strayEnd }
+            if name.eqIgnoreAsciiCase("dd") { return Tag.dd.set() }
+            if name.eqIgnoreAsciiCase("dl") { return Tag.dl | Tag.block }
+            if name.eqIgnoreAsciiCase("dt") { return Tag.dt.set() }
+            if name.eqIgnoreAsciiCase("h1") { return Tag.block | Tag.heading }
+            if name.eqIgnoreAsciiCase("h2") { return Tag.block | Tag.heading }
+            if name.eqIgnoreAsciiCase("h3") { return Tag.block | Tag.heading }
+            if name.eqIgnoreAsciiCase("h4") { return Tag.block | Tag.heading }
+            if name.eqIgnoreAsciiCase("h5") { return Tag.block | Tag.heading }
+            if name.eqIgnoreAsciiCase("h6") { return Tag.block | Tag.heading }
+            if name.eqIgnoreAsciiCase("hr") { return Tag.block | Tag.void }
+            if name.eqIgnoreAsciiCase("li") { return Tag.li.set() }
+            if name.eqIgnoreAsciiCase("ol") { return Tag.ol | Tag.block }
+            if name.eqIgnoreAsciiCase("td") { return Tag.td.set() }
+            if name.eqIgnoreAsciiCase("th") { return Tag.th.set() }
+            if name.eqIgnoreAsciiCase("tr") { return Tag.tr.set() }
+            if name.eqIgnoreAsciiCase("ul") { return Tag.ul | Tag.block }
+        }
+        3usize => {
+            if name.eqIgnoreAsciiCase("col") { return Tag.void.set() }
+            if name.eqIgnoreAsciiCase("div") { return Tag.block.set() }
+            if name.eqIgnoreAsciiCase("img") { return Tag.void.set() }
+            if name.eqIgnoreAsciiCase("nav") { return Tag.block.set() }
+            if name.eqIgnoreAsciiCase("pre") { return Tag.block | Tag.pre }
+            if name.eqIgnoreAsciiCase("svg") { return Tag.foreign.set() }
+            if name.eqIgnoreAsciiCase("wbr") { return Tag.void.set() }
+            if name.eqIgnoreAsciiCase("xmp") { return Tag.raw.set() }
+        }
+        4usize => {
+            if name.eqIgnoreAsciiCase("area") { return Tag.void.set() }
+            if name.eqIgnoreAsciiCase("base") { return Tag.void.set() }
+            if name.eqIgnoreAsciiCase("form") { return Tag.block.set() }
+            if name.eqIgnoreAsciiCase("link") { return Tag.void.set() }
+            if name.eqIgnoreAsciiCase("main") { return Tag.block.set() }
+            if name.eqIgnoreAsciiCase("math") { return Tag.foreign.set() }
+            if name.eqIgnoreAsciiCase("menu") { return Tag.block.set() }
+            if name.eqIgnoreAsciiCase("meta") { return Tag.void.set() }
+        }
+        5usize => {
+            if name.eqIgnoreAsciiCase("aside") { return Tag.block.set() }
+            if name.eqIgnoreAsciiCase("embed") { return Tag.void.set() }
+            if name.eqIgnoreAsciiCase("input") { return Tag.void.set() }
+            if name.eqIgnoreAsciiCase("style") { return Tag.raw.set() }
+            if name.eqIgnoreAsciiCase("table") { return Tag.table | Tag.block }
+            if name.eqIgnoreAsciiCase("tbody") { return Tag.tbody.set() }
+            if name.eqIgnoreAsciiCase("tfoot") { return Tag.tfoot.set() }
+            if name.eqIgnoreAsciiCase("thead") { return Tag.thead.set() }
+            if name.eqIgnoreAsciiCase("title") { return Tag.raw | Tag.textOnly }
+            if name.eqIgnoreAsciiCase("track") { return Tag.void.set() }
+        }
+        6usize => {
+            if name.eqIgnoreAsciiCase("button") { return Tag.button.set() }
+            if name.eqIgnoreAsciiCase("figure") { return Tag.block.set() }
+            if name.eqIgnoreAsciiCase("footer") { return Tag.block.set() }
+            if name.eqIgnoreAsciiCase("header") { return Tag.block.set() }
+            if name.eqIgnoreAsciiCase("iframe") { return Tag.raw.set() }
+            if name.eqIgnoreAsciiCase("object") { return Tag.object.set() }
+            if name.eqIgnoreAsciiCase("option") { return Tag.option.set() }
+            if name.eqIgnoreAsciiCase("script") { return Tag.raw.set() }
+            if name.eqIgnoreAsciiCase("select") { return Tag.select.set() }
+            if name.eqIgnoreAsciiCase("source") { return Tag.void.set() }
+        }
+        7usize => {
+            if name.eqIgnoreAsciiCase("address") { return Tag.block.set() }
+            if name.eqIgnoreAsciiCase("article") { return Tag.block.set() }
+            if name.eqIgnoreAsciiCase("caption") { return Tag.caption.set() }
+            if name.eqIgnoreAsciiCase("details") { return Tag.block.set() }
+            if name.eqIgnoreAsciiCase("noembed") { return Tag.raw.set() }
+            if name.eqIgnoreAsciiCase("section") { return Tag.block.set() }
+        }
+        8usize => {
+            if name.eqIgnoreAsciiCase("colgroup") { return Tag.colgroup.set() }
+            if name.eqIgnoreAsciiCase("datalist") { return Tag.datalist.set() }
+            if name.eqIgnoreAsciiCase("fieldset") { return Tag.block.set() }
+            if name.eqIgnoreAsciiCase("noframes") { return Tag.raw.set() }
+            if name.eqIgnoreAsciiCase("optgroup") { return Tag.optgroup.set() }
+            if name.eqIgnoreAsciiCase("template") { return Tag.template.set() }
+            if name.eqIgnoreAsciiCase("textarea") { return Tag.raw | Tag.textOnly | Tag.pre }
+        }
+        10usize => {
+            if name.eqIgnoreAsciiCase("blockquote") { return Tag.block.set() }
+            if name.eqIgnoreAsciiCase("figcaption") { return Tag.block.set() }
+        }
+        _ => {}
     }
-    return ("", "")
+    return TagSet.none()
+}
+
+/// The open elements the start of an element ends, and those that stop the search for them.
+@private(file)
+closingRule :: fn(tags: TagSet) -> (TagSet, TagSet) {
+    if tags.has(.li) { return (Tag.li | Tag.p, Tag.ul | Tag.ol) }
+    if tags.intersects(Tag.dt | Tag.dd) { return (Tag.dt | Tag.dd | Tag.p, Tag.dl.set()) }
+    if tags.has(.option) { return (Tag.option.set(), Tag.select | Tag.optgroup | Tag.datalist) }
+    if tags.has(.optgroup) { return (Tag.option | Tag.optgroup, Tag.select.set()) }
+    if tags.intersects(Tag.td | Tag.th) { return (Tag.td | Tag.th, Tag.tr | Tag.table) }
+    if tags.has(.tr) {
+        return (Tag.tr | Tag.td | Tag.th | Tag.caption | Tag.colgroup, Tag.table | Tag.thead | Tag.tbody | Tag.tfoot)
+    }
+    if tags.intersects(Tag.thead | Tag.tbody | Tag.tfoot) {
+        rows := Tag.thead | Tag.tbody | Tag.tfoot | Tag.tr | Tag.td | Tag.th
+        return (rows | Tag.caption | Tag.colgroup, Tag.table.set())
+    }
+    if tags.has(.block) {
+        return (Tag.p.set(), Tag.button | Tag.td | Tag.th | Tag.caption | Tag.table | Tag.object | Tag.template)
+    }
+    return (TagSet.none(), TagSet.none())
 }
 
 /// The text from `start` to `end`, read as HTML character data or an attribute value.
@@ -650,6 +794,12 @@ Reader :: struct {
     /// The HTML element whose content is one run of text up to its end tag, or empty.
     @private(file)
     rawTag: str,
+    /// The tags of each element in `open`, in HTML.
+    @private(file)
+    openTags: Vec(TagSet),
+    /// How many of them are `svg` or `math`.
+    @private(file)
+    foreign: usize,
 }
 
 extend Reader {
@@ -666,6 +816,8 @@ extend Reader {
             skipDoctype = false,
             isHtml = false,
             rawTag = "",
+            openTags = Vec(TagSet).new(),
+            foreign = 0usize,
         }
     }
 
@@ -778,6 +930,9 @@ extend Reader {
     next :: fn(inout self) -> Result(Event, XmlError) {
         if self.pendingEnd {
             self.pendingEnd = false
+            if self.isHtml && self.openTags.pop() is .some(tags) && tags.has(.foreign) {
+                self.foreign -= 1usize
+            }
             if self.open.pop() is .some(name) {
                 return .ok(.end(name))
             }
@@ -846,7 +1001,7 @@ extend Reader {
                 }
             }
             if self.pos >= n {
-                if self.open.pop() is .some(name) {
+                if self.closeElement() is .some(name) {
                     return .ok(.end(name))
                 }
                 return .ok(.eof)
@@ -955,7 +1110,7 @@ extend Reader {
         }
         self.pos = end
         // `textarea` and `title` have references, the others do not
-        if oneOf(tag, "textarea title") {
+        if tagsOf(tag).has(.textOnly) {
             return .some(.text(htmlSpan(self.src, start, end)))
         }
         return .some(.text(literalSpan(self.src, start, end)))
@@ -1016,35 +1171,45 @@ extend Reader {
 
     /// Whether an `svg` or `math` element is open. Their content follows XML's rules for `/>`.
     @private(file)
-    inForeign :: fn(in self) -> bool {
-        for i in 0usize..self.open.len() {
-            if oneOf(self.open[i], "svg math") {
-                return true
-            }
+    inForeign :: fn(self) -> bool = self.foreign > 0usize
+
+    @private(file)
+    openElement :: fn(inout self, name: str, tags: TagSet) {
+        if tags.has(.foreign) {
+            self.foreign += 1usize
         }
-        return false
+        self.open.push(name)
+        self.openTags.push(tags)
     }
 
-    /// Whether the innermost element has to end before `name` starts.
     @private(file)
-    impliedEnd :: fn(in self, name: str) -> bool {
-        count := self.open.len()
-        if count == 0usize || self.inForeign() {
+    closeElement :: fn(inout self) -> Option(str) {
+        if self.openTags.pop() is .some(tags) && tags.has(.foreign) {
+            self.foreign -= 1usize
+        }
+        return self.open.pop()
+    }
+
+    /// Whether the innermost element has to end before one with `tags` starts.
+    @private(file)
+    impliedEnd :: fn(in self, tags: TagSet) -> bool {
+        count := self.openTags.len()
+        if tags.isEmpty() || count == 0usize || self.inForeign() {
             return false
         }
-        if isHeading(name) && isHeading(self.open[count - 1usize]) {
+        if tags.has(.heading) && self.openTags[count - 1usize].has(.heading) {
             return true
         }
-        rule := closingRule(name)
+        rule := closingRule(tags)
         if rule.0.isEmpty() {
             return false
         }
         for k in 0usize..count {
-            open := self.open[count - 1usize - k]
-            if oneOf(open, rule.0) {
+            open := self.openTags[count - 1usize - k]
+            if open.intersects(rule.0) {
                 return true
             }
-            if oneOf(open, rule.1) {
+            if open.intersects(rule.1) {
                 return false
             }
         }
@@ -1059,9 +1224,10 @@ extend Reader {
         nameStop := self.tagNameEnd(tagStart + 1usize)
         src := self.src
         name := src.slice(tagStart + 1usize, nameStop)
-        if self.impliedEnd(name) {
+        tags := tagsOf(name)
+        if self.impliedEnd(tags) {
             // the tag is read again once what it closes has ended
-            if self.open.pop() is .some(closed) {
+            if self.closeElement() is .some(closed) {
                 return .ok(.some(.end(closed)))
             }
         }
@@ -1093,17 +1259,17 @@ extend Reader {
             return .err(XmlError.{ kind = .limitExceeded, offset = tagStart })
         }
         // HTML ignores `/>`, except in `svg` and `math`
-        empty := oneOf(name, VOID_ELEMENTS) || (selfClosing && (oneOf(name, "svg math") || self.inForeign()))
+        empty := tags.has(.void) || (selfClosing && (tags.has(.foreign) || self.inForeign()))
         foreign := self.inForeign()
-        self.open.push(name)
+        self.openElement(name, tags)
         if empty {
             self.pendingEnd = true
         } else if !foreign {
-            if oneOf(name, RAW_ELEMENTS) {
+            if tags.has(.raw) {
                 self.rawTag = name
             }
             // the newline right after these start tags is not content
-            if oneOf(name, "pre textarea") {
+            if tags.has(.pre) {
                 if self.at(self.pos) == b'\r' && self.at(self.pos + 1usize) == b'\n' {
                     self.pos += 2usize
                 } else if self.at(self.pos) == b'\n' {
@@ -1197,9 +1363,10 @@ extend Reader {
         if matching == count {
             self.pos = close + 1usize
             // browsers read a stray `</br>` as `<br>` and a stray `</p>` as an empty paragraph
-            if oneOf(name, "br p") && count < MAX_DEPTH {
+            tags := tagsOf(name)
+            if tags.has(.strayEnd) && count < MAX_DEPTH {
                 self.attrs.clear()
-                self.open.push(name)
+                self.openElement(name, tags)
                 self.pendingEnd = true
                 return .some(.start(name))
             }
@@ -1209,7 +1376,7 @@ extend Reader {
         if matching + 1usize == count {
             self.pos = close + 1usize
         }
-        if self.open.pop() is .some(closed) {
+        if self.closeElement() is .some(closed) {
             return .some(.end(closed))
         }
         return .none
@@ -1689,7 +1856,8 @@ extend Document {
         }
         kind: TextKind = if n.kind == .text { .content } else { .literal }
         if n.kind == .text && self.isHtml {
-            raw := n.parent != 0u32 && oneOf(self.name(n.parent.to(usize)), "script style iframe noembed noframes xmp")
+            tags := if n.parent != 0u32 { tagsOf(self.name(n.parent.to(usize))) } else { TagSet.none() }
+            raw := tags.has(.raw) && !tags.has(.textOnly)
             kind = if raw { TextKind.literal } else { TextKind.html }
         }
         return XmlText.{ raw = self.span(n.start, n.len), kind = kind, needsDecode = n.needsDecode }
@@ -2275,17 +2443,18 @@ writeHtml :: fn(out: inout String, node: in Node, depth: usize) -> Result(bool, 
                 out.pushChar('"')
             }
             out.pushChar('>')
-            if oneOf(name, VOID_ELEMENTS) {
+            tags := tagsOf(name)
+            if tags.has(.void) {
                 if !node.children.isEmpty() {
                     return .err(.invalidStructure)
                 }
                 return .ok(true)
             }
             // the reader drops a newline here, so one that is content needs another in front
-            if oneOf(name, "pre textarea") && !node.children.isEmpty() && node.children[0usize].value.view().startsWith("\n") {
+            if tags.has(.pre) && !node.children.isEmpty() && node.children[0usize].value.view().startsWith("\n") {
                 out.pushChar('\n')
             }
-            if oneOf(name, RAW_ELEMENTS) && !oneOf(name, "textarea title") {
+            if tags.has(.raw) && !tags.has(.textOnly) {
                 for i in 0usize..node.children.len() {
                     if node.children[i].kind != .text {
                         return .err(.invalidStructure)
