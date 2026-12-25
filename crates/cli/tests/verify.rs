@@ -106,7 +106,7 @@ fn what_cannot_be_proved_is_refused() {
         ("use std.core.assert.{ assume }\n@verified\nf :: fn(a: u32, b: u32) -> u32 { unsafe { assume(a < b) }\n return a }", &["E379", "assertion"]),
         ("@verified\nf :: fn(a: u32, b: u32) -> u32 pre a > 5 pre a < 5 post result == 7 = a", &["E381"]),
         ("@verified\nf :: fn(a: u32, b: u32) -> u32 { i: u32 = 0\n while i < a { i += 1 }\n return i }", &["E380"]),
-        ("g :: fn(a: u32) -> u32 = a\n@verified\nf :: fn(a: u32, b: u32) -> u32 = g(a)", &["E380", "call"]),
+        ("g :: fn(inout a: u32) { a = 1 }\n@verified\nf :: fn(a: u32, b: u32) -> u32 { x := a\n g(&x)\n return x }", &["E380"]),
         // an inlined callee's `pre` is the caller's to prove
         (
             "@inline(.always)\ng :: fn(a: u32) -> u32 pre a > 0 = a - 1\n@verified\nf :: fn(a: u32, b: u32) -> u32 = g(a)",
@@ -375,4 +375,78 @@ main :: fn() { println(f\"{hard(1, 9)} {first(1)} {second(1)}\") }";
     let proofs = std::fs::read_dir(p.dir.join(".cache/proofs")).unwrap();
     assert!(proofs.map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap()).any(|held| held.contains("\0unknown\n")));
     assert_eq!(refused(), first);
+}
+
+/// A `@caller` function is spliced into its caller by the front end: its `pre` is still the caller's to prove, not to
+/// assume, and its `post` and `old` are about what it gives back.
+#[test]
+fn a_spliced_callee_keeps_its_clauses() {
+    let p = Program::new("spliced");
+    let owed = "@inline
+g :: fn(a: u32, @caller ret: Return($R)) -> u32
+pre a > 0
+= a - 1
+@verified
+f :: fn(a: u32) -> u32 = g(a)
+main :: fn() { println(f\"{f(8)}\") }";
+    p.refuses(owed, &["main.dk", "--run", "main"], &["the callee's `pre`"]);
+    let own = "@inline
+g :: fn(a: u32, @caller ret: Return($R)) -> u32
+post result == old(a) + 1
+= a + 1
+f :: fn(a: u32) -> u32 {
+    x := g(a)
+    y := g(x)
+    return y + 100
+}
+main :: fn() { println(f\"{f(3)}\") }";
+    assert!(p.accepts(own, &["main.dk", "--run", "main"]).starts_with("105"));
+}
+
+/// A call of anything but an operator or an `@inline` function is known by its contract: the `pre` and the leading
+/// asserts are the caller's to prove, what comes back is anything, and the `post` holds, the callee verified or not.
+#[test]
+fn a_call_is_proved_from_the_contract() {
+    let p = Program::new("calls");
+    let main = "main :: fn() { println(f\"{f(8)}\") }";
+    let good = "small :: fn(n: u32) -> bool
+post result == (n < 10)
+= n < 10
+say :: fn(n: u32)
+pre n < 10
+= println(f\"{n}\")
+dbl :: fn(n: u32) -> u32
+pre n < 100
+post result == n * 2
+= n * 2
+@verified
+pos :: fn(n: u32) -> u32
+pre n > 0
+post result == old(n) - 1
+= n - 1
+@verified
+f :: fn(a: u32) -> u32 {
+    if small(a) && a > 1 {
+        say(a)
+        return dbl(dbl(pos(pos(a))))
+    }
+    return 0
+}";
+    p.accepts(&format!("{good}\n{main}"), &["main.dk", "--emit-llvm", "out.ll"]);
+    let ir = std::fs::read_to_string(p.dir.join("out.ll")).unwrap();
+    assert!(!ir.contains("$pre") && !ir.contains("$post"), "a contract function was left in");
+    assert!(p.accepts(&format!("{good}\n{main}"), &["main.dk", "--run", "main"]).starts_with("8\n24\n"));
+    let refused = |source: &str, wanted: &[&str]| p.refuses(&format!("{source}\n{main}"), &["main.dk"], wanted);
+    // the body is not looked at: without a `post`, anything comes back
+    refused("half :: fn(n: u32) -> u32 = n / 2\n@verified\nf :: fn(a: u32) -> u32 = a - half(a)", &["E379", "overflow"]);
+    refused(&good.replace("small(a) && a > 1", "a > 1"), &["E379", "the callee's `pre`"]);
+    refused("@verified\nh :: fn(n: u32) -> u32 {\n    assert(n < 10)\n    return n\n}\n@verified\nf :: fn(a: u32) -> u32 = h(a)", &[
+        "E379",
+        "leading `assert`",
+    ]);
+    refused("@verified\nf :: fn(a: u32) -> u32 = if a == 0 { 0 } else { f(a - 1) }", &["E380", "a recursive call"]);
+    refused(
+        "g :: fn(a: u32) -> u32 = f(a)\n@verified\nf :: fn(a: u32) -> u32 = if a == 0 { 0 } else { g(0) }",
+        &["E380", "a recursive call"],
+    );
 }

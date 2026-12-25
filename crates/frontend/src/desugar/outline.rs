@@ -1565,6 +1565,8 @@ impl<'a> Desugarer<'a> {
 
         let mut child_body = Body {
             posts: Box::default(),
+            contract: Box::default(),
+            olds: Box::default(),
             file: self.file,
             locals: child_locals,
             nodes: ctx.nodes,

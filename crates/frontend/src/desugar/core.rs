@@ -248,6 +248,11 @@ pub struct Body {
     pub local_consts: Box<[(IdentifierId, NodeId, TypeId)]>,
     /// The `post` clauses: the local `result` names, and the check, run wherever the function returns.
     pub posts: Box<[(LocalId, CoreId)]>,
+    /// The statements that make up the `pre`: the clauses, then the leading asserts that count as one, with their marks.
+    /// A verified caller proves them from a copy (`lower`).
+    pub contract: Box<[CoreId]>,
+    /// The bindings of the `old` values its `post`s read.
+    pub olds: Box<[CoreId]>,
     /// Sparse loop optimization hints (`with .{ unroll = ..., vectorize = ... }`) keyed by `CoreId`.
     pub loop_hints: Box<[(CoreId, LoopHints)]>,
     /// Sparse call-site `@tailcall` annotations keyed by `CoreId`.
@@ -620,8 +625,9 @@ pub enum Kind {
     Break { to: LoopId, value: Option<CoreId> },
     Continue(LoopId),
     /// Around the leading asserts of a function to be proved: they count as its `pre`, so `verify-contracts` takes what is
-    /// between as given. `unchecked`: this build leaves those asserts out.
-    Lifting { begin: bool, unchecked: bool },
+    /// between as given. `unchecked`: this build leaves those asserts out. `owed`: around the `pre` of a callee spliced
+    /// into its caller instead, which the caller has to prove.
+    Lifting { begin: bool, unchecked: bool, owed: bool },
     /// `builtin.assert(cond, msg, loc = ..., labels = [...])` — traps when `cond` is false (`cf.assert`).
     Assert {
         cond: CoreId,

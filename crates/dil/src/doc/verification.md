@@ -244,9 +244,12 @@ is still satisfiable after it; if not, it is an error.
 
 1. Built: the front end lowers `pre` to `contract.requires` at the top of the function and `post` to `contract.ensures` before each return,
    each with its condition as an `i1` operand, computed by the ordinary ops before it. `invariant` and `decreases` are to get ops of their own.
-2. Not built, left for the verifier (phase 2): a function's contract stored with its declaration, so a caller in another unit (`.dilm`) sees
-   it without the body. The shape it is to take: each clause lowered to a predicate function of the parameters (and, for a `post`, the
-   result and the `old` values), which the function calls and its declaration names.
+2. Built for calls within a build, of integers and `bool`s: a function with a contract has it lowered again as functions of its
+   own, `f$pre(params)` (the clauses, then the leading asserts) and `f$post(params, result)`, which `f` names (`contract_pre`,
+   `contract_post`). At a call the verifier runs `f$pre`, proving every check in it, takes an arbitrary result, then runs
+   `f$post` taking its `contract.ensures` as given and nothing else in it. Both are erased afterwards. A call that leads back to
+   the function being proved is refused until `decreases` exists, as a `post` says nothing of a call that never returns. Not
+   built: `inout` and other arguments that can be written, and contracts in a `.dilm` for callers in another unit.
 3. The `verify-contracts` pass runs on the lowered IR **with all checks on**, whatever the build's safety setting, after specialization and
    before optimization.
 4. A lowering pass then turns the contract ops into asserts, assumes or nothing, as the build asks. A check is removed only if it was proved.
@@ -281,8 +284,8 @@ support is an error that names it; it is never skipped. Codes are assigned when 
 
 ### What phase 1 proves (built)
 
-`verify-contracts` runs on the lowered IR, before any optimization. A function is refused (`E380`) for a loop, a call that is not
-to an inlined function, or any op outside: integer and `bool` arithmetic, comparisons, casts, branches, local variables, the
+`verify-contracts` runs on the lowered IR, before any optimization. A function is refused (`E380`) for a loop, a recursive call,
+a call passing more than integers and `bool`s, or any op outside: integer and `bool` arithmetic, comparisons, casts, branches, local variables, the
 overflow intrinsics, `cf.assert` and the contract clauses. A proof that fails is `E379` with a counterexample in parameter names,
 `pre`s that cannot all hold are `E381`, a solver that cannot be used is `E382`.
 
@@ -297,7 +300,7 @@ Each phase ships only when what it does not support is rejected.
 | Phase | Adds | Done when |
 |---|---|---|
 | 0. Close trust holes | section 6 for `@invariant`; a list of every place an assumption is made | built: the invariant part, the list (section 7) and the two holes it listed |
-| 1. Straight-line proofs | `@verified`, `--verify`, `pre`/`post`, integers and `bool`, branches, checks; no loops, no calls | `clampIndex` proves; with `n - 1` changed to `n` it fails with a counterexample |
+| 1. Straight-line proofs | `@verified`, `--verify`, `pre`/`post`, integers and `bool`, branches, checks; no loops | `clampIndex` proves; with `n - 1` changed to `n` it fails with a counterexample |
 | 2. Calls and loops | contracts across calls and units, `invariant`, `decreases`, recursion | a binary search on two indices proves overflow-free and terminating |
 | 3. Data | structs, enums, `Slice`, `old`, `forall`, `exists`, type invariants as facts | `find` above proves |
 | 4. Abstraction | trait contracts, generic proofs from bounds, `@open` and proof-only functions, check removal | a small collection verifies against its contract |

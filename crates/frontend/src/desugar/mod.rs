@@ -94,6 +94,8 @@ fn run(
         loop_hints: Vec::new(),
         call_tailcalls: Vec::new(),
         posts: Vec::new(),
+        contract: Vec::new(),
+        entry_olds: Vec::new(),
         olds: Vec::new(),
         parallel_reduces: SmallVec::new(),
         in_reduce: false,
@@ -110,6 +112,7 @@ fn run(
         temporaries: SmallVec::new(),
         reading: None,
         inline_frames: SmallVec::new(),
+        spliced_olds: SmallVec::new(),
         active_inline_params: SmallVec::new(),
         loops: SmallVec::new(),
         next_loop: 0,
@@ -194,6 +197,8 @@ fn run(
         loop_hints: d.loop_hints.into_boxed_slice(),
         call_tailcalls: d.call_tailcalls.into_boxed_slice(),
         posts: d.posts.into_boxed_slice(),
+        contract: d.contract.into_boxed_slice(),
+        olds: d.entry_olds.into_boxed_slice(),
         root,
     };
     mark_closure_escapes(s, &mut body);
@@ -1129,6 +1134,9 @@ pub(super) struct Desugarer<'a> {
     pub(super) loop_hints: Vec<(CoreId, core::LoopHints)>,
     pub(super) call_tailcalls: Vec<(CoreId, crate::types::header::TailCallMode)>,
     pub(super) posts: Vec<(crate::desugar::core::LocalId, CoreId)>,
+    /// The body's own `pre`, and the bindings of the `old`s of its `post`s (see `Body::contract`).
+    pub(super) contract: Vec<CoreId>,
+    pub(super) entry_olds: Vec<CoreId>,
     /// The local each `old(e)` call was kept in on entry.
     pub(super) olds: Vec<(NodeId, crate::desugar::core::LocalId)>,
     /// Active `for.parallel` reduction targets: `(target_decl, target_local, contrib_local, op, ty)`.
@@ -1162,6 +1170,8 @@ pub(super) struct Desugarer<'a> {
     pub(super) reading: Option<NodeId>,
     /// Stack of saved caller frames pushed while desugar-inlining `@caller` functions.
     pub(super) inline_frames: SmallVec<[InlineFrame<'a>; 2]>,
+    /// The `old` values of the `post`s of callees being spliced, until each is bound where its callee is entered.
+    pub(super) spliced_olds: SmallVec<[CoreId; 2]>,
     /// Parameter bindings for the currently active inlined `@caller` callee (empty outside inline calls).
     pub(super) active_inline_params: SmallVec<[(u16, InlineParam); 4]>,
     pub(super) loops: SmallVec<[Frame; 4]>,
@@ -2033,19 +2043,22 @@ impl<'a> Desugarer<'a> {
         self.block_depth += 1;
         let depth = self.block_depth;
         let result = (|| {
+            let mut lifted_at = 0;
             for (i, &st) in stmts.iter().enumerate() {
                 let lift = self.lift.filter(|l| l.body == n);
                 if let Some(lift) = lift
                     && i == lift.from
                 {
                     let unit = self.unit();
-                    out.push(self.node(Kind::Lifting { begin: true, unchecked: lift.unchecked }, unit, st));
+                    lifted_at = out.len();
+                    out.push(self.node(Kind::Lifting { begin: true, unchecked: lift.unchecked, owed: false }, unit, st));
                 }
                 if let Some(lift) = lift
                     && i == lift.to
                 {
                     let unit = self.unit();
-                    out.push(self.node(Kind::Lifting { begin: false, unchecked: false }, unit, st));
+                    out.push(self.node(Kind::Lifting { begin: false, unchecked: false, owed: false }, unit, st));
+                    self.contract.extend_from_slice(&out[lifted_at..]);
                 }
                 if t.kind(st) == K::Defer {
                     self.defers.push((depth, Deferred::Stmt(t.child(st, 0)), self.inline_frames.len()));
@@ -2573,7 +2586,19 @@ impl<'a> Desugarer<'a> {
             // `pre c`: checked on entry in every build, until a checker has proved it
             K::Pre => {
                 let cond = self.expr(t.child(n, 0))?;
-                Ok(self.node(Kind::Assert { cond, msg: None, loc: None, labels: Box::default(), clause: Some("contract.requires"), stripped: false }, unit, n))
+                let check = self.node(Kind::Assert { cond, msg: None, loc: None, labels: Box::default(), clause: Some("contract.requires"), stripped: false }, unit, n);
+                // the function's own `pre` is its caller's promise; one spliced in is this function's to keep
+                if self.inline_frames.is_empty() {
+                    self.contract.push(check);
+                    return Ok(check);
+                }
+                if self.s.build.verify == crate::workspace::Verify::Off {
+                    return Ok(check);
+                }
+                let begin = self.node(Kind::Lifting { begin: true, unchecked: false, owed: true }, unit, n);
+                let end = self.node(Kind::Lifting { begin: false, unchecked: false, owed: true }, unit, n);
+                let stmts = self.push_items(&[begin, check, end]);
+                Ok(self.node(Kind::Block { stmts, value: None }, unit, n))
             }
             // `post c`: lowered at every return, with `result` bound to what is returned
             K::Post => {
@@ -2585,6 +2610,12 @@ impl<'a> Desugarer<'a> {
                 let kind = Kind::Assert { cond, msg: None, loc: None, labels: Box::default(), clause: Some("contract.ensures"), stripped: false };
                 let check = self.node(kind, unit, n);
                 self.posts.push((local, check));
+                // a spliced callee's `old`s are read where it is entered, outside its body, so that its `post` sees them
+                if !self.inline_frames.is_empty() {
+                    self.spliced_olds.extend(entry);
+                    return Ok(self.node(Kind::Unit, unit, n));
+                }
+                self.entry_olds.extend(entry.iter().copied());
                 if entry.is_empty() {
                     return Ok(self.node(Kind::Unit, unit, n));
                 }

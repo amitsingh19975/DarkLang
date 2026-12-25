@@ -2115,6 +2115,22 @@ impl Lowerer {
             }
         }
         f.args(&args).returns(&returns);
+        // for verified callers: the contract as functions of its own, which `verify-contracts` reads at a call and then
+        // erases. Only of integers and `bool`s yet
+        let scalars = !comptime && s.build.verify != Verify::Off && {
+            let ctx = s.vm.context();
+            params.iter().flatten().chain(&result).all(|t| {
+                use dark_lang_dil::parser::ir::types::Type;
+                matches!(ctx.get_type(t.ir()), Some(Type::Integer(_) | Type::Index { .. }))
+            })
+        };
+        let pre_name = (scalars && !core.contract.is_empty()).then(|| format!("{name}$pre"));
+        let post_name = (scalars && !core.posts.is_empty()).then(|| format!("{name}$post"));
+        for (key, function) in [("contract_pre", &pre_name), ("contract_post", &post_name)] {
+            if let Some(function) = function {
+                f.attr(key, Attr::sym(function));
+            }
+        }
         if let Some(arg_attrs) = fx.param_arg_attrs(&params) {
             f.attr("arg_attrs", arg_attrs);
         }
@@ -2444,6 +2460,52 @@ impl Lowerer {
             Values::new()
         });
         emitted.push(fref);
+        if let Some(pre) = &pre_name
+            && failed.is_none()
+        {
+            let mut g = b.func(pre);
+            g.private().args(&args).attr("contract_of", Attr::sym(name));
+            emitted.push(g.define(|b, values| {
+                let mut given = values.iter().copied();
+                fx.params = params.iter().map(|t| t.and_then(|_| given.next())).collect();
+                let out = fx.slots(self, b).and_then(|()| core.contract.iter().try_for_each(|&st| fx.lower(self, b, source, st).map(|_| ())));
+                if let Err(e) = out {
+                    failed = Some(e);
+                }
+                b.ret(&[]);
+                Values::new()
+            }));
+        }
+        if let Some(post) = &post_name
+            && failed.is_none()
+        {
+            let mut inputs = args.clone();
+            inputs.extend(result.map(|t| ("result", t)));
+            let mut g = b.func(post);
+            g.private().args(&inputs).attr("contract_of", Attr::sym(name));
+            emitted.push(g.define(|b, values| {
+                let mut given = values.iter().copied();
+                fx.params = params.iter().map(|t| t.and_then(|_| given.next())).collect();
+                let returned = given.next();
+                let out = fx.slots(self, b).and_then(|()| {
+                    for &st in &core.olds {
+                        fx.lower(self, b, source, st)?;
+                    }
+                    for &(local, check) in &core.posts {
+                        if let Some(v) = returned {
+                            fx.slots[local.0 as usize] = Slot::Value(v);
+                        }
+                        fx.lower(self, b, source, check)?;
+                    }
+                    Ok(())
+                });
+                if let Err(e) = out {
+                    failed = Some(e);
+                }
+                b.ret(&[]);
+                Values::new()
+            }));
+        }
         match failed {
             Some(_) if !self.need.is_empty() => {
                 b.rollback_funcs(&emitted, ckpt);
@@ -2890,6 +2952,8 @@ impl Lowerer {
 /// The core of a function that has none (a declaration).
 static EMPTY: std::sync::LazyLock<crate::desugar::core::Body> = std::sync::LazyLock::new(|| crate::desugar::core::Body {
     posts: Box::default(),
+    contract: Box::default(),
+    olds: Box::default(),
     file: FileId::INVALID,
     nodes: vec![crate::desugar::core::Node {
         kind: crate::desugar::core::Kind::Return(None),

@@ -1224,9 +1224,15 @@ impl<'a> FnCx<'a> {
                     Ok(None)
                 }
             },
-            Kind::Lifting { begin, unchecked } => {
+            Kind::Lifting { begin, unchecked, owed } => {
                 let i1 = b.i1();
-                let mark = b.op("arith.constant").attr("value", Attr::Bool(true)).attr(if *begin { "liftBegin" } else { "liftEnd" }, Attr::unit());
+                let name = match (*owed, *begin) {
+                    (false, true) => "liftBegin",
+                    (false, false) => "liftEnd",
+                    (true, true) => "owedBegin",
+                    (true, false) => "owedEnd",
+                };
+                let mark = b.op("arith.constant").attr("value", Attr::Bool(true)).attr(name, Attr::unit());
                 let mark = if *unchecked { mark.attr("liftUnchecked", Attr::unit()) } else { mark };
                 mark.result(i1).build();
                 Ok(None)

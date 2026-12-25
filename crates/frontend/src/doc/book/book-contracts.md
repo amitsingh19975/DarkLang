@@ -126,7 +126,7 @@ main :: fn() {
 
 Write `n` in place of `n - 1` and the build fails with `E379` and the values that break it. Overflow, division by zero, shifts,
 conversions and `assert` are proved the same way, in release builds too. So far only straight-line code and branches over
-integers and `bool` are understood, and a call to another function is refused.
+integers and `bool` are understood.
 
 A check that was proved is deleted, in debug builds too: overflow and bounds checks, `assert`s and `post`s cost nothing in a
 verified function. Three things stay. Its `pre` is still checked, as callers may have proved nothing. So are its leading
@@ -135,7 +135,7 @@ asserts, described below. And where a build leaves leading asserts out, every ot
 ### Leading asserts
 
 An `assert` before any other statement, whose condition uses only integer and `bool` parameters, literals and operators,
-counts as a `pre`: the body is proved with it, and a verified caller that inlines the function has to prove it.
+counts as a `pre`: the body is proved with it, and a verified caller has to prove it.
 
 ```dark ignore
 @verified
@@ -147,6 +147,34 @@ f :: fn(a: u32, b: u32) -> u32 {
 
 Unlike a `pre`, it is still an `assert`: a release build without safety checks leaves it out. A `#[test]` function is never
 proved; its asserts are checked as it runs.
+
+### Calls
+
+A caller sees a function's contract and nothing of its body. It has to prove the `pre`, and knows of the result only what
+the `post` says, whether or not the function is itself `@verified`: a `post` is checked as the program runs. Without one the
+result can be anything.
+
+```dark
+use std.io.{ println }
+
+half :: fn(n: u32) -> u32
+post result <= n
+= n / 2
+
+@verified
+rest :: fn(a: u32) -> u32 = a - half(a)
+
+main :: fn() {
+    println(f"{rest(9)}")
+}
+```
+
+```output
+5
+```
+
+`@inline` is how a function lets its callers see the body. A call that takes or gives anything but integers and `bool`s,
+and a recursive one, are refused for now.
 
 Only functions the program reaches are proved. `w.setVerifyUnused(true)` in `workspace.dk`, or `--verify-unused`, proves the
 rest; `w.setVerify(.all)` tries every function, and `.off` none.

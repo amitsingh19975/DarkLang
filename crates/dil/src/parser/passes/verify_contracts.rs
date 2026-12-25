@@ -5,8 +5,8 @@
 //! is refused), every block under the condition that control reaches it. A `cf.assert`, a `contract.ensures`, an `llvm.unreachable`
 //! or a claim the optimizer would take on trust (`overflowFlags`, `llvm.intr.assume`) is an **obligation**: the solver is asked
 //! whether it can be false where it is reached, and is then told it holds. The function's own `contract.requires` is only told; a
-//! followed callee's is an obligation. Calls to the library's
-//! inlined functions (the operators) are followed into their bodies; any other call, and any op not listed here, is refused, so
+//! followed callee's is an obligation. Calls to the library's inlined functions (the operators) and to `@inline` ones are followed
+//! into their bodies. Any other call is known by its contract alone ([`Run::call`]). Any op not listed here is refused, so
 //! nothing is passed over.
 //!
 //! The solver is Z3, spoken to in SMT-LIB (`DARK_Z3` names it, else `z3` on the path), with a resource limit, not a time limit, so
@@ -164,6 +164,11 @@ impl Pass for VerifyContractsPass {
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
         let symbols = cx.analysis::<SymbolTableInfo>(target)?;
         let (module, ctx) = (cx.module(), cx.ctx());
+        if std::env::var_os("DARKPROBE").is_some() {
+            let mut out = String::new();
+            let _ = crate::parser::ir::dumper::Writer::new(&mut out).write_module(ctx, module);
+            std::fs::write("/private/tmp/claude-501/s/194929881697/scratchpad/p/probe.dil", out).unwrap();
+        }
         let chosen: Vec<OpId> = ops_under(module, target)
             .into_iter()
             .filter(|&op| module.get_string(module.op(op).name) == "func.func")
@@ -206,14 +211,28 @@ impl Pass for VerifyContractsPass {
         }
         // what each proved function keeps is read before anything is inlined: a callee brings marks and checks of its own
         let kept: Vec<(OpId, AHashSet<OpId>)> = proved.into_iter().map(|function| (function, kept_checks(module, ctx, function))).collect();
-        let marked = ops_under(module, target).into_iter().any(|op| is_mark(module, ctx, op));
-        if kept.is_empty() && !marked {
+        let ops = ops_under(module, target);
+        let marked = ops.iter().any(|&op| is_mark(module, ctx, op));
+        let contracts: Vec<OpId> = ops.iter().copied().filter(|&op| attr(module, ctx, op, "contract_of").is_some()).collect();
+        let named: Vec<OpId> = ops
+            .into_iter()
+            .filter(|&op| ["contract_pre", "contract_post"].iter().any(|k| attr(module, ctx, op, k).is_some()))
+            .collect();
+        if kept.is_empty() && !marked && contracts.is_empty() {
             return Ok(());
         }
         let ctx = cx.ctx_shared();
         let mut editor = cx.edit()?;
         for (function, kept) in kept {
             drop_proved_checks(&mut editor, ctx, &symbols, function, &kept);
+        }
+        // the contracts have been read
+        for function in named {
+            editor.remove_attr(ctx, function, "contract_pre");
+            editor.remove_attr(ctx, function, "contract_post");
+        }
+        for contract in contracts {
+            editor.erase_op(contract);
         }
         // the marks around leading asserts have been read
         let marks: Vec<OpId> = ops_under(editor.module(), target).into_iter().filter(|&op| is_mark(editor.module(), ctx, op)).collect();
@@ -226,7 +245,7 @@ impl Pass for VerifyContractsPass {
 
 fn is_mark(module: &Module, ctx: &Context, op: OpId) -> bool {
     module.get_string(module.op(op).name) == "arith.constant"
-        && (attr(module, ctx, op, "liftBegin").is_some() || attr(module, ctx, op, "liftEnd").is_some())
+        && ["liftBegin", "liftEnd", "owedBegin", "owedEnd"].iter().any(|k| attr(module, ctx, op, k).is_some())
 }
 
 /// The checks of `function` that stay though it was proved: its `pre`, which callers that proved nothing rely on, and its
@@ -235,7 +254,7 @@ fn kept_checks(module: &Module, ctx: &Context, function: OpId) -> AHashSet<OpId>
     let mut kept = AHashSet::new();
     let mut lifting = false;
     for op in ops_under(module, function) {
-        if is_mark(module, ctx, op) {
+        if attr(module, ctx, op, "liftBegin").is_some() || attr(module, ctx, op, "liftEnd").is_some() {
             lifting = attr(module, ctx, op, "liftBegin").is_some();
         } else if lifting || module.get_string(module.op(op).name) == "contract.requires" {
             kept.insert(op);
@@ -341,6 +360,14 @@ struct Run<'a> {
     lifting: bool,
     /// The same in a followed callee, whose caller has them to prove.
     callee_lifting: bool,
+    /// Between the marks around the `pre` of a callee the front end spliced in, which is this function's to prove.
+    owed: bool,
+    /// Running a callee's `post` at a call: the callee owes it, so it is taken as given, and so is nothing else there.
+    assuming: bool,
+    /// The function being proved.
+    proving: OpId,
+    /// Whether a callee can call it back.
+    calls_back: AHashMap<OpId, bool>,
     /// This build leaves those asserts out, so nothing checks what was taken as given.
     unchecked: bool,
     cache: Option<&'a Path>,
@@ -352,7 +379,7 @@ struct Run<'a> {
 
 impl<'a> Run<'a> {
     fn new(module: &'a Module, ctx: &'a Context, symbols: &'a SymbolTableInfo, solvers: &'a Mutex<Vec<Solver>>, cache: Option<&'a Path>) -> Self {
-        Run { module, ctx, symbols, script: String::new(), names: 0, env: AHashMap::new(), params: Vec::new(), found: Vec::new(), depth: 0, lifting: false, callee_lifting: false, unchecked: false, cache, solvers, at: OpId::default() }
+        Run { module, ctx, symbols, script: String::new(), names: 0, env: AHashMap::new(), params: Vec::new(), found: Vec::new(), depth: 0, lifting: false, callee_lifting: false, owed: false, assuming: false, proving: OpId::default(), calls_back: AHashMap::new(), unchecked: false, cache, solvers, at: OpId::default() }
     }
 
     fn op_name(&self, op: OpId) -> &'a str {
@@ -483,6 +510,10 @@ impl<'a> Run<'a> {
 
     /// `holds` has to be true wherever `reach` is; it is taken as true from here on.
     fn prove(&mut self, reach: &str, holds: &str, what: &str) -> Result<(), Failure> {
+        // (a check inside a `post` may be one this build leaves out: nothing follows from it)
+        if self.assuming {
+            return Ok(());
+        }
         let (verdict, model) = self.solve(&format!("(and {reach} (not {holds}))"))?;
         match verdict.as_str() {
             "unsat" => {}
@@ -513,6 +544,7 @@ impl<'a> Run<'a> {
 
     fn function(&mut self, function: OpId) -> Result<(), Failure> {
         self.at = function;
+        self.proving = function;
         if attr(self.module, self.ctx, function, "generics").is_some() || attr(self.module, self.ctx, function, "sym_generics").is_some() {
             return Err(self.unsupported("a generic function"));
         }
@@ -660,6 +692,10 @@ impl<'a> Run<'a> {
         let results: Vec<ValueId> = data.results.iter().map(|&(r, _)| r).collect();
         let out = match (name, operands) {
             ("arith.constant", _) => {
+                let owed = attr(self.module, self.ctx, op, "owedBegin").is_some();
+                if owed || attr(self.module, self.ctx, op, "owedEnd").is_some() {
+                    self.owed = owed;
+                }
                 let begins = attr(self.module, self.ctx, op, "liftBegin").is_some();
                 if begins || attr(self.module, self.ctx, op, "liftEnd").is_some() {
                     if self.depth == 0 {
@@ -748,6 +784,8 @@ impl<'a> Run<'a> {
                 }
             }
             ("memref.alloca", _) if operands.is_empty() => Some(Term::Slot(results[0])),
+            // (a buffer of the body's, made in a contract function too: nothing can be done with it)
+            ("llvm.alloca", _) => Some(Term::Opaque),
             ("memref.load", [Term::Slot(slot)]) => Some(match memory.get(slot) {
                 Some(value) => value.clone(),
                 None => self.arbitrary(results[0]),
@@ -777,11 +815,15 @@ impl<'a> Run<'a> {
             }
             ("contract.ensures", [Term::Bool(c), ..]) => {
                 let c = c.clone();
-                self.prove(reach, &c, "the `post`")?;
+                if self.assuming {
+                    self.assume(reach, &c);
+                } else {
+                    self.prove(reach, &c, "the `post`")?;
+                }
                 None
             }
             // what a followed callee asks of its caller is this function's to prove
-            ("contract.requires", [Term::Bool(c), ..]) if self.depth > 0 => {
+            ("contract.requires", [Term::Bool(c), ..]) if self.depth > 0 || self.owed => {
                 let c = c.clone();
                 self.prove(reach, &c, "the callee's `pre`")?;
                 None
@@ -810,12 +852,14 @@ impl<'a> Run<'a> {
                     Some(AttrValue::SymbolRef(path, _)) => self.symbols.resolve_from(self.module, op, path),
                     _ => None,
                 };
-                // the operators and conversions of the library are inlined; anything else is a call, whose contract is phase 2
+                // the operators and conversions of the library, and `@inline` functions, are followed; anything else is known
+                // by its contract alone
                 let followed = callee.filter(|&f| {
                     ["alwaysinline", "inlinehint"].iter().any(|k| attr(self.module, self.ctx, f, k).is_some()) && self.depth < CALL_DEPTH
                 });
                 let Some(&region) = followed.and_then(|f| self.module.op(f).regions.first()) else {
-                    return Err(self.unsupported("a call to another function"));
+                    let Some(callee) = callee else { return Err(self.unsupported("a call to what is not a function")) };
+                    return self.call(callee, operands, &results, reach, memory);
                 };
                 self.depth += 1;
                 let exits = self.region(region, operands.to_vec(), reach.to_owned(), memory.clone(), false)?;
@@ -829,6 +873,73 @@ impl<'a> Run<'a> {
             self.env.insert(result, out);
         }
         Ok(())
+    }
+
+    /// A call of a function known by its contract: its `pre` is proved, what it gives back is anything, and its `post` holds.
+    fn call(&mut self, callee: OpId, operands: &[Term], results: &[ValueId], reach: &str, memory: &AHashMap<ValueId, Term>) -> Result<(), Failure> {
+        // only values go in and come out, so the callee can write nothing this function reads
+        let scalar = operands.iter().all(|t| matches!(t, Term::Bool(_) | Term::Bits(..))) && results.iter().all(|&r| self.width(r).is_some());
+        if !scalar {
+            return Err(self.unsupported("a call that takes or gives more than integers and `bool`s"));
+        }
+        // a `post` is only true of a call that returns, which recursion does not promise
+        if self.calls_back(callee) {
+            return Err(self.unsupported("a recursive call"));
+        }
+        self.contract(callee, "contract_pre", operands.to_vec(), reach, memory)?;
+        let mut inputs = operands.to_vec();
+        for &result in results {
+            let value = self.arbitrary(result);
+            self.env.insert(result, value.clone());
+            inputs.push(value);
+        }
+        let outer = std::mem::replace(&mut self.assuming, true);
+        let assumed = self.contract(callee, "contract_post", inputs, reach, memory);
+        self.assuming = outer;
+        assumed
+    }
+
+    /// Runs the function `callee` names as its `key`, if it has one.
+    fn contract(&mut self, callee: OpId, key: &str, inputs: Vec<Term>, reach: &str, memory: &AHashMap<ValueId, Term>) -> Result<(), Failure> {
+        let Some(AttrValue::SymbolRef(path, _)) = attr(self.module, self.ctx, callee, key) else { return Ok(()) };
+        let region = self.symbols.resolve_from(self.module, callee, path).and_then(|f| self.module.op(f).regions.first().copied());
+        let Some(region) = region else { return Err(self.unsupported("a contract that can't be read")) };
+        if self.depth >= CALL_DEPTH {
+            return Err(self.unsupported("contracts that call this deep"));
+        }
+        self.depth += 1;
+        let ran = self.region(region, inputs, reach.to_owned(), memory.clone(), false);
+        self.depth -= 1;
+        ran.map(|_| ())
+    }
+
+    /// Whether `callee` calls the function being proved, itself or through others.
+    fn calls_back(&mut self, callee: OpId) -> bool {
+        if let Some(&known) = self.calls_back.get(&callee) {
+            return known;
+        }
+        let mut seen = AHashSet::new();
+        let mut rest = vec![callee];
+        let mut back = false;
+        while let Some(function) = rest.pop() {
+            if function == self.proving {
+                back = true;
+                break;
+            }
+            if !seen.insert(function) {
+                continue;
+            }
+            for op in ops_under(self.module, function) {
+                if self.op_name(op) == "func.call"
+                    && let Some(AttrValue::SymbolRef(path, _)) = attr(self.module, self.ctx, op, "callee")
+                    && let Some(next) = self.symbols.resolve_from(self.module, op, path)
+                {
+                    rest.push(next);
+                }
+            }
+        }
+        self.calls_back.insert(callee, back);
+        back
     }
 
     /// Takes what a region or a callee gave back as the results of `op`.

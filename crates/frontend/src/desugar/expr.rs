@@ -1475,7 +1475,8 @@ impl<'a> Desugarer<'a> {
     /// `f(a, b)`, `a.f(b)`, `.some(x)`, `Shape.circle(r)`: the function the checker chose, with the receiver first for a
     /// method; a variant with its payload.
     fn call(&mut self, n: NodeId) -> Result<CoreId, String> {
-        if let Some(&(_, local)) = self.olds.iter().find(|&&(call, _)| call == n) {
+        // (a callee spliced in twice has two: the latest is its own)
+        if let Some(&(_, local)) = self.olds.iter().rev().find(|&&(call, _)| call == n) {
             let ty = self.locals[local.0 as usize].ty;
             return Ok(self.node(Kind::Local(local), ty, n));
         }
@@ -3912,6 +3913,8 @@ impl<'a> Desugarer<'a> {
             outline_key: None,
             body: super::core::Body {
                 posts: Box::default(),
+                contract: Box::default(),
+                olds: Box::default(),
                 file: self.file,
                 nodes,
                 locals: Default::default(),
@@ -4220,6 +4223,7 @@ impl<'a> Desugarer<'a> {
         self.active_exp = None;
         self.splices = None;
 
+        let (posts_base, olds_base) = (self.posts.len(), self.spliced_olds.len());
         let body_res = if callee_tree.kind(callee_body) == K::Block {
             self.block(callee_body)
         } else {
@@ -4240,7 +4244,21 @@ impl<'a> Desugarer<'a> {
         self.active_inline_params = frame.saved_inline_params;
 
         let inner = body_res?;
-        let scope_node = self.node(Kind::Scope { id: normal_return_loop, body: inner }, res_ty, call_at);
+        let mut scope_node = self.node(Kind::Scope { id: normal_return_loop, body: inner }, res_ty, call_at);
+        // the callee's `post`s are about what it gives back, not what the function it is spliced into returns
+        prelude.extend(self.spliced_olds.drain(olds_base..));
+        let posts: SmallVec<[(crate::desugar::core::LocalId, CoreId); 2]> = self.posts.drain(posts_base..).collect();
+        if !posts.is_empty() {
+            let unit = self.unit();
+            let mut checks = SmallVec::<[CoreId; 4]>::new();
+            for (local, check) in posts {
+                checks.push(self.node(Kind::Let { local, value: scope_node }, unit, call_at));
+                checks.push(check);
+                scope_node = self.node(Kind::Local(local), res_ty, call_at);
+            }
+            let stmts = self.push_items(&checks);
+            scope_node = self.node(Kind::Block { stmts, value: Some(scope_node) }, res_ty, call_at);
+        }
         if prelude.is_empty() {
             Ok(scope_node)
         } else {
@@ -4667,6 +4685,8 @@ impl<'a> Desugarer<'a> {
             lift: None,
             default_owner: None,
             posts: Vec::new(),
+            contract: Vec::new(),
+            entry_olds: Vec::new(),
             s: self.s,
             me: self.me,
             file: self.file,
@@ -4714,6 +4734,7 @@ impl<'a> Desugarer<'a> {
             temporaries: SmallVec::new(),
             reading: None,
             inline_frames: SmallVec::new(),
+            spliced_olds: SmallVec::new(),
             active_inline_params: SmallVec::new(),
             loops: SmallVec::new(),
             next_loop: 0,
@@ -5047,6 +5068,8 @@ impl<'a> Desugarer<'a> {
         }
         let mut child_body = super::core::Body {
             posts: Box::default(),
+            contract: Box::default(),
+            olds: Box::default(),
             file: child.file,
             nodes: child.nodes,
             locals: child.locals,
@@ -5447,6 +5470,8 @@ impl<'a> Desugarer<'a> {
             lift: None,
             default_owner: None,
             posts: Vec::new(),
+            contract: Vec::new(),
+            entry_olds: Vec::new(),
             s: self.s,
             me: self.me,
             file: self.file,
@@ -5485,6 +5510,7 @@ impl<'a> Desugarer<'a> {
             temporaries: SmallVec::new(),
             reading: None,
             inline_frames: SmallVec::new(),
+            spliced_olds: SmallVec::new(),
             active_inline_params: SmallVec::new(),
             loops: SmallVec::new(),
             next_loop: 0,
@@ -5777,6 +5803,8 @@ impl<'a> Desugarer<'a> {
         let (child_owned, child_facts) = (child.owned_targets, child.drop_facts);
         let mut child_body = super::core::Body {
             posts: Box::default(),
+            contract: Box::default(),
+            olds: Box::default(),
             file: child.file,
             nodes: child.nodes,
             locals: child.locals,
