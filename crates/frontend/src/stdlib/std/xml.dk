@@ -1,13 +1,23 @@
 //! XML 1.0 parser and writer: a zero-copy pull [`Reader`], a compact read-only [`Document`] tree,
 //! and an editable [`Tree`] that can be written back with [`Tree.toXml`].
 //!
+//! It also reads HTML ([`Reader.html`], [`Document.parseHtml`], [`Node.parseHtml`]) and writes it
+//! ([`Node.toHtml`]).
+//!
 //! The input is a `str`, so its encoding is already validated. Names and text borrow from it;
 //! entities and line endings are decoded only when asked for ([`XmlText.decodeInto`]).
 //!
 //! Delimiters are found with [`NativeSimd`]`(u8)` scans.
 //!
-//! Not supported: DTDs (`<!DOCTYPE` is rejected), namespaces (a prefix is part of the name) and
-//! encodings other than UTF-8.
+//! Not supported: DTDs (`<!DOCTYPE` is rejected in XML), namespaces (a prefix is part of the name)
+//! and encodings other than UTF-8.
+//!
+//! # HTML
+//!
+//! HTML mode is lenient: no markup is an error, only a document past the size limits. It knows the
+//! void elements, the elements whose content is raw text, the common end tags that may be left out
+//! (`p`, `li`, `dt`, `option`, table parts, headings) and the common named references. It is not the
+//! HTML5 tree builder: it adds no `html`, `head` or `body`, and does not move misplaced content.
 //!
 //! # Examples
 //!
@@ -34,6 +44,7 @@ use std.core.result.{ Result }
 use std.core.slice.{ Slice }
 use std.core.str.{ str }
 use std.core.test.{ test }
+use std.io.{ println }
 use std.collections.{ Vec }
 use std.string.{ String }
 
@@ -283,6 +294,9 @@ TextKind :: enum: u8 {
     attribute,
     /// `CDATA`, comments and processing instructions: only line endings are decoded.
     literal,
+    /// HTML character data or an attribute value: HTML's references and line endings are decoded,
+    /// and an unknown reference stays as it is.
+    html,
 }
 
 /// A slice of the input that may still need decoding.
@@ -336,6 +350,114 @@ referenceValue :: fn(p: Ptr(u8), start: usize, end: usize) -> Option(char) {
     return .none
 }
 
+/// The latin-1 names of HTML, in the order of their characters from U+00A0.
+@private(file)
+LATIN1_NAMES :: "nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml"
+
+/// The character of an HTML name, for the names in common use.
+@private(file)
+htmlNamed :: fn(name: str) -> Option(char) {
+    if name == "amp" { return .some('&') }
+    if name == "lt" { return .some('<') }
+    if name == "gt" { return .some('>') }
+    if name == "quot" { return .some('"') }
+    if name == "apos" { return .some('\'') }
+    value := 0xA0u32
+    words := LATIN1_NAMES.splitAsciiWhitespace()
+    while words.next() is .some(word) {
+        if word == name {
+            return char.fromU32(value)
+        }
+        value += 1u32
+    }
+    if name == "ndash" { return .some('\u{2013}') }
+    if name == "mdash" { return .some('\u{2014}') }
+    if name == "lsquo" { return .some('\u{2018}') }
+    if name == "rsquo" { return .some('\u{2019}') }
+    if name == "sbquo" { return .some('\u{201A}') }
+    if name == "ldquo" { return .some('\u{201C}') }
+    if name == "rdquo" { return .some('\u{201D}') }
+    if name == "bdquo" { return .some('\u{201E}') }
+    if name == "dagger" { return .some('\u{2020}') }
+    if name == "Dagger" { return .some('\u{2021}') }
+    if name == "bull" { return .some('\u{2022}') }
+    if name == "hellip" { return .some('\u{2026}') }
+    if name == "permil" { return .some('\u{2030}') }
+    if name == "lsaquo" { return .some('\u{2039}') }
+    if name == "rsaquo" { return .some('\u{203A}') }
+    if name == "euro" { return .some('\u{20AC}') }
+    if name == "trade" { return .some('\u{2122}') }
+    if name == "larr" { return .some('\u{2190}') }
+    if name == "uarr" { return .some('\u{2191}') }
+    if name == "rarr" { return .some('\u{2192}') }
+    if name == "darr" { return .some('\u{2193}') }
+    if name == "harr" { return .some('\u{2194}') }
+    if name == "minus" { return .some('\u{2212}') }
+    if name == "infin" { return .some('\u{221E}') }
+    if name == "ne" { return .some('\u{2260}') }
+    if name == "le" { return .some('\u{2264}') }
+    if name == "ge" { return .some('\u{2265}') }
+    return .none
+}
+
+/// The HTML reference at the `&` at `at`: its character and the offset after it.
+@private(file)
+htmlReference :: fn(src: str, at: usize) -> Option((char, usize)) {
+    bytes := src.asBytes()
+    n := bytes.len()
+    i := at + 1usize
+    if i < n && bytes[i] == b'#' {
+        i += 1usize
+        base := 10u32
+        if i < n && (bytes[i] == b'x' || bytes[i] == b'X') {
+            base = 16u32
+            i += 1usize
+        }
+        first := i
+        value := 0u32
+        while i < n {
+            digit := match digitValue(bytes[i], base) {
+                .some(d) => d,
+                .none => break,
+            }
+            // past the last character it only has to stay past it
+            if value <= 0x10FFFFu32 {
+                value = value * base + digit
+            }
+            i += 1usize
+        }
+        if i == first {
+            return .none
+        }
+        if i < n && bytes[i] == b';' {
+            i += 1usize
+        }
+        c := if value == 0u32 { '\u{FFFD}' } else { char.fromU32(value) ?? '\u{FFFD}' }
+        return .some((c, i))
+    }
+    start := i
+    while i < n && bytes[i].isAsciiAlphanumeric() {
+        i += 1usize
+    }
+    name := src.slice(start, i)
+    if i < n && bytes[i] == b';' {
+        if htmlNamed(name) is .some(c) {
+            return .some((c, i + 1usize))
+        }
+        return .none
+    }
+    // a few are read without their `;`, but not where a query string in a link has one
+    if i < n && bytes[i] == b'=' {
+        return .none
+    }
+    if name == "amp" || name == "lt" || name == "gt" || name == "quot" || name == "nbsp" || name == "copy" || name == "reg" {
+        if htmlNamed(name) is .some(c) {
+            return .some((c, i))
+        }
+    }
+    return .none
+}
+
 @private(file)
 decodeText :: fn(text: XmlText, out: inout String) {
     raw := text.raw
@@ -347,7 +469,15 @@ decodeText :: fn(text: XmlText, out: inout String) {
     i := 0usize
     while i < n {
         b := bytes[i]
-        if b == b'&' && !(text.kind is .literal) {
+        if b == b'&' && text.kind is .html {
+            if htmlReference(raw, i) is .some(found) {
+                out.pushStr(raw.slice(kept, i))
+                out.pushChar(found.0)
+                i = found.1
+                kept = i
+                continue
+            }
+        } else if b == b'&' && !(text.kind is .literal) {
             end := i + 1usize
             while end < n && bytes[end] != b';' {
                 end += 1usize
@@ -443,6 +573,57 @@ nameEnd :: fn(src: str, start: usize) -> usize {
 textSpan :: fn(src: str, start: usize, end: usize, kind: TextKind, needsDecode: bool) -> XmlText =
     .{ raw = unsafe { src.sliceUnchecked(start, end) }, kind = kind, needsDecode = needsDecode }
 
+@private(file)
+VOID_ELEMENTS :: "area base br col embed hr img input link meta source track wbr"
+
+/// Elements whose content is text up to their end tag, whatever it looks like.
+@private(file)
+RAW_ELEMENTS :: "script style textarea title iframe noembed noframes xmp"
+
+/// Whether `name` is one of the words of `list`, in any case.
+@private(file)
+oneOf :: fn(name: str, list: str) -> bool {
+    words := list.splitAsciiWhitespace()
+    while words.next() is .some(word) {
+        if word.eqIgnoreAsciiCase(name) {
+            return true
+        }
+    }
+    return false
+}
+
+@private(file)
+isHeading :: fn(name: str) -> bool = oneOf(name, "h1 h2 h3 h4 h5 h6")
+
+/// The open elements the start of `name` ends, and those that stop the search for them.
+@private(file)
+closingRule :: fn(name: str) -> (str, str) {
+    if oneOf(name, "li") { return ("li p", "ul ol") }
+    if oneOf(name, "dt dd") { return ("dt dd p", "dl") }
+    if oneOf(name, "option") { return ("option", "select optgroup datalist") }
+    if oneOf(name, "optgroup") { return ("option optgroup", "select") }
+    if oneOf(name, "td th") { return ("td th", "tr table") }
+    if oneOf(name, "tr") { return ("tr td th caption colgroup", "table thead tbody tfoot") }
+    if oneOf(name, "thead tbody tfoot") { return ("thead tbody tfoot tr td th caption colgroup", "table") }
+    if oneOf(name, "address article aside blockquote details div dl fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hr main menu nav ol p pre section table ul") {
+        return ("p", "button td th caption table object template")
+    }
+    return ("", "")
+}
+
+/// The text from `start` to `end`, read as HTML character data or an attribute value.
+@private(file)
+htmlSpan :: fn(src: str, start: usize, end: usize) -> XmlText {
+    bytes := unsafe { src.asBytes().sliceUnchecked(start, end) }
+    return textSpan(src, start, end, .html, mem.findByte2(bytes, b'&', b'\r') is .some(_))
+}
+
+@private(file)
+literalSpan :: fn(src: str, start: usize, end: usize) -> XmlText {
+    bytes := unsafe { src.asBytes().sliceUnchecked(start, end) }
+    return textSpan(src, start, end, .literal, mem.findByte(bytes, b'\r') is .some(_))
+}
+
 /// A pull parser over a `str`. Call [`Reader.next`] until it returns `.eof` or an error.
 ///
 /// The reader borrows the input, and so does everything it returns.
@@ -463,6 +644,12 @@ Reader :: struct {
     /// Whether a `<!DOCTYPE` before the root is still to be skipped, not rejected.
     @private(file)
     skipDoctype: bool,
+    /// Set for a reader made by [`Reader.html`].
+    @private(file)
+    isHtml: bool,
+    /// The HTML element whose content is one run of text up to its end tag, or empty.
+    @private(file)
+    rawTag: str,
 }
 
 extend Reader {
@@ -477,7 +664,24 @@ extend Reader {
             seenRoot = false,
             pendingEnd = false,
             skipDoctype = false,
+            isHtml = false,
+            rawTag = "",
         }
+    }
+
+    /// A reader of HTML. It gives the same events, with these differences:
+    ///
+    /// - Markup is never an error. An end tag that opens nothing is skipped, and one that is missing
+    ///   is given where HTML implies it, or at the end.
+    /// - Names are as written; HTML does not tell their case apart.
+    /// - A void element (`br`, `img`, ...) gives `start` and then `end`.
+    /// - An attribute may have no value or no quotes. Of two with one name the first is kept.
+    /// - `<!DOCTYPE` is skipped, `<?...>` is a comment, and there may be many elements and text at
+    ///   the top.
+    html :: fn(src: str) -> Self {
+        reader := Reader.new(src)
+        reader.isHtml = true
+        return reader
     }
 
     /// Skips one `<!DOCTYPE ...>` before the root, where files written by drawing tools have one,
@@ -582,6 +786,9 @@ extend Reader {
         if n > 0xFFFF_FFFEusize {
             return self.err(.limitExceeded, 0usize)
         }
+        if self.isHtml {
+            return self.nextHtml()
+        }
         // outside the root only whitespace may stand between constructs
         if self.open.isEmpty() {
             self.skipSpace()
@@ -627,6 +834,385 @@ extend Reader {
             return self.instruction()
         }
         return self.startTag()
+    }
+
+    @private(file)
+    nextHtml :: fn(inout self) -> Result(Event, XmlError) {
+        n := self.src.len()
+        for {
+            if !self.rawTag.isEmpty() {
+                if self.rawText() is .some(event) {
+                    return .ok(event)
+                }
+            }
+            if self.pos >= n {
+                if self.open.pop() is .some(name) {
+                    return .ok(.end(name))
+                }
+                return .ok(.eof)
+            }
+            if !self.startsMarkup(self.pos) {
+                return .ok(self.htmlChars())
+            }
+            following := self.at(self.pos + 1usize)
+            if following == b'!' {
+                if self.matches(self.pos, "<!--") {
+                    return .ok(self.htmlComment())
+                }
+                if !self.isDoctype(self.pos) {
+                    return .ok(self.bogusComment(self.pos + 2usize))
+                }
+                self.pos = self.findFrom(self.pos, b'>') + 1usize
+                continue
+            }
+            if following == b'?' {
+                return .ok(self.bogusComment(self.pos + 1usize))
+            }
+            if following == b'/' {
+                if self.at(self.pos + 2usize).isAsciiAlphabetic() {
+                    if self.htmlEndTag() is .some(event) {
+                        return .ok(event)
+                    }
+                } else if self.at(self.pos + 2usize) == b'>' {
+                    self.pos += 3usize
+                } else {
+                    return .ok(self.bogusComment(self.pos + 2usize))
+                }
+                continue
+            }
+            if self.htmlStartTag()? is .some(event) {
+                return .ok(event)
+            }
+        }
+        return .ok(.eof)
+    }
+
+    /// Whether the `<` here, if it is one, starts a construct and is not text.
+    @private(file)
+    startsMarkup :: fn(self, i: usize) -> bool {
+        if self.at(i) != b'<' {
+            return false
+        }
+        b := self.at(i + 1usize)
+        return b.isAsciiAlphabetic() || b == b'!' || b == b'?' || (b == b'/' && i + 2usize < self.src.len())
+    }
+
+    /// The offset of the first `b` from `start` on, or the length of the input.
+    @private(file)
+    findFrom :: fn(self, start: usize, b: u8) -> usize {
+        bytes := self.src.asBytes()
+        n := bytes.len()
+        if start >= n {
+            return n
+        }
+        rest := unsafe { bytes.sliceUnchecked(start, n) }
+        return match mem.findByte(rest, b) {
+            .some(k) => start + k,
+            .none => n,
+        }
+    }
+
+    @private(file)
+    htmlChars :: fn(inout self) -> Event {
+        start := self.pos
+        end := self.findFrom(start + 1usize, b'<')
+        while end < self.src.len() && !self.startsMarkup(end) {
+            end = self.findFrom(end + 1usize, b'<')
+        }
+        self.pos = end
+        return .text(htmlSpan(self.src, start, end))
+    }
+
+    /// Whether the end tag of `name` starts at `i`.
+    @private(file)
+    closesAt :: fn(self, i: usize, name: str) -> bool {
+        if self.at(i) != b'<' || self.at(i + 1usize) != b'/' {
+            return false
+        }
+        bytes := name.asBytes()
+        for k in 0usize..bytes.len() {
+            if self.at(i + 2usize + k).toAsciiLowercase() != bytes[k].toAsciiLowercase() {
+                return false
+            }
+        }
+        b := self.at(i + 2usize + bytes.len())
+        return b == 0u8 || b == b'/' || b == b'>' || b.isAsciiWhitespace()
+    }
+
+    /// The content of a raw text element, or `.none` if it has none left.
+    @private(file)
+    rawText :: fn(inout self) -> Option(Event) {
+        tag := self.rawTag
+        self.rawTag = ""
+        start := self.pos
+        n := self.src.len()
+        end := self.findFrom(start, b'<')
+        while end < n && !self.closesAt(end, tag) {
+            end = self.findFrom(end + 1usize, b'<')
+        }
+        if end == start {
+            return .none
+        }
+        self.pos = end
+        // `textarea` and `title` have references, the others do not
+        if oneOf(tag, "textarea title") {
+            return .some(.text(htmlSpan(self.src, start, end)))
+        }
+        return .some(.text(literalSpan(self.src, start, end)))
+    }
+
+    @private(file)
+    isDoctype :: fn(self, i: usize) -> bool {
+        word := "doctype".asBytes()
+        for k in 0usize..word.len() {
+            if self.at(i + 2usize + k).toAsciiLowercase() != word[k] {
+                return false
+            }
+        }
+        return true
+    }
+
+    @private(file)
+    htmlComment :: fn(inout self) -> Event {
+        n := self.src.len()
+        start := self.pos + 4usize
+        // searched from the opening dashes, since `<!-->` is a whole (empty) comment
+        from := self.pos + 2usize
+        end := match self.src.slice(from, n).find("-->") {
+            .some(k) => from + k,
+            .none => n,
+        }
+        self.pos = if end < n { end + 3usize } else { n }
+        if start > n {
+            start = n
+        }
+        if start > end {
+            start = end
+        }
+        return .comment(literalSpan(self.src, start, end))
+    }
+
+    /// Anything else in `<!` or `<?` form is a comment to the next `>`.
+    @private(file)
+    bogusComment :: fn(inout self, start: usize) -> Event {
+        end := self.findFrom(start, b'>')
+        n := self.src.len()
+        self.pos = if end < n { end + 1usize } else { n }
+        return .comment(literalSpan(self.src, start, end))
+    }
+
+    @private(file)
+    tagNameEnd :: fn(self, start: usize) -> usize {
+        i := start
+        while i < self.src.len() {
+            b := self.at(i)
+            if b == b'/' || b == b'>' || b.isAsciiWhitespace() {
+                break
+            }
+            i += 1usize
+        }
+        return i
+    }
+
+    /// Whether an `svg` or `math` element is open. Their content follows XML's rules for `/>`.
+    @private(file)
+    inForeign :: fn(in self) -> bool {
+        for i in 0usize..self.open.len() {
+            if oneOf(self.open[i], "svg math") {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Whether the innermost element has to end before `name` starts.
+    @private(file)
+    impliedEnd :: fn(in self, name: str) -> bool {
+        count := self.open.len()
+        if count == 0usize || self.inForeign() {
+            return false
+        }
+        if isHeading(name) && isHeading(self.open[count - 1usize]) {
+            return true
+        }
+        rule := closingRule(name)
+        if rule.0.isEmpty() {
+            return false
+        }
+        for k in 0usize..count {
+            open := self.open[count - 1usize - k]
+            if oneOf(open, rule.0) {
+                return true
+            }
+            if oneOf(open, rule.1) {
+                return false
+            }
+        }
+        return false
+    }
+
+    /// A start tag, or `.none` for one the input ends inside, which is dropped.
+    @private(file)
+    htmlStartTag :: fn(inout self) -> Result(Option(Event), XmlError) {
+        tagStart := self.pos
+        n := self.src.len()
+        nameStop := self.tagNameEnd(tagStart + 1usize)
+        src := self.src
+        name := src.slice(tagStart + 1usize, nameStop)
+        if self.impliedEnd(name) {
+            // the tag is read again once what it closes has ended
+            if self.open.pop() is .some(closed) {
+                return .ok(.some(.end(closed)))
+            }
+        }
+        self.pos = nameStop
+        self.attrs.clear()
+        selfClosing := false
+        for {
+            self.skipHtmlSpace()
+            if self.pos >= n {
+                return .ok(.none)
+            }
+            b := self.at(self.pos)
+            if b == b'>' {
+                self.pos += 1usize
+                break
+            }
+            if b == b'/' {
+                self.pos += 1usize
+                if self.at(self.pos) == b'>' {
+                    self.pos += 1usize
+                    selfClosing = true
+                    break
+                }
+                continue
+            }
+            self.htmlAttribute()?
+        }
+        if self.open.len() >= MAX_DEPTH {
+            return .err(XmlError.{ kind = .limitExceeded, offset = tagStart })
+        }
+        // HTML ignores `/>`, except in `svg` and `math`
+        empty := oneOf(name, VOID_ELEMENTS) || (selfClosing && (oneOf(name, "svg math") || self.inForeign()))
+        foreign := self.inForeign()
+        self.open.push(name)
+        if empty {
+            self.pendingEnd = true
+        } else if !foreign {
+            if oneOf(name, RAW_ELEMENTS) {
+                self.rawTag = name
+            }
+            // the newline right after these start tags is not content
+            if oneOf(name, "pre textarea") {
+                if self.at(self.pos) == b'\r' && self.at(self.pos + 1usize) == b'\n' {
+                    self.pos += 2usize
+                } else if self.at(self.pos) == b'\n' {
+                    self.pos += 1usize
+                }
+            }
+        }
+        return .ok(.some(.start(name)))
+    }
+
+    @private(file)
+    skipHtmlSpace :: fn(inout self) {
+        while self.at(self.pos).isAsciiWhitespace() {
+            self.pos += 1usize
+        }
+    }
+
+    /// Reads one attribute. Where the input ends inside a quoted value, it leaves the reader at the end.
+    @private(file)
+    htmlAttribute :: fn(inout self) -> Result(bool, XmlError) {
+        n := self.src.len()
+        nameStart := self.pos
+        // a `=` in the first place is part of the name
+        i := nameStart + 1usize
+        while i < n {
+            b := self.at(i)
+            if b == b'/' || b == b'>' || b == b'=' || b.isAsciiWhitespace() {
+                break
+            }
+            i += 1usize
+        }
+        src := self.src
+        name := src.slice(nameStart, i)
+        self.pos = i
+        self.skipHtmlSpace()
+        start := i
+        end := i
+        if self.at(self.pos) == b'=' {
+            self.pos += 1usize
+            self.skipHtmlSpace()
+            quote := self.at(self.pos)
+            if quote == b'"' || quote == b'\'' {
+                start = self.pos + 1usize
+                end = self.findFrom(start, quote)
+                if end >= n {
+                    self.pos = n
+                    return .ok(false)
+                }
+                self.pos = end + 1usize
+            } else {
+                start = self.pos
+                end = start
+                while end < n && self.at(end) != b'>' && !self.at(end).isAsciiWhitespace() {
+                    end += 1usize
+                }
+                self.pos = end
+            }
+        }
+        for k in 0usize..self.attrs.len() {
+            if self.attrs[k].name.eqIgnoreAsciiCase(name) {
+                return .ok(false)
+            }
+        }
+        if self.attrs.len() >= MAX_ATTRIBUTES {
+            return .err(XmlError.{ kind = .limitExceeded, offset = nameStart })
+        }
+        self.attrs.push(Attribute.{ name = name, value = htmlSpan(self.src, start, end) })
+        return .ok(true)
+    }
+
+    /// An end tag, or `.none` for one that closes nothing.
+    @private(file)
+    htmlEndTag :: fn(inout self) -> Option(Event) {
+        n := self.src.len()
+        nameStop := self.tagNameEnd(self.pos + 2usize)
+        src := self.src
+        name := src.slice(self.pos + 2usize, nameStop)
+        close := self.findFrom(nameStop, b'>')
+        if close >= n {
+            self.pos = n
+            return .none
+        }
+        count := self.open.len()
+        matching := count
+        for k in 0usize..count {
+            if self.open[count - 1usize - k].eqIgnoreAsciiCase(name) {
+                matching = count - 1usize - k
+                break
+            }
+        }
+        if matching == count {
+            self.pos = close + 1usize
+            // browsers read a stray `</br>` as `<br>` and a stray `</p>` as an empty paragraph
+            if oneOf(name, "br p") && count < MAX_DEPTH {
+                self.attrs.clear()
+                self.open.push(name)
+                self.pendingEnd = true
+                return .some(.start(name))
+            }
+            return .none
+        }
+        // what is still open inside it ends first, and the tag is read again
+        if matching + 1usize == count {
+            self.pos = close + 1usize
+        }
+        if self.open.pop() is .some(closed) {
+            return .some(.end(closed))
+        }
+        return .none
     }
 
     /// Moves past the `<!DOCTYPE` here: to the `>` outside its quotes, comments and `[...]`.
@@ -960,6 +1546,8 @@ Document :: struct {
     nodes: Vec(TapeNode),
     @private(file)
     attrs: Vec(AttributeSpan),
+    @private(file)
+    isHtml: bool,
 }
 
 /// Where `part`, a slice of `src`, starts.
@@ -981,15 +1569,34 @@ leaf :: fn(src: str, kind: NodeKind, text: XmlText, parent: u32, index: usize) -
 
 extend Document {
     /// Parses `src` into a tree.
-    parse :: fn(src: str) -> Result(Document, XmlError) {
-        reader := Reader.new(src)
+    parse :: fn(src: str) -> Result(Document, XmlError) = Document.build(src, false)
+
+    /// Parses HTML, as [`Reader.html`] reads it. The root is an element with no name that holds
+    /// everything at the top. Names are as written, and [`Document.attribute`] ignores their case.
+    parseHtml :: fn(src: str) -> Result(Document, XmlError) = Document.build(src, true)
+
+    @private(file)
+    build :: fn(src: str, html: bool) -> Result(Document, XmlError) {
+        reader := if html { Reader.html(src) } else { Reader.new(src) }
         nodes := Vec(TapeNode).new()
         attrs := Vec(AttributeSpan).new()
         // the element being filled; meaningless while none is open
         parent := 0u32
+        if html {
+            nodes.push(TapeNode.{
+                kind = .element,
+                needsDecode = false,
+                start = 0u32,
+                len = 0u32,
+                end = 0u32,
+                parent = 0u32,
+                first = 0u32,
+                count = 0u32,
+            })
+        }
         for {
             event := reader.next()?
-            inside := reader.depth() > 0usize
+            inside := html || reader.depth() > 0usize
             match event {
                 .start(name) => {
                     index := nodes.len().to(u32, .wrap)
@@ -1042,7 +1649,10 @@ extend Document {
                 .eof => break,
             }
         }
-        return .ok(Document.{ src = src, nodes = nodes, attrs = attrs })
+        if html {
+            nodes[0usize].end = nodes.len().to(u32, .wrap)
+        }
+        return .ok(Document.{ src = src, nodes = nodes, attrs = attrs, isHtml = html })
     }
 
     @private(file)
@@ -1078,6 +1688,10 @@ extend Document {
             return XmlText.{ raw = self.span(n.first, n.count), kind = .literal, needsDecode = n.needsDecode }
         }
         kind: TextKind = if n.kind == .text { .content } else { .literal }
+        if n.kind == .text && self.isHtml {
+            raw := n.parent != 0u32 && oneOf(self.name(n.parent.to(usize)), "script style iframe noembed noframes xmp")
+            kind = if raw { TextKind.literal } else { TextKind.html }
+        }
         return XmlText.{ raw = self.span(n.start, n.len), kind = kind, needsDecode = n.needsDecode }
     }
 
@@ -1108,9 +1722,10 @@ extend Document {
     attributeAt :: fn(in self, node: usize, i: usize) -> Attribute {
         assert(i < self.attributeCount(node), "attribute index out of range")
         a := self.attrs[self.nodes[node].first.to(usize) + i]
+        kind: TextKind = if self.isHtml { .html } else { .attribute }
         return Attribute.{
             name = self.span(a.nameStart, a.nameLen),
-            value = XmlText.{ raw = self.span(a.start, a.len), kind = .attribute, needsDecode = a.needsDecode },
+            value = XmlText.{ raw = self.span(a.start, a.len), kind = kind, needsDecode = a.needsDecode },
         }
     }
 
@@ -1118,7 +1733,7 @@ extend Document {
     attribute :: fn(in self, node: usize, name: str) -> Option(XmlText) {
         for i in 0usize..self.attributeCount(node) {
             a := self.attributeAt(node, i)
-            if a.name == name {
+            if a.name == name || (self.isHtml && a.name.eqIgnoreAsciiCase(name)) {
                 return .some(a.value)
             }
         }
@@ -1167,6 +1782,67 @@ extend Node {
     cdata :: fn(content: str) -> Node = Node.of(.cdata, "", content)
     comment :: fn(content: str) -> Node = Node.of(.comment, "", content)
     instruction :: fn(target: str, data: str) -> Node = Node.of(.instruction, target, data)
+
+    /// Parses HTML, as [`Reader.html`] reads it, into an element with no name that holds everything
+    /// at the top. Element and attribute names are made lowercase, except in `svg` and `math`,
+    /// where their case matters.
+    parseHtml :: fn(src: str) -> Result(Node, XmlError) {
+        reader := Reader.html(src)
+        open := Vec(Node).new()
+        open.push(Node.element(""))
+        for {
+            match reader.next()? {
+                .start(name) => {
+                    node := Node.element(name)
+                    keep := reader.inForeign()
+                    if !keep {
+                        node.name.makeAsciiLowercase()
+                    }
+                    list := reader.attributes()
+                    for k in 0usize..list.len() {
+                        a := list[k]
+                        attrName := String.fromStr(a.name)
+                        if !keep {
+                            attrName.makeAsciiLowercase()
+                        }
+                        value := a.value.decode()
+                        node.attributes.push(NodeAttribute.{ name = attrName, value = value })
+                    }
+                    open.push(node)
+                }
+                .end(_) => {
+                    if open.pop() is .some(done) {
+                        Node.append(inout open[open.len() - 1usize], done)
+                    }
+                }
+                .text(t) => Node.append(inout open[open.len() - 1usize], ownedLeaf(.text, t)),
+                .comment(t) => Node.append(inout open[open.len() - 1usize], ownedLeaf(.comment, t)),
+                // HTML gives neither
+                .cdata(_) => {}
+                .instruction(_) => {}
+                .eof => break,
+            }
+        }
+        if open.pop() is .some(top) {
+            return .ok(top)
+        }
+        // the holder is never popped before the end
+        return .err(XmlError.{ kind = .missingRoot, offset = src.len() })
+    }
+
+    /// Writes this node as HTML, or says why it can't be written. An element with no name writes
+    /// only its children.
+    toHtml :: fn(in self) -> Result(String, XmlWriteError) {
+        out := String.new()
+        if self.kind == .element && self.name.view().isEmpty() {
+            for i in 0usize..self.children.len() {
+                writeHtml(inout out, self.children[i], 0usize)?
+            }
+        } else {
+            writeHtml(inout out, self, 0usize)?
+        }
+        return .ok(out)
+    }
 
     /// Adds `child` after the last child.
     append :: fn(inout self, child: move Node) {
@@ -1506,6 +2182,145 @@ writeNode :: fn(out: inout String, node: in Node, depth: usize, declaration: boo
     return .ok(true)
 }
 
+@private(file)
+checkHtmlName :: fn(name: str) -> Result(bool, XmlWriteError) {
+    bytes := name.asBytes()
+    if bytes.len() == 0usize {
+        return .err(.invalidName)
+    }
+    for i in 0usize..bytes.len() {
+        b := bytes[i]
+        if b == b'/' || b == b'>' || b == b'<' || b == b'=' || b == b'"' || b == b'\'' || b == 0u8 || b.isAsciiWhitespace() {
+            return .err(.invalidName)
+        }
+    }
+    return .ok(true)
+}
+
+@private(file)
+writeHtmlEscaped :: fn(out: inout String, s: str, attribute: bool) {
+    chars := s.chars()
+    while chars.next() is .some(c) {
+        if c == '&' {
+            out.pushStr("&amp;")
+        } else if c == '\u{A0}' {
+            out.pushStr("&nbsp;")
+        } else if c == '\r' {
+            out.pushStr("&#13;")
+        } else if attribute && c == '"' {
+            out.pushStr("&quot;")
+        } else if !attribute && c == '<' {
+            out.pushStr("&lt;")
+        } else if !attribute && c == '>' {
+            out.pushStr("&gt;")
+        } else {
+            out.pushChar(c)
+        }
+    }
+}
+
+/// Whether `text` holds what would be read as the end tag of `name`.
+@private(file)
+hasEndTag :: fn(text: str, name: str) -> bool {
+    bytes := text.asBytes()
+    tag := name.asBytes()
+    for i in 0usize..bytes.len() {
+        if bytes[i] != b'<' || i + 2usize + tag.len() > bytes.len() || bytes[i + 1usize] != b'/' {
+            continue
+        }
+        same := true
+        for k in 0usize..tag.len() {
+            if bytes[i + 2usize + k].toAsciiLowercase() != tag[k].toAsciiLowercase() {
+                same = false
+                break
+            }
+        }
+        if same {
+            return true
+        }
+    }
+    return false
+}
+
+@private(file)
+writeHtml :: fn(out: inout String, node: in Node, depth: usize) -> Result(bool, XmlWriteError) {
+    if node.kind != .element && (!node.children.isEmpty() || !node.attributes.isEmpty()) {
+        return .err(.invalidStructure)
+    }
+    value := node.value.view()
+    match node.kind {
+        .element => {
+            if depth >= MAX_DEPTH {
+                return .err(.tooDeep)
+            }
+            name := node.name.view()
+            checkHtmlName(name)?
+            if !name.asBytes()[0usize].isAsciiAlphabetic() {
+                return .err(.invalidName)
+            }
+            out.pushChar('<')
+            out.pushStr(name)
+            for i in 0usize..node.attributes.len() {
+                attrName := node.attributes[i].name.view()
+                checkHtmlName(attrName)?
+                for k in 0usize..i {
+                    if node.attributes[k].name.view().eqIgnoreAsciiCase(attrName) {
+                        return .err(.duplicateAttribute)
+                    }
+                }
+                out.pushChar(' ')
+                out.pushStr(attrName)
+                out.pushStr("=\"")
+                writeHtmlEscaped(inout out, node.attributes[i].value.view(), true)
+                out.pushChar('"')
+            }
+            out.pushChar('>')
+            if oneOf(name, VOID_ELEMENTS) {
+                if !node.children.isEmpty() {
+                    return .err(.invalidStructure)
+                }
+                return .ok(true)
+            }
+            // the reader drops a newline here, so one that is content needs another in front
+            if oneOf(name, "pre textarea") && !node.children.isEmpty() && node.children[0usize].value.view().startsWith("\n") {
+                out.pushChar('\n')
+            }
+            if oneOf(name, RAW_ELEMENTS) && !oneOf(name, "textarea title") {
+                for i in 0usize..node.children.len() {
+                    if node.children[i].kind != .text {
+                        return .err(.invalidStructure)
+                    }
+                    content := node.children[i].value.view()
+                    if hasEndTag(content, name) {
+                        return .err(.invalidContent)
+                    }
+                    out.pushStr(content)
+                }
+            } else {
+                for i in 0usize..node.children.len() {
+                    writeHtml(inout out, node.children[i], depth + 1usize)?
+                }
+            }
+            out.pushStr("</")
+            out.pushStr(name)
+            out.pushChar('>')
+        }
+        .text => writeHtmlEscaped(inout out, value, false),
+        .cdata => writeHtmlEscaped(inout out, value, false),
+        .comment => {
+            if value.startsWith(">") || value.startsWith("->") || value.contains("-->") {
+                return .err(.invalidContent)
+            }
+            out.pushStr("<!--")
+            out.pushStr(value)
+            out.pushStr("-->")
+        }
+        // HTML has no processing instructions
+        .instruction => return .err(.invalidStructure),
+    }
+    return .ok(true)
+}
+
 // =================================================================================================
 // MARK: Tests
 // =================================================================================================
@@ -1833,4 +2648,180 @@ refuses :: fn(node: move Node, expected: XmlWriteError) -> bool {
     cut := Reader.new("<!DOCTYPE a [")
     cut.allowDoctype()
     assert(cut.next() is .err(_))
+}
+
+/// Writes the events of `src` as one line: `<a k=v`, `>a`, `'text'`, `!comment`.
+@private(file)
+trace :: fn(src: str) -> String {
+    out := String.new()
+    reader := Reader.html(src)
+    for {
+        event := match reader.next() {
+            .ok(e) => e,
+            .err(_) => break,
+        }
+        match event {
+            .start(name) => {
+                out.pushChar('<')
+                out.pushStr(name)
+                list := reader.attributes()
+                for k in 0usize..list.len() {
+                    out.pushChar(' ')
+                    out.pushStr(list[k].name)
+                    out.pushChar('=')
+                    list[k].value.decodeInto(inout out)
+                }
+                out.pushChar(';')
+            }
+            .end(name) => {
+                out.pushChar('>')
+                out.pushStr(name)
+                out.pushChar(';')
+            }
+            .text(t) => {
+                out.pushChar('\'')
+                t.decodeInto(inout out)
+                out.pushStr("';")
+            }
+            .comment(t) => {
+                out.pushChar('!')
+                t.decodeInto(inout out)
+                out.pushChar(';')
+            }
+            .eof => break,
+            _ => out.pushStr("?;"),
+        }
+    }
+    return out
+}
+
+@private(file)
+traces :: fn(src: str, expected: str) {
+    got := trace(src)
+    if got.view() != expected {
+        println(f"{src} gave {got}")
+    }
+    assert(got.view() == expected)
+}
+
+#[test]
+`html reader takes loose markup` :: fn() {
+    traces("<!DOCTYPE html><P Class=a disabled>x<br></p>", "<P Class=a disabled=;'x';<br;>br;>P;")
+    traces("a < b <3 </ >", "'a < b <3 ';! ;")
+    traces("<a x=1 X=2 y = 'q>' z=/u/>t</a>", "<a x=1 y=q> z=/u/;'t';>a;")
+    traces("<b><i>x</b>y</i></div>", "<b;<i;'x';>i;>b;'y';")
+    traces("<div><span>open", "<div;<span;'open';>span;>div;")
+    traces("<!-->a<!--x--!><y--><?php?><![CDATA[z]]>", "!;'a';!x--!><y;!?php?;![CDATA[z]];")
+    traces("</br></p><a", "<br;>br;<p;>p;")
+    traces("<a b='never closed", "")
+    traces("<div/>x<svg><path d=m/></svg><br/>", "<div;'x';<svg;<path d=m/;>path;>svg;<br;>br;>div;")
+}
+
+#[test]
+`html reader implies end tags` :: fn() {
+    traces("<p>a<p>b<div>c</div>", "<p;'a';>p;<p;'b';>p;<div;'c';>div;")
+    traces("<ul><li><b>a<li>b<ul><li>c</ul></ul>", "<ul;<li;<b;'a';>b;>li;<li;'b';<ul;<li;'c';>li;>ul;>li;>ul;")
+    traces("<table><tr><td>a<td>b<tr><td>c</table>", "<table;<tr;<td;'a';>td;<td;'b';>td;>tr;<tr;<td;'c';>td;>tr;>table;")
+    traces("<dl><dt>a<dd>b</dl><h1>x<h2>y", "<dl;<dt;'a';>dt;<dd;'b';>dd;>dl;<h1;'x';>h1;<h2;'y';>h2;")
+}
+
+#[test]
+`html reader keeps raw text whole` :: fn() {
+    traces("<script>if (a<b && c) { s = \"</p>\" }</SCRIPT>x", "<script;'if (a<b && c) { s = \"</p>\" }';>script;'x';")
+    traces("<title>a &amp; <b></title><style></style>", "<title;'a & <b>';>title;<style;>style;")
+    traces("<pre>\nx</pre><script>open", "<pre;'x';>pre;<script;'open';>script;")
+}
+
+#[test]
+`html references decode where they are known` :: fn() {
+    traces("&amp;&nbsp&eacute;&yuml;&mdash;&#x41;&#66&#0;", "'&\u{A0}\u{E9}\u{FF}\u{2014}AB\u{FFFD}';")
+    traces("&nope; & &ampx <a h='?a=1&copy=2&lt;'>", "'&nope; & &ampx ';<a h=?a=1&copy=2<;>a;")
+}
+
+#[test]
+`html document and tree hold the elements` :: fn() {
+    src := "<!doctype html><Div ID=x><p>a &amp; b<p><img SRC=y.png></Div><!--c--><script>1<2&amp;</script>"
+    match Document.parseHtml(src) {
+        .ok(doc) => {
+            root := doc.root()
+            assert(doc.name(root) == "")
+            div := expectNode(doc.firstChild(root))
+            assert(doc.name(div) == "Div" && doc.attribute(div, "id") is .some(_))
+            p := expectNode(doc.firstChild(div))
+            text := doc.value(expectNode(doc.firstChild(p))).decode()
+            assert(text.view() == "a & b")
+            note := expectNode(doc.nextSibling(div))
+            assert(doc.kind(note) == .comment)
+            script := expectNode(doc.nextSibling(note))
+            code := doc.value(expectNode(doc.firstChild(script))).decode()
+            assert(code.view() == "1<2&amp;")
+        }
+        .err(_) => assert(false),
+    }
+    match Node.parseHtml(src) {
+        .ok(top) => {
+            match top.toHtml() {
+                .ok(out) => assert(out.view() == "<div id=\"x\"><p>a &amp; b</p><p><img src=\"y.png\"></p></div><!--c--><script>1<2&amp;</script>"),
+                .err(_) => assert(false),
+            }
+        }
+        .err(_) => assert(false),
+    }
+}
+
+@private(file)
+htmlRefuses :: fn(node: in Node, expected: XmlWriteError) -> bool = match node.toHtml() {
+    .ok(_) => false,
+    .err(e) => e == expected,
+}
+
+#[test]
+`html writer refuses what would not read back` :: fn() {
+    br := Node.element("br")
+    br.append(Node.text("x"))
+    assert(htmlRefuses(br, .invalidStructure))
+    script := Node.element("script")
+    script.append(Node.text("'</Script >'"))
+    assert(htmlRefuses(script, .invalidContent))
+    assert(htmlRefuses(Node.element("a b"), .invalidName))
+    assert(htmlRefuses(Node.comment("-->"), .invalidContent))
+}
+
+/// Cuts and damages a document at every byte: HTML has no errors, so every one reads to its end.
+#[test]
+`html reader ends on any input` :: fn() {
+    sample := "<!DOCTYPE x><ul><li a=1 b='2'>&amp;<br/><script></x></script><!--c--><?p?></ul></ é>"
+    bytes := sample.asBytes()
+    for cut in 0usize..=bytes.len() {
+        if str.fromUtf8(unsafe { bytes.sliceUnchecked(0usize, cut) }) is .ok(part) {
+            assert(readsToEnd(part), "cut")
+        }
+    }
+    swaps := "<>&;/!?-='\" \r#"
+    for at in 0usize..bytes.len() {
+        for w in 0usize..swaps.len() {
+            damaged := Vec(u8).new()
+            damaged.extendFromSlice(bytes)
+            damaged[at] = swaps.asBytes()[w]
+            if str.fromUtf8(damaged.asSlice()) is .ok(text) {
+                assert(readsToEnd(text), "damaged")
+            }
+        }
+    }
+}
+
+@private(file)
+readsToEnd :: fn(src: str) -> bool {
+    reader := Reader.html(src)
+    for k in 0usize..4usize * src.len() + 8usize {
+        match reader.next() {
+            .ok(e) => {
+                if e is .eof {
+                    return reader.depth() == 0usize
+                }
+            }
+            .err(_) => return false,
+        }
+    }
+    return false
 }
