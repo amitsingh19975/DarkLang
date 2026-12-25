@@ -16,6 +16,7 @@
 
 use std::collections::HashMap;
 
+use super::smt_poly::Polys;
 use super::smt_sat::Sat;
 
 pub type T = u32;
@@ -303,6 +304,10 @@ struct Enc<'a> {
     memo: HashMap<T, Val>,
     /// The gates already made, by kind and inputs: the same circuit asked twice is one.
     gates: HashMap<(u8, i32, i32, i32), i32>,
+    /// The terms as polynomials, which decides some equalities without their circuits.
+    polys: Polys,
+    /// The dividers made: dividend, divisor and quotient.
+    dividers: Vec<(Vec<i32>, Vec<i32>, Vec<i32>)>,
     vars: HashMap<u32, Val>,
     apps: HashMap<(bool, u32), Vec<(Vec<Val>, Val)>>,
     unsupported: bool,
@@ -323,6 +328,8 @@ impl<'a> Enc<'a> {
             env: Vec::new(),
             memo: HashMap::new(),
             gates: HashMap::new(),
+            polys: Polys::default(),
+            dividers: Vec::new(),
             vars: HashMap::new(),
             apps: HashMap::new(),
             unsupported: false,
@@ -547,7 +554,92 @@ impl<'a> Enc<'a> {
             }
             acc = self.add_bits(&acc, &row, FALSE).0;
         }
+        self.a_product_is_no_smaller(a, b, &acc);
         acc
+    }
+
+    /// Whether two bit-vector terms are equal for all values or for none, as far as their polynomials show.
+    fn equal_by_form(&mut self, a: T, b: T) -> Option<bool> {
+        let width = |enc: &Self, t: T| match enc.memo.get(&t) {
+            Some(Val::Bits(bits)) => Some(bits.len()),
+            _ => None,
+        };
+        let (of_a, of_b) = (width(self, a)?, width(self, b)?);
+        if of_a != of_b {
+            return None;
+        }
+        self.polys.equal(self.st, of_a as u32, a, b)
+    }
+
+    /// `(x / y) * y` is `x - x % y` for every value, by zero too: told to the solver as that, which compares with `x` without
+    /// a multiplier.
+    fn quotient_times_divisor(&mut self, a: T, b: T) -> Option<Vec<i32>> {
+        for (quotient, divisor) in [(a, b), (b, a)] {
+            if let &Node::Bv(BvBin::Udiv, x, y) = self.st.node(quotient)
+                && y == divisor
+            {
+                let (x, y) = (self.bits(x), self.bits(y));
+                let remainder = self.udivrem(&x, &y).1;
+                return Some(self.sub_bits(&x, &remainder));
+            }
+        }
+        None
+    }
+
+    /// `(x * y) / y` is `x` where `x * y` does not wrap and `y` is not zero.
+    fn a_product_divided(&mut self, dividend: T, divisor: &[i32], quotient: &[i32]) {
+        let &Node::Bv(BvBin::Mul, a, b) = self.st.node(dividend) else { return };
+        let (first, second) = (self.bits(a), self.bits(b));
+        for (x, y) in [(&first, &second), (&second, &first)] {
+            if y.as_slice() != divisor {
+                continue;
+            }
+            let n = x.len();
+            let wide = |bits: &[i32]| bits.iter().copied().chain(std::iter::repeat_n(FALSE, n)).collect::<Vec<_>>();
+            let product = self.mul_bits(&wide(x), &wide(y));
+            let wraps = self.or_all(&product[n..]);
+            let zero = self.eq_bits(y, &vec![FALSE; n]);
+            let same = self.eq_bits(quotient, x);
+            self.sat.add_clause(&[wraps, zero, same]);
+            return;
+        }
+    }
+
+    /// What a product that cannot wrap is at least: either factor, where the other is not zero. A search does not find this in
+    /// a wide multiplier.
+    fn a_product_is_no_smaller(&mut self, a: &[i32], b: &[i32], product: &[i32]) {
+        let clear = |bits: &[i32]| bits.iter().rev().take_while(|&&l| l == FALSE).count();
+        if clear(a) + clear(b) < a.len() {
+            return;
+        }
+        for (factor, other) in [(a, b), (b, a)] {
+            let zero = self.eq_bits(other, &vec![FALSE; other.len()]);
+            let below = self.ult(product, factor);
+            self.sat.add_clause(&[zero, -below]);
+        }
+    }
+
+    /// Division is monotonic: a larger dividend gives no smaller a quotient, a larger divisor no larger a one. Told of each
+    /// pair of dividers that share the other number.
+    fn quotients_are_ordered(&mut self, a: &[i32], b: &[i32], q: &[i32]) {
+        const PAIRED: usize = 8;
+        for i in 0..self.dividers.len().min(PAIRED) {
+            let (c, d, p) = self.dividers[i].clone();
+            if d == b {
+                for (low, high, low_q, high_q) in [(a, c.as_slice(), q, p.as_slice()), (c.as_slice(), a, p.as_slice(), q)] {
+                    let zero = self.eq_bits(b, &vec![FALSE; b.len()]);
+                    let (larger, out_of_order) = (self.ult(high, low), self.ult(high_q, low_q));
+                    self.sat.add_clause(&[zero, larger, -out_of_order]);
+                }
+            } else if c == a {
+                for (small, large, small_q, large_q) in [(b, d.as_slice(), q, p.as_slice()), (d.as_slice(), b, p.as_slice(), q)] {
+                    let zero = self.eq_bits(small, &vec![FALSE; small.len()]);
+                    let (larger, out_of_order) = (self.ult(large, small), self.ult(small_q, large_q));
+                    self.sat.add_clause(&[zero, larger, -out_of_order]);
+                }
+            }
+        }
+        self.dividers.push((a.to_vec(), b.to_vec(), q.to_vec()));
     }
 
     fn mux_bits(&mut self, c: i32, t: &[i32], e: &[i32]) -> Vec<i32> {
@@ -609,6 +701,12 @@ impl<'a> Enc<'a> {
         self.sat.add_clause(&[-above_r]);
         self.sat.add_clause(&[zero, -above_q]);
         self.sat.add_clause(&[zero, below]);
+        // by more than one, what is not zero gets smaller
+        let mut one = vec![FALSE; n];
+        one[0] = TRUE;
+        let (more, is_zero, smaller) = (self.ult(&one, b), self.eq_bits(a, &vec![FALSE; n]), self.ult(&q, a));
+        self.sat.add_clause(&[-more, is_zero, smaller]);
+        self.quotients_are_ordered(a, b, &q);
         (q, rem)
     }
 
@@ -1012,6 +1110,11 @@ impl<'a> Enc<'a> {
                 Val::B(self.or2(-x, y))
             }
             Node::Eq(items) => {
+                if let [a, b] = items.as_slice()
+                    && let Some(equal) = self.equal_by_form(*a, *b)
+                {
+                    return Val::B(if equal { TRUE } else { FALSE });
+                }
                 let vals: Vec<Val> = items.iter().map(|&i| self.encode(i)).collect();
                 let mut all = Vec::new();
                 for w in vals.windows(2) {
@@ -1020,6 +1123,11 @@ impl<'a> Enc<'a> {
                 Val::B(self.and_all(&all))
             }
             Node::Distinct(items) => {
+                if let [a, b] = items.as_slice()
+                    && let Some(equal) = self.equal_by_form(*a, *b)
+                {
+                    return Val::B(if equal { FALSE } else { TRUE });
+                }
                 let vals: Vec<Val> = items.iter().map(|&i| self.encode(i)).collect();
                 let mut all = Vec::new();
                 for i in 0..vals.len() {
@@ -1041,7 +1149,16 @@ impl<'a> Enc<'a> {
                     self.unsupported = true;
                     return Val::Bits(x);
                 }
-                Val::Bits(self.bv_bin(op, &x, &y))
+                if op == BvBin::Mul
+                    && let Some(bits) = self.quotient_times_divisor(a, b)
+                {
+                    return Val::Bits(bits);
+                }
+                let out = self.bv_bin(op, &x, &y);
+                if op == BvBin::Udiv {
+                    self.a_product_divided(a, &y, &out);
+                }
+                Val::Bits(out)
             }
             Node::BvNeg(a) => {
                 let x = self.bits(a);

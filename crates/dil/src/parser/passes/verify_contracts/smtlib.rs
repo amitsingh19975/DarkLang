@@ -323,6 +323,46 @@ mod tests {
         assert!(decided > 50, "only {decided} decided");
     }
 
+    /// What the ranges do not reason about (`=>`, a sign extension, a number of more than 128 bits) is not thereby false.
+    #[test]
+    fn a_term_the_ranges_do_not_know_is_not_refuted() {
+        let declare: String = ["x", "y"].iter().map(|n| format!("(declare-const {n} (_ BitVec 65))\n")).collect();
+        for goal in [
+            "(=> true (bvult x y))",
+            "(not (=> true (bvult x y)))",
+            "(and true (=> true (bvult x y)))",
+            "(not (= ((_ sign_extend 3) x) ((_ sign_extend 3) y)))",
+            "(bvumulo x y)",
+            "(bvult (bvsub ((_ sign_extend 1) x) ((_ sign_extend 1) y)) (concat #b0 x))",
+        ] {
+            let query = format!("{declare}(assert {goal})");
+            assert_eq!(answer(&query).map(|(v, _)| v), Ok(Verdict::Sat), "{goal}");
+        }
+    }
+
+    /// Goals on 64 bits that a search over the circuits alone runs out of budget on (found by `fuzz.rs`).
+    #[test]
+    fn goals_about_wide_arithmetic_are_proved() {
+        let declare: String = ["a", "b", "c"].iter().map(|n| format!("(declare-const {n} (_ BitVec 64))\n")).collect();
+        let nonzero = "(distinct b (_ bv0 64))";
+        for (given, goal) in [
+            ("true", "(= (bvmul a b) (bvmul b a))"),
+            ("true", "(= (bvmul (bvmul a b) c) (bvmul a (bvmul b c)))"),
+            ("true", "(= (bvmul a (bvadd b c)) (bvadd (bvmul a b) (bvmul a c)))"),
+            ("true", "(= (bvmul a (_ bv8 64)) (bvshl a (_ bv3 64)))"),
+            ("true", "(= (bvadd (bvmul (bvudiv a b) b) (bvurem a b)) a)"),
+            ("true", "(= (bvadd (bvmul (bvsdiv a b) b) (bvsrem a b)) a)"),
+            (nonzero, "(bvule (bvmul (bvudiv a b) b) a)"),
+            ("(bvugt b (_ bv1 64))", "(=> (distinct a (_ bv0 64)) (bvult (bvudiv a b) a))"),
+            ("(and (not (bvumulo a b)) (distinct b (_ bv0 64)))", "(= (bvudiv (bvmul a b) b) a)"),
+            ("(and (not (bvumulo a b)) (distinct b (_ bv0 64)))", "(bvuge (bvmul a b) a)"),
+            ("(and (distinct c (_ bv0 64)) (bvule a b))", "(bvule (bvudiv a c) (bvudiv b c))"),
+        ] {
+            let query = format!("{declare}(assert {given})\n(assert (not {goal}))");
+            assert_eq!(answer(&query).map(|(v, _)| v), Ok(Verdict::Unsat), "{given} => {goal}");
+        }
+    }
+
     #[test]
     fn a_model_satisfies_what_was_asked() {
         let query = "(declare-const x (_ BitVec 8))\n(declare-const y (_ BitVec 8))\n(declare-const unused (_ BitVec 8))\n\

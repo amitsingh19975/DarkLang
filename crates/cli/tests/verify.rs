@@ -356,7 +356,7 @@ fn a_give_up_is_remembered() {
 hard :: fn(a: u32, b: u32) -> u32 {
     assert(a < b)
     x := b - a
-    assert((a *% b) *% x == a *% (b *% x), \"in either order\")
+    assert((((a *% b) *% x) ^ a) == ((a *% (b *% x)) ^ a), \"in either order\")
     return x
 }
 @verified

@@ -135,7 +135,8 @@ impl Values {
 
     fn known(&self, v: Vn) -> Option<u128> {
         let value = &self.values[v as usize];
-        (value.lo == value.hi).then_some(value.lo)
+        // (a value of no width is not a number: nothing is known of it, not that it is 0)
+        (value.width > 0 && value.lo == value.hi).then_some(value.lo)
     }
 
     /// The least upper bound, unsigned, that `facts` give `v`.
@@ -265,7 +266,7 @@ impl Values {
         if facts.relations.contains(&(rel, a, b)) {
             return true;
         }
-        if self.width(a) == 0 {
+        if self.width(a) == 0 || self.width(b) == 0 {
             return a == b && matches!(rel, Rel::Ule | Rel::Sle | Rel::Eq);
         }
         match rel {

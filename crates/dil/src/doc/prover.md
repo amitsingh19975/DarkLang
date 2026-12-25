@@ -223,6 +223,23 @@ On 64 bits a search does not find these: without them `a / b <= a` ran out of bu
 
 **Order: O1, then M0 to M3.** O1 helps every program now and builds the facts that make layer 3's questions smaller.
 
+### Fuzzing
+
+`verify_contracts/fuzz.rs` makes queries from a seed, random ones and filled-in laws of arithmetic, and compares our answer with
+Z3's. The test run asks 400 small ones; `DARK_FUZZ=<count>` asks many at widths up to 128.
+
+The first 3000 found 2 wrong answers and 182 gaps (Z3 decided, ours gave up):
+
+- **Wrong:** the facts layer (O3) kept a term it does not reason about (`=>`, a sign extension, more than 128 bits) as a value of
+  no width, which the ranges read as the number 0. A false goal could be "proved". A value of no width is now known to be nothing.
+- **Polynomials** (`smt_poly.rs`): two sides are compared as polynomials modulo `2^width` before any circuit, which decides
+  commutativity, associativity, distributivity and the identity of quotient and remainder.
+- **Told to the circuits:** a product that cannot wrap is no smaller than a factor; dividing by more than 1 shrinks a number that
+  is not 0; quotients are ordered as their dividends and against their divisors; `(a / b) * b` is `a - a % b`; `(a * b) / b` is
+  `a` where the product does not wrap.
+
+The same seeds then gave 22 gaps and no wrong answer, before the last two identities.
+
 ## 8. Open questions
 
 | Question | Proposal |

@@ -18,7 +18,7 @@ use crate::parser::dialects::tables::smt_solver::Verdict;
 const CORPUS: &str = include_str!("corpus.smt2");
 
 /// A Z3 process that answers one query after another.
-struct Solver {
+pub(super) struct Solver {
     child: Child,
     input: Option<ChildStdin>,
     output: BufReader<ChildStdout>,
@@ -26,7 +26,7 @@ struct Solver {
 
 impl Solver {
     /// `DARK_Z3` names it, else `z3` on the path.
-    fn start() -> Result<Solver, String> {
+    pub(super) fn start() -> Result<Solver, String> {
         let path = std::env::var_os("DARK_Z3").unwrap_or_else(|| OsString::from("z3"));
         let mut child = Command::new(path)
             .args([OsStr::new("-in"), OsStr::new("-smt2")])
@@ -41,7 +41,7 @@ impl Solver {
     }
 
     /// What it prints for `query`, asked as if it were the first, within a limit of its own count of work.
-    fn ask(&mut self, query: &str) -> Result<String, String> {
+    pub(super) fn ask(&mut self, query: &str) -> Result<String, String> {
         const END: &str = "end-of-answer";
         let input = self.input.as_mut().ok_or("it is closed")?;
         write!(input, "(reset)\n(set-option :rlimit 50000000)\n{query}(echo \"{END}\")\n").and_then(|()| input.flush()).map_err(|e| e.to_string())?;
@@ -77,7 +77,7 @@ fn queries() -> impl Iterator<Item = (&'static str, &'static str)> {
 }
 
 /// `value` as `query` would write it for `name`, a bit-vector or a Bool.
-fn literal(query: &str, name: &str, value: u128) -> String {
+pub(super) fn literal(query: &str, name: &str, value: u128) -> String {
     let declared = format!("(declare-const {name} (_ BitVec ");
     match query.split_once(&declared).and_then(|(_, after)| after.split(')').next()?.parse::<u32>().ok()) {
         Some(width) => format!("(_ bv{value} {width})"),

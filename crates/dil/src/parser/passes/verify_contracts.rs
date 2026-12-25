@@ -19,6 +19,8 @@
 
 #[cfg(test)]
 mod corpus;
+#[cfg(test)]
+mod fuzz;
 mod facts;
 mod memory;
 mod smtlib;
@@ -81,6 +83,7 @@ static SOLVER: LazyLock<u64> = LazyLock::new(|| {
     include_str!("../dialects/tables/smt_solver.rs").hash(&mut hasher);
     include_str!("verify_contracts/smtlib.rs").hash(&mut hasher);
     include_str!("verify_contracts/facts.rs").hash(&mut hasher);
+    include_str!("../dialects/tables/smt_poly.rs").hash(&mut hasher);
     include_str!("../analysis/ranges.rs").hash(&mut hasher);
     hasher.finish()
 });
