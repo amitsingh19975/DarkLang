@@ -488,3 +488,64 @@ main :: fn() -> i64 {
 "#;
     assert_eq!(run_main(src).unwrap(), Value::Int(1));
 }
+
+/// A value made inside a pattern test has no other owner: the name bound to it, or the test itself, frees it.
+#[test]
+fn values_made_for_a_pattern_are_freed() {
+    let src = r#"
+use std.string.{ String }
+
+get :: fn(yes: bool) -> Option(String) {
+    if yes { return .some(String.from("abc")) }
+    return .none
+}
+sink :: fn(move s: String) {}
+viaLetElse :: fn(yes: bool) -> usize {
+    .some(v) := get(yes) else { return 0 }
+    return v.len()
+}
+
+main :: fn() -> i64 {
+    n := 0usize
+    if get(true) is .some(v) { n += v.len() }
+    if get(true) is .some(v) { sink(v) }
+    if get(false) is .some(v) { n += v.len() }
+    if get(true) is .some(_) { n += 1 }
+    if get(true) !is .some(_) { n += 100 }
+    i := 0
+    while get(i < 3) is .some(v) {
+        i += 1
+        if i == 2 { continue }
+        n += v.len()
+    }
+    n += viaLetElse(true) + viaLetElse(false)
+    return n.to(i64)
+}
+"#;
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let std_pkg = fe.add_package("std");
+    fe.set_workspace(Workspace::std(std_pkg));
+    fe.add_dir(std_pkg, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std")))
+        .expect("std");
+    let app = fe.add_package("app");
+    let file = fe.add_file(app, "main.dk", src);
+    let key = fe.key(UnitId::File(file), FileStage::Imported);
+    assert!(matches!(fe.run(&[key]), Outcome::Done));
+    let main = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .find(|&e| {
+            let ent = fe.session.entities.get(e);
+            ent.file == file && ent.name.map(|n| fe.session.stores.identifiers().get(n)) == Some("main")
+        })
+        .expect("main function");
+    let lowered = lower(&mut fe, &[main]).unwrap_or_else(|e| panic!("lower: {e}\n{}", consumer.take()));
+    let vm = Vm::new();
+    vm.set_check_memory(true);
+    vm.set_leak_report(false);
+    vm.add_built(&lowered.built).expect("loads");
+    let out = vm.call(&lowered.roots[0].1, &[]).expect("runs");
+    assert_eq!(out.int(), Ok(13));
+    let report = vm.leak_report();
+    assert!(report.is_clean(), "{} leaks, {} bad frees", report.leaks.len(), report.bad.len());
+}

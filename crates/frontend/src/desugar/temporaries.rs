@@ -124,7 +124,7 @@ impl Desugarer<'_> {
     }
 
     /// Whether `n` certainly makes a value nothing else owns.
-    fn is_new_value(&self, n: NodeId) -> bool {
+    pub(super) fn is_new_value(&self, n: NodeId) -> bool {
         let t = self.tree;
         let new_or_leaves = |e: NodeId| self.ty(e).is_ok_and(|ty| ty == self.s.types.never()) || self.is_new_value(e);
         match t.kind(n) {

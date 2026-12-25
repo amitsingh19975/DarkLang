@@ -1937,11 +1937,15 @@ impl<'a> DropPass<'a> {
                     self.collect_uses_and_moves(c, &mut loop_uses, &mut dummy_moves, &mut cond_cf);
                 }
                 let mut body_cf = false;
-                self.collect_uses_and_moves(body, &mut loop_uses, &mut dummy_moves, &mut body_cf);
+                let mut body_uses = TargetSet::empty(self.n);
+                self.collect_uses_and_moves(body, &mut body_uses, &mut dummy_moves, &mut body_cf);
+                loop_uses.union_with(&body_uses);
                 self.remove_declared_in(loop_id, &mut loop_uses);
 
                 let dying_after_loop = loop_uses.diff(live_after);
                 let header_live = live_after.union(&loop_uses);
+                // what the condition binds (`while next() is .some(v)`) is read by the body, not yet dead after it
+                let cond_live = header_live.union(&body_uses);
 
                 let prev = self
                     .exits
@@ -1949,10 +1953,10 @@ impl<'a> DropPass<'a> {
                 let (body2, _, _) = self.process_node(body, &header_live, false);
                 let cond2 = cond.map(|c| {
                     if self.is_control_flow(c) {
-                        self.process_node(c, &header_live, false).0
+                        self.process_node(c, &cond_live, false).0
                     } else {
                         if cond_cf {
-                            self.process_nested_in_flat(c, &header_live);
+                            self.process_nested_in_flat(c, &cond_live);
                         }
                         c
                     }

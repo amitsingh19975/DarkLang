@@ -367,6 +367,34 @@ impl<'a> Desugarer<'a> {
         (!self.is_primitive_no_drop(ty)).then_some(target)
     }
 
+    /// A value made only to be matched has no other owner: it is dropped here, or, where a name takes a part of it
+    /// that needs dropping, that name owns it. Gives what to add where the pattern matched.
+    fn own_temporary(
+        &mut self,
+        written: NodeId,
+        subject: CoreId,
+        ty: TypeId,
+        binds: &[(super::LocalId, CoreId)],
+        at: NodeId,
+    ) -> Option<CoreId> {
+        if !self.is_new_value(written) || self.is_primitive_no_drop(ty) || self.is_lent(written, ty) {
+            return None;
+        }
+        let Kind::Local(l) = self.nodes[subject.0 as usize].kind else { return None };
+        let target = DropTarget::Local(l);
+        self.register_owned(target, ty);
+        let mut taken = false;
+        for &(local, _) in binds {
+            let held = self.locals[local.0 as usize].ty;
+            if !self.is_primitive_no_drop(held) {
+                self.register_owned(DropTarget::Local(local), held);
+                self.drop_facts.moved.push((local, target));
+                taken = true;
+            }
+        }
+        taken.then(|| self.node(Kind::MarkMoved(target), self.unit(), at))
+    }
+
     /// `x is p`, `x !is p`: whether it matches; the bindings are set where it does.
     pub(super) fn is(&mut self, n: NodeId) -> Result<CoreId, String> {
         let t = self.tree;
@@ -375,19 +403,22 @@ impl<'a> Desugarer<'a> {
         let mut tests = Tests::default();
         // `path.extract(x) is .some(p)` is `x` being that variant and `p` its payload: no `Option` is made, which for a
         // payload that is a view (a `str`) would be a borrowed buffer stored where it may not be
-        match self.extracted(t.child(n, 0), t.child(n, 1)) {
+        let (subject, subject_ty) = match self.extracted(t.child(n, 0), t.child(n, 1)) {
             Some((root, index, inner)) => {
                 let (subject, ty) = self.subject(root, &mut stmts)?;
                 tests.conds.push(self.node(Kind::Is { value: subject, index }, bool_ty, n));
                 let held = self.payload_type(ty, index, 0).ok_or_else(|| self.not_yet(n, "a payload pattern beyond the payload"))?;
                 let value = self.node(Kind::Payload { value: subject, index, field: 0 }, held, inner);
                 self.pattern(inner, value, held, &mut tests)?;
+                (subject, ty)
             }
             None => {
                 let (subject, ty) = self.subject(t.child(n, 0), &mut stmts)?;
                 self.pattern(t.child(n, 1), subject, ty, &mut tests)?;
+                (subject, ty)
             }
-        }
+        };
+        let moved = self.own_temporary(t.child(n, 0), subject, subject_ty, &tests.binds, n);
         // Fast path: when `x is p` / `x !is p` introduces no bindings, emit the predicate directly
         // without a redundant 3-block `if cond { true } else { false }` branch.
         if tests.binds.is_empty() {
@@ -414,6 +445,7 @@ impl<'a> Desugarer<'a> {
                 n,
             ));
         }
+        then.extend(moved);
         let matched = self.node(Kind::Bool(t.kind(n) == K::Is), bool_ty, n);
         let then_stmts = self.push_items(&then);
         let then = self.node(Kind::Block { stmts: then_stmts, value: Some(matched) }, bool_ty, n);
@@ -442,6 +474,7 @@ impl<'a> Desugarer<'a> {
             let place = Place { root: Root::Local(local), fields: CoreRange::EMPTY, ty };
             then.push(self.node(Kind::Assign { place, value: v }, unit, n));
         }
+        then.extend(self.own_temporary(t.child(n, 1), subject, ty, &tests.binds, n));
         let then = self.push_items(&then);
         let then = self.node(Kind::Block { stmts: then, value: None }, unit, n);
         let otherwise = self.expr(t.child(n, 2))?;
