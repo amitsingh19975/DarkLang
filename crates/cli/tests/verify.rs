@@ -345,3 +345,34 @@ main :: fn() { println(f\"{f(1, 9)}\") }";
     assert_eq!(panics(source), 1);
     assert!(panics(&source.replace("@export @verified", "@export")) > 1);
 }
+
+/// Functions are proved side by side and reported in their order, and a question the solver gave up on is not asked again:
+/// the answer is remembered with the others.
+#[test]
+fn a_give_up_is_remembered() {
+    let p = Program::new("gave-up");
+    let source = "@verified
+hard :: fn(a: u32, b: u32) -> u32 {
+    assert(a < b)
+    x := (b - a) % 7
+    assert((x * x) % 7 != 3, \"not a square\")
+    return x
+}
+@verified
+first :: fn(a: u32) -> u32 = a + 1
+@verified
+second :: fn(a: u32) -> u32 = a - 1
+main :: fn() { println(f\"{hard(1, 9)} {first(1)} {second(1)}\") }";
+    let refused = || {
+        let out = p.dark(source, &["main.dk", "--emit-llvm", "out.ll"]);
+        assert!(!out.status.success());
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let first = refused();
+    let at = |what: &str| first.find(what).unwrap_or_else(|| panic!("no `{what}`:\n{first}"));
+    assert!(at("could not decide") < at("4294967295"), "{first}");
+    assert!(at("4294967295") < at("a = 0"), "{first}");
+    let proofs = std::fs::read_dir(p.dir.join(".cache/proofs")).unwrap();
+    assert!(proofs.map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap()).any(|held| held.contains("\0unknown\n")));
+    assert_eq!(refused(), first);
+}

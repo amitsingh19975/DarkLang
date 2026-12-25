@@ -9,19 +9,23 @@
 //! inlined functions (the operators) are followed into their bodies; any other call, and any op not listed here, is refused, so
 //! nothing is passed over.
 //!
-//! The solver is Z3, run as a process and spoken to in SMT-LIB (`DARK_Z3` names it, else `z3` on the path), with a resource limit,
-//! not a time limit, so that an answer does not depend on the machine. Only `unsat` is a proof.
+//! The solver is Z3, spoken to in SMT-LIB (`DARK_Z3` names it, else `z3` on the path), with a resource limit, not a time limit, so
+//! that an answer does not depend on the machine: the same query gets the same answer, `unknown` included, and all three are
+//! remembered. Only `unsat` is a proof. Functions are proved side by side, each thread with a solver process of its own that is
+//! reset before every query.
 //!
 //! The module has to be lowered with every check in it: a check that was left out is not proved.
 
 use std::ffi::{OsStr, OsString};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
-use std::io::Write as _;
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use ahash::{AHashMap, AHashSet};
+use rayon::iter::{IntoParallelRefIterator as _, ParallelIterator as _};
 
 use dark_lang_diagnostics::errors::diganostic_error::{CannotVerify, ContradictoryPre, SolverFailed, Unproved};
 use dark_lang_diagnostics::errors::Diag;
@@ -43,6 +47,55 @@ use crate::parser::{
 
 /// Z3's own count of the work a query may take.
 const RESOURCE_LIMIT: u64 = 50_000_000;
+/// A solver process that answers one query after another.
+struct Solver {
+    child: Child,
+    input: Option<ChildStdin>,
+    output: BufReader<ChildStdout>,
+}
+
+impl Solver {
+    fn start(path: &OsStr) -> Result<Solver, String> {
+        let mut child = Command::new(path)
+            .args(["-in", "-smt2"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("`{}` did not start: {e}", path.to_string_lossy()))?;
+        let (input, output) = (child.stdin.take(), child.stdout.take().map(BufReader::new));
+        let Some(output) = output else { return Err("its answers can't be read".to_owned()) };
+        Ok(Solver { child, input, output })
+    }
+
+    /// What it prints for `query`, asked as if it were the first.
+    fn ask(&mut self, query: &str) -> Result<String, String> {
+        const END: &str = "end-of-answer";
+        let input = self.input.as_mut().ok_or("it is closed")?;
+        write!(input, "(reset)\n{query}(echo \"{END}\")\n").and_then(|()| input.flush()).map_err(|e| e.to_string())?;
+        let mut answer = String::new();
+        loop {
+            let start = answer.len();
+            if self.output.read_line(&mut answer).map_err(|e| e.to_string())? == 0 {
+                return Err(format!("it stopped after `{}`", answer.trim()));
+            }
+            // (some versions quote what they echo)
+            if answer[start..].trim().trim_matches('"') == END {
+                answer.truncate(start);
+                return Ok(answer);
+            }
+        }
+    }
+}
+
+impl Drop for Solver {
+    fn drop(&mut self) {
+        // end of input ends it
+        self.input = None;
+        let _ = self.child.wait();
+    }
+}
+
 /// How deep calls are followed.
 const CALL_DEPTH: u32 = 32;
 
@@ -94,7 +147,9 @@ impl Proof {
     /// only costs the next build the time.
     fn remember(&self, verdict: &str, model: &str) {
         let Some(dir) = self.file.parent() else { return };
-        let aside = self.file.with_extension(format!("{}", std::process::id()));
+        // (a name of its own: two threads may be asked the very same question)
+        static ASIDE: AtomicU64 = AtomicU64::new(0);
+        let aside = self.file.with_extension(format!("{}-{}", std::process::id(), ASIDE.fetch_add(1, Ordering::Relaxed)));
         if std::fs::create_dir_all(dir).is_ok() && std::fs::write(&aside, format!("{}\0{verdict}\n{model}", self.asked)).is_ok() {
             let _ = std::fs::rename(&aside, &self.file);
         }
@@ -120,18 +175,27 @@ impl Pass for VerifyContractsPass {
         // the functions whose checks are all proved
         let mut proved = Vec::new();
         let mut found = Vec::new();
-        for function in chosen {
-            let mut run = Run::new(module, ctx, &symbols);
-            run.cache = self.cache.clone();
-            let outcome = run.function(function);
-            // the checks stay where they rest on asserts this build leaves out
-            if outcome.is_ok() && run.found.is_empty() && !run.unchecked {
+        // a thread takes a solver that is free, or starts one; they end with the pass
+        let solvers = Mutex::new(Vec::new());
+        let cache = self.cache.as_deref();
+        let outcomes: Vec<(OpId, bool, Vec<Failure>)> = chosen
+            .par_iter()
+            .map(|&function| {
+                let mut run = Run::new(module, ctx, &symbols, &solvers, cache);
+                let outcome = run.function(function);
+                // the checks stay where they rest on asserts this build leaves out
+                let proved = outcome.is_ok() && run.found.is_empty() && !run.unchecked;
+                let mut found = run.found;
+                found.extend(outcome.err());
+                (function, proved, found)
+            })
+            .collect();
+        // (in the order of the functions, however they finished)
+        for (function, ok, failures) in outcomes {
+            if ok {
                 proved.push(function);
             }
-            found.extend(run.found);
-            if let Err((at, diag)) = outcome {
-                found.push((at, diag));
-            }
+            found.extend(failures);
         }
         let failed = !found.is_empty();
         for (at, diag) in found {
@@ -279,14 +343,16 @@ struct Run<'a> {
     callee_lifting: bool,
     /// This build leaves those asserts out, so nothing checks what was taken as given.
     unchecked: bool,
-    cache: Option<PathBuf>,
+    cache: Option<&'a Path>,
+    /// The solver processes no thread is using.
+    solvers: &'a Mutex<Vec<Solver>>,
     /// Where a failure is reported: the op of the verified function that is being run (a check inside an operator is at its use).
     at: OpId,
 }
 
 impl<'a> Run<'a> {
-    fn new(module: &'a Module, ctx: &'a Context, symbols: &'a SymbolTableInfo) -> Self {
-        Run { module, ctx, symbols, script: String::new(), names: 0, env: AHashMap::new(), params: Vec::new(), found: Vec::new(), depth: 0, lifting: false, callee_lifting: false, unchecked: false, cache: None, at: OpId::default() }
+    fn new(module: &'a Module, ctx: &'a Context, symbols: &'a SymbolTableInfo, solvers: &'a Mutex<Vec<Solver>>, cache: Option<&'a Path>) -> Self {
+        Run { module, ctx, symbols, script: String::new(), names: 0, env: AHashMap::new(), params: Vec::new(), found: Vec::new(), depth: 0, lifting: false, callee_lifting: false, unchecked: false, cache, solvers, at: OpId::default() }
     }
 
     fn op_name(&self, op: OpId) -> &'a str {
@@ -363,31 +429,23 @@ impl<'a> Run<'a> {
             query.push_str(&format!("(get-value ({}))\n", names.join(" ")));
         }
         let solver = std::env::var_os("DARK_Z3").unwrap_or_else(|| "z3".into());
-        let proof = self.cache.as_deref().and_then(|dir| Proof::new(dir, &solver, &query));
+        let proof = self.cache.and_then(|dir| Proof::new(dir, &solver, &query));
         if let Some(answer) = proof.as_ref().and_then(Proof::known) {
             return Ok(answer);
         }
         let failed = |why: String| (self.at, SolverFailed::diag(&why));
-        let mut child = Command::new(&solver)
-            .args(["-in", "-smt2"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| failed(format!("`{}` did not start: {e}", solver.to_string_lossy())))?;
-        if let Some(mut input) = child.stdin.take() {
-            input.write_all(query.as_bytes()).map_err(|e| failed(e.to_string()))?;
-        }
-        let out = child.wait_with_output().map_err(|e| failed(e.to_string()))?;
-        let text = String::from_utf8_lossy(&out.stdout);
+        let free = self.solvers.lock().unwrap_or_else(|e| e.into_inner()).pop();
+        let mut process = match free {
+            Some(process) => process,
+            None => Solver::start(&solver).map_err(failed)?,
+        };
+        let text = process.ask(&query).map_err(failed)?;
         let (verdict, model) = text.split_once('\n').unwrap_or((&text, ""));
-        // (an error before the verdict is a script this pass got wrong: never a proof)
+        // (an error before the verdict is a script this pass got wrong: never a proof, and that process is not used again)
         match verdict.trim() {
             v @ ("sat" | "unsat" | "unknown") => {
-                // (`unknown` is no answer: a later build asks again)
-                if v != "unknown"
-                    && let Some(proof) = proof
-                {
+                self.solvers.lock().unwrap_or_else(|e| e.into_inner()).push(process);
+                if let Some(proof) = proof {
                     proof.remember(v, model);
                 }
                 Ok((v.to_owned(), model.to_owned()))

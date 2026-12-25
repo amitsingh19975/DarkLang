@@ -264,8 +264,9 @@ The verifier proves the IR, so a front-end bug that lowers a program wrongly or 
 - Our own solver comes after everything works (phase 5). `smt_solver.rs` is the starting point; today it is not enough, as 64-bit multiply
   and divide are slow to bit-blast and its quantifiers need small finite domains.
 - Builds must be reproducible: a fixed solver version, a resource limit (not a wall-clock timeout; built), and a cache of
-  answers. An entry holds the solver, its version and the whole query, and answers only the very same one; `unknown` is not
-  kept (built).
+  answers. An entry holds the solver, its version and the whole query, and answers only the very same one. `unknown` is
+  kept too: the limit counts the solver's work, so asking again would only take as long and say the same. Functions are proved
+  on all cores, each thread keeping one solver process that is reset before every query (built).
 
 ### Diagnostics
 
