@@ -105,11 +105,13 @@ impl<K: TokenKind + Send + Sync> TokenSource for TokenizedBuffer<K> {
         if a.value() as usize >= self.size() {
             return None;
         }
-        let line = usize::try_from(self.get_line_number_from_token_index(a)).ok()?;
+        let at = self.get_line(a);
+        let line = usize::try_from(self.get_line_number_from_line_index(at)).ok()?;
         let col = usize::try_from(self.get_column_number(a))
             .ok()?
             .saturating_sub(1);
-        let text = self.source().as_str().lines().nth(line)?.to_owned();
+        // (from where the line starts: this is asked once for every check of a program, so not by counting lines)
+        let text = self.source().as_str().get(self.get_line_offset(at) as usize..)?.lines().next().unwrap_or_default().to_owned();
         // the whole run when it is on one line, else the first token
         let len = if self.get_line_number_from_token_index(b)
             == self.get_line_number_from_token_index(a)
