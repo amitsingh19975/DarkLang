@@ -359,6 +359,8 @@ pub enum Problem {
     NoFallback(String),
     /// The `|...|` after `??` names nothing it can: why.
     HandlerName(String),
+    /// An `inout` binder of a pattern over a stored value: the write would be lost.
+    InoutBinder,
     /// A `$err` with no error to be: why.
     ErrorName(String),
     /// A body that can end without giving the function's result (of this type).

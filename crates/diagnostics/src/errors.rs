@@ -1245,6 +1245,10 @@ pub mod diganostic_error {
             msg: [code("|...|") " after " code("??") " names the error of a " code("Result") ": " val(why)]
             , class: User
         };
+        InoutBinderOnPlace("E385") {
+            msg: ["a write through this " code("inout") " binder would be lost: it binds a copy of the payload"]
+            , class: User
+        };
         TwoContexts("E354", name: &str) {
             msg: [code(name) " takes two " code("Ptr(Context)") " parameters, and a function has one context"]
             , class: User

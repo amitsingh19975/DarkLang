@@ -2161,13 +2161,18 @@ impl<'a> Checker<'a> {
                     cur = self.tree.child(cur, 0);
                 }
                 // `v[i].items.push(x)` writes through `v[i]`: it takes the `[]` that returns `inout`
-                if !elements.is_empty() && self.is_relaxed_inout_place(arg_node) {
-                    for n in elements.into_iter().rev() {
+                // an element of a variable is written the way `v[i].x = y` writes it: the variable has to be writable
+                let element_of_variable = !elements.is_empty() && self.tree.kind(cur) == K::Name;
+                if element_of_variable || (!elements.is_empty() && self.is_relaxed_inout_place(arg_node)) {
+                    for &n in elements.iter().rev() {
                         self.take_element_inout(n)?;
                     }
                 }
                 let derefs = self.tree.kind(cur) == K::Postfix && self.side.deref_plan(cur).is_some();
-                if derefs || (self.tree.kind(cur) == K::Call && self.call_can_upgrade_to_inout(cur)?) {
+                if element_of_variable
+                    || derefs
+                    || (self.tree.kind(cur) == K::Call && self.call_can_upgrade_to_inout(cur)?)
+                {
                     self.place_in(arg_node, super::record::PlaceCtx::Assign)?;
                 }
             }

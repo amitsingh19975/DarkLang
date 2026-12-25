@@ -53,6 +53,13 @@ impl<'a> Checker<'a> {
         }
         match self.pattern(root, ty) {
             Ok(()) => {
+                if matches!(kind, SubjectKind::Is | SubjectKind::Match)
+                    && self.is_stored(subject)
+                    && let Some(binder) = self.inout_binder(root)
+                {
+                    let help = "match it, change the binding, then assign the whole value back".to_string();
+                    return self.report(binder, Problem::InoutBinder.help(help));
+                }
                 if kind == SubjectKind::Is {
                     self.is_scopes(root);
                 }
@@ -152,6 +159,25 @@ impl<'a> Checker<'a> {
             K::PatField => t.kind(t.child(n, 1)) == K::None,
             _ => false,
         }
+    }
+
+    /// Whether the value of `n` stays somewhere after the pattern is done with it: a name, a field, an element or a
+    /// dereference, and not a temporary. Writing through to it is not built, so a binder there can't be `inout`.
+    fn is_stored(&self, mut n: NodeId) -> bool {
+        let t = self.tree;
+        while t.kind(n) == K::Paren {
+            n = t.child(n, 0);
+        }
+        matches!(t.kind(n), K::Name | K::Member | K::Index)
+            || (t.kind(n) == K::Postfix && t.nodes(n).last().is_some_and(|op| self.text(op) == ".*"))
+    }
+
+    /// The first `inout x` binder of the pattern `root`.
+    fn inout_binder(&self, root: NodeId) -> Option<NodeId> {
+        let t = self.tree;
+        (first(t, root).index()..=root.index()).map(|i| NodeId::new(i as i32)).find(|&n| {
+            t.kind(n) == K::PatBind && t.kind(t.child(n, 0)) == K::Mode && self.text(t.child(n, 0)) == "inout"
+        })
     }
 
     /// Whether `p` matches every value: `_`, a binding, or a tuple or struct pattern of such.

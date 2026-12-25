@@ -951,6 +951,16 @@ impl<'a> Checker<'a> {
     pub(super) fn take_element_inout(&mut self, n: NodeId) -> Result<(), Visit> {
         let t = self.tree;
         let base = t.child(n, 0);
+        // a `[]` written once for every mode (`fn($m self, ...) -> m T`) was taken as `in`: take it as `inout`
+        if let super::side::Resolution::Entity(f) = self.side.res(n)
+            && let Header::Function(h) = self.header(f)?
+            && h.result_mode_binder.is_some()
+            && matches!(self.side.call_mode(n), Some((_, super::side::ModeSource::Const(0))))
+        {
+            let mode = (crate::types::header::MODE_BINDERS, super::side::ModeSource::Const(1));
+            self.side.set_call_mode(n, mode);
+            return Ok(());
+        }
         let Val::Typed(ty) = self.value(base)? else { return Ok(()) };
         let sub = self.s.common.subscript;
         let mut mut_ops = SmallVec::<[super::Method; 4]>::new();

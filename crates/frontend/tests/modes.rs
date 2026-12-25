@@ -2999,3 +2999,53 @@ main :: fn() {
     let rep = check_only(ok);
     assert!(rep.is_empty(), "{rep}");
 }
+
+#[test]
+fn an_inout_binder_over_a_stored_value_is_refused() {
+    let types = "P :: struct { a: i64 }\nE :: enum { one(P), none }\n";
+    // it used to compile and drop the write
+    for body in [
+        "e: E = .one(P.{ a = 1 })\n    if e is .one(inout p) { p.a = 2 }",
+        "v: [2]E = [.none, .none]\n    if v[0usize] is .one(inout p) { p.a = 2 }",
+        "e: E = .one(P.{ a = 1 })\n    match e { .one(inout p) => p.a = 2, .none => {} }",
+    ] {
+        let report = check_only(&format!("{types}main :: fn() {{\n    {body}\n}}\n"));
+        assert!(report.contains("E385"), "{body}\n{report}");
+    }
+    // a temporary has nothing to write back to
+    let report = check_only(&format!(
+        "{types}make :: fn() -> E = .none\nmain :: fn() {{\n    if make() is .one(inout p) {{ p.a = 2 }}\n}}\n"
+    ));
+    assert!(!report.contains("E385"), "{report}");
+}
+
+#[test]
+fn a_mutating_method_on_an_element_writes_the_element() {
+    let src = "\
+use std.core.base
+use std.core.array.FixedArray
+use std.core.index
+
+B :: struct { n: i64 }
+extend B { bump :: fn(inout self) { self.n += 1 } }
+H :: struct { kids: [2]B }
+
+main :: fn() -> i64 {
+    v: [2]B = [B.{ n = 0 }, B.{ n = 0 }]
+    v[0usize].bump()
+    h := H.{ kids = [B.{ n = 0 }, B.{ n = 0 }] }
+    h.kids[1usize].bump()
+    h.kids[1usize].bump()
+    return v[0usize].n * 10 + h.kids[1usize].n
+}
+";
+    assert_eq!(run(src, &[]).0.int(), Ok(12));
+
+    // through a parameter that can't be written it is refused, not done to a copy
+    let report = check_only(
+        "use std.core.base\nuse std.core.array.FixedArray\nuse std.core.index\n\
+         B :: struct { n: i64 }\nextend B { bump :: fn(inout self) { self.n += 1 } }\n\
+         f :: fn(v: [2]B) { v[0usize].bump() }\n",
+    );
+    assert!(report.contains("error"), "{report}");
+}
