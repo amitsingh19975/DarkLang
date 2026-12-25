@@ -143,7 +143,8 @@ Walking a function's body, the verifier keeps a path condition and proves each o
 | loop | prove `invariant` on entry; give what the body writes an arbitrary value; assume `invariant` and the condition; check the body; prove `invariant` again. After the loop: `invariant` and the exit condition, or what held at a `break` |
 | return, `?` | prove each `post`, after drops have run |
 
-A caller sees only the callee's contract, never its body. So a library function that can panic needs a `pre`: `Slice.index` asserts
+A caller sees only the callee's contract, never its body, with or without a `post`; `@inline` is how a function lets callers
+see the body (decided 2026-12-25). So a library function that can panic needs a `pre`: `Slice.index` asserts
 `i < self.len()` inside its body today, and needs `pre i < self.len()` for a verified caller to discharge it.
 
 ### Termination
@@ -197,6 +198,10 @@ Each of these is taken without proof. The build lists them (`--verify-report`), 
 
 Verified code may call an unverified function that has no contract. Its result and everything it may write are arbitrary values, and it is
 listed as trusted not to panic.
+
+An unverified function's `post` is assumed by its verified callers (decided 2026-12-25): it is checked in every build, so a wrong
+one stops the program before the result is used. The function is still listed as trusted not to panic. A declaration with no
+body is different, as native code does not check its clauses: its `post` is taken on trust and reported.
 
 In verified code, `@unsafe` needs `@trusted` around it: the verifier does not reason about raw pointers. An unsafe precondition that can be
 written as a `pre` should be.
@@ -315,6 +320,8 @@ interface in `crates/dil`.
 | Who may write the fields of an `@invariant`? | only the declaring package (section 6) |
 | What is assumed about such a type with safety checks off? | the invariant, only if every writer is verified or keeps the check; with no verifier yet that is nothing (section 6) |
 | May `@verified` code call unverified functions with no contract? | yes: results and writes are arbitrary, and the call is reported as trusted (section 7) |
+| What does a caller know about a verified function? | its contract only; `@inline` opts into the body (2026-12-25) |
+| Is the `post` of an unverified function assumed? | yes, it is checked at run time; a bodiless declaration's is trusted and reported (2026-12-25) |
 | Overflow inside a clause | a proof error; clauses use machine arithmetic (section 4) |
 | When do proofs run? | every build, cached (section 3) |
 | How do users get the solver? | Z3 bundled from phase 1; our own solver once everything works (sections 8 and 9) |
