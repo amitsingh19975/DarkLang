@@ -28,7 +28,7 @@ pub(super) fn int_of(ctx: &Context, module: &Module, value: &AttrValue) -> Optio
 }
 
 /// The indices of a `getelementptr`: `None` for one that is an operand.
-pub(super) fn raw_indices(
+pub(crate) fn raw_indices(
     ctx: &Context,
     module: &Module,
     value: &AttrValue,
@@ -46,7 +46,7 @@ pub(super) fn raw_indices(
 }
 
 /// The byte offset a `getelementptr` of `elem` with these indices moves by.
-pub(super) fn gep_offset(
+pub(crate) fn gep_offset(
     ctx: &Context,
     module: &Module,
     elem: crate::parser::ir::ids::TypeId,

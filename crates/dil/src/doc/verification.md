@@ -1,4 +1,4 @@
-# Verification (design; phases 0 to 2 built)
+# Verification (design; phases 0 to 2 built, phase 3 started)
 
 The compiler proves that a marked function meets its contract and cannot fail a run-time check. If it cannot prove it, the program does not
 compile. The model is Floyd-Hoare logic with weakest preconditions, one function at a time, discharged by an SMT solver (as in Dafny, Verus and
@@ -286,7 +286,8 @@ The verifier proves the IR, so a front-end bug that lowers a program wrongly or 
 - The verifier talks to Z3 in SMT-LIB text over a pipe, not through its library, so the solver can be replaced without touching the
   verifier. It runs `z3` from the path, or the one `DARK_Z3` names. A pinned Z3 bundled with the toolchain (MIT licence, shipped with
   its notice) is **not built yet**.
-- Our own solver comes after everything works (phase 5). `smt_solver.rs` is the starting point; today it is not enough, as 64-bit multiply
+- Our own engine replaces Z3 (phase 5): no external tool is needed to build a program. Its design, shared with the optimizer, is
+  [prover.md](prover.md). `smt_solver.rs` is the starting point; today it is not enough, as 64-bit multiply
   and divide are slow to bit-blast and its quantifiers need small finite domains.
 - Builds must be reproducible: a fixed solver version, a resource limit (not a wall-clock timeout; built), and a cache of
   answers. An entry holds the solver, its version and the whole query, and answers only the very same one. `unknown` is
@@ -303,7 +304,20 @@ support is an error that names it; it is never skipped. Codes are assigned when 
 
 `verify-contracts` runs on the lowered IR, before any optimization. A function is refused (`E380`) for any op outside: integer
 and `bool` arithmetic, comparisons, casts, branches, loops, local variables, `inout` parameters, calls, the overflow intrinsics,
-`cf.assert` and the contract clauses. So structs, enums, slices and floats cannot be computed with yet, only passed on. A proof
+`cf.assert`, the contract clauses, and the data ops below. So enums, floats and strings cannot be computed with yet, only passed on.
+
+**Data.** A struct or an array of at most 64 elements is its parts. A variable (a local, or what an `inout` or borrowed
+parameter refers to) is the scalars and slice descriptors at its byte offsets. A slice is its length:
+
+| Followed | Any value |
+|---|---|
+| struct fields, nested, read and written | what a slice holds: an element read back is not what was written |
+| array elements at a constant index | an array element at an index computed at run time (writing one forgets the whole array) |
+| a slice's length, `xs.len()`, subslices; every index and range is proved in bounds | a local array once it has been sliced |
+
+A loop or a call forgets the variables it can write, the whole of each: what an inlined helper writes is read from its body, and a
+callee known by its contract may write whatever it is lent but does not only borrow. An address is never kept in a variable or a
+struct (`E380`). A proof
 that fails is `E379` with a counterexample in parameter names, `pre`s that cannot all hold are `E381`, a solver that cannot be
 used is `E382`. A measure that is no unsigned integer is `E384`.
 
@@ -323,7 +337,7 @@ Each phase ships only when what it does not support is rejected.
 | 0. Close trust holes | section 6 for `@invariant`; a list of every place an assumption is made | built: the invariant part, the list (section 7) and the two holes it listed |
 | 1. Straight-line proofs | `@verified`, `--verify`, `pre`/`post`, integers and `bool`, branches, checks; no loops | `clampIndex` proves; with `n - 1` changed to `n` it fails with a counterexample |
 | 2. Calls and loops | contracts across calls and units, `invariant`, `decreases`, recursion | built but for contracts in a `.dilm`: a binary search on two indices proves overflow-free and terminating |
-| 3. Data | structs, enums, `Slice`, `old`, `forall`, `exists`, type invariants as facts | `find` above proves |
+| 3. Data | structs, enums, `Slice`, `old`, `forall`, `exists`, type invariants as facts | `find` above proves. Built: structs, short arrays, slice lengths and bounds |
 | 4. Abstraction | trait contracts, generic proofs from bounds, `@open` and proof-only functions, check removal | a small collection verifies against its contract |
 | 5. Own solver | our solver in place of Z3 | it proves every accepted query of the recorded corpus, within the resource limit, and never says unsat where Z3 finds a model |
 | Later | floats, concurrency, raw pointers, export of hard goals to Lean | not planned |

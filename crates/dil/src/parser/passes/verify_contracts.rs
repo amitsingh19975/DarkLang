@@ -18,11 +18,14 @@
 //!
 //! The module has to be lowered with every check in it: a check that was left out is not proved.
 
+mod memory;
+
 use std::ffi::{OsStr, OsString};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
@@ -32,15 +35,18 @@ use rayon::iter::{IntoParallelRefIterator as _, ParallelIterator as _};
 use dark_lang_diagnostics::errors::diganostic_error::{CannotVerify, ContradictoryPre, SolverFailed, Unproved};
 use dark_lang_diagnostics::errors::Diag;
 
+use memory::{Cell, Memory, Summary};
+
 use crate::parser::passes::{inline::inline_call, simplify_cfg::simplify_region, strip_checks::erase_with_inputs};
 use crate::parser::{
     analysis::SymbolTableInfo,
     ir::{
         attr::AttrValue,
         context::Context,
-        ids::{BlockId, OpId, RegionId, ValueId},
+        ids::{BlockId, OpId, RegionId, TypeId, ValueId},
         module::Module,
         types::Type,
+        value::ValueDef,
         walk::ops_under,
     },
     pass::{Editor, Pass, PassCx, PassFailure, PassLoc, PassResult},
@@ -99,7 +105,7 @@ impl Drop for Solver {
 }
 
 /// How deep calls are followed.
-const CALL_DEPTH: u32 = 32;
+pub(crate) const CALL_DEPTH: u32 = 32;
 
 #[derive(Clone, Default)]
 pub struct VerifyContractsPass {
@@ -315,7 +321,7 @@ fn loop_check_ops(module: &Module, ctx: &Context, function: OpId) -> AHashSet<Op
 }
 
 /// The callee of `call`, where the verifier follows it: the library's operators and conversions, and `@inline` functions.
-fn followed(module: &Module, ctx: &Context, symbols: &SymbolTableInfo, call: OpId) -> Option<OpId> {
+pub(crate) fn followed(module: &Module, ctx: &Context, symbols: &SymbolTableInfo, call: OpId) -> Option<OpId> {
     if module.get_string(module.op(call).name) != "func.call" {
         return None;
     }
@@ -367,7 +373,7 @@ fn drop_proved_checks(editor: &mut Editor<'_>, ctx: &Context, symbols: &SymbolTa
     simplify_region(editor, ctx, region);
 }
 
-fn attr<'a>(module: &'a Module, ctx: &'a Context, op: OpId, key: &str) -> Option<&'a AttrValue> {
+pub(crate) fn attr<'a>(module: &'a Module, ctx: &'a Context, op: OpId, key: &str) -> Option<&'a AttrValue> {
     let AttrValue::Dict(entries, _) = ctx.get_attr(module.op(op).attrs)? else { return None };
     let (_, id) = entries.iter().find(|(k, _)| module.get_string(*k) == key)?;
     ctx.get_attr(*id)
@@ -387,10 +393,26 @@ enum Term {
     Bits(String, u32),
     /// What a `llvm.intr.*.with.overflow` gives.
     Pair(Box<Term>, Box<Term>),
-    /// The stack slot a `memref.alloca` made.
-    Slot(ValueId),
+    /// A struct or a short array, by part.
+    Record(Vec<Term>),
+    /// A slice or other `memref` of one dimension: its length, and the size of an element.
+    View { len: String, stride: u64 },
+    /// The address of a byte of a variable.
+    Place(ValueId, u64),
+    /// An address somewhere in a variable, with this many bytes of room, at an offset known only when it runs.
+    Within(ValueId, u64),
+    /// The address of the element `at` of a slice of `len`, or one past its end.
+    Data { len: String, at: String, stride: u64 },
+    /// An address inside one element of a slice, with this many bytes of room.
+    Inside(u64),
     /// A value of a type nothing here computes with (a float, a string): no operation on it is accepted.
     Opaque,
+}
+
+impl Term {
+    fn is_address(&self) -> bool {
+        matches!(self, Term::Place(..) | Term::Within(..) | Term::Data { .. } | Term::Inside(_))
+    }
 }
 
 type Failure = (OpId, Diag);
@@ -425,8 +447,8 @@ impl Measure {
 /// it (`while i < n`). Nothing is taken from a guess that is not proved.
 #[derive(Clone)]
 struct Guess {
-    /// The variable the loop writes.
-    counter: ValueId,
+    /// The variable, or part of one, the loop writes.
+    counter: Cell,
     /// What it is compared with, which the loop does not write.
     limit: String,
     up: bool,
@@ -439,7 +461,7 @@ struct Guess {
 struct Entry {
     reach: String,
     /// What memory holds on the way in.
-    memory: AHashMap<ValueId, Term>,
+    memory: Memory,
     /// The variables the loop writes, and the last name made before they became anything.
     written: AHashSet<ValueId>,
     names: u32,
@@ -467,7 +489,7 @@ enum Checking {
 struct Edge {
     reach: String,
     values: Vec<Term>,
-    memory: AHashMap<ValueId, Term>,
+    memory: Memory,
 }
 
 struct Run<'a> {
@@ -493,7 +515,7 @@ struct Run<'a> {
     /// The function being proved.
     proving: OpId,
     /// What memory holds after the call whose `post` is running: its `old`s are read before this takes over.
-    after: Option<AHashMap<ValueId, Term>>,
+    after: Option<Memory>,
     /// Two references were joined into one, which nothing here can follow.
     mixed: bool,
     /// The functions this build proves.
@@ -514,6 +536,18 @@ struct Run<'a> {
     calls_back: AHashMap<OpId, bool>,
     /// This build leaves those asserts out, so nothing checks what was taken as given.
     unchecked: bool,
+    /// The value each leaf of a variable has in an era before anything writes it.
+    initial: AHashMap<(ValueId, u32, u64, TypeId), Term>,
+    /// The last era a variable was moved to.
+    eras: u32,
+    /// The bytes each variable has.
+    extents: AHashMap<ValueId, u64>,
+    /// The variables a slice was made of, which can be written through it unseen.
+    escaped: AHashSet<ValueId>,
+    /// The parameters that are variables, by the names they have in the source.
+    param_names: AHashMap<ValueId, String>,
+    /// What each inlined function writes.
+    summaries: AHashMap<OpId, Rc<Summary>>,
     cache: Option<&'a Path>,
     /// The solver processes no thread is using.
     solvers: &'a Mutex<Vec<Solver>>,
@@ -523,7 +557,7 @@ struct Run<'a> {
 
 impl<'a> Run<'a> {
     fn new(module: &'a Module, ctx: &'a Context, symbols: &'a SymbolTableInfo, solvers: &'a Mutex<Vec<Solver>>, cache: Option<&'a Path>) -> Self {
-        Run { module, ctx, symbols, script: String::new(), names: 0, env: AHashMap::new(), params: Vec::new(), found: Vec::new(), depth: 0, lifting: false, callee_lifting: false, owed: false, assuming: false, proving: OpId::default(), calls_back: AHashMap::new(), trusted: Vec::new(), proved_here: &[], measure: None, checking: None, ends: Ends::default(), compared: AHashMap::new(), rejected: AHashSet::new(), failed: AHashSet::new(), after: None, mixed: false, unchecked: false, cache, solvers, at: OpId::default() }
+        Run { module, ctx, symbols, script: String::new(), names: 0, env: AHashMap::new(), params: Vec::new(), found: Vec::new(), depth: 0, lifting: false, callee_lifting: false, owed: false, assuming: false, proving: OpId::default(), calls_back: AHashMap::new(), trusted: Vec::new(), proved_here: &[], measure: None, checking: None, ends: Ends::default(), compared: AHashMap::new(), rejected: AHashSet::new(), failed: AHashSet::new(), after: None, mixed: false, unchecked: false, initial: AHashMap::new(), eras: 0, extents: AHashMap::new(), escaped: AHashSet::new(), param_names: AHashMap::new(), summaries: AHashMap::new(), cache, solvers, at: OpId::default() }
     }
 
     fn op_name(&self, op: OpId) -> &'a str {
@@ -559,19 +593,7 @@ impl<'a> Run<'a> {
 
     /// An arbitrary value of `value`'s type.
     fn arbitrary(&mut self, value: ValueId) -> Term {
-        let sort = match self.width(value) {
-            Some(1) => "Bool".to_owned(),
-            Some(w) => format!("(_ BitVec {w})"),
-            None => return Term::Opaque,
-        };
-        self.names += 1;
-        let name = format!("v{}", self.names);
-        self.script.push_str(&format!("(declare-const {name} {sort})\n"));
-        match self.width(value) {
-            Some(1) => Term::Bool(name),
-            Some(w) => Term::Bits(name, w),
-            None => Term::Opaque,
-        }
+        self.arbitrary_of(self.module.value(value).ty)
     }
 
     fn constant(&mut self, value: ValueId, n: i128) -> Term {
@@ -700,33 +722,20 @@ impl<'a> Run<'a> {
         };
         let mut args = Vec::new();
         for (index, &param) in self.module.block(entry).args.iter().enumerate() {
-            // (an `inout` parameter: no other name reaches what it refers to, so it is a variable like a local)
-            if exclusive(self.module, self.ctx, function, index) {
-                args.push(Term::Slot(param));
+            let name = self.module.get_ident(self.module.value(param).name).to_string();
+            // (an `inout` or borrowed parameter: what it refers to is a variable like a local)
+            if let Some(extent) = self.behind(function, index) {
+                self.extents.insert(param, extent);
+                self.param_names.insert(param, name);
+                args.push(Term::Place(param, 0));
                 continue;
             }
             let term = self.arbitrary(param);
-            let name = self.module.get_ident(self.module.value(param).name);
-            self.params.push((name.to_string(), term.clone()));
+            let ty = self.module.value(param).ty;
+            self.name_value(&name, ty, &term);
             args.push(term);
         }
-        // what an `inout` parameter holds on entry
-        let mut memory = AHashMap::new();
-        for (index, &param) in self.module.block(entry).args.iter().enumerate() {
-            if !matches!(args[index], Term::Slot(_)) {
-                continue;
-            }
-            let loaded = ops_under(self.module, function).into_iter().find_map(|op| {
-                (self.op_name(op) == "llvm.load" && self.module.op(op).operands.first().is_some_and(|u| u.value == param))
-                    .then(|| self.module.op(op).results[0].0)
-            });
-            if let Some(loaded) = loaded {
-                let value = self.arbitrary(loaded);
-                let name = self.module.get_ident(self.module.value(param).name);
-                self.params.push((name.to_string(), value.clone()));
-                memory.insert(param, value);
-            }
-        }
+        let memory = Memory::new();
         let entered = self.measured(function, args.clone(), "true", &memory)?;
         self.measure = entered;
         self.region(region, args, "true".to_owned(), memory, true)?;
@@ -795,53 +804,16 @@ impl<'a> Run<'a> {
     }
 
     /// What the loop of `members` can write is anything from here on.
-    fn forget_written(&mut self, members: &AHashSet<BlockId>, memory: &mut AHashMap<ValueId, Term>) -> AHashSet<ValueId> {
-        let mut written = Vec::new();
-        for &block in members {
-            for op in self.module.block_ops(block) {
-                // (`ops_under` is what an op holds, not the op)
-                for inner in std::iter::once(op).chain(ops_under(self.module, op)) {
-                    let operands = &self.module.op(inner).operands;
-                    match self.op_name(inner) {
-                        "memref.store" | "llvm.store" => written.extend(operands.get(1).map(|u| u.value)),
-                        "func.call" => written.extend(operands.iter().map(|u| u.value)),
-                        _ => {}
-                    }
-                }
-            }
-        }
-        let slots: AHashSet<ValueId> = written.into_iter().filter_map(|v| match self.env.get(&v) {
-            Some(Term::Slot(slot)) => Some(*slot),
-            _ => None,
-        }).collect();
+    fn forget_written(&mut self, members: &AHashSet<BlockId>, memory: &mut Memory) -> AHashSet<ValueId> {
+        let slots = self.written_in(members, memory);
         for &slot in &slots {
             self.forget(slot, memory);
         }
         slots
     }
 
-    /// What `slot` holds is anything of its sort.
-    fn forget(&mut self, slot: ValueId, memory: &mut AHashMap<ValueId, Term>) {
-        let width = match memory.get(&slot) {
-            Some(Term::Bool(_)) => None,
-            Some(Term::Bits(_, w)) => Some(*w),
-            _ => {
-                memory.remove(&slot);
-                return;
-            }
-        };
-        self.names += 1;
-        let name = format!("v{}", self.names);
-        let (sort, value) = match width {
-            None => ("Bool".to_owned(), Term::Bool(name.clone())),
-            Some(w) => (format!("(_ BitVec {w})"), Term::Bits(name.clone(), w)),
-        };
-        self.script.push_str(&format!("(declare-const {name} {sort})\n"));
-        memory.insert(slot, value);
-    }
-
     /// Runs the checks the loop at `header` starts with, if it has any, and returns what they say of its end.
-    fn loop_checks(&mut self, header: BlockId, reach: &str, memory: &AHashMap<ValueId, Term>, how: Checking) -> Result<Ends, Failure> {
+    fn loop_checks(&mut self, header: BlockId, reach: &str, memory: &Memory, how: Checking) -> Result<Ends, Failure> {
         let checks = self.module.block_ops(header).find(|&op| is_loop_checks(self.module, self.ctx, op));
         let Some(region) = checks.and_then(|op| self.module.op(op).regions.first().copied()) else { return Ok(Ends::default()) };
         let checking = self.checking.replace(how);
@@ -862,7 +834,7 @@ impl<'a> Run<'a> {
         region: RegionId,
         args: Vec<Term>,
         reach: String,
-        memory: AHashMap<ValueId, Term>,
+        memory: Memory,
         outer: bool,
     ) -> Result<Vec<Edge>, Failure> {
         let (order, back) = self.order(region);
@@ -870,7 +842,7 @@ impl<'a> Run<'a> {
         let mut heads: AHashMap<BlockId, Ends> = AHashMap::new();
         let mut entries: AHashMap<BlockId, Entry> = AHashMap::new();
         // memory in the header on the arbitrary time round
-        let mut heads_memory: AHashMap<BlockId, AHashMap<ValueId, Term>> = AHashMap::new();
+        let mut heads_memory: AHashMap<BlockId, Memory> = AHashMap::new();
         let mut incoming: AHashMap<BlockId, Vec<Edge>> = AHashMap::new();
         if let Some(&entry) = order.first() {
             incoming.insert(entry, vec![Edge { reach, values: args, memory }]);
@@ -940,9 +912,14 @@ impl<'a> Run<'a> {
     }
 
     /// What the condition of the loop at `header` suggests, with its invariant taken as given if it holds on the way in.
-    fn guess(&mut self, header: BlockId, condition: &str, entry: &Entry, memory: &AHashMap<ValueId, Term>) -> Result<Option<Guess>, Failure> {
+    fn guess(&mut self, header: BlockId, condition: &str, entry: &Entry, memory: &Memory) -> Result<Option<Guess>, Failure> {
         let Some((predicate, a, b)) = self.compared.get(condition).cloned() else { return Ok(None) };
-        let variable = |t: &Term| entry.written.iter().copied().find(|slot| memory.get(slot) == Some(t));
+        let variable = |t: &Term| {
+            entry.written.iter().copied().find_map(|slot| {
+                let leaves = &memory.get(&slot)?.leaves;
+                leaves.iter().find(|(_, leaf)| leaf.term == *t).map(|(&offset, _)| (slot, offset))
+            })
+        };
         // made before the loop's variables became anything, or written out
         let fixed = |t: &Term| match t {
             Term::Bits(n, _) => n.starts_with("(_ bv") || n.strip_prefix('v').and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n <= entry.names),
@@ -979,10 +956,13 @@ impl<'a> Run<'a> {
             "ne" => (true, Some("bvule")),
             _ => return Ok(None),
         };
+        let (slot, offset) = counter;
+        let Some(ty) = memory.get(&slot).and_then(|var| var.leaves.get(&offset)).map(|leaf| leaf.ty) else { return Ok(None) };
+        let counter = Cell { slot, offset, ty };
         let mut invariant = invariant.filter(|_| !self.rejected.contains(&header)).map(str::to_owned);
         if let Some(relation) = &invariant {
-            match (entry.memory.get(&counter), memory.get(&counter)) {
-                (Some(Term::Bits(first, _)), Some(Term::Bits(now, _))) => {
+            match (self.leaf(&mut entry.memory.clone(), counter), self.leaf(&mut memory.clone(), counter)) {
+                (Term::Bits(first, _), Term::Bits(now, _)) => {
                     let (on_entry, holds) = (format!("({relation} {first} {limit})"), format!("({relation} {now} {limit})"));
                     if self.holds(&entry.reach, &on_entry)? {
                         self.assume(&entry.reach, &holds);
@@ -1003,7 +983,7 @@ impl<'a> Run<'a> {
 
     /// A way round the loop at `header`: its checks hold again, and it is closer to its end than `head` was.
     #[allow(clippy::too_many_arguments)]
-    fn again(&mut self, header: BlockId, head: Ends, at_head: &AHashMap<ValueId, Term>, values: Vec<Term>, reach: &str, memory: &AHashMap<ValueId, Term>) -> Result<(), Failure> {
+    fn again(&mut self, header: BlockId, head: Ends, at_head: &Memory, values: Vec<Term>, reach: &str, memory: &Memory) -> Result<(), Failure> {
         // (the code after the loop still reads the header's values of the arbitrary time round)
         let params = &self.module.block(header).args;
         let held: Vec<Option<Term>> = params.iter().map(|p| self.env.get(p).cloned()).collect();
@@ -1019,7 +999,7 @@ impl<'a> Run<'a> {
         let next = next?;
         let mut guessed = None;
         if let Some(guess) = &head.guess
-            && let (Some(Term::Bits(before, _)), Some(Term::Bits(after, _))) = (at_head.get(&guess.counter), memory.get(&guess.counter))
+            && let (Term::Bits(before, _), Term::Bits(after, _)) = (self.leaf(&mut at_head.clone(), guess.counter), self.leaf(&mut memory.clone(), guess.counter))
         {
             if let Some(relation) = &guess.invariant
                 && !self.holds(reach, &format!("({relation} {after} {})", guess.limit))?
@@ -1041,22 +1021,15 @@ impl<'a> Run<'a> {
     }
 
     /// One value for each place the edges hand one to, chosen by the edge that is taken.
-    fn join(&mut self, mut edges: Vec<Edge>) -> (String, Vec<Term>, AHashMap<ValueId, Term>) {
-        let Some(mut joined) = edges.pop() else { return ("false".to_owned(), Vec::new(), AHashMap::new()) };
+    fn join(&mut self, mut edges: Vec<Edge>) -> (String, Vec<Term>, Memory) {
+        let Some(mut joined) = edges.pop() else { return ("false".to_owned(), Vec::new(), Memory::new()) };
         for edge in edges {
             let mut values = Vec::with_capacity(joined.values.len());
             for (a, b) in edge.values.into_iter().zip(joined.values) {
                 values.push(self.choose(&edge.reach, a, b));
             }
             joined.values = values;
-            let mut memory = AHashMap::new();
-            for (slot, b) in joined.memory {
-                if let Some(a) = edge.memory.get(&slot) {
-                    let value = self.choose(&edge.reach, a.clone(), b);
-                    memory.insert(slot, value);
-                }
-            }
-            joined.memory = memory;
+            joined.memory = self.join_memory(&edge.reach, &edge.memory, joined.memory);
             joined.reach = self.define("Bool", format!("(or {} {})", edge.reach, joined.reach));
         }
         (joined.reach, joined.values, joined.memory)
@@ -1069,14 +1042,19 @@ impl<'a> Run<'a> {
         match (a, b) {
             (Term::Bool(a), Term::Bool(b)) => self.bool(format!("(ite {when} {a} {b})")),
             (Term::Bits(a, w), Term::Bits(b, v)) if w == v => self.bits(format!("(ite {when} {a} {b})"), w),
+            (Term::Record(a), Term::Record(b)) if a.len() == b.len() => Term::Record(a.into_iter().zip(b).map(|(a, b)| self.choose(when, a, b)).collect()),
+            (Term::View { len: a, stride }, Term::View { len: b, stride: other }) if stride == other => {
+                let width = self.module.target.pointer_width();
+                Term::View { len: self.define(&format!("(_ BitVec {width})"), format!("(ite {when} {a} {b})")), stride }
+            }
             (a, b) => {
-                self.mixed |= matches!(a, Term::Slot(_)) || matches!(b, Term::Slot(_));
+                self.mixed |= a.is_address() || b.is_address();
                 Term::Opaque
             }
         }
     }
 
-    fn op(&mut self, op: OpId, operands: &[Term], reach: &str, memory: &mut AHashMap<ValueId, Term>) -> Result<(), Failure> {
+    fn op(&mut self, op: OpId, operands: &[Term], reach: &str, memory: &mut Memory) -> Result<(), Failure> {
         let data = self.module.op(op);
         let name = self.op_name(op);
         let results: Vec<ValueId> = data.results.iter().map(|&(r, _)| r).collect();
@@ -1190,31 +1168,68 @@ impl<'a> Run<'a> {
                     _ => return Err(self.unsupported("this `llvm.extractvalue`")),
                 }
             }
-            ("memref.alloca", _) if operands.is_empty() => Some(Term::Slot(results[0])),
-            // (one value's room on the stack, or a buffer nothing here can reach into)
-            ("llvm.alloca", _) => Some(Term::Slot(results[0])),
-            ("memref.load" | "llvm.load", [Term::Slot(slot)]) => {
-                let held = memory.get(slot).filter(|held| match held {
-                    Term::Bool(_) => self.width(results[0]) == Some(1),
-                    Term::Bits(_, w) => self.width(results[0]) == Some(*w),
-                    _ => false,
-                });
-                Some(match held {
-                    Some(value) => value.clone(),
-                    None => {
-                        let value = self.arbitrary(results[0]);
-                        memory.insert(*slot, value.clone());
-                        value
-                    }
-                })
+            ("memref.alloca" | "llvm.alloca", _) => {
+                let Some(extent) = self.allocated(op, results[0]) else { return Err(self.unsupported("a variable of no known size")) };
+                self.extents.insert(results[0], extent);
+                // (it holds nothing yet, though the same code may have run before)
+                self.forget(results[0], memory);
+                Some(Term::Place(results[0], 0))
             }
-            ("memref.store" | "llvm.store", [value, Term::Slot(slot)]) => {
-                // an address kept in a variable could be written through unseen
-                if matches!(value, Term::Slot(_)) {
-                    return Err(self.unsupported("a reference kept in a variable"));
-                }
-                memory.insert(*slot, value.clone());
+            ("memref.load" | "llvm.load", [address @ (Term::Place(..) | Term::Within(..) | Term::Data { .. } | Term::Inside(_))]) => {
+                Some(self.load(address, results[0], reach, memory)?)
+            }
+            ("memref.load", [view @ Term::View { .. }, index]) => {
+                self.element(view, index, reach)?;
+                Some(self.arbitrary(results[0]))
+            }
+            ("memref.store" | "llvm.store", [value, address @ (Term::Place(..) | Term::Within(..) | Term::Data { .. } | Term::Inside(_))]) => {
+                let ty = self.module.value(data.operands[0].value).ty;
+                self.store(value, ty, address, reach, memory)?;
                 None
+            }
+            ("memref.store", [value, view @ Term::View { .. }, index]) => {
+                if value.is_address() {
+                    return Err(self.unsupported("a reference kept in a slice"));
+                }
+                self.element(view, index, reach)?;
+                None
+            }
+            ("llvm.getelementptr", [_, ..]) => Some(self.gep(op, operands, reach)?),
+            // (a slice has one dimension)
+            ("memref.dim", [Term::View { len, .. }, _]) => Some(Term::Bits(len.clone(), self.module.target.pointer_width())),
+            ("memref.as_ptr", [Term::View { len, stride }]) => {
+                let (len, stride) = (len.clone(), *stride);
+                Some(Term::Data { len, at: format!("(_ bv0 {})", self.module.target.pointer_width()), stride })
+            }
+            ("memref.from_ptr", [address, count]) => Some(self.view(address, count, results[0], reach)?),
+            ("struct.make" | "array.make", _) => {
+                if operands.iter().any(Term::is_address) {
+                    return Err(self.unsupported("a reference kept in a struct"));
+                }
+                Some(Term::Record(operands.to_vec()))
+            }
+            ("struct.extract" | "array.extract", [Term::Record(items)]) => {
+                let at = self.position(op, self.module.value(data.operands[0].value).ty);
+                match at.and_then(|at| items.get(at)) {
+                    Some(item) => Some(item.clone()),
+                    None => return Err(self.unsupported("a field it does not follow")),
+                }
+            }
+            ("struct.insert" | "array.insert", [value, Term::Record(items)]) => {
+                if value.is_address() {
+                    return Err(self.unsupported("a reference kept in a struct"));
+                }
+                let mut items = items.clone();
+                let at = self.position(op, self.module.value(results[0]).ty);
+                let Some(item) = at.and_then(|at| items.get_mut(at)) else { return Err(self.unsupported("a field it does not follow")) };
+                *item = value.clone();
+                Some(Term::Record(items))
+            }
+            ("struct.unpack", [Term::Record(items)]) => {
+                for (&result, item) in results.iter().zip(items.clone()) {
+                    self.env.insert(result, item);
+                }
+                return Ok(());
             }
             ("cf.assert", [Term::Bool(c), ..]) => {
                 let c = c.clone();
@@ -1309,14 +1324,15 @@ impl<'a> Run<'a> {
 
     /// A call of a function known by its contract: its `pre` is proved, what it gives back and what it was lent to write are
     /// anything, and its `post` holds.
-    fn call(&mut self, callee: OpId, operands: &[Term], results: &[ValueId], reach: &str, memory: &mut AHashMap<ValueId, Term>) -> Result<(), Failure> {
-        let lent: Vec<ValueId> = operands.iter().filter_map(|t| match t {
-            Term::Slot(slot) => Some(*slot),
+    fn call(&mut self, callee: OpId, operands: &[Term], results: &[ValueId], reach: &str, memory: &mut Memory) -> Result<(), Failure> {
+        // what the callee is lent to write: all but what it only borrows
+        let lent: Vec<ValueId> = operands.iter().enumerate().filter_map(|(index, t)| match t {
+            Term::Place(slot, _) | Term::Within(slot, _) => (exclusive(self.module, self.ctx, callee, index) || self.behind(callee, index).is_none()).then_some(*slot),
             _ => None,
         }).collect();
         // (a reference given back might be to what was lent, and be written through unseen)
-        if !lent.is_empty() && results.iter().any(|&r| self.width(r).is_none()) {
-            return Err(self.unsupported("a call that is lent a variable and gives back more than an integer or a `bool`"));
+        if operands.iter().any(|t| matches!(t, Term::Place(..) | Term::Within(..))) && results.iter().any(|&r| !self.holds_no_reference(self.module.value(r).ty)) {
+            return Err(self.unsupported("a call that is lent a variable and gives back a reference or a slice"));
         }
         let recursive = self.calls_back(callee);
         self.trusted.push(callee);
@@ -1366,7 +1382,7 @@ impl<'a> Run<'a> {
     }
 
     /// What `function` says `decreases` or `increases`, of `inputs`; `None` if it says nothing.
-    fn measured(&mut self, function: OpId, inputs: Vec<Term>, reach: &str, memory: &AHashMap<ValueId, Term>) -> Result<Option<Measure>, Failure> {
+    fn measured(&mut self, function: OpId, inputs: Vec<Term>, reach: &str, memory: &Memory) -> Result<Option<Measure>, Failure> {
         let Some(AttrValue::SymbolRef(path, _)) = attr(self.module, self.ctx, function, "contract_measure") else { return Ok(None) };
         let region = self.symbols.resolve_from(self.module, function, path).and_then(|f| self.module.op(f).regions.first().copied());
         let Some(region) = region else { return Err(self.unsupported("a `decreases` that can't be read")) };
@@ -1410,7 +1426,7 @@ impl<'a> Run<'a> {
     }
 
     /// Runs the function `callee` names as its `key`, if it has one.
-    fn contract(&mut self, callee: OpId, key: &str, inputs: Vec<Term>, reach: &str, memory: &AHashMap<ValueId, Term>) -> Result<(), Failure> {
+    fn contract(&mut self, callee: OpId, key: &str, inputs: Vec<Term>, reach: &str, memory: &Memory) -> Result<(), Failure> {
         let Some(AttrValue::SymbolRef(path, _)) = attr(self.module, self.ctx, callee, key) else { return Ok(()) };
         let region = self.symbols.resolve_from(self.module, callee, path).and_then(|f| self.module.op(f).regions.first().copied());
         let Some(region) = region else { return Err(self.unsupported("a contract that can't be read")) };
@@ -1453,7 +1469,7 @@ impl<'a> Run<'a> {
     }
 
     /// Takes what a region or a callee gave back as the results of `op`.
-    fn leave(&mut self, exits: Vec<Edge>, results: &[ValueId], memory: &mut AHashMap<ValueId, Term>) {
+    fn leave(&mut self, exits: Vec<Edge>, results: &[ValueId], memory: &mut Memory) {
         if exits.is_empty() {
             return;
         }
@@ -1480,7 +1496,8 @@ impl<'a> Run<'a> {
         } else if to < from {
             format!("((_ extract {} 0) {term})", to - 1)
         } else {
-            term
+            // (the same value: a number written out stays one)
+            return Ok(Term::Bits(term, to));
         };
         Ok(self.bits(term, to))
     }
@@ -1536,6 +1553,45 @@ impl<'a> Run<'a> {
             }
         }
         attr(self.module, self.ctx, op, key).map(|v| of(self.module, v))
+    }
+
+    /// The bytes of the variable an `alloca` makes.
+    fn allocated(&self, op: OpId, result: ValueId) -> Option<u64> {
+        if self.op_name(op) == "memref.alloca" {
+            return match self.ctx.get_type(self.module.value(result).ty.base())? {
+                Type::Memref { elem, dims, .. } if dims.is_empty() => self.size(*elem),
+                _ => None,
+            };
+        }
+        let Some(AttrValue::Type(elem, _)) = attr(self.module, self.ctx, op, "elem_type") else { return None };
+        // (the count is how many values of the type)
+        let count = self.module.op(op).operands.first().and_then(|u| match self.env.get(&u.value)? {
+            Term::Bits(t, _) => t.strip_prefix("(_ bv")?.split(' ').next()?.parse::<u64>().ok(),
+            _ => None,
+        });
+        let count = match count {
+            Some(count) => count,
+            None => self.written_count(op)?,
+        };
+        self.size(*elem)?.checked_mul(count)
+    }
+
+    /// The count of an `llvm.alloca` as its `arith.constant` writes it.
+    fn written_count(&self, op: OpId) -> Option<u64> {
+        let value = self.module.op(op).operands.first()?.value;
+        let ValueDef::OpResult { op } = self.module.value(value).def else { return None };
+        let n = attr(self.module, self.ctx, op, "value").and_then(|v| self.integer(v))?;
+        u64::try_from(n).ok()
+    }
+
+    /// Whether a value of `ty` is only numbers, all the way down.
+    fn holds_no_reference(&self, ty: TypeId) -> bool {
+        match self.ctx.get_type(ty.base()) {
+            Some(Type::Integer(_) | Type::Index { .. } | Type::Float(_)) => true,
+            Some(Type::Struct { fields, .. }) => fields.iter().all(|f| self.holds_no_reference(f.ty)),
+            Some(Type::Array { elem, .. }) => self.holds_no_reference(*elem),
+            _ => false,
+        }
     }
 
     /// What a failed `cf.assert` checks, from the start of its message.

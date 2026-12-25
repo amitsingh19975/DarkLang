@@ -125,8 +125,8 @@ main :: fn() {
 ```
 
 Write `n` in place of `n - 1` and the build fails with `E379` and the values that break it. Overflow, division by zero, shifts,
-conversions and `assert` are proved the same way, in release builds too. So far it computes with integers and `bool`s only: other
-values can be passed on, not looked into.
+conversions, bounds and `assert` are proved the same way, in release builds too. It computes with integers, `bool`s, structs,
+arrays and the lengths of slices; floats, strings and enums can be passed on, not looked into.
 
 A check that was proved is deleted, in debug builds too: overflow and bounds checks, `assert`s and `post`s cost nothing in a
 verified function. Three things stay. Its `pre` is still checked, as callers may have proved nothing. So are its leading
@@ -208,6 +208,44 @@ main :: fn() {
 
 A declaration with no body, such as an `@extern` one, has clauses nothing checks. Its `pre` is the caller's to prove and its
 `post` is taken on trust. `--verify-report` prints what the proofs rely on without proving.
+
+### Structs, arrays and slices
+
+The fields of a struct are followed, and every index and subslice is proved to be in bounds:
+
+```dark
+use std.io.{ println }
+
+Box :: struct { width: u32, height: u32 }
+
+@verified
+widen :: fn(inout b: Box)
+post b.height == old(b.height)
+{
+    b.width = 10
+}
+
+@verified
+last :: fn(xs: []u32) -> u32 {
+    if xs.len() == 0 { return 0 }
+    return xs[xs.len() - 1]
+}
+
+main :: fn() {
+    b := Box.{ width = 1, height = 2 }
+    widen(&b)
+    a: [3]u32 = [4, 5, 6]
+    println(f"{b.width} {b.height} {last(a[..])}")
+}
+```
+
+```output
+10 2 6
+```
+
+What a slice holds is not followed: an element read back can be anything, even one just written. The same goes for an array
+element at an index computed as the program runs, and writing one forgets the whole array. A loop, or a call that is lent a
+variable to write, forgets all of that variable.
 
 ### Loops and recursion
 

@@ -106,7 +106,7 @@ fn what_cannot_be_proved_is_refused() {
         ("use std.core.assert.{ assume }\n@verified\nf :: fn(a: u32, b: u32) -> u32 { unsafe { assume(a < b) }\n return a }", &["E379", "assertion"]),
         ("@verified\nf :: fn(a: u32, b: u32) -> u32 pre a > 5 pre a < 5 post result == 7 = a", &["E381"]),
         ("@verified\nf :: fn(a: u32, b: u32) -> u32 { i: u32 = 0\n for { if i >= a { break }\n i += 1 }\n return i }", &["E380", "neither"]),
-        ("@verified\nf :: fn(a: u32, b: u32) -> u32 { xs := [a, b]\n return xs[0] }", &["E380"]),
+        ("@verified\nf :: fn(a: u32, b: u32) -> u32 { x: f32 = 1.0\n y := x + x\n return a }", &["E380"]),
         // an inlined callee's `pre` is the caller's to prove
         (
             "@inline(.always)\ng :: fn(a: u32) -> u32 pre a > 0 = a - 1\n@verified\nf :: fn(a: u32, b: u32) -> u32 = g(a)",
@@ -563,4 +563,53 @@ main :: fn() { println(f\"{lowerBound(100, 37)} {lowerBound(4294967295, 42949672
     assert!(p.accepts(source, &["main.dk", "--run", "main"]).starts_with("37 4294967295\n"));
     p.refuses(&source.replace("lo + (hi - lo) / 2", "(lo + hi) / 2"), &["main.dk"], &["E379", "integer overflow"]);
     p.refuses(&source.replace("lo = mid + 1", "lo = mid"), &["main.dk"], &["E379", "brings `decreases` down"]);
+}
+
+/// Fields, elements and slices: what is written is read back, and what may have changed is not trusted.
+#[test]
+fn structs_arrays_and_slices() {
+    let p = Program::new("parts");
+    // (a project, so functions nothing calls can be asked for too)
+    std::fs::create_dir_all(p.dir.join("src")).unwrap();
+    let dark = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dark")).current_dir(&p.dir).env("DARK_CACHE_DIR", p.dir.join(".cache")).args(args).output().unwrap()
+    };
+    let init = dark(&["init"]);
+    assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
+    let check = |functions: &str| {
+        let source = format!("Point :: struct {{ x: u32, y: u32 }}\nBox :: struct {{ p: Point, n: u32 }}\n{functions}\nmain :: fn() {{}}\n");
+        std::fs::write(p.dir.join("src/main.dk"), source).unwrap();
+        let out = dark(&["check", "--verify-unused"]);
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let proved = [
+        "@verified\nf :: fn(a: u32) -> u32 post result == a { p := Point.{ x = a, y = 2 }\n p.y = 3\n return p.x }",
+        "@verified\nf :: fn(inout b: Box) post b.p.x == 1 post b.n == old(b.n) { b.p.x = 1 }",
+        "@verified\nf :: fn(x: Box) -> u32 post result == x.p.y = x.p.y",
+        "@verified\nf :: fn() -> u32 post result == 2 { a: [3]u32 = [1, 2, 3]\n return a[1] }",
+        "@verified\nf :: fn(inout a: [4]u32, i: usize) { if i < 4 { a[i] = 1 } }",
+        "@verified\nf :: fn(xs: []u32, i: usize) -> u32 = if i < xs.len() { xs[i] } else { 0 }",
+        "@verified\nf :: fn(inout xs: []u32) { for i in 0..xs.len() { xs[i] = 0 } }",
+        "@verified\nf :: fn(xs: []u32) -> usize post result <= xs.len() { if xs.len() < 3 { return 0 }\n t := xs[1..3]\n return t.len() }",
+    ];
+    // (all at once: each is proved on its own)
+    let all: Vec<String> = proved.iter().enumerate().map(|(i, f)| f.replacen("f ::", &format!("f{i} ::"), 1)).collect();
+    let (ok, err) = check(&all.join("\n"));
+    assert!(ok, "{err}");
+    let refused: [&str; 8] = [
+        "@verified\nf :: fn(a: u32) -> u32 post result == a { p := Point.{ x = a, y = 2 }\n p.x = 3\n return p.x }",
+        "@verified\nf :: fn(inout b: Box) post b.n == old(b.n) { b.n = 1 }",
+        "@verified\nf :: fn(xs: []u32, i: usize) -> u32 = xs[i]",
+        "@verified\nf :: fn(inout a: [4]u32, i: usize) { a[i] = 1 }",
+        "@verified\nf :: fn(inout a: [4]u32, i: usize) post a[0] == old(a[0]) { if i < 4 { a[i] = 1 } }",
+        // an element can be anything, whatever was last written
+        "@verified\nf :: fn(inout xs: []u32) -> u32 post result == 1 { if xs.len() == 0 { return 1 }\n xs[0] = 1\n return xs[0] }",
+        // a loop that writes a field leaves nothing known of it
+        "@verified\nf :: fn(a: u32) -> u32 post result == 0 { p := Point.{ x = 0, y = 0 }\n for i in 0..a { p.x = i }\n return p.x }",
+        "g :: fn(inout p: Point) { p.x = 9 }\n@verified\nf :: fn() -> u32 post result == 0 { p := Point.{ x = 0, y = 0 }\n g(&p)\n return p.x }",
+    ];
+    for function in refused {
+        let (ok, err) = check(function);
+        assert!(!ok && err.contains("E379"), "{function}\n{err}");
+    }
 }
