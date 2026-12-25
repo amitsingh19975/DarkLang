@@ -174,3 +174,23 @@ main :: fn() -> i64 {
 ";
     assert_eq!(run(&[("main.dk", main)]), Ok(Value::Int(543121)));
 }
+
+#[test]
+fn an_enum_takes_operators_from_its_traits() {
+    let main = "E :: enum { a, b }
+extend E: BitOr {
+    Output :: i64
+    bitOr :: fn(in self, rhs: in E) -> i64 = 7
+}
+extend E: Add {
+    Output :: i64
+    add :: fn(in self, rhs: in E) -> i64 = 5
+}
+main :: fn() -> i64 {
+    x := E.a
+    y := E.b
+    return (x | y) * 10 + (x + y)
+}
+";
+    assert_eq!(run(&[("main.dk", main)]), Ok(Value::Int(75)));
+}

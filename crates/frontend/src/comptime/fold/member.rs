@@ -458,11 +458,17 @@ impl<'a> Folder<'a> {
                 {
                     return Ok(v.clone());
                 }
-                if let Type::Nominal { entity, .. } = self.s.types.get(t) {
-                    let entity = *entity;
-                    if let Some(v) = self.variant(env, n, entity, name)? {
-                        return Ok(v);
-                    }
+                // a name that is no variant may still be a member of the enum's extensions (`T.Output`)
+                let enum_entity = match self.s.types.get(t) {
+                    Type::Nominal { entity, .. } if self.s.entities.get(*entity).kind == EntityKind::Enum => Some(*entity),
+                    _ => None,
+                };
+                if let Some(entity) = enum_entity
+                    && let Header::Enum(h) = self.header(entity)?
+                    && h.variants.iter().any(|v| v.name == name)
+                    && let Some(v) = self.variant(env, n, entity, name)?
+                {
+                    return Ok(v);
                 }
                 let from = self.call_site_file.unwrap_or(env.file);
                 let members = crate::types::traits::members_of(self, from, t, Some(name))?;
@@ -552,6 +558,10 @@ impl<'a> Folder<'a> {
                 }
                 if let Some(fty) = self.field_type_of(env, t, name)? {
                     return Ok(CtValue::Typed(fty));
+                }
+                // reports the variant the enum lacks
+                if let Some(entity) = enum_entity {
+                    self.variant(env, n, entity, name)?;
                 }
                 self.fail(env, n, Problem::NeedsVm)
             }
