@@ -107,7 +107,9 @@ fn guide_samples_do_what_the_pages_say() {
             if let Some(passes) = &sample.passes {
                 dark.args(["--pipeline", passes, "--dump-ir"]);
             } else if sample.ir {
-                if sample.kind != "error" && sample.code.contains("func.func @main(") {
+                // (the generic form names a function in its properties)
+                let main = sample.code.contains("func.func @main(") || sample.code.contains("sym_name = \"main\"");
+                if sample.kind != "error" && main {
                     dark.args(["--run", "main"]);
                 } else {
                     dark.arg("--check");

@@ -55,7 +55,7 @@ fn a_program_imports_a_dilm_file_and_a_source_file() {
             args.extend_from_slice(extra);
             let (ok, out, error) = dark(&args);
             assert!(ok, "{import} {extra:?}: {error}");
-            assert!(out.contains("= Int(7)"), "{import} {extra:?}: {out}");
+            assert!(out.lines().any(|l| l == "7"), "{import} {extra:?}: {out}");
         }
     }
 }

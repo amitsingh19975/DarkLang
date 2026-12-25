@@ -173,35 +173,36 @@ fn a_function_nothing_calls_is_proved_only_when_asked() {
 #[cfg(unix)]
 #[test]
 fn a_proof_is_shared_between_projects() {
-    use std::os::unix::fs::PermissionsExt as _;
     let (one, two) = (Program::new("cache-one"), Program::new("cache-two"));
-    let log = one.dir.join("asked");
-    let solver = one.dir.join("solver");
-    std::fs::write(&solver, format!("#!/bin/sh\necho \"$1\" >> {}\nexec z3 \"$@\"\n", log.display())).unwrap();
-    std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let asked = |p: &Program, source: &str| {
-        std::fs::write(&log, "").unwrap();
+    let proofs = one.dir.join(".cache").join("proofs");
+    // what is asked of the solver is written down; what is remembered is left as it is
+    let remembered = || {
+        let mut files: Vec<_> = std::fs::read_dir(&proofs)
+            .map(|d| d.map(|f| f.unwrap()).map(|f| (f.file_name(), f.metadata().unwrap().modified().unwrap())).collect())
+            .unwrap_or_default();
+        files.sort();
+        files
+    };
+    let check = |p: &Program, source: &str| {
         std::fs::write(p.dir.join("main.dk"), format!("{HEAD}{source}\n")).unwrap();
         let out = Command::new(env!("CARGO_BIN_EXE_dark"))
             .current_dir(&p.dir)
             .env("DARK_CACHE_DIR", one.dir.join(".cache"))
-            .env("DARK_Z3", &solver)
             .arg("main.dk")
             .output()
             .unwrap();
-        let queries = std::fs::read_to_string(&log).unwrap().lines().filter(|l| *l == "-in").count();
-        (out.status.success(), queries)
+        (out.status.success(), remembered())
     };
     let main = "main :: fn() { println(f\"{clampIndex(7, 3)}\") }";
     let good = format!("{CLAMP}{main}");
-    let (ok, first) = asked(&one, &good);
-    assert!(ok && first > 0, "{first}");
-    assert_eq!(asked(&two, &good), (true, 0));
+    let (ok, first) = check(&one, &good);
+    assert!(ok && !first.is_empty());
+    assert_eq!(check(&two, &good), (true, first.clone()));
     let bad = good.replace("{ n - 1 }", "{ n }");
     // a changed function is asked about again, and refused again from what was remembered
-    let (ok, once) = asked(&one, &bad);
-    assert!(!ok && once > 0, "{once}");
-    assert_eq!(asked(&two, &bad), (false, 0));
+    let (ok, once) = check(&one, &bad);
+    assert!(!ok && once.len() > first.len(), "{} then {}", first.len(), once.len());
+    assert_eq!(check(&two, &bad), (false, once));
 }
 
 /// `min`, `max` and `clamp` of the library are followed, signed and unsigned.
@@ -354,8 +355,8 @@ fn a_give_up_is_remembered() {
     let source = "@verified
 hard :: fn(a: u32, b: u32) -> u32 {
     assert(a < b)
-    x := (b - a) % 7
-    assert((x * x) % 7 != 3, \"not a square\")
+    x := b - a
+    assert((a *% b) *% x == a *% (b *% x), \"in either order\")
     return x
 }
 @verified

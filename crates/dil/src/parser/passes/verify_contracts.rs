@@ -11,23 +11,23 @@
 //! into their bodies. Any other call is known by its contract alone ([`Run::call`]). Any op not listed here is refused, so
 //! nothing is passed over.
 //!
-//! The solver is Z3, spoken to in SMT-LIB (`DARK_Z3` names it, else `z3` on the path), with a resource limit, not a time limit, so
-//! that an answer does not depend on the machine: the same query gets the same answer, `unknown` included, and all three are
-//! remembered. Only `unsat` is a proof. Functions are proved side by side, each thread with a solver process of its own that is
-//! reset before every query.
+//! The solver is the compiler's own (the `smt` dialect's), asked in SMT-LIB text, which `smtlib` reads. Its budget counts work,
+//! never time, so that an answer does not depend on the machine: the same query gets the same answer, `unknown` included, and all
+//! three are remembered. Only `unsat` is a proof.
 //!
 //! The module has to be lowered with every check in it: a check that was left out is not proved.
 
+#[cfg(test)]
+mod corpus;
+mod facts;
 mod memory;
+mod smtlib;
 
-use std::ffi::{OsStr, OsString};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
-use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::LazyLock;
 
 use ahash::{AHashMap, AHashSet};
 use rayon::iter::{IntoParallelRefIterator as _, ParallelIterator as _};
@@ -37,6 +37,7 @@ use dark_lang_diagnostics::errors::Diag;
 
 use memory::{Cell, Memory, Summary};
 
+use crate::parser::dialects::tables::smt_solver::Verdict;
 use crate::parser::passes::{inline::inline_call, simplify_cfg::simplify_region, strip_checks::erase_with_inputs};
 use crate::parser::{
     analysis::SymbolTableInfo,
@@ -52,57 +53,6 @@ use crate::parser::{
     pass::{Editor, Pass, PassCx, PassFailure, PassLoc, PassResult},
     report as rep,
 };
-
-/// Z3's own count of the work a query may take.
-const RESOURCE_LIMIT: u64 = 50_000_000;
-/// A solver process that answers one query after another.
-struct Solver {
-    child: Child,
-    input: Option<ChildStdin>,
-    output: BufReader<ChildStdout>,
-}
-
-impl Solver {
-    fn start(path: &OsStr) -> Result<Solver, String> {
-        let mut child = Command::new(path)
-            .args(["-in", "-smt2"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("`{}` did not start: {e}", path.to_string_lossy()))?;
-        let (input, output) = (child.stdin.take(), child.stdout.take().map(BufReader::new));
-        let Some(output) = output else { return Err("its answers can't be read".to_owned()) };
-        Ok(Solver { child, input, output })
-    }
-
-    /// What it prints for `query`, asked as if it were the first.
-    fn ask(&mut self, query: &str) -> Result<String, String> {
-        const END: &str = "end-of-answer";
-        let input = self.input.as_mut().ok_or("it is closed")?;
-        write!(input, "(reset)\n{query}(echo \"{END}\")\n").and_then(|()| input.flush()).map_err(|e| e.to_string())?;
-        let mut answer = String::new();
-        loop {
-            let start = answer.len();
-            if self.output.read_line(&mut answer).map_err(|e| e.to_string())? == 0 {
-                return Err(format!("it stopped after `{}`", answer.trim()));
-            }
-            // (some versions quote what they echo)
-            if answer[start..].trim().trim_matches('"') == END {
-                answer.truncate(start);
-                return Ok(answer);
-            }
-        }
-    }
-}
-
-impl Drop for Solver {
-    fn drop(&mut self) {
-        // end of input ends it
-        self.input = None;
-        let _ = self.child.wait();
-    }
-}
 
 /// How deep calls are followed.
 pub(crate) const CALL_DEPTH: u32 = 32;
@@ -124,45 +74,82 @@ pub fn proof_cache_dir() -> Option<PathBuf> {
     Some(cache.join("proofs"))
 }
 
-/// Where the answer to one query is kept. The file holds the whole query, with the solver and its version, then the answer,
-/// so that only the very same question is ever answered from it; the name is just where to look.
+/// What the solver is made of: a proof remembered from an earlier solver is not this one's.
+static SOLVER: LazyLock<u64> = LazyLock::new(|| {
+    let mut hasher = DefaultHasher::new();
+    include_str!("../dialects/tables/smt_sat.rs").hash(&mut hasher);
+    include_str!("../dialects/tables/smt_solver.rs").hash(&mut hasher);
+    include_str!("verify_contracts/smtlib.rs").hash(&mut hasher);
+    include_str!("verify_contracts/facts.rs").hash(&mut hasher);
+    include_str!("../analysis/ranges.rs").hash(&mut hasher);
+    hasher.finish()
+});
+
+/// An answer and, where it is `sat`, the values the query asked for.
+type Answer = (Verdict, Vec<(String, u128)>);
+
+/// Where the answer to one query is kept. The file holds the whole query, with which solver was asked, then the answer, so
+/// that only the very same question is ever answered from it; the name is just where to look.
 struct Proof {
     file: PathBuf,
     asked: String,
 }
 
 impl Proof {
-    fn new(dir: &Path, solver: &OsStr, query: &str) -> Option<Proof> {
-        static VERSIONS: Mutex<Vec<(OsString, String)>> = Mutex::new(Vec::new());
-        let mut versions = VERSIONS.lock().unwrap_or_else(|e| e.into_inner());
-        if !versions.iter().any(|(of, _)| of == solver) {
-            let out = Command::new(solver).arg("-version").output().ok().filter(|o| o.status.success())?;
-            versions.push((solver.to_owned(), String::from_utf8_lossy(&out.stdout).trim().to_owned()));
-        }
-        let (_, version) = versions.iter().find(|(of, _)| of == solver)?;
-        let asked = format!("{}\n{version}\n{query}", solver.to_string_lossy());
+    fn new(dir: &Path, query: &str) -> Proof {
+        let asked = format!("dark solver {:016x}\n{query}", *SOLVER);
         let mut hasher = DefaultHasher::new();
         asked.hash(&mut hasher);
-        Some(Proof { file: dir.join(format!("{:016x}", hasher.finish())), asked })
+        Proof { file: dir.join(format!("{:016x}", hasher.finish())), asked }
     }
 
-    /// The verdict and the model remembered for this very query.
-    fn known(&self) -> Option<(String, String)> {
+    /// The answer remembered for this very query.
+    fn known(&self) -> Option<Answer> {
         let held = std::fs::read_to_string(&self.file).ok()?;
-        let (verdict, model) = held.strip_prefix(&self.asked)?.strip_prefix('\0')?.split_once('\n')?;
-        Some((verdict.to_owned(), model.to_owned()))
+        let mut lines = held.strip_prefix(&self.asked)?.strip_prefix('\0')?.lines();
+        let verdict = match lines.next()? {
+            "sat" => Verdict::Sat,
+            "unsat" => Verdict::Unsat,
+            "unknown" => Verdict::Unknown,
+            _ => return None,
+        };
+        let model = lines.map(|line| line.split_once(' ').and_then(|(name, value)| Some((name.to_owned(), value.parse().ok()?))));
+        Some((verdict, model.collect::<Option<_>>()?))
     }
 
     /// Written aside and renamed, so a build beside this one never reads half a proof. A cache that can't be written
     /// only costs the next build the time.
-    fn remember(&self, verdict: &str, model: &str) {
+    fn remember(&self, (verdict, model): &Answer) {
         let Some(dir) = self.file.parent() else { return };
         // (a name of its own: two threads may be asked the very same question)
         static ASIDE: AtomicU64 = AtomicU64::new(0);
         let aside = self.file.with_extension(format!("{}-{}", std::process::id(), ASIDE.fetch_add(1, Ordering::Relaxed)));
-        if std::fs::create_dir_all(dir).is_ok() && std::fs::write(&aside, format!("{}\0{verdict}\n{model}", self.asked)).is_ok() {
+        let model: String = model.iter().map(|(name, value)| format!("{name} {value}\n")).collect();
+        let held = format!("{}\0{}\n{model}", self.asked, word(*verdict));
+        if std::fs::create_dir_all(dir).is_ok() && std::fs::write(&aside, held).is_ok() {
             let _ = std::fs::rename(&aside, &self.file);
         }
+    }
+}
+
+/// The verdict as SMT-LIB says it.
+fn word(verdict: Verdict) -> &'static str {
+    match verdict {
+        Verdict::Sat => "sat",
+        Verdict::Unsat => "unsat",
+        Verdict::Unknown => "unknown",
+    }
+}
+
+/// Adds `query` and its answer to the folder `DARK_QUERY_LOG` names: how the corpus the solver is tested on is gathered
+/// (`corpus.rs`). Its name is the query's hash, so a question asked again is one file.
+fn record(query: &str, verdict: &str) {
+    let Some(dir) = std::env::var_os("DARK_QUERY_LOG").map(PathBuf::from) else { return };
+    let mut hasher = DefaultHasher::new();
+    query.hash(&mut hasher);
+    let file = dir.join(format!("{:016x}.smt2", hasher.finish()));
+    if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, format!("; {verdict}\n{query}"))) {
+        eprintln!("DARK_QUERY_LOG: {}: {e}", file.display());
     }
 }
 
@@ -185,15 +172,13 @@ impl Pass for VerifyContractsPass {
         // the functions whose checks are all proved
         let mut proved = Vec::new();
         let mut found = Vec::new();
-        // a thread takes a solver that is free, or starts one; they end with the pass
-        let solvers = Mutex::new(Vec::new());
         let cache = self.cache.as_deref();
         let outcomes: Vec<(OpId, bool, Vec<Failure>, Vec<OpId>)> = chosen
             .par_iter()
             .map(|&function| {
                 let mut rejected = AHashSet::new();
                 loop {
-                    let mut run = Run::new(module, ctx, &symbols, &solvers, cache);
+                    let mut run = Run::new(module, ctx, &symbols, cache);
                     run.proved_here = &chosen;
                     run.rejected.clone_from(&rejected);
                     let outcome = run.function(function);
@@ -549,15 +534,13 @@ struct Run<'a> {
     /// What each inlined function writes.
     summaries: AHashMap<OpId, Rc<Summary>>,
     cache: Option<&'a Path>,
-    /// The solver processes no thread is using.
-    solvers: &'a Mutex<Vec<Solver>>,
     /// Where a failure is reported: the op of the verified function that is being run (a check inside an operator is at its use).
     at: OpId,
 }
 
 impl<'a> Run<'a> {
-    fn new(module: &'a Module, ctx: &'a Context, symbols: &'a SymbolTableInfo, solvers: &'a Mutex<Vec<Solver>>, cache: Option<&'a Path>) -> Self {
-        Run { module, ctx, symbols, script: String::new(), names: 0, env: AHashMap::new(), params: Vec::new(), found: Vec::new(), depth: 0, lifting: false, callee_lifting: false, owed: false, assuming: false, proving: OpId::default(), calls_back: AHashMap::new(), trusted: Vec::new(), proved_here: &[], measure: None, checking: None, ends: Ends::default(), compared: AHashMap::new(), rejected: AHashSet::new(), failed: AHashSet::new(), after: None, mixed: false, unchecked: false, initial: AHashMap::new(), eras: 0, extents: AHashMap::new(), escaped: AHashSet::new(), param_names: AHashMap::new(), summaries: AHashMap::new(), cache, solvers, at: OpId::default() }
+    fn new(module: &'a Module, ctx: &'a Context, symbols: &'a SymbolTableInfo, cache: Option<&'a Path>) -> Self {
+        Run { module, ctx, symbols, script: String::new(), names: 0, env: AHashMap::new(), params: Vec::new(), found: Vec::new(), depth: 0, lifting: false, callee_lifting: false, owed: false, assuming: false, proving: OpId::default(), calls_back: AHashMap::new(), trusted: Vec::new(), proved_here: &[], measure: None, checking: None, ends: Ends::default(), compared: AHashMap::new(), rejected: AHashSet::new(), failed: AHashSet::new(), after: None, mixed: false, unchecked: false, initial: AHashMap::new(), eras: 0, extents: AHashMap::new(), escaped: AHashSet::new(), param_names: AHashMap::new(), summaries: AHashMap::new(), cache, at: OpId::default() }
     }
 
     fn op_name(&self, op: OpId) -> &'a str {
@@ -608,7 +591,7 @@ impl<'a> Run<'a> {
     }
 
     /// Asks whether `condition` (a term that is true where something goes wrong) can hold; the solver's answer and model.
-    fn solve(&self, condition: &str) -> Result<(String, String), Failure> {
+    fn solve(&self, condition: &str) -> Result<Answer, Failure> {
         let names: Vec<&str> = self
             .params
             .iter()
@@ -617,58 +600,41 @@ impl<'a> Run<'a> {
                 _ => None,
             })
             .collect();
-        let mut query = format!("(set-option :rlimit {RESOURCE_LIMIT})\n{}(assert {condition})\n(check-sat)\n", self.script);
+        let mut query = format!("{}(assert {condition})\n(check-sat)\n", self.script);
         if !names.is_empty() {
             query.push_str(&format!("(get-value ({}))\n", names.join(" ")));
         }
-        let solver = std::env::var_os("DARK_Z3").unwrap_or_else(|| "z3".into());
-        let proof = self.cache.and_then(|dir| Proof::new(dir, &solver, &query));
-        if let Some(answer) = proof.as_ref().and_then(Proof::known) {
-            return Ok(answer);
-        }
-        let failed = |why: String| (self.at, SolverFailed::diag(&why));
-        let free = self.solvers.lock().unwrap_or_else(|e| e.into_inner()).pop();
-        let mut process = match free {
-            Some(process) => process,
-            None => Solver::start(&solver).map_err(failed)?,
-        };
-        let text = process.ask(&query).map_err(failed)?;
-        let (verdict, model) = text.split_once('\n').unwrap_or((&text, ""));
-        // (an error before the verdict is a script this pass got wrong: never a proof, and that process is not used again)
-        match verdict.trim() {
-            v @ ("sat" | "unsat" | "unknown") => {
-                self.solvers.lock().unwrap_or_else(|e| e.into_inner()).push(process);
+        let proof = self.cache.map(|dir| Proof::new(dir, &query));
+        let answer = match proof.as_ref().and_then(Proof::known) {
+            Some(answer) => answer,
+            None => {
+                // (a query the reader does not know is a script this pass got wrong: never a proof)
+                let answer = smtlib::answer(&query).map_err(|why| (self.at, SolverFailed::diag(&why)))?;
                 if let Some(proof) = proof {
-                    proof.remember(v, model);
+                    proof.remember(&answer);
                 }
-                Ok((v.to_owned(), model.to_owned()))
+                answer
             }
-            other => Err(failed(format!("it answered `{other}`"))),
-        }
+        };
+        record(&query, word(answer.0));
+        Ok(answer)
     }
 
     /// The parameters' values in a model, as `a = 1, b = 2`.
-    fn counterexample(&self, model: &str) -> String {
-        let flat = model.split_whitespace().collect::<Vec<_>>().join(" ");
+    fn counterexample(&self, model: &[(String, u128)]) -> String {
         let mut out = Vec::new();
         for (name, term) in &self.params {
             let (term, width) = match term {
-                Term::Bool(n) => (n, 1),
-                Term::Bits(n, w) => (n, *w),
+                Term::Bool(n) => (n, None),
+                Term::Bits(n, w) => (n, Some(*w)),
                 _ => continue,
             };
-            let Some(rest) = flat.split(&format!("({term} ")).nth(1) else { continue };
-            let Some(raw) = rest.split(')').next() else { continue };
-            let number = if let Some(hex) = raw.strip_prefix("#x") {
-                u128::from_str_radix(hex, 16).ok()
-            } else {
-                raw.strip_prefix("#b").and_then(|bin| u128::from_str_radix(bin, 2).ok())
-            };
-            out.push(match number {
+            let Some(&(_, n)) = model.iter().find(|(asked, _)| asked == term) else { continue };
+            out.push(match width {
+                None => format!("{name} = {}", n != 0),
                 // (the IR does not say whether an integer is signed)
-                Some(n) if width < 128 && n >> (width - 1) != 0 => format!("{name} = {} ({n} unsigned)", n as i128 - (1i128 << width)),
-                Some(n) => format!("{name} = {n}"),
-                None => format!("{name} = {raw}"),
+                Some(width) if width < 128 && n >> (width - 1) != 0 => format!("{name} = {} ({n} unsigned)", n as i128 - (1i128 << width)),
+                Some(_) => format!("{name} = {n}"),
             });
         }
         if out.is_empty() { "there is a path where it is false".to_owned() } else { format!("false when {}", out.join(", ")) }
@@ -681,9 +647,9 @@ impl<'a> Run<'a> {
             return Ok(());
         }
         let (verdict, model) = self.solve(&format!("(and {reach} (not {holds}))"))?;
-        match verdict.as_str() {
-            "unsat" => {}
-            "sat" => {
+        match verdict {
+            Verdict::Unsat => {}
+            Verdict::Sat => {
                 // small numbers read better, where there are any
                 let small: Vec<String> = self
                     .params
@@ -694,11 +660,11 @@ impl<'a> Run<'a> {
                     })
                     .collect();
                 let near = self.solve(&format!("(and {reach} (not {holds}) {})", small.join(" ")))?;
-                let model = if near.0 == "sat" { near.1 } else { model };
+                let model = if near.0 == Verdict::Sat { near.1 } else { model };
                 let why = self.counterexample(&model);
                 self.found.push((self.at, Unproved::diag(what, &why)));
             }
-            _ => self.found.push((self.at, Unproved::diag(what, "the solver could not decide it within its limit"))),
+            Verdict::Unknown => self.found.push((self.at, Unproved::diag(what, "the solver could not decide it within its limit"))),
         }
         self.assume(reach, holds);
         Ok(())
@@ -978,7 +944,7 @@ impl<'a> Run<'a> {
 
     /// Whether `condition` is true wherever `reach` is, without saying so.
     fn holds(&self, reach: &str, condition: &str) -> Result<bool, Failure> {
-        Ok(self.solve(&format!("(and {reach} (not {condition}))"))?.0 == "unsat")
+        Ok(self.solve(&format!("(and {reach} (not {condition}))"))?.0 == Verdict::Unsat)
     }
 
     /// A way round the loop at `header`: its checks hold again, and it is closer to its end than `head` was.
@@ -1599,7 +1565,7 @@ impl<'a> Run<'a> {
     fn require(&mut self, reach: &str, condition: &str) -> Result<(), Failure> {
         self.assume(reach, condition);
         // a `pre` that can never hold would prove anything
-        if self.solve(reach)?.0 == "unsat" {
+        if self.solve(reach)?.0 == Verdict::Unsat {
             return Err((self.at, ContradictoryPre::diag()));
         }
         Ok(())

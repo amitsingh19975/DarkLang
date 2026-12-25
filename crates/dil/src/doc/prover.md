@@ -1,4 +1,4 @@
-# The prover (design; step O1 built)
+# The prover (design; O1 and M0 to M3 built)
 
 One engine inside the compiler answers one question: **is this condition true every time control gets here?** `verify-contracts` asks it
 to accept or refuse a program ([verification.md](verification.md)); the optimizer asks it to delete run-time checks. No external tool is
@@ -19,8 +19,8 @@ run-time check, or in a `@verified` function is an error the user answers with a
 
 | Piece | State |
 |---|---|
-| `verify-contracts` | walks the lowered IR and writes SMT-LIB text for Z3: bit-vectors and Bools only, no arrays or quantifiers yet |
-| `smt` dialect solver (`dialects/tables/smt_solver.rs`, `smt_sat.rs`) | hash-consed terms, bit-blasting, a CDCL SAT solver with a conflict budget; used to fold `smt.solver` ops, not by the verifier |
+| `verify-contracts` | walks the lowered IR and writes SMT-LIB text: bit-vectors and Bools only, no arrays or quantifiers yet |
+| `smt` dialect solver (`dialects/tables/smt_solver.rs`, `smt_sat.rs`) | hash-consed terms, bit-blasting, a CDCL SAT solver with budgets and models; asked by the verifier and used to fold `smt.solver` ops |
 | `simplify`, `const-fold`, `egraph` (experimental) | rewrites; no facts that depend on the path taken |
 | `strip-checks`, the verifier's check removal | delete checks by build setting, or after a whole function is proved |
 
@@ -96,7 +96,7 @@ ordinary code must not depend on a search. `--stats` counts checks seen and remo
 
 ## 7. Moving off Z3
 
-Gaps in the existing solver, seen in its code:
+Gaps the solver had before M2, seen in its code:
 
 | Gap | Why it matters |
 |---|---|
@@ -150,6 +150,76 @@ Measured on 2026-12-25, a test build of the compiler (not a release one), one ma
 
 Not done: a `workspace.dk` setting, and deciding whether it is on by default. The passes after it run on the inlined code;
 running it after them would avoid that, but it would have to understand the lowered form.
+
+### M0 as built
+
+`passes/verify_contracts/corpus.smt2` holds 352 queries of the `verify` tests with Z3 4.16.0's answers (251 `unsat`, 100 `sat`,
+1 `unknown`), and `corpus.rs` replays it. `DARK_QUERY_LOG=<folder>` records a new one. The stdlib has no `@verified` function
+yet, so none come from it.
+
+The queries are bit-vectors of 8 to 64 bits and Bools, with no arrays or quantifiers. Beyond the plain operations they use the
+overflow predicates (`bvusubo`, `bvuaddo`, `bvsaddo`, `bvumulo`, `bvsmulo`, `bvsdivo`), which our solver lacks (M2).
+
+### M1 as built
+
+`verify_contracts/smtlib.rs` reads the SMT-LIB the verifier writes into the solver's terms, writing the overflow predicates out on
+wider numbers, and `corpus.rs` sets our answers beside Z3's. Test code only: the verifier itself still asks Z3 alone, so the backend
+interface of the table comes with M3.
+
+Measured on 2026-12-25, a release build, one machine:
+
+| | Z3 4.16.0 (over a pipe) | ours |
+|---|---|---|
+| Same answer | | all 351 queries Z3 decided, none contradicted |
+| Median query | 0.74 ms | 0.06 ms (faster on about nine in ten) |
+| All 351 together | 1.0 s | 5.8 s |
+| The one Z3 gives up on | 6.3 s | 98.7 s, also gives up |
+
+Eleven queries over 10 ms make up nearly all of ours; the
+worst takes 3.1 s (Z3: 0.12 s). The one neither decides is a square that is never 3 modulo 7, on 32 bits. So M2 is about the hard
+tail: word-level rewrites of multiply and remainder, and a budget that bounds the time of giving up (300,000 conflicts is far too
+many on a large formula). Models are still missing.
+
+### M2 as built
+
+On the corpus our solver now decides every query Z3 does, none differently, and every model it gives satisfies the query (Z3 is
+asked). Same machine and build as M1:
+
+| | Z3 4.16.0 | ours at M1 | ours now |
+|---|---|---|---|
+| The 351 queries Z3 decides | 1.0 s | 5.8 s | 0.9 s |
+| The one neither decides | 6.1 s | 98.7 s | 1.7 s |
+
+What did it, all in the `smt` dialect's solver, so `smt.solver` ops gain too:
+
+- A gate asked for twice is one gate, so a sum and the overflow check of that sum share their adder.
+- A quotient or remainder by a power of two only moves bits (the slow queries were halvings), and a product makes rows for the
+  operand with fewer known bits.
+- Learnt clauses are dropped from time to time, the ones spanning most decision levels first.
+- A search gives up after 100,000,000 clauses looked at, besides its 300,000 conflicts.
+- `Store::solve` returns the values of the terms asked for.
+
+Left of the row above: overflow predicates are still written out by the reader and are not terms, and facts not connected to the
+goal are not cut away (the corpus has none worth it). The verifier still asks Z3 and nothing else.
+
+### M3 as built
+
+The verifier asks our solver and nothing else: no `z3` is needed, and `DARK_Z3` means nothing to the compiler. Z3 is left in the
+tests (`corpus.rs`), where installed. A cached proof is keyed by a hash of the solver's source, so a fixed solver forgets what
+the broken one said. Terms are encoded parts first, so a long chain of them does not run a thread out of stack.
+
+This makes the solver part of what is trusted: a wrong `unsat` accepts a wrong program and deletes its checks. What stands
+against it is the corpus, the small-width tests and the twins of the `verify` tests; proof logs (M4) are not built.
+
+### O3 as built
+
+Before any circuit, `verify_contracts/facts.rs` asks the ranges and relations of `check-elim` (layers 0 and 1) whether the facts
+refute the goal. It only ever answers `unsat`. It decides 131 of the corpus's 352 queries (37%); the rest go to the solver. It adds
+two rules of its own: what a join of two branches is reached by, `(x and c) or (x and not c)`, is `x`; and a number that fits a
+width is itself after being cut to it and widened again, which is how an overflow is asked about.
+
+The divider circuit is also told what every division obeys (`r <= a`, and for a divisor that is not zero `q <= a` and `r < b`).
+On 64 bits a search does not find these: without them `a / b <= a` ran out of budget, where Z3 proves it.
 
 **Order: O1, then M0 to M3.** O1 helps every program now and builds the facts that make layer 3's questions smaller.
 

@@ -12,7 +12,7 @@
 //!   `Int` with no such bounds is searched in 8 then 20 bits: a model found is a model (`sat`); no model in those bits is `unsat` only when the Boolean
 //!   abstraction (every comparison of integers a free proposition) is itself unsat, otherwise `unknown`.
 //! * `unknown` also for: `div`/`mod` by a non-constant or zero, a quantifier over `Int` or an array, equality of arrays with an `Int` or large index, a constant
-//!   wider than 128 bits, and a search that runs past its conflict budget.
+//!   wider than 128 bits, and a search that runs past its budget of conflicts or of work.
 
 use std::collections::HashMap;
 
@@ -89,6 +89,26 @@ pub enum Node {
     Unsupported,
 }
 
+impl Node {
+    /// Adds the terms this one is made of.
+    pub fn parts(&self, out: &mut Vec<T>) {
+        match self {
+            Node::BoolC(_) | Node::IntC(_) | Node::BvC(..) | Node::Var(..) | Node::Bound(..) | Node::Unsupported => {}
+            Node::App(_, items) | Node::And(items) | Node::Or(items) | Node::Xor(items) | Node::Eq(items) | Node::Distinct(items) | Node::IntAdd(items) | Node::IntMul(items) => {
+                out.extend_from_slice(items)
+            }
+            Node::Not(a) | Node::BvNeg(a) | Node::BvNot(a) | Node::Extract(a, ..) | Node::Repeat(a, _) | Node::Bv2Int(a, _) | Node::Int2Bv(a, _) | Node::IntAbs(a) | Node::Broadcast(a, _) => {
+                out.push(*a)
+            }
+            Node::Implies(a, b) | Node::Bv(_, a, b) | Node::BvCmp(_, a, b) | Node::IntCmp(_, a, b) | Node::IntSub(a, b) | Node::IntDiv(a, b) | Node::IntMod(a, b) | Node::Select(a, b) => {
+                out.extend([*a, *b])
+            }
+            Node::Ite(a, b, c) | Node::Store(a, b, c) => out.extend([*a, *b, *c]),
+            Node::Quant { body, .. } => out.push(*body),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
     Sat,
@@ -142,6 +162,13 @@ impl Store {
 
     /// Whether the assertions are satisfiable together.
     pub fn check(&self, assertions: &[T]) -> Verdict {
+        self.solve(assertions, &[]).0
+    }
+
+    /// [`Store::check`], and where the answer is `Sat` the values of `wanted` (Booleans, or bit-vectors of up to 128 bits) in
+    /// one assignment that satisfies the assertions; `None` for a term of another sort, or one computed that they do not use.
+    pub fn solve(&self, assertions: &[T], wanted: &[T]) -> (Verdict, Vec<Option<u128>>) {
+        let none = |verdict| (verdict, Vec::new());
         // the top-level conjuncts
         let mut flat: Vec<T> = Vec::new();
         let mut work: Vec<T> = assertions.to_vec();
@@ -159,18 +186,18 @@ impl Store {
             self.note_bounds(t, &mut bounds);
         }
         if bounds.values().any(|(lo, hi)| matches!((lo, hi), (Some(l), Some(h)) if l > h)) {
-            return Verdict::Unsat;
+            return none(Verdict::Unsat);
         }
         for width in [8u32, 20] {
             let mut enc = Enc::new(self, &bounds, width, false);
             enc.assert_all(&flat);
             if enc.unsupported {
-                return Verdict::Unknown;
+                return none(Verdict::Unknown);
             }
             match enc.sat.solve(300_000) {
-                None => return Verdict::Unknown,
-                Some(true) => return Verdict::Sat,
-                Some(false) if !enc.approx => return Verdict::Unsat,
+                None => return none(Verdict::Unknown),
+                Some(true) => return (Verdict::Sat, wanted.iter().map(|&t| enc.value(t)).collect()),
+                Some(false) if !enc.approx => return none(Verdict::Unsat),
                 Some(false) => {}
             }
         }
@@ -178,11 +205,11 @@ impl Store {
         let mut enc = Enc::new(self, &bounds, 8, true);
         enc.assert_all(&flat);
         if enc.unsupported {
-            return Verdict::Unknown;
+            return none(Verdict::Unknown);
         }
         match enc.sat.solve(300_000) {
-            Some(false) => Verdict::Unsat,
-            _ => Verdict::Unknown,
+            Some(false) => none(Verdict::Unsat),
+            _ => none(Verdict::Unknown),
         }
     }
 
@@ -274,6 +301,8 @@ struct Enc<'a> {
     abstract_int: bool,
     env: Vec<(u32, Val)>,
     memo: HashMap<T, Val>,
+    /// The gates already made, by kind and inputs: the same circuit asked twice is one.
+    gates: HashMap<(u8, i32, i32, i32), i32>,
     vars: HashMap<u32, Val>,
     apps: HashMap<(bool, u32), Vec<(Vec<Val>, Val)>>,
     unsupported: bool,
@@ -293,6 +322,7 @@ impl<'a> Enc<'a> {
             abstract_int,
             env: Vec::new(),
             memo: HashMap::new(),
+            gates: HashMap::new(),
             vars: HashMap::new(),
             apps: HashMap::new(),
             unsupported: false,
@@ -304,6 +334,7 @@ impl<'a> Enc<'a> {
 
     /// Asserts the conjuncts; false when one is the constant false.
     fn assert_all(&mut self, flat: &[T]) -> bool {
+        self.encode_below(flat);
         let mut ok = true;
         for &t in flat {
             let v = self.encode(t);
@@ -319,6 +350,40 @@ impl<'a> Enc<'a> {
         }
         self.ackermann();
         ok
+    }
+
+    /// The value of `t` in the assignment found. A declared constant the circuit never reached may be anything: zero.
+    fn value(&self, t: T) -> Option<u128> {
+        let set = |l: i32| self.sat.is_true(l);
+        match self.memo.get(&t) {
+            Some(Val::B(l)) => Some(u128::from(set(*l))),
+            Some(Val::Bits(bits)) if bits.len() <= 128 => Some(bits.iter().rev().fold(0, |n, &l| (n << 1) | u128::from(set(l)))),
+            Some(_) => None,
+            None => matches!(self.st.node(t), Node::Var(_, Sort::Bool | Sort::Bv(_))).then_some(0),
+        }
+    }
+
+    // ---- the order of encoding ----
+
+    /// Encodes every term under `roots`, each after its parts, so that encoding one never goes deeper than one step: a long
+    /// chain of terms would else run the thread out of stack. (Not under a quantifier, whose body means something else for
+    /// each value of its variables.)
+    fn encode_below(&mut self, roots: &[T]) {
+        let mut reached = vec![false; self.st.nodes.len()];
+        let mut work = roots.to_vec();
+        while let Some(t) = work.pop() {
+            if std::mem::replace(&mut reached[t as usize], true) {
+                continue;
+            }
+            if matches!(self.st.node(t), Node::Quant { .. }) {
+                return;
+            }
+            self.st.node(t).parts(&mut work);
+        }
+        // (a term is added after its parts, so in number order)
+        for (t, _) in reached.iter().enumerate().filter(|&(_, &r)| r) {
+            self.encode(t as T);
+        }
     }
 
     // ---- gates ----
@@ -337,7 +402,12 @@ impl<'a> Enc<'a> {
         if b == TRUE {
             return a;
         }
+        let key = (0, a.min(b), a.max(b), 0);
+        if let Some(&o) = self.gates.get(&key) {
+            return o;
+        }
         let o = self.var();
+        self.gates.insert(key, o);
         self.sat.add_clause(&[-o, a]);
         self.sat.add_clause(&[-o, b]);
         self.sat.add_clause(&[o, -a, -b]);
@@ -367,12 +437,20 @@ impl<'a> Enc<'a> {
         if a == -b {
             return TRUE;
         }
+        // (a negated input negates the result: one gate for all four)
+        let sign = if (a < 0) != (b < 0) { -1 } else { 1 };
+        let (a, b) = (a.abs().min(b.abs()), a.abs().max(b.abs()));
+        let key = (1, a, b, 0);
+        if let Some(&o) = self.gates.get(&key) {
+            return sign * o;
+        }
         let o = self.var();
+        self.gates.insert(key, o);
         self.sat.add_clause(&[-o, a, b]);
         self.sat.add_clause(&[-o, -a, -b]);
         self.sat.add_clause(&[o, -a, b]);
         self.sat.add_clause(&[o, a, -b]);
-        o
+        sign * o
     }
 
     fn mux(&mut self, c: i32, t: i32, e: i32) -> i32 {
@@ -385,7 +463,12 @@ impl<'a> Enc<'a> {
         if t == e {
             return t;
         }
+        let key = (2, c, t, e);
+        if let Some(&o) = self.gates.get(&key) {
+            return o;
+        }
         let o = self.var();
+        self.gates.insert(key, o);
         self.sat.add_clause(&[-c, -t, o]);
         self.sat.add_clause(&[-c, t, -o]);
         self.sat.add_clause(&[c, -e, o]);
@@ -450,6 +533,9 @@ impl<'a> Enc<'a> {
 
     fn mul_bits(&mut self, a: &[i32], b: &[i32]) -> Vec<i32> {
         let n = a.len();
+        // a row is made for each bit of `b`: none where the bit is known to be clear
+        let known = |bits: &[i32]| bits.iter().filter(|&&l| l == TRUE || l == FALSE).count();
+        let (a, b) = if known(a) > known(b) { (b, a) } else { (a, b) };
         let mut acc = vec![FALSE; n];
         for i in 0..n {
             if b[i] == FALSE {
@@ -496,6 +582,13 @@ impl<'a> Enc<'a> {
 
     fn udivrem(&mut self, a: &[i32], b: &[i32]) -> (Vec<i32>, Vec<i32>) {
         let n = a.len();
+        // by a power of two, the bits only move
+        let mut set = b.iter().enumerate().filter(|&(_, &l)| l != FALSE);
+        if let (Some((by, &TRUE)), None) = (set.next(), set.next()) {
+            let q = (0..n).map(|i| a.get(i + by).copied().unwrap_or(FALSE)).collect();
+            let r = (0..n).map(|i| if i < by { a[i] } else { FALSE }).collect();
+            return (q, r);
+        }
         let mut rem = vec![FALSE; n + 1];
         let mut q = vec![FALSE; n];
         let mut b1 = b.to_vec();
@@ -509,6 +602,13 @@ impl<'a> Enc<'a> {
             rem = self.mux_bits(lt, &shifted, &diff);
         }
         rem.truncate(n);
+        // what every division obeys, which a search does not find in the circuit of a wide one: `r <= a`, and by a divisor
+        // that is not zero `q <= a` and `r < b`
+        let zero = self.eq_bits(b, &vec![FALSE; n]);
+        let (above_r, above_q, below) = (self.ult(a, &rem), self.ult(a, &q), self.ult(&rem, b));
+        self.sat.add_clause(&[-above_r]);
+        self.sat.add_clause(&[zero, -above_q]);
+        self.sat.add_clause(&[zero, below]);
         (q, rem)
     }
 
@@ -1141,6 +1241,62 @@ mod tests {
 
     fn bv(st: &mut Store, w: u32, v: u128) -> T {
         st.add(Node::BvC(w, v))
+    }
+
+    #[test]
+    fn what_every_division_obeys_is_shown_on_wide_numbers() {
+        let mut st = Store::new();
+        let (a, b) = (st.var(Sort::Bv(64)), st.var(Sort::Bv(64)));
+        let zero = st.add(Node::BvC(64, 0));
+        let (q, r) = (st.add(Node::Bv(BvBin::Udiv, a, b)), st.add(Node::Bv(BvBin::Urem, a, b)));
+        let nonzero = st.add(Node::Distinct(vec![b, zero]));
+        // ule 5, ult 4
+        for claim in [Node::BvCmp(5, q, a), Node::BvCmp(5, r, a), Node::BvCmp(4, r, b)] {
+            let claim = st.add(claim);
+            let not = st.add(Node::Not(claim));
+            assert_eq!(st.check(&[nonzero, not]), Verdict::Unsat);
+        }
+    }
+
+    /// The circuit and the facts told of it agree with the numbers, by zero too.
+    #[test]
+    fn division_is_the_division_of_the_numbers() {
+        for a in 0..16u128 {
+            for b in 0..16u128 {
+                let (q, r) = if b == 0 { (15, a) } else { (a / b, a % b) };
+                let mut st = Store::new();
+                let (x, y) = (st.var(Sort::Bv(4)), st.var(Sort::Bv(4)));
+                let (quotient, remainder) = (st.add(Node::Bv(BvBin::Udiv, x, y)), st.add(Node::Bv(BvBin::Urem, x, y)));
+                // (only what the assertions use has a value)
+                let (qv, rv) = (st.var(Sort::Bv(4)), st.var(Sort::Bv(4)));
+                let (na, nb) = (st.add(Node::BvC(4, a)), st.add(Node::BvC(4, b)));
+                let given: Vec<T> = [(x, na), (y, nb), (qv, quotient), (rv, remainder)].into_iter().map(|(l, r)| st.add(Node::Eq(vec![l, r]))).collect();
+                let (verdict, values) = st.solve(&given, &[qv, rv]);
+                assert_eq!((verdict, values), (Verdict::Sat, vec![Some(q), Some(r)]), "{a} / {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_chain_of_terms_is_encoded() {
+        // on a thread's small stack, as the verifier's are
+        std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(|| {
+                let mut st = Store::new();
+                let x = st.var(Sort::Bv(4));
+                let one = st.add(Node::BvC(4, 1));
+                let mut sum = x;
+                for _ in 0..20_000 {
+                    sum = st.add(Node::Bv(BvBin::Add, sum, one));
+                }
+                // 20000 is 0 in four bits
+                let ne = st.add(Node::Distinct(vec![sum, x]));
+                assert_eq!(st.check(&[ne]), Verdict::Unsat);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

@@ -646,8 +646,8 @@ pub mod diganostic_error {
             , class: User
         };
         SolverFailed("E382", why: &str) {
-            msg: ["the solver could not be used: " val(why)]
-            , help: ["install Z3, or set " code("DARK_Z3") " to its path; " code("--verify=off") " builds without proofs"]
+            msg: ["the solver could not read a question of the verifier's: " val(why)]
+            , help: ["this is a bug in the compiler; " code("--verify=off") " builds without proofs"]
             , class: User
         };
         GlobalAliased("E378", name: &str) {

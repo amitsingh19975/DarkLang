@@ -103,8 +103,8 @@ panic: struct invariant violated: self.level >= 0
 
 ## Proving a function
 
-`@verified` proves a function's checks and its `post` while compiling, instead of waiting for a run to reach them. It needs the
-Z3 solver: `z3` on the path, or `DARK_Z3`.
+`@verified` proves a function's checks and its `post` while compiling, instead of waiting for a run to reach them. The solver is part
+of the compiler: there is nothing else to install.
 
 ```dark
 use std.io.{ println }

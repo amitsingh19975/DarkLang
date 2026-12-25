@@ -1,13 +1,24 @@
 //! A small CDCL SAT solver (two watched literals, first-UIP learning, activity-ordered decisions, phase saving, Luby restarts) for the bit-blasted problems of
-//! `smt`. Literals are DIMACS style: variable `v >= 1` is `v`, its negation `-v`. A budget of conflicts makes the answer `None` (unknown) instead of running on.
+//! `smt`. Literals are DIMACS style: variable `v >= 1` is `v`, its negation `-v`. A budget of conflicts and of clauses looked at makes the answer `None`
+//! (unknown) instead of running on: counts, never time, so that every machine answers the same.
 
 use std::collections::BinaryHeap;
 
 const NONE: u32 = u32::MAX;
 
+/// The clauses a search may look at before it gives up.
+const WORK: u64 = 100_000_000;
+
 pub struct Sat {
     vars: usize,
     clauses: Vec<Vec<i32>>,
+    /// For a learnt clause, how many decision levels it spans (the fewer, the more it is worth); 0 for a given one.
+    spans: Vec<u32>,
+    learnt: usize,
+    /// Clauses looked at while propagating.
+    work: u64,
+    #[cfg(test)]
+    reductions: u32,
     watches: Vec<Vec<u32>>,
     assign: Vec<i8>,
     level: Vec<u32>,
@@ -43,6 +54,11 @@ impl Sat {
         let mut s = Sat {
             vars: 0,
             clauses: Vec::new(),
+            spans: Vec::new(),
+            learnt: 0,
+            work: 0,
+            #[cfg(test)]
+            reductions: 0,
             watches: vec![Vec::new(), Vec::new()],
             assign: vec![0],
             level: vec![0],
@@ -122,6 +138,7 @@ impl Sat {
                 self.watches[idx(c[0])].push(id);
                 self.watches[idx(c[1])].push(id);
                 self.clauses.push(c);
+                self.spans.push(0);
             }
         }
     }
@@ -138,6 +155,7 @@ impl Sat {
             while i < ws.len() {
                 let cid = ws[i];
                 i += 1;
+                self.work += 1;
                 if conflict.is_some() {
                     ws[keep] = cid;
                     keep += 1;
@@ -212,8 +230,8 @@ impl Sat {
         let mut at = self.trail.len();
         let current = self.lim.len() as u32;
         loop {
-            let clause = self.clauses[confl as usize].clone();
-            for &q in &clause {
+            for k in 0..self.clauses[confl as usize].len() {
+                let q = self.clauses[confl as usize][k];
                 if p != 0 && q == p {
                     continue;
                 }
@@ -263,6 +281,52 @@ impl Sat {
         (learnt, back)
     }
 
+    fn span(&self, clause: &[i32]) -> u32 {
+        let mut levels: Vec<u32> = clause.iter().map(|&l| self.level[l.unsigned_abs() as usize]).collect();
+        levels.sort_unstable();
+        levels.dedup();
+        levels.len() as u32
+    }
+
+    /// Whether the literal holds in the assignment (after `solve` said satisfiable).
+    pub fn is_true(&self, l: i32) -> bool {
+        self.value(l) == 1
+    }
+
+    /// Forgets the less useful half of what was learnt, and what the facts at level 0 have settled. Only at level 0, with
+    /// nothing left to propagate: every clause that stays then has two literals not yet false to watch.
+    fn reduce(&mut self) {
+        #[cfg(test)]
+        {
+            self.reductions += 1;
+        }
+        let mut spans: Vec<u32> = self.spans.iter().copied().filter(|&s| s > 2).collect();
+        spans.sort_unstable();
+        let keep = spans.get(spans.len() / 2).copied().unwrap_or(u32::MAX);
+        let clauses = std::mem::take(&mut self.clauses);
+        let old = std::mem::take(&mut self.spans);
+        for list in &mut self.watches {
+            list.clear();
+        }
+        self.learnt = 0;
+        for (mut c, span) in clauses.into_iter().zip(old) {
+            if (span > 2 && span >= keep) || c.iter().any(|&l| self.value(l) == 1) {
+                continue;
+            }
+            c.retain(|&l| self.value(l) == 0);
+            let id = self.clauses.len() as u32;
+            self.watches[idx(c[0])].push(id);
+            self.watches[idx(c[1])].push(id);
+            self.learnt += usize::from(span > 0);
+            self.clauses.push(c);
+            self.spans.push(span);
+        }
+        // (what holds at level 0 is never explained, and its clauses have moved)
+        for &l in &self.trail {
+            self.reason[l.unsigned_abs() as usize] = NONE;
+        }
+    }
+
     fn backtrack(&mut self, to: u32) {
         if self.lim.len() as u32 <= to {
             return;
@@ -305,7 +369,7 @@ impl Sat {
         }
     }
 
-    /// `Some(true)` satisfiable, `Some(false)` unsatisfiable, `None` when the conflict budget ran out.
+    /// `Some(true)` satisfiable, `Some(false)` unsatisfiable, `None` when the budget of conflicts, or of work, ran out.
     pub fn solve(&mut self, budget: u64) -> Option<bool> {
         if !self.ok {
             return Some(false);
@@ -317,6 +381,7 @@ impl Sat {
         let mut conflicts = 0u64;
         let mut restart = 1u64;
         let mut until = 64 * Self::luby(restart);
+        let mut limit = 4_000;
         loop {
             match self.propagate() {
                 Some(confl) => {
@@ -325,7 +390,7 @@ impl Sat {
                         self.ok = false;
                         return Some(false);
                     }
-                    if conflicts > budget {
+                    if conflicts > budget || self.work > WORK {
                         self.backtrack(0);
                         return None;
                     }
@@ -338,7 +403,11 @@ impl Sat {
                         self.watches[idx(learnt[0])].push(id);
                         self.watches[idx(learnt[1])].push(id);
                         let first = learnt[0];
+                        // (the levels its literals were at before going back)
+                        let span = self.span(&learnt);
                         self.clauses.push(learnt);
+                        self.spans.push(span);
+                        self.learnt += 1;
                         self.enqueue(first, id);
                     }
                     until = until.saturating_sub(1);
@@ -348,6 +417,14 @@ impl Sat {
                         restart += 1;
                         until = 64 * Self::luby(restart);
                         self.backtrack(0);
+                        if self.learnt > limit {
+                            if self.propagate().is_some() {
+                                self.ok = false;
+                                return Some(false);
+                            }
+                            self.reduce();
+                            limit += 1_000;
+                        }
                         continue;
                     }
                     match self.decide() {
@@ -394,5 +471,25 @@ mod tests {
         }
         s.add_clause(&[v[0]]);
         assert_eq!(s.solve(100), Some(true));
+    }
+
+    /// `holes + 1` pigeons do not fit in `holes` holes: a search long enough that learnt clauses are dropped on the way.
+    #[test]
+    fn a_long_search_that_forgets_still_refutes() {
+        let holes = 7;
+        let mut s = Sat::new();
+        let in_hole: Vec<Vec<i32>> = (0..=holes).map(|_| (0..holes).map(|_| s.new_var()).collect()).collect();
+        for pigeon in &in_hole {
+            s.add_clause(pigeon);
+        }
+        for (i, a) in in_hole.iter().enumerate() {
+            for b in &in_hole[i + 1..] {
+                for hole in 0..holes {
+                    s.add_clause(&[-a[hole], -b[hole]]);
+                }
+            }
+        }
+        assert_eq!(s.solve(300_000), Some(false));
+        assert!(s.reductions > 0, "too short a search to show anything");
     }
 }

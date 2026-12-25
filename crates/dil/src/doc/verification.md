@@ -283,16 +283,15 @@ The verifier proves the IR, so a front-end bug that lowers a program wrongly or 
 ### Solver
 
 - Queries are SMT-LIB over bit-vectors, arrays and, later, quantifiers.
-- The verifier talks to Z3 in SMT-LIB text over a pipe, not through its library, so the solver can be replaced without touching the
-  verifier. It runs `z3` from the path, or the one `DARK_Z3` names. A pinned Z3 bundled with the toolchain (MIT licence, shipped with
-  its notice) is **not built yet**.
-- Our own engine replaces Z3 (phase 5): no external tool is needed to build a program. Its design, shared with the optimizer, is
-  [prover.md](prover.md). `smt_solver.rs` is the starting point; today it is not enough, as 64-bit multiply
-  and divide are slow to bit-blast and its quantifiers need small finite domains.
-- Builds must be reproducible: a fixed solver version, a resource limit (not a wall-clock timeout; built), and a cache of
-  answers. An entry holds the solver, its version and the whole query, and answers only the very same one. `unknown` is
-  kept too: the limit counts the solver's work, so asking again would only take as long and say the same. Functions are proved
-  on all cores, each thread keeping one solver process that is reset before every query (built).
+- The solver is the compiler's own, the one of the `smt` dialect (`smt_solver.rs`): no external tool is needed to build a
+  program. The verifier asks it in SMT-LIB text, which `verify_contracts/smtlib.rs` reads. Its design, shared with the
+  optimizer, is [prover.md](prover.md). Z3 is left as a check on it in the compiler's tests.
+- It knows bit-vectors and Bools. Arrays and quantifiers, which later phases need, expand over small domains only, and multiply
+  and divide on wide numbers are slow to bit-blast.
+- Builds must be reproducible: a resource limit (not a wall-clock timeout; built), and a cache of answers. An entry holds
+  which solver answered (a hash of its source) and the whole query, and answers only the very same one. `unknown` is kept
+  too: the limit counts the solver's work, so asking again would only take as long and say the same. Functions are proved on
+  all cores (built).
 
 ### Diagnostics
 
@@ -362,4 +361,4 @@ interface in `crates/dil`.
 | Is the `post` of an unverified function assumed? | yes, it is checked at run time; a bodiless declaration's is trusted and reported (2026-12-25) |
 | Overflow inside a clause | a proof error; clauses use machine arithmetic (section 4) |
 | When do proofs run? | every build, cached (section 3) |
-| How do users get the solver? | Z3 bundled from phase 1; our own solver once everything works (sections 8 and 9) |
+| How do users get the solver? | it is part of the compiler (2026-12-25); Z3 only checks it in the tests |
