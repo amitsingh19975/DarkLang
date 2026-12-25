@@ -4,6 +4,9 @@
 //! `use @c("<sqlite3.h>", lib = "sqlite3", ...)` and provides safe [`Database`], [`Stmt`],
 //! [`Row`], transactions, WAL mode, and foreign-key enforcement.
 
+use std.core.fmt.{ Writer }
+use std.core.dyn.{ Dyn }
+use std.core.error.{ Error }
 use std.collections.vec.{ Vec }
 use std.core.base
 use std.core.cmp.{ Eq, PartialEq }
@@ -30,6 +33,28 @@ DbError :: enum {
     closed,
     /// Model struct is missing a `#[db.col(pk = true)]` primary key field.
     missingPrimaryKey,
+}
+
+extend DbError: Error {
+    /// Writes a short description, without allocating.
+    writeError :: fn(in self, w: inout Dyn(Writer)) {
+        match self {
+            .openFailed(m) => {
+                w.writeStr("cannot open the database: ")
+                w.writeStr(m.view())
+            }
+            .sql(m) => {
+                w.writeStr("SQL error: ")
+                w.writeStr(m.view())
+            }
+            .typeMismatch(m) => {
+                w.writeStr("column type mismatch: ")
+                w.writeStr(m.view())
+            }
+            .closed => w.writeStr("the database or statement is closed"),
+            .missingPrimaryKey => w.writeStr("the model has no primary key field"),
+        }
+    }
 }
 
 /// Result of stepping a prepared [`Stmt`].

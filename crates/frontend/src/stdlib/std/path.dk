@@ -12,6 +12,7 @@
 //! p.parent().unwrapOr(p).join("lib.dk")     // "src/lib.dk"
 //! ```
 
+use std.core.error.{ Error }
 use std.core.base
 use std.core.compiler.{ target }
 fs :: use .os.fs
@@ -39,6 +40,17 @@ PathError :: enum: u8 {
     empty,
     /// The name is `.` or `..`, or holds a separator or a zero byte.
     notAComponent,
+}
+
+extend PathError: Error {
+    /// Writes a short description, without allocating.
+    writeError :: fn(in self, w: inout Dyn(Writer)) {
+        msg := match self {
+            .empty => "the name is empty",
+            .notAComponent => "the name is not a single path component",
+        }
+        w.writeStr(msg)
+    }
 }
 
 /// One part of a path, as `Path.components` gives them.

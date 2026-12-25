@@ -16,6 +16,9 @@
 //! - **SIMD bulk-copy string serialization**: scans 16–64 bytes/cycle for escapable bytes and
 //!   `memcpy`s entire clean spans at once.
 
+use std.core.fmt.{ Writer, Format }
+use std.core.dyn.{ Dyn }
+use std.core.error.{ Error }
 use std.core.base
 use std.core.cmp.{ PartialEq, Eq }
 use std.core.compiler.{ NativeSimd }
@@ -80,6 +83,24 @@ JsonError :: struct {
     kind: JsonErrorKind,
     /// 0-based byte offset in the input where the error was detected.
     offset: usize,
+}
+
+extend JsonError: Error {
+    /// Writes the description and the byte offset, without allocating.
+    writeError :: fn(in self, w: inout Dyn(Writer)) {
+        msg := match self.kind {
+            .unexpectedEof => "the JSON ends too early",
+            .unexpectedChar => "unexpected character",
+            .invalidNumber => "invalid number",
+            .invalidEscape => "invalid escape or control character in a string",
+            .invalidUnicode => "invalid Unicode escape",
+            .trailingData => "trailing data after the value",
+            .depthExceeded => "nesting is too deep",
+        }
+        w.writeStr(msg)
+        w.writeStr(" at byte ")
+        self.offset.show(inout w, Format.{})
+    }
 }
 
 extend JsonError: PartialEq, Eq {

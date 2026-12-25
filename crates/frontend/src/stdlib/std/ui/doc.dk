@@ -7,6 +7,9 @@
 //! A document holds no code, colours or sizes. Its buttons name actions from a list the app gives; it can ask
 //! for nothing else.
 
+use std.core.fmt.{ Writer }
+use std.core.dyn.{ Dyn }
+use std.core.error.{ Error }
 use std.collections.vec.{ Vec }
 use std.core.assert.{ assert }
 use std.core.base
@@ -62,6 +65,15 @@ UiDoc :: struct {
 UiDocError :: struct {
     path: String,
     message: String,
+}
+
+extend UiDocError: Error {
+    /// Writes a short description, without allocating.
+    writeError :: fn(in self, w: inout Dyn(Writer)) {
+        w.writeStr(self.path.view())
+        w.writeStr(": ")
+        w.writeStr(self.message.view())
+    }
 }
 
 /// A button of a document was pressed.

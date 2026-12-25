@@ -1,5 +1,8 @@
 //! Cryptographic encoding, CSPRNG randomness, and constant-time comparison (`std.crypto.encoding`).
 
+use std.core.fmt.{ Writer }
+use std.core.dyn.{ Dyn }
+use std.core.error.{ Error }
 use std.collections.vec.{ Vec }
 use std.core.base
 use std.core.cmp.{ Eq, PartialEq }
@@ -25,6 +28,21 @@ CryptoError :: enum: u8 {
     invalidBase64,
     /// Operation is unsupported on this target.
     unsupported,
+}
+
+extend CryptoError: Error {
+    /// Writes a short description, without allocating.
+    writeError :: fn(in self, w: inout Dyn(Writer)) {
+        msg := match self {
+            .osFailed => "the OS crypto provider failed",
+            .invalidInput => "invalid key, nonce, parameter or padding",
+            .authFailed => "authentication failed",
+            .invalidHex => "invalid hexadecimal",
+            .invalidBase64 => "invalid Base64",
+            .unsupported => "operation not supported on this target",
+        }
+        w.writeStr(msg)
+    }
 }
 
 extend CryptoError: PartialEq, Eq {

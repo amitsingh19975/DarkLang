@@ -16,6 +16,9 @@
 //!   [`Server`] and [`Client`], plus streaming `Transfer-Encoding: chunked` decoding using SIMD
 //!   `std.core.mem.findBytes`.
 
+use std.core.fmt.{ Writer }
+use std.core.dyn.{ Dyn }
+use std.core.error.{ Error }
 use std.core.base
 use std.core.cmp.{ PartialEq, Eq }
 use std.core.compiler.{ target, info }
@@ -72,6 +75,27 @@ HttpError :: enum: u8 {
     connectionClosed,
     /// Response or request body is not valid UTF-8.
     invalidUtf8,
+}
+
+extend HttpError: Error {
+    /// Writes a short description, without allocating.
+    writeError :: fn(in self, w: inout Dyn(Writer)) {
+        msg := match self {
+            .io => "socket or transport I/O error",
+            .invalidUrl => "invalid URL",
+            .invalidMethod => "invalid request method",
+            .invalidStatus => "invalid status line",
+            .invalidHeader => "invalid header",
+            .invalidChunked => "invalid chunked encoding",
+            .headerTooLarge => "header block too large",
+            .bodyTooLarge => "message body too large",
+            .unexpectedEof => "connection closed before the message ended",
+            .unsupportedScheme => "unsupported URL scheme",
+            .connectionClosed => "connection closed",
+            .invalidUtf8 => "body is not valid UTF-8",
+        }
+        w.writeStr(msg)
+    }
 }
 
 extend HttpError: PartialEq, Eq {

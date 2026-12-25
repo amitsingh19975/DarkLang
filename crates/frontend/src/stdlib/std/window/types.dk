@@ -1,5 +1,8 @@
 //! Cross-platform window configuration, input events, and raw native handle types.
 
+use std.core.fmt.{ Writer }
+use std.core.dyn.{ Dyn }
+use std.core.error.{ Error }
 use std.core.base
 use std.core.cmp.{ PartialEq, Eq }
 use std.core.geom.{ Insets, Size }
@@ -16,6 +19,19 @@ WindowError :: enum {
     creationFailed,
     /// The requested width or height was zero.
     invalidSize,
+}
+
+extend WindowError: Error {
+    /// Writes a short description, without allocating.
+    writeError :: fn(in self, w: inout Dyn(Writer)) {
+        msg := match self {
+            .unsupportedPlatform => "no windowing backend for this platform",
+            .displayUnavailable => "cannot reach the display server",
+            .creationFailed => "the window could not be created",
+            .invalidSize => "window width or height is zero",
+        }
+        w.writeStr(msg)
+    }
 }
 
 extend WindowError: PartialEq {

@@ -9,6 +9,7 @@
 //! - **Parsing & Formatting**: hyphenated (`36` chars), simple (`32` chars), braced (`{...}`),
 //!   URN (`urn:uuid:...`), uppercase, and `Display` (`f"{id}"`).
 
+use std.core.error.{ Error }
 use std.core.assert.{ assert }
 use std.core.base
 use std.core.cmp.{ Eq, Ordering, PartialEq, PartialOrd }
@@ -39,6 +40,19 @@ UuidError :: enum: u8 {
     invalidHyphen,
     /// Invalid `{...}` braces or `urn:uuid:` prefix.
     invalidFormat,
+}
+
+extend UuidError: Error {
+    /// Writes a short description, without allocating.
+    writeError :: fn(in self, w: inout Dyn(Writer)) {
+        msg := match self {
+            .invalidLength => "wrong UUID length",
+            .invalidHex => "invalid hexadecimal digit in UUID",
+            .invalidHyphen => "missing or misplaced hyphen in UUID",
+            .invalidFormat => "invalid UUID braces or prefix",
+        }
+        w.writeStr(msg)
+    }
 }
 
 extend UuidError: PartialEq, Eq {

@@ -19,6 +19,8 @@
 //! assert(ch.rx.recv() is .ok(42))
 //! ```
 
+use std.core.fmt.{ Writer }
+use std.core.error.{ Error }
 use std.allocator.{ Align, Allocator }
 use std.collections.deque.{ Deque }
 use std.context.{ context }
@@ -49,6 +51,13 @@ SendError :: struct($T: type) {
     value: T,
 }
 
+extend SendError($T): Error {
+    /// Writes a short description, without allocating.
+    writeError :: fn(in self, w: inout Dyn(Writer)) {
+        w.writeStr("cannot send: the channel is closed")
+    }
+}
+
 /// Error returned by non-blocking [`Sender.trySend`].
 TrySendError :: enum($T: type) {
     /// The bounded channel is currently full (returns the unsent value).
@@ -57,10 +66,31 @@ TrySendError :: enum($T: type) {
     closed(T),
 }
 
+extend TrySendError($T): Error {
+    /// Writes a short description, without allocating.
+    writeError :: fn(in self, w: inout Dyn(Writer)) {
+        msg := match self {
+            .full(_) => "cannot send: the channel is full",
+            .closed(_) => "cannot send: the channel is closed",
+        }
+        w.writeStr(msg)
+    }
+}
+
 /// Error returned by blocking [`Receiver.recv`] / [`UnboundedReceiver.recv`].
 RecvError :: enum: u8 {
     /// All senders have been dropped (or the channel was closed) and no messages remain.
     closed,
+}
+
+extend RecvError: Error {
+    /// Writes a short description, without allocating.
+    writeError :: fn(in self, w: inout Dyn(Writer)) {
+        msg := match self {
+            .closed => "cannot receive: the channel is closed and empty",
+        }
+        w.writeStr(msg)
+    }
 }
 
 extend RecvError: PartialEq, Eq {
@@ -74,6 +104,17 @@ TryRecvError :: enum: u8 {
     empty,
     /// All senders have been dropped (or the channel was closed) and no messages remain.
     closed,
+}
+
+extend TryRecvError: Error {
+    /// Writes a short description, without allocating.
+    writeError :: fn(in self, w: inout Dyn(Writer)) {
+        msg := match self {
+            .empty => "no message is waiting",
+            .closed => "cannot receive: the channel is closed and empty",
+        }
+        w.writeStr(msg)
+    }
 }
 
 extend TryRecvError: PartialEq, Eq {
@@ -91,6 +132,17 @@ RecvTimeoutError :: enum: u8 {
     timeout,
     /// All senders have been dropped (or the channel was closed) and no messages remain.
     closed,
+}
+
+extend RecvTimeoutError: Error {
+    /// Writes a short description, without allocating.
+    writeError :: fn(in self, w: inout Dyn(Writer)) {
+        msg := match self {
+            .timeout => "timed out waiting for a message",
+            .closed => "cannot receive: the channel is closed and empty",
+        }
+        w.writeStr(msg)
+    }
 }
 
 extend RecvTimeoutError: PartialEq, Eq {

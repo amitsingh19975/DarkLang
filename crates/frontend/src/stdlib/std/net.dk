@@ -7,6 +7,9 @@
 //!   `FD_CLOEXEC` and `SIGPIPE` suppression (`SO_NOSIGPIPE` / `MSG_NOSIGNAL`) by default, retry
 //!   `EINTR` automatically, and integrate directly with `std.io.Reader` / `std.io.Writer`.
 
+use std.core.dyn.{ Dyn }
+use std.core.error.{ Error }
+fmt :: use std.core.fmt
 use std.core.base
 use std.core.cmp.{ PartialEq, Eq }
 use std.core.compiler.{ target, info }
@@ -33,6 +36,17 @@ AddrParseError :: enum: u8 {
     invalidSyntax,
     /// A numeric octet, segment, or port value was out of range.
     outOfRange,
+}
+
+extend AddrParseError: Error {
+    /// Writes a short description, without allocating.
+    writeError :: fn(in self, w: inout Dyn(fmt.Writer)) {
+        msg := match self {
+            .invalidSyntax => "invalid address syntax",
+            .outOfRange => "address number out of range",
+        }
+        w.writeStr(msg)
+    }
 }
 
 extend AddrParseError: PartialEq, Eq {

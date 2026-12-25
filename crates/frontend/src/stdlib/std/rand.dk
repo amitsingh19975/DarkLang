@@ -9,6 +9,9 @@
 //!   `range`, `rangeU64`), full-precision 53-bit `f64` / 24-bit `f32` uniform floats, and
 //!   in-place Fisher-Yates `shuffle`.
 
+use std.core.fmt.{ Writer }
+use std.core.dyn.{ Dyn }
+use std.core.error.{ Error }
 use std.core.base
 use std.core.cmp.{ PartialEq, Eq }
 use std.core.compiler.{ target, info }
@@ -29,6 +32,17 @@ RandError :: enum: u8 {
     osFailed,
     /// No OS entropy source is available on this freestanding target.
     unsupported,
+}
+
+extend RandError: Error {
+    /// Writes a short description, without allocating.
+    writeError :: fn(in self, w: inout Dyn(Writer)) {
+        msg := match self {
+            .osFailed => "the OS random generator failed",
+            .unsupported => "no random source on this target",
+        }
+        w.writeStr(msg)
+    }
 }
 
 extend RandError: PartialEq, Eq {
