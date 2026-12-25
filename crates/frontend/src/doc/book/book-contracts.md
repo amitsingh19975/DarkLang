@@ -128,6 +128,50 @@ Write `n` in place of `n - 1` and the build fails with `E379` and the values tha
 conversions and `assert` are proved the same way, in release builds too. So far only straight-line code and branches over
 integers and `bool` are understood, and a call to another function is refused.
 
+A check that was proved is deleted, in debug builds too: overflow and bounds checks, `assert`s and `post`s cost nothing in a
+verified function. Three things stay. Its `pre` is still checked, as callers may have proved nothing. So are its leading
+asserts, described below. And where a build leaves leading asserts out, every other check of that function stays.
+
+### Leading asserts
+
+An `assert` before any other statement, whose condition uses only integer and `bool` parameters, literals and operators,
+counts as a `pre`: the body is proved with it, and a verified caller that inlines the function has to prove it.
+
+```dark ignore
+@verified
+f :: fn(a: u32, b: u32) -> u32 {
+    assert(a < b)
+    return b - a
+}
+```
+
+Unlike a `pre`, it is still an `assert`: a release build without safety checks leaves it out. A `#[test]` function is never
+proved; its asserts are checked as it runs.
+
 Only functions the program reaches are proved. `w.setVerifyUnused(true)` in `workspace.dk`, or `--verify-unused`, proves the
 rest; `w.setVerify(.all)` tries every function, and `.off` none.
 
+The solver's answers are kept in `~/.dark/cache/proofs` for every project, so only a changed question is asked again.
+
+## Your own assert macros
+
+Mark a macro `@semantics(check(safety))`, and `std.core.compiler.isStripped()` inside it says whether this build takes such a check
+out. Skip the costly part then, and still write the bare `assert`, so a `@verified` function
+proves it:
+
+```dark
+use std.core.compiler.{ isStripped }
+use std.core.syntax.{ Code }
+
+@semantics(check(safety))
+below :: fn(x: Code, limit: Code) -> Code {
+    #if isStripped() {
+        return #code { assert(#insert(x) < #insert(limit)) }
+    }
+    return #code { assert(#insert(x) < #insert(limit), "over the limit") }
+}
+
+main :: fn() {
+    below(1, 2)
+}
+```

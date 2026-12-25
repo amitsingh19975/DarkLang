@@ -12,7 +12,7 @@ Pass `--release --dump-ir` to inspect the optimized DIL after `OPT` (including S
 
 | Example | Features Demonstrated |
 |---|---|
-| `example1.dk` | Compile-time `Code` macros, `#code { ... }` quotes, `#insert(...)` splices, variadics, `assert`/`debugAssert`, and `.dark/expansions.dk` |
+| `example1.dk` | Compile-time `Code` macros, `#code { ... }` quotes, `#insert(...)` splices, variadics, `assert`, and `.dark/expansions.dk` |
 | `rewrite_algebra.dk` | `rewrite(...)` with bidirectional `<=>` commutation, involution (`=>`), and `extend` method-call syntax (`xs.myRev().myScale(k).myRev()` -> `xs.myScale(k)`) |
 | `rewrite_facts_and_cost.dk` | `@fact Sorted` e-class lattice propagation, `@cost(work = .nLogN / .linear / .logN)`, redundant `sortVec` elimination, and demand-lowered `contains` -> `binarySearch` upgrade |
 | `rewrite_unique_and_join.dk` | `Unique(xs)` linear buffer donation (`mapInPlace`) vs shared-use safety, multi-pattern join (`mySin` + `myCos` -> 1 shared `mySinCos` via DAG `@cost(cycles = ...)`), and `Range(x).lo >= 0` eliding `myAbs` for `i64 within 0..=100` |

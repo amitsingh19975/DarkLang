@@ -326,6 +326,8 @@ pub struct FnHeader {
     pub noexit: bool,
     /// `@verified`: its checks and `post` are proved while compiling (`verify-contracts`).
     pub verified: bool,
+    /// `#[test]`: never proved, and its asserts are only checked as it runs.
+    pub is_test: bool,
     /// `@resource(release = "...", invalid = -1, args = [...])` or `@resource(releases = 0)` on `@extern` declarations.
     pub resource: Option<ResourceAttr>,
     /// `@unsafe`: function has safety preconditions; callers must be in an unsafe context, and the body itself is an unsafe context.
@@ -1158,6 +1160,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             pure: false,
             noexit: false,
             verified: false,
+            is_test: false,
             resource: None,
             is_unsafe: false,
             scoped_params_mask: 0,
@@ -1806,7 +1809,8 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let pure = if has_attrs { parse_pure_attr(f, env.file, attrs) } else { false };
     let noexit = pure
         || (has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.noexit).is_some());
-    let verified = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.verified).is_some();
+    let is_test = has_attrs && crate::names::declare::marked_test(tree, f.tokens(env.file), attrs);
+    let verified = !is_test && has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.verified).is_some();
     let resource = if has_attrs { parse_fn_resource(f, env.file, attrs) } else { None };
     let is_unsafe = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.unsafe_).is_some();
     let inline = if has_attrs { parse_inline_mode(f, env.file, attrs) } else { InlineMode::Default };
@@ -1921,6 +1925,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         pure,
         noexit,
         verified,
+        is_test,
         resource,
         is_unsafe,
         scoped_params_mask,
@@ -2371,7 +2376,7 @@ fn quoted_list(words: &[&str]) -> String {
     )
 }
 
-const CHECK_KINDS: [&str; 4] = ["in_bounds", "non_empty", "no_overflow", "non_null"];
+const CHECK_KINDS: [&str; 5] = ["in_bounds", "non_empty", "no_overflow", "non_null", "safety"];
 
 /// The `pre` and `post` clauses of the function `func`: at the start of its body, or after it when it has none.
 fn clause_nodes(tree: &crate::syntax::Tree, func: NodeId) -> SmallVec<[NodeId; 4]> {
@@ -7116,6 +7121,7 @@ fn instance_inner(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         pure: g.pure,
         noexit: g.noexit,
         verified: g.verified,
+        is_test: g.is_test,
         resource: g.resource.clone(),
         is_unsafe: g.is_unsafe,
         scoped_params_mask: g.scoped_params_mask,

@@ -530,8 +530,6 @@ BuildInfo :: struct {
     linkLibc: bool,
     /// Whether runtime safety checks (`assert`, bounds checks) are enabled in this build.
     safetyChecks: bool,
-    /// Whether checks this build leaves out are emitted all the same, to be proved (`--verify`) and then taken out.
-    proving: bool,
 }
 
 extend BuildInfo {
@@ -575,6 +573,28 @@ host :: fn() -> Target
 /// Returns the active [`BuildInfo`] for the current compilation.
 @compiler(Target.buildInfo)
 info :: fn() -> BuildInfo
+
+/// Whether this build takes out the check the running macro is marked as: `@semantics(check(safety))` is left out when
+/// safety checks are off. A macro asks it to skip the work of a rich message; what it still writes should be an `assert`,
+/// which a `@verified` function proves and `strip-checks` then removes. Asking anywhere else is an error.
+///
+/// ```dark check
+/// use std.core.assert.{ assert }
+/// use std.core.compiler.{ isStripped }
+/// use std.core.syntax.{ Code }
+///
+/// @semantics(check(safety))
+/// below :: fn(x: Code, limit: Code) -> Code {
+///     #if isStripped() {
+///         return #code { assert(#insert(x) < #insert(limit)) }
+///     }
+///     return #code { assert(#insert(x) < #insert(limit), "over the limit") }
+/// }
+///
+/// main :: fn() { below(1, 2) }
+/// ```
+@compiler(Target.stripped)
+isStripped :: fn() -> bool
 
 /// Returns `true` when executing inside the compile-time VM and `false` in emitted target code.
 ///

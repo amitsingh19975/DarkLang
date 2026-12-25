@@ -1,6 +1,6 @@
 //! Single Jai-style generated code-expansion file (`ExpansionFile`).
 //!
-//! Every compile-time `Code` expansion (`assert`, `debugAssert`, user `Code` macros, `#insert(...)`)
+//! Every compile-time `Code` expansion (`assert`, user `Code` macros, `#insert(...)`)
 //! is appended deterministically to one unified expansion buffer (default `.dark/expansions.dk`),
 //! giving:
 //! - Readable, jump-to-able source locations (`expansions.dk:line:col`) for compiler errors,

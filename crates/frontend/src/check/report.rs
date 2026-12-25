@@ -14,7 +14,7 @@ use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
     AmbiguousOverload, BadArgMode, BadArguments, BadPositionalParam, BreakValues, InvariantFieldWrite, OldValue, PostNamesMoved,
     ClosureCaptureNotAllowed, ClosureEscape, ClosureModeViolation, ClosureNeedsTypes,
-    ContinueBlock, DeferEscape, GpuOnly, GpuUnsupportedType, IndexOutOfBounds, InterpIntoStr, IsBindingHere, NotCompileTime, IrAttribute, MissingReturn, IrSpread, NoFallback, HandlerName, ErrorName, RunReadsLocal, NoContextHere,
+    ContinueBlock, DeferEscape, GpuOnly, GpuUnsupportedType, IndexOutOfBounds, InterpIntoStr, IsBindingHere, NotCompileTime, NotInCheck, IrAttribute, MissingReturn, IrSpread, NoFallback, HandlerName, ErrorName, RunReadsLocal, NoContextHere,
     AmbiguousResult, CtIfUnknown, IsMatchesAll, NeedsUnsafe, NotAPrefix, NotASuffix, NotAPointer, NotIndexable, OutsideLoop, UnknownLabel, LiteralDoesntFit, MemberNeedsType,
     MissingField, NoDefaultType, NoOverload, NoSuchField, NoVariant, NotAValue, NotAssignable,
     NotCallable, NotCheckedYet, NotExhaustive, NotIterable, PatternMismatch, PayloadCount,
@@ -574,6 +574,7 @@ fn checked_report<'e>(
             }
             b
         }
+        Problem::NotInCheck => emitter.error(at, NotInCheck::diag()),
         Problem::NotCompileTime(name) => {
             let mut b = attach(
                 emitter.error(at, NotCompileTime::diag(&name)),

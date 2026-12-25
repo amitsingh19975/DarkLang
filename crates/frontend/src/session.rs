@@ -376,6 +376,7 @@ pub struct WellKnownBindings {
     pub target_has_feature: Option<EntityId>,
     pub target_simd_lanes: Option<EntityId>,
     pub target_define: Option<EntityId>,
+    pub target_stripped: Option<EntityId>,
     pub fmt_writer: Option<EntityId>,
     pub fmt_format: Option<EntityId>,
     pub fmt_text_align: Option<EntityId>,
@@ -1443,6 +1444,7 @@ impl Session {
             "Target.hasFeature" => self.well_known.target_has_feature = Some(id),
             "Target.simdLanes" => self.well_known.target_simd_lanes = Some(id),
             "Target.define" => self.well_known.target_define = Some(id),
+            "Target.stripped" => self.well_known.target_stripped = Some(id),
             "Meta.Package" => self.well_known.meta.package = Some(id),
             "Meta.Declared" => self.well_known.meta.declared = Some(id),
             "Meta.Header" => self.well_known.meta.header = Some(id),
@@ -1876,23 +1878,12 @@ impl Frontend {
     }
 
     /// Replaces the full [`BuildConfig`] (updating layout rules from `build.target`).
-    /// Called once the files are imported and before any body is checked: where one of `files` has something to prove and the
-    /// build leaves checks out, the library emits them all the same, and `strip-checks` takes them out after the proofs.
-    pub fn prepare_proofs(&mut self, files: &[FileId]) {
-        let build = &self.session.build;
-        if build.verify == crate::workspace::Verify::Off || build.keeps_debug_checks() {
-            return;
-        }
-        let proving = self.has_proofs(files);
-        self.session.build.proving = proving;
-    }
-
-    /// Whether `files` have a function to prove.
-    pub fn has_proofs(&self, files: &[FileId]) -> bool {
+    /// Whether an imported function is to be proved.
+    pub fn has_proofs(&self) -> bool {
         self.session.build.verify == crate::workspace::Verify::All
             || (0..self.session.entities.len()).map(|i| EntityId::new(i as i32)).any(|e| {
                 let entity = *self.session.entities.get(e);
-                if !files.contains(&entity.file) || !matches!(entity.kind, crate::units::entity::EntityKind::Function(_)) {
+                if !matches!(entity.kind, crate::units::entity::EntityKind::Function(_)) {
                     return false;
                 }
                 let tree = self.session.sources.tree(entity.file);

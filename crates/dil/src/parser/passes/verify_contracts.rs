@@ -14,14 +14,19 @@
 //!
 //! The module has to be lowered with every check in it: a check that was left out is not proved.
 
+use std::ffi::{OsStr, OsString};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 
 use ahash::{AHashMap, AHashSet};
 
 use dark_lang_diagnostics::errors::diganostic_error::{CannotVerify, ContradictoryPre, SolverFailed, Unproved};
 use dark_lang_diagnostics::errors::Diag;
 
+use crate::parser::passes::{inline::inline_call, simplify_cfg::simplify_region, strip_checks::erase_with_inputs};
 use crate::parser::{
     analysis::SymbolTableInfo,
     ir::{
@@ -32,7 +37,7 @@ use crate::parser::{
         types::Type,
         walk::ops_under,
     },
-    pass::{Effect, Pass, PassCx, PassFailure, PassLoc, PassResult},
+    pass::{Editor, Pass, PassCx, PassFailure, PassLoc, PassResult},
     report as rep,
 };
 
@@ -45,15 +50,60 @@ const CALL_DEPTH: u32 = 32;
 pub struct VerifyContractsPass {
     /// The symbols of the functions to prove; `None`: the ones with a `verified` attribute.
     pub functions: Option<Vec<String>>,
+    /// Where proved queries are remembered ([`proof_cache_dir`]); `None` asks the solver every time.
+    pub cache: Option<PathBuf>,
+}
+
+/// The folder proofs are shared through by every project: `$DARK_CACHE_DIR/proofs`, else `~/.dark/cache/proofs`.
+pub fn proof_cache_dir() -> Option<PathBuf> {
+    let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let cache = set("DARK_CACHE_DIR").or_else(|| Some(set("HOME").or_else(|| set("USERPROFILE"))?.join(".dark").join("cache")))?;
+    Some(cache.join("proofs"))
+}
+
+/// Where the answer to one query is kept. The file holds the whole query, with the solver and its version, then the answer,
+/// so that only the very same question is ever answered from it; the name is just where to look.
+struct Proof {
+    file: PathBuf,
+    asked: String,
+}
+
+impl Proof {
+    fn new(dir: &Path, solver: &OsStr, query: &str) -> Option<Proof> {
+        static VERSIONS: Mutex<Vec<(OsString, String)>> = Mutex::new(Vec::new());
+        let mut versions = VERSIONS.lock().unwrap_or_else(|e| e.into_inner());
+        if !versions.iter().any(|(of, _)| of == solver) {
+            let out = Command::new(solver).arg("-version").output().ok().filter(|o| o.status.success())?;
+            versions.push((solver.to_owned(), String::from_utf8_lossy(&out.stdout).trim().to_owned()));
+        }
+        let (_, version) = versions.iter().find(|(of, _)| of == solver)?;
+        let asked = format!("{}\n{version}\n{query}", solver.to_string_lossy());
+        let mut hasher = DefaultHasher::new();
+        asked.hash(&mut hasher);
+        Some(Proof { file: dir.join(format!("{:016x}", hasher.finish())), asked })
+    }
+
+    /// The verdict and the model remembered for this very query.
+    fn known(&self) -> Option<(String, String)> {
+        let held = std::fs::read_to_string(&self.file).ok()?;
+        let (verdict, model) = held.strip_prefix(&self.asked)?.strip_prefix('\0')?.split_once('\n')?;
+        Some((verdict.to_owned(), model.to_owned()))
+    }
+
+    /// Written aside and renamed, so a build beside this one never reads half a proof. A cache that can't be written
+    /// only costs the next build the time.
+    fn remember(&self, verdict: &str, model: &str) {
+        let Some(dir) = self.file.parent() else { return };
+        let aside = self.file.with_extension(format!("{}", std::process::id()));
+        if std::fs::create_dir_all(dir).is_ok() && std::fs::write(&aside, format!("{}\0{verdict}\n{model}", self.asked)).is_ok() {
+            let _ = std::fs::rename(&aside, &self.file);
+        }
+    }
 }
 
 impl Pass for VerifyContractsPass {
     fn name(&self) -> &'static str {
         "verify-contracts"
-    }
-
-    fn effect(&self) -> Effect {
-        Effect::ReadOnly
     }
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
@@ -67,10 +117,17 @@ impl Pass for VerifyContractsPass {
                 None => attr(module, ctx, op, "verified").is_some(),
             })
             .collect();
+        // the functions whose checks are all proved
+        let mut proved = Vec::new();
         let mut found = Vec::new();
         for function in chosen {
             let mut run = Run::new(module, ctx, &symbols);
+            run.cache = self.cache.clone();
             let outcome = run.function(function);
+            // the checks stay where they rest on asserts this build leaves out
+            if outcome.is_ok() && run.found.is_empty() && !run.unchecked {
+                proved.push(function);
+            }
             found.extend(run.found);
             if let Err((at, diag)) = outcome {
                 found.push((at, diag));
@@ -80,8 +137,100 @@ impl Pass for VerifyContractsPass {
         for (at, diag) in found {
             cx.diagnostics().report(&rep::Report { kind: rep::Kind::Raw(diag), primary: PassLoc::Op(at), labels: Vec::new() });
         }
-        if failed { Err(PassFailure) } else { Ok(()) }
+        if failed {
+            return Err(PassFailure);
+        }
+        // what each proved function keeps is read before anything is inlined: a callee brings marks and checks of its own
+        let kept: Vec<(OpId, AHashSet<OpId>)> = proved.into_iter().map(|function| (function, kept_checks(module, ctx, function))).collect();
+        let marked = ops_under(module, target).into_iter().any(|op| is_mark(module, ctx, op));
+        if kept.is_empty() && !marked {
+            return Ok(());
+        }
+        let ctx = cx.ctx_shared();
+        let mut editor = cx.edit()?;
+        for (function, kept) in kept {
+            drop_proved_checks(&mut editor, ctx, &symbols, function, &kept);
+        }
+        // the marks around leading asserts have been read
+        let marks: Vec<OpId> = ops_under(editor.module(), target).into_iter().filter(|&op| is_mark(editor.module(), ctx, op)).collect();
+        for mark in marks {
+            editor.erase_op(mark);
+        }
+        Ok(())
     }
+}
+
+fn is_mark(module: &Module, ctx: &Context, op: OpId) -> bool {
+    module.get_string(module.op(op).name) == "arith.constant"
+        && (attr(module, ctx, op, "liftBegin").is_some() || attr(module, ctx, op, "liftEnd").is_some())
+}
+
+/// The checks of `function` that stay though it was proved: its `pre`, which callers that proved nothing rely on, and its
+/// leading asserts, which its own proof took as given.
+fn kept_checks(module: &Module, ctx: &Context, function: OpId) -> AHashSet<OpId> {
+    let mut kept = AHashSet::new();
+    let mut lifting = false;
+    for op in ops_under(module, function) {
+        if is_mark(module, ctx, op) {
+            lifting = attr(module, ctx, op, "liftBegin").is_some();
+        } else if lifting || module.get_string(module.op(op).name) == "contract.requires" {
+            kept.insert(op);
+        }
+    }
+    kept
+}
+
+/// The callee of `call`, where the verifier follows it: the library's operators and conversions, and `@inline` functions.
+fn followed(module: &Module, ctx: &Context, symbols: &SymbolTableInfo, call: OpId) -> Option<OpId> {
+    if module.get_string(module.op(call).name) != "func.call" {
+        return None;
+    }
+    let Some(AttrValue::SymbolRef(path, _)) = attr(module, ctx, call, "callee") else { return None };
+    let callee = symbols.resolve_from(module, call, path)?;
+    let inline = ["alwaysinline", "inlinehint"].iter().any(|k| attr(module, ctx, callee, k).is_some());
+    (inline && !module.op(callee).regions.is_empty()).then_some(callee)
+}
+
+/// Deletes every check a proof covered. What `function` calls was followed by the proof, so it is inlined first: the checks
+/// are then this function's copy, and the callee keeps its own for who proved nothing. What an operation claims (that it
+/// can't overflow) has been proved too, so it stays claimed in a build that leaves the checks out.
+fn drop_proved_checks(editor: &mut Editor<'_>, ctx: &Context, symbols: &SymbolTableInfo, function: OpId, kept: &AHashSet<OpId>) {
+    for _ in 0..CALL_DEPTH {
+        let module = editor.module();
+        let calls: Vec<(OpId, OpId)> = ops_under(module, function)
+            .into_iter()
+            .filter(|op| !kept.contains(op))
+            .filter_map(|op| followed(module, ctx, symbols, op).map(|callee| (op, callee)))
+            .collect();
+        let mut any = false;
+        for (call, callee) in calls {
+            any |= inline_call(editor, ctx, call, callee).is_some();
+        }
+        if !any {
+            break;
+        }
+    }
+    let module = editor.module();
+    let mut checks = Vec::new();
+    let mut claims = Vec::new();
+    for op in ops_under(module, function) {
+        if kept.contains(&op) {
+            continue;
+        }
+        match module.get_string(module.op(op).name) {
+            "cf.assert" | "contract.ensures" | "contract.requires" => checks.push(op),
+            _ if attr(module, ctx, op, "debugCheck").is_some() => claims.push(op),
+            _ => {}
+        }
+    }
+    for claim in claims {
+        editor.remove_attr(ctx, claim, "debugCheck");
+    }
+    let Some(&region) = editor.module().op(function).regions.first() else { return };
+    for check in checks {
+        erase_with_inputs(editor, check);
+    }
+    simplify_region(editor, ctx, region);
 }
 
 fn attr<'a>(module: &'a Module, ctx: &'a Context, op: OpId, key: &str) -> Option<&'a AttrValue> {
@@ -124,13 +273,20 @@ struct Run<'a> {
     params: Vec<(String, Term)>,
     found: Vec<Failure>,
     depth: u32,
+    /// Between the marks around this function's leading asserts, which count as its `pre`.
+    lifting: bool,
+    /// The same in a followed callee, whose caller has them to prove.
+    callee_lifting: bool,
+    /// This build leaves those asserts out, so nothing checks what was taken as given.
+    unchecked: bool,
+    cache: Option<PathBuf>,
     /// Where a failure is reported: the op of the verified function that is being run (a check inside an operator is at its use).
     at: OpId,
 }
 
 impl<'a> Run<'a> {
     fn new(module: &'a Module, ctx: &'a Context, symbols: &'a SymbolTableInfo) -> Self {
-        Run { module, ctx, symbols, script: String::new(), names: 0, env: AHashMap::new(), params: Vec::new(), found: Vec::new(), depth: 0, at: OpId::default() }
+        Run { module, ctx, symbols, script: String::new(), names: 0, env: AHashMap::new(), params: Vec::new(), found: Vec::new(), depth: 0, lifting: false, callee_lifting: false, unchecked: false, cache: None, at: OpId::default() }
     }
 
     fn op_name(&self, op: OpId) -> &'a str {
@@ -207,6 +363,10 @@ impl<'a> Run<'a> {
             query.push_str(&format!("(get-value ({}))\n", names.join(" ")));
         }
         let solver = std::env::var_os("DARK_Z3").unwrap_or_else(|| "z3".into());
+        let proof = self.cache.as_deref().and_then(|dir| Proof::new(dir, &solver, &query));
+        if let Some(answer) = proof.as_ref().and_then(Proof::known) {
+            return Ok(answer);
+        }
         let failed = |why: String| (self.at, SolverFailed::diag(&why));
         let mut child = Command::new(&solver)
             .args(["-in", "-smt2"])
@@ -223,7 +383,15 @@ impl<'a> Run<'a> {
         let (verdict, model) = text.split_once('\n').unwrap_or((&text, ""));
         // (an error before the verdict is a script this pass got wrong: never a proof)
         match verdict.trim() {
-            v @ ("sat" | "unsat" | "unknown") => Ok((v.to_owned(), model.to_owned())),
+            v @ ("sat" | "unsat" | "unknown") => {
+                // (`unknown` is no answer: a later build asks again)
+                if v != "unknown"
+                    && let Some(proof) = proof
+                {
+                    proof.remember(v, model);
+                }
+                Ok((v.to_owned(), model.to_owned()))
+            }
             other => Err(failed(format!("it answered `{other}`"))),
         }
     }
@@ -434,6 +602,15 @@ impl<'a> Run<'a> {
         let results: Vec<ValueId> = data.results.iter().map(|&(r, _)| r).collect();
         let out = match (name, operands) {
             ("arith.constant", _) => {
+                let begins = attr(self.module, self.ctx, op, "liftBegin").is_some();
+                if begins || attr(self.module, self.ctx, op, "liftEnd").is_some() {
+                    if self.depth == 0 {
+                        self.lifting = begins;
+                        self.unchecked |= attr(self.module, self.ctx, op, "liftUnchecked").is_some();
+                    } else {
+                        self.callee_lifting = begins;
+                    }
+                }
                 let result = results[0];
                 let value = attr(self.module, self.ctx, op, "value");
                 Some(match value.and_then(|v| self.integer(v)) {
@@ -452,6 +629,15 @@ impl<'a> Run<'a> {
                 Some(self.bool(term))
             }
             ("arith.select", [Term::Bool(c), a, b]) => Some(self.choose(c, a.clone(), b.clone())),
+            ("arith.minsi" | "arith.minui" | "arith.maxsi" | "arith.maxui", [Term::Bits(a, w), Term::Bits(b, _)]) => {
+                let compare = match name {
+                    "arith.minsi" => "bvsle",
+                    "arith.minui" => "bvule",
+                    "arith.maxsi" => "bvsge",
+                    _ => "bvuge",
+                };
+                Some(self.bits(format!("(ite ({compare} {a} {b}) {a} {b})"), *w))
+            }
             (_, [Term::Bits(a, w), Term::Bits(b, _)]) if binary(name).is_some() => {
                 let (a, b, w) = (a.clone(), b.clone(), *w);
                 self.unsafe_claims(op, name, &a, &b, w, reach)?;
@@ -514,8 +700,16 @@ impl<'a> Run<'a> {
             }
             ("cf.assert", [Term::Bool(c), ..]) => {
                 let c = c.clone();
-                let what = self.check_name(op);
-                self.prove(reach, &c, &what)?;
+                // an overflow check inside a leading assert's condition is still this function's to prove
+                let own = attr(self.module, self.ctx, op, "debugCheck").is_none();
+                if own && self.lifting {
+                    self.require(reach, &c)?;
+                } else if own && self.callee_lifting {
+                    self.prove(reach, &c, "the callee's leading `assert`, which counts as its `pre`")?;
+                } else {
+                    let what = self.check_name(op);
+                    self.prove(reach, &c, &what)?;
+                }
                 None
             }
             ("llvm.intr.assume", [Term::Bool(c)]) => {
@@ -536,11 +730,11 @@ impl<'a> Run<'a> {
             }
             ("contract.requires", [Term::Bool(c), ..]) => {
                 let c = c.clone();
-                self.assume(reach, &c);
-                // a `pre` that can never hold would prove anything
-                if self.solve(reach)?.0 == "unsat" {
-                    return Err((self.at, ContradictoryPre::diag()));
-                }
+                self.require(reach, &c)?;
+                None
+            }
+            ("llvm.unreachable", _) if self.lifting => {
+                self.require(reach, "false")?;
                 None
             }
             ("llvm.unreachable", _) => {
@@ -666,6 +860,16 @@ impl<'a> Run<'a> {
     }
 
     /// What a failed `cf.assert` checks, from the start of its message.
+    /// Takes `condition` as given where `reach` holds: a `pre`, or a leading assert that counts as one.
+    fn require(&mut self, reach: &str, condition: &str) -> Result<(), Failure> {
+        self.assume(reach, condition);
+        // a `pre` that can never hold would prove anything
+        if self.solve(reach)?.0 == "unsat" {
+            return Err((self.at, ContradictoryPre::diag()));
+        }
+        Ok(())
+    }
+
     fn check_name(&self, op: OpId) -> String {
         let message = self.text(op, "msg").unwrap_or_default();
         let head = message.split(['{', ':', '(']).next().unwrap_or_default().trim();

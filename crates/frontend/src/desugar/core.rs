@@ -619,6 +619,9 @@ pub enum Kind {
     Parallel(Box<ParallelLoop>),
     Break { to: LoopId, value: Option<CoreId> },
     Continue(LoopId),
+    /// Around the leading asserts of a function to be proved: they count as its `pre`, so `verify-contracts` takes what is
+    /// between as given. `unchecked`: this build leaves those asserts out.
+    Lifting { begin: bool, unchecked: bool },
     /// `builtin.assert(cond, msg, loc = ..., labels = [...])` — traps when `cond` is false (`cf.assert`).
     Assert {
         cond: CoreId,
@@ -627,6 +630,8 @@ pub enum Kind {
         labels: Box<[AssertLabel]>,
         /// The op of a `pre` or `post` clause (`contract.requires`, `contract.ensures`); `None` for an `assert` the code writes.
         clause: Option<&'static str>,
+        /// An `assert` this build leaves out: `strip-checks` takes it out after the proofs.
+        stripped: bool,
     },
     /// `builtin.panic(msg)` — unconditional trap with `msg` (`cf.panic`).
     Panic { msg: Option<CoreId> },

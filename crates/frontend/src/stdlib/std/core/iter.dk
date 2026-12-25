@@ -10,7 +10,7 @@ mem :: use .mem
 use .compiler.{ info }
 use .marker.{ Copy }
 use .ops
-use .assert.{ debugAssert }
+use .assert.{ assert }
 use .option.{ Option }
 use .ptr.{ Ptr }
 use .array.{ FixedArray }
@@ -842,7 +842,7 @@ extend $T where IndexedIterator(T) {
             b := other.shape()
             k: usize = 0
             while k < a.len() {
-                debugAssert(a[k] == b[k], "zipped iterators must have matching shapes")
+                assert(a[k] == b[k], "zipped iterators must have matching shapes")
                 k = k +% 1
             }
         }
@@ -1110,7 +1110,7 @@ extend $T where IndexedIterator(T) && T.Rank == 1 {
     /// Returns a [`StepBy`] iterator stepping by [`step`] (`step > 0`).
     @inline(.always)
     stepBy :: fn(in self, step: usize) -> StepBy(T) where Copy(T) {
-        debugAssert(step > 0, "stepBy step must be greater than zero")
+        assert(step > 0, "stepBy step must be greater than zero")
         return .{ base = self, step = unsafe { NonZero(usize).newUnchecked(step) } }
     }
 
@@ -1324,7 +1324,7 @@ extend $T where Iterator(T) && Copy(T) {
     /// Lazily yields every [`step`]-th item (`step > 0`).
     @inline(.always)
     stepBy :: fn(in self, step: usize) -> IterStepBy(T) {
-        debugAssert(step > 0, "stepBy step must be greater than zero")
+        assert(step > 0, "stepBy step must be greater than zero")
         return .{
             base = self,
             step = unsafe { NonZero(usize).newUnchecked(step) },
@@ -1470,7 +1470,7 @@ extend $T where Iterator(T) && !Copy(T) {
     @inline(.always)
     @borrows(self)
     stepBy :: fn(in self, step: usize) -> IterStepBy(IterRef(T)) {
-        debugAssert(step > 0, "stepBy step must be greater than zero")
+        assert(step > 0, "stepBy step must be greater than zero")
         return .{
             base = IterRef(T).{ ptr = Ptr.of(self) },
             step = unsafe { NonZero(usize).newUnchecked(step) },

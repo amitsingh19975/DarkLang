@@ -1207,8 +1207,29 @@ impl<'a> FnCx<'a> {
                 b.br(targets.next, &[]);
                 Ok(None)
             }
-            Kind::Assert { cond, msg, loc, labels, clause } => {
-                self.lower_assert(lw, b, source, id, at, *cond, *msg, *loc, labels, *clause)
+            Kind::Assert { cond, msg, loc, labels, clause, stripped } => match *stripped {
+                false => self.lower_assert(lw, b, source, id, at, *cond, *msg, *loc, labels, *clause),
+                // in a structured region there is no branch to take it out by, and nothing there is proved
+                true if self.single_block => Ok(None),
+                true => {
+                    let i1 = b.i1();
+                    let on = b.op("arith.constant").attr("value", Attr::Bool(true)).attr("safetyCheck", Attr::unit()).result(i1).build();
+                    let (check, done) = (b.block(&[]), b.block(&[]));
+                    b.cond_br(on.one(), (check, &[]), (done, &[]));
+                    b.at(check);
+                    // it never prints, and building the message would be more than the proofs read
+                    self.lower_assert(lw, b, source, id, at, *cond, None, *loc, &[], *clause)?;
+                    b.br(done, &[]);
+                    b.at(done);
+                    Ok(None)
+                }
+            },
+            Kind::Lifting { begin, unchecked } => {
+                let i1 = b.i1();
+                let mark = b.op("arith.constant").attr("value", Attr::Bool(true)).attr(if *begin { "liftBegin" } else { "liftEnd" }, Attr::unit());
+                let mark = if *unchecked { mark.attr("liftUnchecked", Attr::unit()) } else { mark };
+                mark.result(i1).build();
+                Ok(None)
             }
             Kind::Panic { msg } => {
                 let (tmpl, vals) = self.lower_trap_msg(lw, b, source, at, *msg, "explicit panic")?;

@@ -15,8 +15,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 
-use wide::u64x4;
-
 use crate::TestEntry;
 use crate::compile::JobConfig;
 
@@ -37,12 +35,10 @@ pub(crate) fn is_disabled() -> bool {
         .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "yes" | "YES"))
 }
 
-/// SIMD-accelerated 256-bit streaming content/metadata fingerprint (`wide::u64x4`, reduces to 128-bit hex).
-///
-/// Processes 32 bytes per iteration in safe portable SIMD (`u64x4`).
+/// 256-bit streaming content/metadata fingerprint in four lanes, 32 bytes at a time, reduced to 128-bit hex.
 #[derive(Clone, Debug)]
 pub(crate) struct Fingerprint {
-    lanes: u64x4,
+    lanes: [u64; 4],
     total_len: u64,
 }
 
@@ -61,32 +57,22 @@ fn mix64(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
+/// Each new lane is a bijection of its input word, so a change in one word of a block always changes the state: the word
+/// goes in once, and nothing mixed in with it can cancel it. The neighbouring lane spreads it on the next block.
 #[inline(always)]
-fn mix_block(lanes: u64x4, block: [u64; 4]) -> u64x4 {
-    const P0: u64x4 = u64x4::new([
-        0x9e37_79b1_85eb_ca87,
-        0xc2b2_ae3d_27d4_eb4f,
-        0x1656_67b1_9e37_79f9,
-        0x85eb_ca77_c2b2_ae63,
-    ]);
-    let v = u64x4::new(block);
-    let mut x = lanes ^ v;
-    x = (x + P0) ^ (x >> 27);
-    // Cross-lane diffusion via 1-lane rotation + shift-xor.
-    let arr = x.to_array();
-    let rot = u64x4::new([arr[1], arr[2], arr[3], arr[0]]);
-    (x ^ (rot >> 13)) + (v ^ P0)
+fn mix_block(lanes: [u64; 4], block: [u64; 4]) -> [u64; 4] {
+    std::array::from_fn(|i| mix64(lanes[i] ^ block[i]).wrapping_add(lanes[(i + 1) % 4].rotate_left(23)))
 }
 
 impl Fingerprint {
     pub fn new() -> Self {
         Self {
-            lanes: u64x4::new([
+            lanes: [
                 0xcbf2_9ce4_8422_2325,
                 0x8422_2325_cbf2_9ce4,
                 0x9e37_79b9_7f4a_7c15,
                 0x517c_c1b7_2722_0a95,
-            ]),
+            ],
             total_len: 0,
         }
     }
@@ -288,7 +274,7 @@ impl Fingerprint {
     }
 
     pub fn finish_hex(&self) -> String {
-        let arr = self.lanes.to_array();
+        let arr = self.lanes;
         let h1 = mix64(arr[0] ^ arr[2].rotate_left(29) ^ self.total_len);
         let h2 = mix64(arr[1] ^ arr[3].rotate_left(37) ^ h1.rotate_left(17));
         format!("{h1:016x}{h2:016x}")
@@ -662,6 +648,24 @@ mod canonical_tests {
         // operands the other way round, another operand, another register inside a string
         for call in ["f(%r4, %r3) \"%eax\"", "f(%r3, %r3) \"%eax\"", "f(%r3, %r4) \"%ebx\""] {
             assert_ne!(canonical_values(&a), canonical_values(&module("3", "4", "5", call)), "{call}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod fingerprint_tests {
+    #[test]
+    fn a_flag_always_changes_the_fingerprint() {
+        // a one-byte block, after many different states, as a build setting is
+        for seed in 0..20_000u64 {
+            let of = |flag: bool| {
+                let mut fp = super::Fingerprint::new();
+                fp.update_u64(seed);
+                fp.update_bool(flag);
+                fp.update_str("after");
+                fp.finish_hex()
+            };
+            assert_ne!(of(false), of(true), "seed {seed}");
         }
     }
 }

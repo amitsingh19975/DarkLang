@@ -45,7 +45,8 @@ post result < n
 ```
 
 `@verified` goes on a function. (On a module, to cover every function in it, is not built: a file has no attribute syntax.) Proofs
-run on every build, debug and release. Caching them, so that only changed queries run again, is not built. The build program
+run on every build, debug and release. The solver's answers are remembered for every project in `~/.dark/cache/proofs`
+(`$DARK_CACHE_DIR/proofs`), so only a changed query asks the solver again; `--no-cache` proves afresh. The build program
 (`workspace.dk`, `std.build`) says what is proved:
 
 - `verify`: `marked` (default) proves the `@verified` functions; `all` every function of the program, for finding what would not
@@ -244,6 +245,13 @@ is still satisfiable after it; if not, it is an error.
 3. The `verify-contracts` pass runs on the lowered IR **with all checks on**, whatever the build's safety setting, after specialization and
    before optimization.
 4. A lowering pass then turns the contract ops into asserts, assumes or nothing, as the build asks. A check is removed only if it was proved.
+   Built: in a function it proved, `verify-contracts` inlines what it followed (operators and `@inline` functions) and deletes
+   every `cf.assert`, `contract.ensures` and callee `contract.requires`. It keeps the function's own `pre` and its leading
+   asserts, and leaves alone a function whose leading asserts the build strips. Claims such as `nsw` were proved too, so they
+   lose their `debugCheck` tag and survive `strip-checks`.
+5. Leading asserts count as a `pre`. The front end brackets them with `arith.constant` marks (`liftBegin`, `liftEnd`, and
+   `liftUnchecked` where the build strips them). Inside the bracket the verifier assumes each assert that is not itself an
+   overflow check; in a followed callee it proves them. `#[test]` functions are not proved at all.
 
 The verifier proves the IR, so a front-end bug that lowers a program wrongly or leaves out a check is not caught.
 
@@ -255,8 +263,9 @@ The verifier proves the IR, so a front-end bug that lowers a program wrongly or 
   its notice) is **not built yet**.
 - Our own solver comes after everything works (phase 5). `smt_solver.rs` is the starting point; today it is not enough, as 64-bit multiply
   and divide are slow to bit-blast and its quantifiers need small finite domains.
-- Builds must be reproducible: a fixed solver version, a resource limit (not a wall-clock timeout; built), and a cache keyed by the
-  query's hash and the solver version.
+- Builds must be reproducible: a fixed solver version, a resource limit (not a wall-clock timeout; built), and a cache of
+  answers. An entry holds the solver, its version and the whole query, and answers only the very same one; `unknown` is not
+  kept (built).
 
 ### Diagnostics
 
@@ -271,9 +280,9 @@ to an inlined function, or any op outside: integer and `bool` arithmetic, compar
 overflow intrinsics, `cf.assert` and the contract clauses. A proof that fails is `E379` with a counterexample in parameter names,
 `pre`s that cannot all hold are `E381`, a solver that cannot be used is `E382`.
 
-A release build leaves overflow checks and asserts out. Where there is something to prove, the library emits them all the same
-(`core.build.info().proving`), tagged `debugCheck` or `safetyCheck`, and `strip-checks` removes them after the proofs, with the
-`nsw`/`nuw` claims that went with them, so the code is what it would have been. A `#run` in such a build keeps the checks.
+A release build leaves overflow checks and asserts out. They are written into the IR all the same, tagged `debugCheck` or
+`safetyCheck`, so the verifier always sees them, and `strip-checks` removes them after the proofs: a `cf.assert` with the
+`nsw`/`nuw` claims that went with it, and an `assert` by turning its tagged guard to `false`, so its condition never runs.
 
 ## 9. Phases
 

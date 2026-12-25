@@ -8,7 +8,7 @@ use std.allocator.{ Align, Allocator }
 use std.context.{ context }
 algo :: use std.core.algo
 use std.core.array.{ FixedArray }
-use std.core.assert.{ assert, debugAssert, panic }
+use std.core.assert.{ assert, panic }
 use std.core.base
 use std.core.cmp.{ PartialEq, Eq }
 use std.core.dyn.{ Dyn }
@@ -425,7 +425,7 @@ extend Deque($T): Index {
     /// Returns a shared (`in`) or mutable (`inout`) reference to the element at logical index [`i`].
     @inline
     index :: fn($m self, i: usize) -> m T where m != .move {
-        debugAssert(i < self.len, "Deque index out of bounds")
+        assert(i < self.len, "Deque index out of bounds")
         return unsafe { self.buf.getUnchecked(self.physIdx(i)) }
     }
 }

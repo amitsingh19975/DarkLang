@@ -1,5 +1,5 @@
 //! End-to-end tests for compile-time `Code` values, `#code { ... }` quotes, `#insert(...)` splices,
-//! `std.core.assert` (`assert` and `debugAssert` in debug & release modes), lexical hygiene, and throughput.
+//! `std.core.assert` (`assert` in debug & release modes), lexical hygiene, and throughput.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -27,7 +27,7 @@ fn setup_with_config(src: &str, mode: BuildMode, safety_checks: bool) -> (Fronte
     fe.add_dir_under(core, "core", core_dir).expect("the core library");
     let app = fe.add_package("app");
     let source = format!(
-        "use std.core.base\nuse.syntax std.core.syntax\nuse std.core.syntax.{{ Code }}\nuse std.core.assert.{{ assert, debugAssert }}\nuse std.core.str.{{ str }}\n{src}"
+        "use std.core.base\nuse.syntax std.core.syntax\nuse std.core.syntax.{{ Code }}\nuse std.core.assert.{{ assert }}\nuse std.core.str.{{ str }}\n{src}"
     );
     let file = fe.add_file(app, "main.dk", source);
     (fe, consumer, file)
@@ -109,44 +109,6 @@ main :: fn(x: i64) -> i64 {
     assert!(
         err_custom.contains("assertion failed: too large"),
         "expected custom message, got: {err_custom}"
-    );
-}
-
-#[test]
-fn debug_assert_expands_in_debug_and_eliminates_condition_in_release() {
-    let src = r#"
-bump :: fn(inout counter: i64) -> bool {
-    counter += 1
-    return counter == 1
-}
-
-main :: fn(should_fail: i64) -> i64 {
-    count: i64 = 0
-    debugAssert(bump(&count), "first bump")
-    debugAssert(should_fail == 0, "debug failure")
-    return count
-}
-"#;
-    // Debug mode: condition runs (`count` becomes 1) and failing debugAssert traps.
-    assert_eq!(
-        run_mode(src, BuildMode::Debug, &[Value::Int(0)]).expect("debug pass"),
-        Value::Int(1)
-    );
-    let err = run_mode(src, BuildMode::Debug, &[Value::Int(1)]).unwrap_err();
-    assert!(
-        err.contains("assertion failed: debug failure"),
-        "expected debugAssert trap, got: {err}"
-    );
-
-    // Release mode: `debugAssert` expands to `Code.empty()`, so `bump` never runs (`count` stays 0)
-    // and `debugAssert(false, ...)` does not trap — even when `safety_checks` is enabled.
-    assert_eq!(
-        run_mode(src, BuildMode::Release, &[Value::Int(1)]).expect("release skips debugAssert"),
-        Value::Int(0)
-    );
-    assert_eq!(
-        run_config(src, BuildMode::Release, true, &[Value::Int(1)]).expect("release+safety still skips debugAssert"),
-        Value::Int(0)
     );
 }
 

@@ -158,7 +158,7 @@ pub use target_eval::target_eval;
 pub use to_mlir::{CheckMlirPass, MlirFallbackPass};
 pub use tco::TcoPass;
 pub use strip_checks::StripChecksPass;
-pub use verify_contracts::VerifyContractsPass;
+pub use verify_contracts::{VerifyContractsPass, proof_cache_dir};
 pub use vrp::VrpPass;
 
 use crate::parser::{

@@ -713,6 +713,13 @@ impl<'a> Folder<'a> {
         if Some(f) == self.s.well_known.has_op {
             return self.eval_has_op(env, n, &values);
         }
+        // before the VM bindings: the build answers it (the checker refuses it outside a marked function)
+        if Some(f) == self.s.well_known.target_stripped {
+            if let Some(ret_ty) = inner.expected_ret_ty {
+                self.last_expr_ty = Some(ret_ty);
+            }
+            return Ok(CtValue::Bool(!self.s.build.safety_checks));
+        }
         if crate::comptime::host::is_vm_compiler_binding(self.s, f) {
             let call_at = self.tree(env.file).span(n).start_index();
             let res = crate::comptime::host::dispatch_compiler_binding(

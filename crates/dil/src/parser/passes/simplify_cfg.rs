@@ -86,22 +86,29 @@ impl Pass for SimplifyCfgPass {
             if !parent.is_valid() || !ed.module().ops.contains(parent) {
                 continue;
             }
-            for _ in 0..MAX_ROUNDS {
-                let did = flatten_single_block_exec_regions(&mut ed, region)
-                    | fold_branches(&mut ed, ctx, region)
-                    | thread_jumps(&mut ed, ctx, region)
-                    | remove_unreachable(&mut ed, region)
-                    | skip_forwarding(&mut ed, region)
-                    | merge_chains(&mut ed, region);
-                if !did {
-                    break;
-                }
-                changes += 1;
-            }
+            changes += simplify_region(&mut ed, ctx, region);
         }
         cx.stat("rounds", changes);
         Ok(())
     }
+}
+
+/// Cleans up one region until nothing changes, and returns how many rounds changed something.
+pub(crate) fn simplify_region(ed: &mut Editor<'_>, ctx: &Context, region: RegionId) -> u64 {
+    let mut rounds = 0;
+    for _ in 0..MAX_ROUNDS {
+        let did = flatten_single_block_exec_regions(ed, region)
+            | fold_branches(ed, ctx, region)
+            | thread_jumps(ed, ctx, region)
+            | remove_unreachable(ed, region)
+            | skip_forwarding(ed, region)
+            | merge_chains(ed, region);
+        if !did {
+            break;
+        }
+        rounds += 1;
+    }
+    rounds
 }
 
 /// Whether `op` is a single-block `scf.execute_region` with 0 block args ending in `scf.yield`.

@@ -343,11 +343,14 @@ impl<'a> Checker<'a> {
             Ok(_) => return Visit::Error,
             Err(v) => return v,
         };
-        // Fast O(1) check for compile-time `Code` macro calls (`assert`, `debugAssert`, user macros).
+        // Fast O(1) check for compile-time `Code` macro calls (`assert`, user macros).
         if h.has_code_params && h.returns_code
             && let Some(v) = self.try_code_macro_call(n, f, h)
         {
             return v;
+        }
+        if Some(f) == self.s.well_known.target_stripped && self.header.semantics.check.as_deref() != Some("safety") {
+            return self.report(n, Problem::NotInCheck);
         }
         // Compile-time `hasOp(T, +, Rhs = T, fixity = .auto) -> bool`: folds directly without typechecking the raw operator token.
         if Some(f) == self.s.well_known.has_op {

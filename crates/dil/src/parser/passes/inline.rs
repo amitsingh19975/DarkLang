@@ -725,7 +725,7 @@ pub(super) fn rename_values(ed: &mut crate::parser::pass::Editor<'_>, root: OpId
 }
 
 /// Replaces `call` by a copy of the body of `callee`.
-fn inline_call(
+pub(crate) fn inline_call(
     ed: &mut crate::parser::pass::Editor<'_>,
     ctx: &Context,
     call: OpId,

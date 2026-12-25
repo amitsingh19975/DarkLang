@@ -117,7 +117,7 @@ extend FixedArray($T, $N): Index {
     /// ```
     @inline(.always)
     index :: fn($m self, i: usize) -> m T where m != .move {
-        debugAssert(i < N, "index out of bounds")
+        assert(i < N, "index out of bounds")
         return self.raw[i]
     }
 }

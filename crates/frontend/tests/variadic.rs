@@ -899,7 +899,7 @@ main :: fn() -> i64 = readAt(10, 20)
         "expected OOB message for Slice:\n{err}"
     );
 
-    // Direct `std.core.assert` (`assert`, `debugAssert`, `panic`) end-to-end
+    // Direct `std.core.assert` (`assert`, `panic`) end-to-end
     let res = run(
         r#"
 use std.core.assert
@@ -907,7 +907,7 @@ use std.core.assert
 main :: fn() -> i64 {
     assert(1 + 1 == 2)
     assert(3 < 4, "three is less than four")
-    debugAssert(10 == 10, "debug check passes")
+    assert(10 == 10, "second check passes")
     return 42
 }
 "#,
@@ -928,19 +928,6 @@ main :: fn() -> i64 {
     )
     .expect_err("failing assert must trap");
     assert!(err.contains("custom invariant failed"), "expected custom assert msg:\n{err}");
-
-    let err = run(
-        r#"
-use std.core.assert
-main :: fn() -> i64 {
-    debugAssert(false, "debug check failed")
-    return 0
-}
-"#,
-        &[],
-    )
-    .expect_err("failing debugAssert in debug mode must trap");
-    assert!(err.contains("debug check failed"), "expected debugAssert msg:\n{err}");
 
     let err = run(
         r#"

@@ -577,6 +577,7 @@ impl<'a> DropPass<'a> {
             | Kind::Continue(_)
             | Kind::Assert { .. }
             | Kind::Panic { .. }
+            | Kind::Lifting { .. }
             | Kind::IntAssume(_)
             | Kind::IntBase(_)
             | Kind::IntHolds { .. }
@@ -1080,6 +1081,7 @@ impl<'a> DropPass<'a> {
             | Kind::MemberDropThunk { .. }
             | Kind::DropFn { .. }
             | Kind::Panic { msg: None }
+            | Kind::Lifting { .. }
             | Kind::TypeInfoField { ty_expr: None, .. }
             | Kind::TypeInfo { .. } => {}
         }
@@ -1446,11 +1448,11 @@ impl<'a> DropPass<'a> {
                     self.body.nodes[id.0 as usize].kind = Kind::GenOp { op, lhs: l2, rhs: r2 };
                 }
             }
-            Kind::Assert { cond, msg, loc, labels, clause } => {
+            Kind::Assert { cond, msg, loc, labels, clause, stripped } => {
                 let c2 = self.process_subexpr(cond, keep_live);
                 let m2 = msg.map(|m| self.process_subexpr(m, keep_live));
                 if c2 != cond || m2 != msg {
-                    self.body.nodes[id.0 as usize].kind = Kind::Assert { cond: c2, msg: m2, loc, labels, clause };
+                    self.body.nodes[id.0 as usize].kind = Kind::Assert { cond: c2, msg: m2, loc, labels, clause, stripped };
                 }
             }
             Kind::MakeDyn { source, concrete, trait_entity, owned } => match source {
@@ -1635,6 +1637,7 @@ impl<'a> DropPass<'a> {
             | Kind::MemberDropThunk { .. }
             | Kind::DropFn { .. }
             | Kind::Panic { msg: None }
+            | Kind::Lifting { .. }
             | Kind::TypeInfoField { ty_expr: None, .. }
             | Kind::TypeInfo { .. }
             | Kind::Drop { .. }

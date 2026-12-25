@@ -5,7 +5,7 @@
 use std.context.{ context }
 algo :: use std.core.algo
 use std.core.base
-use std.core.assert.{ assert, debugAssert, panic }
+use std.core.assert.{ assert, panic }
 use std.core.array.{ FixedArray }
 use std.core.cmp.{ PartialEq, Eq, PartialOrd }
 use std.core.dyn.{ Dyn }
@@ -626,7 +626,7 @@ extend Vec($T): Index {
     /// Returns a shared (`in`) or mutable (`inout`) reference to element [`i`], trapping if out of bounds in debug/test builds.
     @inline
     index :: fn($m self, i: usize) -> m T where m != .move {
-        debugAssert(i < self.len, "Vec index out of bounds")
+        assert(i < self.len, "Vec index out of bounds")
         return unsafe { self.buf.getUnchecked(i) }
     }
 }

@@ -351,6 +351,8 @@ pub enum Problem {
     GpuUnsupportedType { ty: String, reason: &'static str, help: &'static str },
     /// A run-time value (named) given to a `$` parameter.
     NotCompileTime(String),
+    /// `isStripped()` in a function not marked `@semantics(check(safety))`.
+    NotInCheck,
     /// An `#ir`'s `..set` that isn't a set of attributes, and why.
     IrSpread(String),
     /// `??` on something that is neither an `Option` nor a `Result`: its type.

@@ -1,5 +1,5 @@
 //! Example demonstrating compile-time `Code` macros, `#code { ... }` quotes,
-//! `#insert(...)` splices, `assert`, `debugAssert`, and the generated `.dark/expansions.dk` file.
+//! `#insert(...)` splices, `assert`, and the generated `.dark/expansions.dk` file.
 //!
 //! Run with the CLI:
 //!   cargo run -p dark-lang-cli -- crates/frontend/examples/example1.dk \
@@ -72,7 +72,6 @@ main :: fn(x: i64) -> i64 {
     // a := Backend.cuda
     // println(f"{a}");
     // assert(x > 0, "x must be positive")
-    // debugAssert(x < 100, "x must be < 100 in debug builds")
     // tmp: i64 = 100
     // doubled := twice(x + 1)
     // bonus: i64 = 0

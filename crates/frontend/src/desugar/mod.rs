@@ -125,6 +125,7 @@ fn run(
         expanding_curried: None,
         stages,
         need,
+        lift: None,
     };
     let base_fn = s.entities.instance_of(e).map_or(e, |of| of.f);
     let is_mem_forget = s.well_known.mem_forget == Some(base_fn);
@@ -145,6 +146,9 @@ fn run(
                 d.register_owned(DropTarget::Param(i as u16), p.ty);
             }
         }
+    }
+    if !comptime && tree.kind(body_node) == K::Block {
+        d.lift = d.liftable_asserts(body_node);
     }
     let root = if comptime {
         let v = d.expr(entity.node)?;
@@ -1081,6 +1085,16 @@ pub(super) struct ClosureState {
     pub(super) captures: Vec<(OuterKey, ClosureCapture)>,
 }
 
+/// The leading asserts of a body that count as its `pre`.
+#[derive(Clone, Copy)]
+struct Lift {
+    body: NodeId,
+    /// The statements `from..to` of the body: the asserts, after any `pre` and `post` clauses.
+    from: usize,
+    to: usize,
+    unchecked: bool,
+}
+
 pub(super) struct Desugarer<'a> {
     pub(super) s: &'a Session,
     /// The function (or computed expression) desugared.
@@ -1173,6 +1187,7 @@ pub(super) struct Desugarer<'a> {
     stages: &'a crate::units::Stages,
     /// The headers read and not made yet.
     need: &'a std::cell::RefCell<Vec<crate::units::Key>>,
+    lift: Option<Lift>,
 }
 
 /// A pattern's tests (all must hold, in order: a later one may read what an earlier one checked) and its bindings.
@@ -1944,6 +1959,68 @@ impl<'a> Desugarer<'a> {
 
     // MARK: Statements
 
+    /// The leading `assert`s of the body `block` that count as the function's `pre`: where it is to be proved, each one before
+    /// any other statement whose condition only reads integer and `bool` parameters.
+    fn liftable_asserts(&self, block: NodeId) -> Option<Lift> {
+        use crate::workspace::Verify;
+        let proved = match self.s.build.verify {
+            Verify::Marked => self.h.verified,
+            Verify::All => !self.h.is_test && self.h.is_plain,
+            Verify::Off => false,
+        };
+        if !proved {
+            return None;
+        }
+        let t = self.tree;
+        let statements = t.nodes(block).count();
+        let from = t.nodes(block).take_while(|&st| matches!(t.kind(st), K::Pre | K::Post)).count();
+        let to = from + t.nodes(block).skip(from).take_while(|&st| self.is_liftable_assert(st)).count();
+        // a body of asserts only proves nothing by them, and has no statement to close the bracket at
+        (to > from && to < statements).then(|| Lift { body: block, from, to, unchecked: !self.s.build.safety_checks })
+    }
+
+    fn is_liftable_assert(&self, st: NodeId) -> bool {
+        let t = self.tree;
+        let call = if t.kind(st) == K::Discard { t.child(st, 0) } else { st };
+        if t.kind(call) != K::Call || t.kind(t.child(call, 0)) != K::Name || !self.is_core_assert(t.child(call, 0)) {
+            return false;
+        }
+        let Some(cond) = t.nodes(call).nth(1) else { return false };
+        let cond = if t.kind(cond) == K::NamedArg { t.child(cond, 1) } else { cond };
+        self.reads_only_params(cond)
+    }
+
+    /// Whether `callee` names the library's own `assert`.
+    fn is_core_assert(&self, callee: NodeId) -> bool {
+        let Some(name) = self.ident(callee) else { return false };
+        let crate::names::scope::Lookup::Found(ids) = crate::names::scope::lookup(&self.s.sources, &self.s.entities, self.file, name)
+        else {
+            return false;
+        };
+        ids.iter().any(|&f| {
+            let package = self.s.sources.get(self.s.entities.get(f).file).package;
+            (Some(package) == self.s.workspace.core || Some(package) == self.s.workspace.std)
+                && matches!(self.s.entities.header(f), Some(Header::Function(h)) if h.semantics.check.as_deref() == Some("safety"))
+        })
+    }
+
+    /// Whether `n` is built of literals, integer and `bool` parameters and operators alone: it can't call anything or fail to
+    /// be asked at the start of the function.
+    fn reads_only_params(&self, n: NodeId) -> bool {
+        let t = self.tree;
+        match t.kind(n) {
+            K::Int | K::Bool => true,
+            K::Paren | K::Prefix => t.nodes(n).all(|c| self.reads_only_params(c)),
+            K::Binary => self.ident(n) != Some(self.s.common.coalesce) && t.nodes(n).all(|c| self.reads_only_params(c)),
+            K::Name => self.ident(n).is_some_and(|name| {
+                self.h.params.iter().any(|p| {
+                    p.name == name && matches!(self.s.types.get(p.ty), Type::Int { lanes: 1, .. } | Type::Index { .. } | Type::Mask { lanes: 1, .. })
+                })
+            }),
+            _ => false,
+        }
+    }
+
     /// A block: its statements, and its last expression as its value; its `defer`s and automatic `@drop`s run at its end.
     pub(super) fn block(&mut self, n: NodeId) -> Result<CoreId, String> {
         let t = self.tree;
@@ -1957,6 +2034,19 @@ impl<'a> Desugarer<'a> {
         let depth = self.block_depth;
         let result = (|| {
             for (i, &st) in stmts.iter().enumerate() {
+                let lift = self.lift.filter(|l| l.body == n);
+                if let Some(lift) = lift
+                    && i == lift.from
+                {
+                    let unit = self.unit();
+                    out.push(self.node(Kind::Lifting { begin: true, unchecked: lift.unchecked }, unit, st));
+                }
+                if let Some(lift) = lift
+                    && i == lift.to
+                {
+                    let unit = self.unit();
+                    out.push(self.node(Kind::Lifting { begin: false, unchecked: false }, unit, st));
+                }
                 if t.kind(st) == K::Defer {
                     self.defers.push((depth, Deferred::Stmt(t.child(st, 0)), self.inline_frames.len()));
                     continue;
@@ -2483,7 +2573,7 @@ impl<'a> Desugarer<'a> {
             // `pre c`: checked on entry in every build, until a checker has proved it
             K::Pre => {
                 let cond = self.expr(t.child(n, 0))?;
-                Ok(self.node(Kind::Assert { cond, msg: None, loc: None, labels: Box::default(), clause: Some("contract.requires") }, unit, n))
+                Ok(self.node(Kind::Assert { cond, msg: None, loc: None, labels: Box::default(), clause: Some("contract.requires"), stripped: false }, unit, n))
             }
             // `post c`: lowered at every return, with `result` bound to what is returned
             K::Post => {
@@ -2492,7 +2582,7 @@ impl<'a> Desugarer<'a> {
                 let local = self.local(binder, ty);
                 let entry = self.keep_olds(t.child(n, 1))?;
                 let cond = self.expr(t.child(n, 1))?;
-                let kind = Kind::Assert { cond, msg: None, loc: None, labels: Box::default(), clause: Some("contract.ensures") };
+                let kind = Kind::Assert { cond, msg: None, loc: None, labels: Box::default(), clause: Some("contract.ensures"), stripped: false };
                 let check = self.node(kind, unit, n);
                 self.posts.push((local, check));
                 if entry.is_empty() {

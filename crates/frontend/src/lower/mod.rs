@@ -128,7 +128,7 @@ pub fn proof_roots(fe: &Frontend, files: &[FileId]) -> Vec<EntityId> {
         .filter(|&e| {
             unused && matches!(fe.session.entities.header(e), Some(Header::Function(h)) if match verify {
                 Verify::Marked => h.verified,
-                Verify::All => h.is_plain,
+                Verify::All => h.is_plain && !h.is_test,
                 Verify::Off => false,
             })
         })
@@ -143,9 +143,9 @@ fn functions_of<'a>(fe: &'a Frontend, files: &'a [FileId]) -> impl Iterator<Item
 }
 
 /// The proofs of a check, which builds nothing: what `main` and the exported functions of `program` reach is lowered and proved,
-/// where `files` have anything to prove.
+/// where there is anything to prove.
 pub fn prove(fe: &mut Frontend, program: FileId, files: &[FileId]) -> Result<(), String> {
-    if fe.session.build.verify == Verify::Off || !fe.has_proofs(files) {
+    if fe.session.build.verify == Verify::Off || !fe.has_proofs() {
         return Ok(());
     }
     let mut roots = proof_roots(fe, files);
@@ -729,14 +729,17 @@ impl LowerSession {
                     .iter()
                     .filter(|(inst, _)| {
                         let package = s.sources.get(s.entities.get(inst.f).file).package;
-                        Some(package) != s.workspace.std && Some(package) != s.workspace.core
+                        Some(package) != s.workspace.std
+                            && Some(package) != s.workspace.core
+                            && !matches!(s.entities.header(inst.f), Some(Header::Function(h)) if h.is_test)
                     })
                     .map(|(_, symbol)| symbol.clone())
                     .collect()
             });
-            verify_contracts(&mut built, all, &s.consumer).map_err(LowerStop::Fail)?;
+            verify_contracts(&mut built, all, s.build.proof_cache.clone(), &s.consumer).map_err(LowerStop::Fail)?;
         }
-        if s.build.proving {
+        // every check is written into the IR; the ones this build leaves out go now, after any proofs of them
+        if !s.build.safety_checks || !s.build.keeps_debug_checks() {
             strip_checks(&mut built, !s.build.safety_checks, &s.consumer).map_err(LowerStop::Fail)?;
         }
         coro_split(&mut built, &s.consumer).map_err(LowerStop::Fail)?;
@@ -917,10 +920,10 @@ fn check_before_split(built: &Built, pass: dil_context::ThreadContextPass, consu
 }
 
 /// Proves the functions marked `verified`, or the ones named.
-fn verify_contracts(built: &mut Built, functions: Option<Vec<String>>, consumer: &Arc<dyn Consumer>) -> Result<(), String> {
+fn verify_contracts(built: &mut Built, functions: Option<Vec<String>>, cache: Option<std::path::PathBuf>, consumer: &Arc<dyn Consumer>) -> Result<(), String> {
     let codes = dark_lang_diagnostics::code_registry();
     let mut manager = PassManager::new();
-    manager.add(dark_lang_dil::parser::passes::VerifyContractsPass { functions });
+    manager.add(dark_lang_dil::parser::passes::VerifyContractsPass { functions, cache });
     manager
         .run(&built.ctx, &mut built.module, consumer, &codes)
         .map(|_| ())

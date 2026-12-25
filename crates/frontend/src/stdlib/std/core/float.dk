@@ -274,7 +274,7 @@ extend $T where Floating(T) {
     to :: fn(self, @written $U: type) -> U where Integer(U) && sameFloatLaneShape(T, U) {
         #if T.Info.lanes == 1 && !T.Info.flags.scalable {
             // a `within` target is checked in every build: the compiler takes its range as true from here on
-            checked: T = #if (U != Base(U) || ((info().isDebug() || info().isTest()) && info().safetyChecks) || info().proving) && U.Info.bits <= 1023 {
+            checked: T = #if U.Info.bits <= 1023 {
                 // in `f32` where the bounds are exact in it, so this runs on a GPU without `f64`
                 ok: bool = #if T.Info.bits <= 32 && U.Info.bits <= 127 {
                     inIntRange(floatAsF32(self.trunc()), Base(U))

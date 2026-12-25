@@ -267,7 +267,8 @@ pub fn synthesize_doctest_source(doctest: &Doctest, module_defines_assert: bool)
     });
     let snippet_defines_assert = transformed.lines().any(|l| {
         let t = l.trim_start();
-        t.starts_with("assert ::") || t.starts_with("assert::")
+        // or imports the library's own, which takes a message
+        t.starts_with("assert ::") || t.starts_with("assert::") || t.starts_with("use std.core.assert")
     });
 
     let mut out = String::new();

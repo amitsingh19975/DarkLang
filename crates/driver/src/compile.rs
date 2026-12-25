@@ -424,6 +424,9 @@ impl JobConfig {
             _ => dark_lang_frontend::workspace::Verify::Marked,
         };
         build.verify_unused = self.verify_unused;
+        if crate::cache::is_disabled() {
+            build.proof_cache = None;
+        }
         if let Some(link_libc) = self.link_libc {
             build.link_libc = link_libc;
         }
@@ -1267,8 +1270,7 @@ pub(crate) fn compile_artifact_in_process(
         return Err(format!("the build is stuck: {report:?}"));
     }
     emit_phase(event_tx, 2, file_name);
-    fe.prepare_proofs(&app_files);
-    if cfg.verify == 2 && fe.has_proofs(&app_files) {
+    if cfg.verify == 2 && fe.has_proofs() {
         eprintln!("note: the proofs were skipped (verify is off)");
     }
 

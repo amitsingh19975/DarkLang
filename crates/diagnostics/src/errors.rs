@@ -1248,6 +1248,11 @@ pub mod diganostic_error {
             msg: ["the " code("Ptr(Context)") " parameter of " code(name) " is not its last"]
             , class: User
         };
+        NotInCheck("E383") {
+            msg: [code("isStripped()") " is asked outside a function marked as a check"]
+            , help: ["mark the macro " code("@semantics(check(safety))")]
+            , class: User
+        };
         UnsafeIr("E377", name: &str) {
             msg: [code(name) " assumes something in its IR and is not " code("@unsafe")]
             , help: ["mark it " code("@unsafe") ": if what it assumes is false, the behaviour is undefined"]

@@ -29,7 +29,7 @@ impl<'a> Checker<'a> {
     /// Checks whether a call to `f` (which has `h.has_code_params && h.returns_code`) should auto-expand as a
     /// compile-time `Code` macro (`#insert(f(#code { arg }, ...))`) or be checked as a regular compile-time value
     /// call returning `Code` (when all supplied `Code` arguments are already `Code`-typed, e.g. `assert(cond, ...)`
-    /// inside `debugAssert` or `c := assert(#code { x })`).
+    /// inside `assert` or `c := assert(#code { x })`).
     ///
     /// Returns `Some(visit)` when handled as a macro expansion (or waiting/errored), or `None` to fall through to
     /// normal call checking.

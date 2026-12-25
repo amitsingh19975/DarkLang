@@ -1599,6 +1599,7 @@ impl<'a> Desugarer<'a> {
                     // Extract optional `loc = ...` and `labels = [...]` named metadata arguments.
                     let mut explicit_loc: Option<super::core::CtSpanLoc> = None;
                     let mut labels: Vec<super::core::AssertLabel> = Vec::new();
+                    let mut stripped = false;
                     for a in t.nodes(n).skip(1) {
                         if t.kind(a) != K::NamedArg {
                             continue;
@@ -1608,6 +1609,8 @@ impl<'a> Desugarer<'a> {
                         let val_node = t.child(a, 1);
                         if key == "loc" {
                             explicit_loc = self.desugar_ct_loc(val_node);
+                        } else if key == "stripped" {
+                            stripped = true;
                         } else if key == "labels" {
                             self.desugar_assert_labels(val_node, &mut labels)?;
                         }
@@ -1640,6 +1643,7 @@ impl<'a> Desugarer<'a> {
                         loc: explicit_loc,
                         labels: labels.into_boxed_slice(),
                         clause: None,
+                        stripped,
                     };
                     if let Some(orig) = assert_at {
                         self.nodes.push(super::core::Node { kind, ty, at: orig });
@@ -4660,6 +4664,7 @@ impl<'a> Desugarer<'a> {
         };
         let mut child = Desugarer {
             olds: Vec::new(),
+            lift: None,
             default_owner: None,
             posts: Vec::new(),
             s: self.s,
@@ -5439,6 +5444,7 @@ impl<'a> Desugarer<'a> {
 
         let mut child = Desugarer {
             olds: Vec::new(),
+            lift: None,
             default_owner: None,
             posts: Vec::new(),
             s: self.s,

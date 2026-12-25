@@ -249,7 +249,7 @@ extend $T where Integer(T) {
         base: Base(U) = rawIntCast(v, Base(U))
         #if T.Info.lanes == 1 && !T.Info.flags.scalable {
             // a `within` target is checked in every build: the compiler takes its range as true from here on
-            checked: Base(U) = #if (U != Base(U) || ((info().isDebug() || info().isTest()) && info().safetyChecks) || info().proving) && intCastNeedsCheck(
+            checked: Base(U) = #if intCastNeedsCheck(
                 T,
                 U,
             ) {
@@ -765,20 +765,12 @@ extend $T where Signed(T) {
     /// ```
     @inline
     clamp :: fn(self, lo: Base(T), hi: Base(T)) -> Base(T) where T.Info.lanes == 1 {
-        #if ((info().isDebug() || info().isTest()) && info().safetyChecks || info().proving) {
-            return #ir(!U = Base(T)) {
-                %ok = arith.cmpi sle, %lo, %hi : U
-                cf.assert %ok, "clamp requires lo <= hi" {debugCheck}
-                %a = arith.maxsi %self, %lo : U
-                %r = arith.minsi %a, %hi : U
-                scf.yield %r : U
-            }
-        } else {
-            return #ir(!U = Base(T)) {
-                %a = arith.maxsi %self, %lo : U
-                %r = arith.minsi %a, %hi : U
-                scf.yield %r : U
-            }
+        return #ir(!U = Base(T)) {
+            %ok = arith.cmpi sle, %lo, %hi : U
+            cf.assert %ok, "clamp requires lo <= hi" {debugCheck}
+            %a = arith.maxsi %self, %lo : U
+            %r = arith.minsi %a, %hi : U
+            scf.yield %r : U
         }
     }
 
@@ -835,8 +827,9 @@ extend $T where Signed(T) {
     /// ```
     @inline
     abs :: fn(self) -> Base(T) {
-        #if ((info().isDebug() || info().isTest()) && info().safetyChecks || info().proving) && T.Info.lanes == 1 && !T.Info.flags.scalable {
-            return #ir(!U = Base(T), %bm1 = (T.Info.bits - 1).to(Base(T), .wrap)) {
+        #if T.Info.lanes == 1 && !T.Info.flags.scalable {
+            return #ir(!U = Base(T), #top = (T.Info.bits - 1).to(Base(T), .wrap)) {
+                %bm1 = "arith.constant"() {value = #top} : () -> U
                 %one = arith.constant 1 : U
                 %min = arith.shli %one, %bm1 : U
                 %ok = arith.cmpi ne, %self, %min : U
@@ -979,20 +972,12 @@ extend $T where Unsigned(T) {
     /// ```
     @inline
     clamp :: fn(self, lo: Base(T), hi: Base(T)) -> Base(T) where T.Info.lanes == 1 {
-        #if ((info().isDebug() || info().isTest()) && info().safetyChecks || info().proving) {
-            return #ir(!U = Base(T)) {
-                %ok = arith.cmpi ule, %lo, %hi : U
-                cf.assert %ok, "clamp requires lo <= hi" {debugCheck}
-                %a = arith.maxui %self, %lo : U
-                %r = arith.minui %a, %hi : U
-                scf.yield %r : U
-            }
-        } else {
-            return #ir(!U = Base(T)) {
-                %a = arith.maxui %self, %lo : U
-                %r = arith.minui %a, %hi : U
-                scf.yield %r : U
-            }
+        return #ir(!U = Base(T)) {
+            %ok = arith.cmpi ule, %lo, %hi : U
+            cf.assert %ok, "clamp requires lo <= hi" {debugCheck}
+            %a = arith.maxui %self, %lo : U
+            %r = arith.minui %a, %hi : U
+            scf.yield %r : U
         }
     }
 
@@ -1077,10 +1062,8 @@ extend $T where Unsigned(T) && T.Info.lanes == 1 {
             return 1
         }
         lz := (self -% 1).leadingZeros()
-        #if ((info().isDebug() || info().isTest()) && info().safetyChecks || info().proving) {
-            #ir(%ok = lz != 0) -> () {
-                cf.assert %ok, "nextPowerOfTwo overflow" {debugCheck}
-            }
+        #ir(%ok = lz != 0) -> () {
+            cf.assert %ok, "nextPowerOfTwo overflow" {debugCheck}
         }
         if lz == 0 {
             return 0
@@ -1175,10 +1158,8 @@ extend $T where Unsigned(T) && T.Info.lanes == 1 {
     /// ```
     @inline
     ilog2 :: fn(self) -> usize {
-        #if ((info().isDebug() || info().isTest()) && info().safetyChecks || info().proving) {
-            #ir(%ok = self != 0) -> () {
-                cf.assert %ok, "ilog2 of zero" {debugCheck}
-            }
+        #ir(%ok = self != 0) -> () {
+            cf.assert %ok, "ilog2 of zero" {debugCheck}
         }
         return (T.Info.bits - 1) - self.leadingZeros()
     }
@@ -1197,10 +1178,8 @@ extend $T where Signed(T) && T.Info.lanes == 1 {
     /// Base-2 logarithm rounded down; traps if `self <= 0` in debug/test builds.
     @inline
     ilog2 :: fn(self) -> usize {
-        #if ((info().isDebug() || info().isTest()) && info().safetyChecks || info().proving) {
-            #ir(%ok = self > 0) -> () {
-                cf.assert %ok, "ilog2 of non-positive integer" {debugCheck}
-            }
+        #ir(%ok = self > 0) -> () {
+            cf.assert %ok, "ilog2 of non-positive integer" {debugCheck}
         }
         return (T.Info.bits - 1) - self.leadingZeros()
     }
@@ -1830,7 +1809,7 @@ extend $T: Add where Unsigned(T) {
     Output :: Base(Self)
     @inline
     add :: fn(in self, rhs: in Self) -> Base(Self) {
-        #if ((info().isDebug() || info().isTest()) && info().safetyChecks || info().proving) && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+        #if Self.Info.lanes == 1 && !Self.Info.flags.scalable {
             #if Self.Info.bits <= 128 {
                 return unsafe { #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
                     %p = llvm.intr.uadd.with.overflow %a, %b : T
@@ -1878,7 +1857,7 @@ extend $T: Add where Signed(T) {
     Output :: Base(Self)
     @inline
     add :: fn(in self, rhs: in Self) -> Base(Self) {
-        #if ((info().isDebug() || info().isTest()) && info().safetyChecks || info().proving) && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+        #if Self.Info.lanes == 1 && !Self.Info.flags.scalable {
             #if Self.Info.bits <= 128 {
                 return unsafe { #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
                     %p = llvm.intr.sadd.with.overflow %a, %b : T
@@ -1913,7 +1892,7 @@ extend $T: Sub where Unsigned(T) {
     Output :: Base(Self)
     @inline
     sub :: fn(in self, rhs: in Self) -> Base(Self) {
-        #if ((info().isDebug() || info().isTest()) && info().safetyChecks || info().proving) && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+        #if Self.Info.lanes == 1 && !Self.Info.flags.scalable {
             #if Self.Info.bits <= 128 {
                 return unsafe { #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
                     %p = llvm.intr.usub.with.overflow %a, %b : T
@@ -1948,7 +1927,7 @@ extend $T: Sub where Signed(T) {
     Output :: Base(Self)
     @inline
     sub :: fn(in self, rhs: in Self) -> Base(Self) {
-        #if ((info().isDebug() || info().isTest()) && info().safetyChecks || info().proving) && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+        #if Self.Info.lanes == 1 && !Self.Info.flags.scalable {
             #if Self.Info.bits <= 128 {
                 return unsafe { #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
                     %p = llvm.intr.ssub.with.overflow %a, %b : T
@@ -1983,7 +1962,7 @@ extend $T: Mul where Unsigned(T) {
     Output :: Base(Self)
     @inline
     mul :: fn(in self, rhs: in Self) -> Base(Self) {
-        #if ((info().isDebug() || info().isTest()) && info().safetyChecks || info().proving) && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+        #if Self.Info.lanes == 1 && !Self.Info.flags.scalable {
             #if Self.Info.bits <= 128 {
                 return unsafe { #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
                     %p = llvm.intr.umul.with.overflow %a, %b : T
@@ -2018,7 +1997,7 @@ extend $T: Mul where Signed(T) {
     Output :: Base(Self)
     @inline
     mul :: fn(in self, rhs: in Self) -> Base(Self) {
-        #if ((info().isDebug() || info().isTest()) && info().safetyChecks || info().proving) && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+        #if Self.Info.lanes == 1 && !Self.Info.flags.scalable {
             #if Self.Info.bits <= 128 {
                 return unsafe { #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
                     %p = llvm.intr.smul.with.overflow %a, %b : T
@@ -2168,7 +2147,7 @@ extend $T: Div where Unsigned(T) {
     Output :: Base(Self)
     @inline
     div :: fn(in self, rhs: in Self) -> Base(Self) {
-        #if ((info().isDebug() || info().isTest()) && info().safetyChecks || info().proving) && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+        #if Self.Info.lanes == 1 && !Self.Info.flags.scalable {
             #if Self.Info.bits <= 128 {
                 return #ir(!T = Base(Self), %a = self, %b = rhs) {
                     %zero = arith.constant 0 : T
@@ -2200,9 +2179,10 @@ extend $T: Div where Signed(T) {
     Output :: Base(Self)
     @inline
     div :: fn(in self, rhs: in Self) -> Base(Self) {
-        #if ((info().isDebug() || info().isTest()) && info().safetyChecks || info().proving) && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+        #if Self.Info.lanes == 1 && !Self.Info.flags.scalable {
             #if Self.Info.bits <= 128 {
-                return #ir(!T = Base(Self), %a = self, %b = rhs, %bm1 = (Self.Info.bits - 1).to(Base(Self), .wrap), %t = true) {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, #top = (Self.Info.bits - 1).to(Base(Self), .wrap), %t = true) {
+                    %bm1 = "arith.constant"() {value = #top} : () -> T
                     %zero = arith.constant 0 : T
                     %one = arith.constant 1 : T
                     %ones = arith.constant -1 : T
@@ -2218,7 +2198,8 @@ extend $T: Div where Signed(T) {
                     scf.yield %r : T
                 }
             } else {
-                return #ir(!T = Base(Self), %a = self, %b = rhs, %bm1 = (Self.Info.bits - 1).to(Base(Self), .wrap), %t = true) {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, #top = (Self.Info.bits - 1).to(Base(Self), .wrap), %t = true) {
+                    %bm1 = "arith.constant"() {value = #top} : () -> T
                     %zero = arith.constant 0 : T
                     %one = arith.constant 1 : T
                     %ones = arith.constant -1 : T
@@ -2248,7 +2229,7 @@ extend $T: Rem where Unsigned(T) {
     Output :: Base(Self)
     @inline
     rem :: fn(in self, rhs: in Self) -> Base(Self) {
-        #if ((info().isDebug() || info().isTest()) && info().safetyChecks || info().proving) && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+        #if Self.Info.lanes == 1 && !Self.Info.flags.scalable {
             #if Self.Info.bits <= 128 {
                 return #ir(!T = Base(Self), %a = self, %b = rhs) {
                     %zero = arith.constant 0 : T
@@ -2280,9 +2261,10 @@ extend $T: Rem where Signed(T) {
     Output :: Base(Self)
     @inline
     rem :: fn(in self, rhs: in Self) -> Base(Self) {
-        #if ((info().isDebug() || info().isTest()) && info().safetyChecks || info().proving) && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+        #if Self.Info.lanes == 1 && !Self.Info.flags.scalable {
             #if Self.Info.bits <= 128 {
-                return #ir(!T = Base(Self), %a = self, %b = rhs, %bm1 = (Self.Info.bits - 1).to(Base(Self), .wrap), %t = true) {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, #top = (Self.Info.bits - 1).to(Base(Self), .wrap), %t = true) {
+                    %bm1 = "arith.constant"() {value = #top} : () -> T
                     %zero = arith.constant 0 : T
                     %one = arith.constant 1 : T
                     %ones = arith.constant -1 : T
@@ -2298,7 +2280,8 @@ extend $T: Rem where Signed(T) {
                     scf.yield %r : T
                 }
             } else {
-                return #ir(!T = Base(Self), %a = self, %b = rhs, %bm1 = (Self.Info.bits - 1).to(Base(Self), .wrap), %t = true) {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, #top = (Self.Info.bits - 1).to(Base(Self), .wrap), %t = true) {
+                    %bm1 = "arith.constant"() {value = #top} : () -> T
                     %zero = arith.constant 0 : T
                     %one = arith.constant 1 : T
                     %ones = arith.constant -1 : T
@@ -2381,16 +2364,18 @@ extend $T: Shl where Unsigned(T) {
     Output :: Base(Self)
     @inline
     shl :: fn(in self, rhs: in Self) -> Base(Self) {
-        #if ((info().isDebug() || info().isTest()) && info().safetyChecks || info().proving) && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+        #if Self.Info.lanes == 1 && !Self.Info.flags.scalable {
             #if Self.Info.bits <= 128 {
-                return #ir(!T = Base(Self), %a = self, %b = rhs, %bits = Self.Info.bits.to(Base(Self), .wrap)) {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, #width = Self.Info.bits.to(Base(Self), .wrap)) {
+                    %bits = "arith.constant"() {value = #width} : () -> T
                     %ok = arith.cmpi ult, %b, %bits : T
                     cf.assert %ok, f"shift amount out of range: {%a:u} << {%b:u} (width {%bits:u})" {debugCheck}
                     %r = arith.shli %a, %b : T
                     scf.yield %r : T
                 }
             } else {
-                return #ir(!T = Base(Self), %a = self, %b = rhs, %bits = Self.Info.bits.to(Base(Self), .wrap)) {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, #width = Self.Info.bits.to(Base(Self), .wrap)) {
+                    %bits = "arith.constant"() {value = #width} : () -> T
                     %ok = arith.cmpi ult, %b, %bits : T
                     cf.assert %ok, "shift amount out of range" {debugCheck}
                     %r = arith.shli %a, %b : T
@@ -2411,16 +2396,18 @@ extend $T: Shl where Signed(T) {
     Output :: Base(Self)
     @inline
     shl :: fn(in self, rhs: in Self) -> Base(Self) {
-        #if ((info().isDebug() || info().isTest()) && info().safetyChecks || info().proving) && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+        #if Self.Info.lanes == 1 && !Self.Info.flags.scalable {
             #if Self.Info.bits <= 128 {
-                return #ir(!T = Base(Self), %a = self, %b = rhs, %bits = Self.Info.bits.to(Base(Self), .wrap)) {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, #width = Self.Info.bits.to(Base(Self), .wrap)) {
+                    %bits = "arith.constant"() {value = #width} : () -> T
                     %ok = arith.cmpi ult, %b, %bits : T
                     cf.assert %ok, f"shift amount out of range: {%a} << {%b} (width {%bits})" {debugCheck}
                     %r = arith.shli %a, %b : T
                     scf.yield %r : T
                 }
             } else {
-                return #ir(!T = Base(Self), %a = self, %b = rhs, %bits = Self.Info.bits.to(Base(Self), .wrap)) {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, #width = Self.Info.bits.to(Base(Self), .wrap)) {
+                    %bits = "arith.constant"() {value = #width} : () -> T
                     %ok = arith.cmpi ult, %b, %bits : T
                     cf.assert %ok, "shift amount out of range" {debugCheck}
                     %r = arith.shli %a, %b : T
@@ -2460,16 +2447,18 @@ extend $T: Shr where Unsigned(T) {
     Output :: Base(Self)
     @inline
     shr :: fn(in self, rhs: in Self) -> Base(Self) {
-        #if ((info().isDebug() || info().isTest()) && info().safetyChecks || info().proving) && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+        #if Self.Info.lanes == 1 && !Self.Info.flags.scalable {
             #if Self.Info.bits <= 128 {
-                return #ir(!T = Base(Self), %a = self, %b = rhs, %bits = Self.Info.bits.to(Base(Self), .wrap)) {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, #width = Self.Info.bits.to(Base(Self), .wrap)) {
+                    %bits = "arith.constant"() {value = #width} : () -> T
                     %ok = arith.cmpi ult, %b, %bits : T
                     cf.assert %ok, f"shift amount out of range: {%a:u} >> {%b:u} (width {%bits:u})" {debugCheck}
                     %r = arith.shrui %a, %b : T
                     scf.yield %r : T
                 }
             } else {
-                return #ir(!T = Base(Self), %a = self, %b = rhs, %bits = Self.Info.bits.to(Base(Self), .wrap)) {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, #width = Self.Info.bits.to(Base(Self), .wrap)) {
+                    %bits = "arith.constant"() {value = #width} : () -> T
                     %ok = arith.cmpi ult, %b, %bits : T
                     cf.assert %ok, "shift amount out of range" {debugCheck}
                     %r = arith.shrui %a, %b : T
@@ -2490,16 +2479,18 @@ extend $T: Shr where Signed(T) {
     Output :: Base(Self)
     @inline
     shr :: fn(in self, rhs: in Self) -> Base(Self) {
-        #if ((info().isDebug() || info().isTest()) && info().safetyChecks || info().proving) && Self.Info.lanes == 1 && !Self.Info.flags.scalable {
+        #if Self.Info.lanes == 1 && !Self.Info.flags.scalable {
             #if Self.Info.bits <= 128 {
-                return #ir(!T = Base(Self), %a = self, %b = rhs, %bits = Self.Info.bits.to(Base(Self), .wrap)) {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, #width = Self.Info.bits.to(Base(Self), .wrap)) {
+                    %bits = "arith.constant"() {value = #width} : () -> T
                     %ok = arith.cmpi ult, %b, %bits : T
                     cf.assert %ok, f"shift amount out of range: {%a} >> {%b} (width {%bits})" {debugCheck}
                     %r = arith.shrsi %a, %b : T
                     scf.yield %r : T
                 }
             } else {
-                return #ir(!T = Base(Self), %a = self, %b = rhs, %bits = Self.Info.bits.to(Base(Self), .wrap)) {
+                return #ir(!T = Base(Self), %a = self, %b = rhs, #width = Self.Info.bits.to(Base(Self), .wrap)) {
+                    %bits = "arith.constant"() {value = #width} : () -> T
                     %ok = arith.cmpi ult, %b, %bits : T
                     cf.assert %ok, "shift amount out of range" {debugCheck}
                     %r = arith.shrsi %a, %b : T

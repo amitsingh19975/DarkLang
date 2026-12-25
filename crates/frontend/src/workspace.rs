@@ -133,8 +133,8 @@ pub struct BuildConfig {
     pub verify: Verify,
     /// Whether a function nothing calls is proved too (`verifyUnused` in `workspace.dk`).
     pub verify_unused: bool,
-    /// Set by `Frontend::prepare_proofs`: there is something to prove and this build leaves checks out.
-    pub proving: bool,
+    /// Where proofs are remembered; `None` proves afresh.
+    pub proof_cache: Option<std::path::PathBuf>,
     /// The fast-math flags the build allows float code to use (`core.build.info().fastMath`); none by default.
     pub fast_math: dark_lang_dil::parser::dialects::arith::fastmath::FastMath,
     /// Capabilities granted to this build unit (`core.compiler.info().permissions`).
@@ -166,7 +166,7 @@ impl BuildConfig {
             safety_checks: Self::default_safety_checks(BuildMode::Debug),
             verify: Verify::Marked,
             verify_unused: false,
-            proving: false,
+            proof_cache: dark_lang_dil::parser::passes::proof_cache_dir(),
             fast_math: Default::default(),
             permissions: BuildPermissions::all(),
             defines: FastMap::default(),

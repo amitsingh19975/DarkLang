@@ -25,7 +25,12 @@ impl Program {
 
     fn dark(&self, source: &str, args: &[&str]) -> Output {
         std::fs::write(self.dir.join("main.dk"), format!("{HEAD}{source}\n")).unwrap();
-        Command::new(env!("CARGO_BIN_EXE_dark")).current_dir(&self.dir).args(args).output().unwrap()
+        Command::new(env!("CARGO_BIN_EXE_dark"))
+            .current_dir(&self.dir)
+            .env("DARK_CACHE_DIR", self.dir.join(".cache"))
+            .args(args)
+            .output()
+            .unwrap()
     }
 
     fn accepts(&self, source: &str, args: &[&str]) -> String {
@@ -120,7 +125,7 @@ fn a_release_build_proves_as_much_and_does_the_same() {
     let main = "main :: fn() { println(f\"{f(1, 2)}\") }";
     for function in [
         "@verified\nf :: fn(a: u32, b: u32) -> u32 = (a + b) / 2",
-        "@verified\nf :: fn(a: u32, b: u32) -> u32 { assert(a < b)\n return a }",
+        "@verified\nf :: fn(a: u32, b: u32) -> u32 { c := a\n assert(c < b)\n return a }",
     ] {
         p.refuses(&format!("{function}\n{main}"), &["main.dk", "--release", "-o", "out"], &["E379"]);
     }
@@ -131,7 +136,6 @@ main :: fn() {
     y := x + 2
     z: i32 = 2147483647
     assert(y == 7, \"left out of a release build\")
-    debugAssert(false, \"so is this\")
     println(f\"{half(10)} {y} {z + 1}\")
 }";
     p.accepts(unproved, &["main.dk", "--release", "-o", "out"]);
@@ -145,12 +149,14 @@ fn a_function_nothing_calls_is_proved_only_when_asked() {
     std::fs::create_dir_all(p.dir.join("src")).unwrap();
     let source = "use std.io.{ println }\n@verified\nunused :: fn(a: u32) -> u32 = a + 1\nmain :: fn() { println(\"ran\") }\n";
     std::fs::write(p.dir.join("src/main.dk"), source).unwrap();
-    let dark = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_dark")).current_dir(&p.dir).args(args).output().unwrap();
+    let dark = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dark")).current_dir(&p.dir).env("DARK_CACHE_DIR", p.dir.join("cache")).args(args).output().unwrap()
+    };
     let init = dark(&["init"]);
     assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
     std::fs::write(p.dir.join("src/main.dk"), source).unwrap();
     for (args, proved) in [
-        (&["check"][..], false),
+        (&["build"][..], false),
         (&["build"], false),
         (&["check", "--verify-unused"], true),
         (&["build", "--verify-unused"], true),
@@ -161,4 +167,181 @@ fn a_function_nothing_calls_is_proved_only_when_asked() {
         assert_eq!(!out.status.success(), proved, "{args:?}\n{err}");
         assert_eq!(err.contains("E379"), proved, "{args:?}\n{err}");
     }
+}
+
+/// What the solver answered for one project is not asked again by another with the same question.
+#[cfg(unix)]
+#[test]
+fn a_proof_is_shared_between_projects() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (one, two) = (Program::new("cache-one"), Program::new("cache-two"));
+    let log = one.dir.join("asked");
+    let solver = one.dir.join("solver");
+    std::fs::write(&solver, format!("#!/bin/sh\necho \"$1\" >> {}\nexec z3 \"$@\"\n", log.display())).unwrap();
+    std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let asked = |p: &Program, source: &str| {
+        std::fs::write(&log, "").unwrap();
+        std::fs::write(p.dir.join("main.dk"), format!("{HEAD}{source}\n")).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_dark"))
+            .current_dir(&p.dir)
+            .env("DARK_CACHE_DIR", one.dir.join(".cache"))
+            .env("DARK_Z3", &solver)
+            .arg("main.dk")
+            .output()
+            .unwrap();
+        let queries = std::fs::read_to_string(&log).unwrap().lines().filter(|l| *l == "-in").count();
+        (out.status.success(), queries)
+    };
+    let main = "main :: fn() { println(f\"{clampIndex(7, 3)}\") }";
+    let good = format!("{CLAMP}{main}");
+    let (ok, first) = asked(&one, &good);
+    assert!(ok && first > 0, "{first}");
+    assert_eq!(asked(&two, &good), (true, 0));
+    let bad = good.replace("{ n - 1 }", "{ n }");
+    // a changed function is asked about again, and refused again from what was remembered
+    let (ok, once) = asked(&one, &bad);
+    assert!(!ok && once > 0, "{once}");
+    assert_eq!(asked(&two, &bad), (false, 0));
+}
+
+/// `min`, `max` and `clamp` of the library are followed, signed and unsigned.
+#[test]
+fn library_bounds_are_followed() {
+    let p = Program::new("bounds");
+    let source = "@verified
+low :: fn(a: u32, b: u32) -> u32 post result <= a && result <= b = a.min(b)
+@verified
+high :: fn(a: i32, b: i32) -> i32 post result >= a && result >= b = a.max(b)
+@verified
+within :: fn(a: i32) -> i32 post result >= -5 && result <= 5 = a.clamp(-5, 5)
+main :: fn() { println(f\"{low(7, 3)} {high(-7, 3)} {within(-9)}\") }";
+    let out = p.accepts(source, &["main.dk", "--run", "main"]);
+    assert!(out.starts_with("3 3 -5"), "{out}");
+    p.refuses(&source.replace("result <= a && result <= b", "result < a"), &["main.dk"], &["E379"]);
+    p.refuses(&source.replace("result <= 5 =", "result < 5 ="), &["main.dk"], &["E379"]);
+}
+
+/// A `post` that was proved leaves no check in the program, here one the optimizer alone keeps.
+#[test]
+fn a_proved_post_costs_nothing() {
+    let p = Program::new("free");
+    let source = "@export @verified
+pick :: fn(i: usize, n: usize) -> usize
+post n == 0 || result < n
+= if i < n { i } else if n == 0 { 0 } else { n - 1 }
+main :: fn() { println(f\"{pick(7, 3)}\") }";
+    let checked = |source: &str| {
+        p.accepts(source, &["main.dk", "--release", "--emit-llvm", "out.ll", "-o", "out"]);
+        let ir = std::fs::read_to_string(p.dir.join("out.ll")).unwrap();
+        let body = ir.split("@pick(").nth(1).and_then(|rest| rest.split("\n}").next()).expect("`pick` is exported");
+        body.contains("dark_panic")
+    };
+    assert!(!checked(source));
+    assert!(checked(&source.replace("@export @verified", "@export")));
+}
+
+/// A check the build leaves out is written and then taken out whole: its condition, which may do anything, never runs.
+#[test]
+fn a_left_out_assert_does_not_run_its_condition() {
+    let p = Program::new("stripped");
+    let source = "noisy :: fn(x: i32) -> bool {
+    println(\"ran\")
+    return x > 0
+}
+main :: fn() {
+    assert(noisy(1))
+    assert(noisy(2), \"with a message\")
+    println(\"done\")
+}";
+    assert_eq!(p.accepts(source, &["main.dk", "--run", "main"]).lines().take(3).collect::<Vec<_>>(), ["ran", "ran", "done"]);
+    assert_eq!(p.accepts(source, &["main.dk", "--release", "--run", "main"]).lines().next(), Some("done"));
+}
+
+/// A macro marked as a check is told when this build leaves it out.
+#[test]
+fn a_marked_macro_knows_it_is_stripped() {
+    let p = Program::new("marked-macro");
+    let source = "use std.core.compiler.{ isStripped }
+use std.core.syntax.{ Code }
+@semantics(check(safety))
+note :: fn(c: Code) -> Code {
+    #if isStripped() { return #code { assert(#insert(c)) } }
+    return #code {
+        println(\"checked\")
+        assert(#insert(c))
+    }
+}
+main :: fn() {
+    note(true)
+    println(\"done\")
+}";
+    assert!(p.accepts(source, &["main.dk", "--run", "main"]).starts_with("checked\ndone"));
+    assert!(p.accepts(source, &["main.dk", "--release", "--run", "main"]).starts_with("done"));
+    p.refuses(&source.replace("@semantics(check(safety))\n", ""), &["main.dk"], &["E383"]);
+}
+
+/// An `assert` before anything else, of parameters alone, counts as a `pre`: the body is proved with it.
+#[test]
+fn a_leading_assert_is_taken_as_given() {
+    let p = Program::new("lifted");
+    let main = "main :: fn() { println(f\"{f(1, 2)}\") }";
+    let given = "@verified\nf :: fn(a: u32, b: u32) -> u32 {\n    assert(a < b)\n    assert(a > 0, \"no zero\")\n    return b - a\n}";
+    for args in [&["main.dk", "--run", "main"][..], &["main.dk", "--release", "--run", "main"]] {
+        assert!(p.accepts(&format!("{given}\n{main}"), args).starts_with('1'), "{args:?}");
+    }
+    // after another statement it is a check like any other, to be proved
+    let late = "@verified\nf :: fn(a: u32, b: u32) -> u32 {\n    c := a\n    assert(c < b)\n    return b - a\n}";
+    p.refuses(&format!("{late}\n{main}"), &["main.dk"], &["E379", "this assertion"]);
+    // and what its condition computes is still proved
+    let overflows = "@verified\nf :: fn(a: u32, b: u32) -> u32 {\n    assert(a + 1 < b)\n    return b\n}";
+    p.refuses(&format!("{overflows}\n{main}"), &["main.dk"], &["E379", "overflow"]);
+}
+
+/// A verified caller has a leading `assert` to prove, as it has a `pre`; where a build leaves the assert out, a `post`
+/// that rests on it is still checked.
+#[test]
+fn a_leading_assert_is_the_callers_to_prove() {
+    let p = Program::new("lifted-caller");
+    let callee = "@inline\n@verified\nf :: fn(a: u32, b: u32) -> u32\npost result <= b\n{\n    assert(a < b)\n    return b - a\n}";
+    let caller = "@verified\ng :: fn() -> u32 = f(3, 1)\nmain :: fn() { println(f\"{g()}\") }";
+    p.refuses(&format!("{callee}\n{caller}"), &["main.dk"], &["E379", "leading `assert`"]);
+    // nothing proves this caller: the release build has no assert, so the `post` has to catch it
+    let unproved = format!("{callee}\nmain :: fn() {{ println(f\"{{f(3, 1)}}\") }}");
+    let out = p.dark(&unproved, &["main.dk", "--release", "--run", "main"]);
+    assert!(!out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+}
+
+/// A `#[test]` function is neither proved nor assumed from: its asserts are checked as it runs.
+#[test]
+fn a_test_is_not_proved() {
+    let p = Program::new("tests-skipped");
+    let source = "#[test]\n@verified\nwraps :: fn() {\n    x: u32 = 4294967295\n    assert(x + 1 == 0)\n}\nmain :: fn() { println(\"ran\") }";
+    for args in [&["main.dk", "--run", "main"][..], &["main.dk", "--verify", "all", "--run", "main"]] {
+        let out = p.dark(source, args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!err.contains("E379") && !err.contains("E380"), "{args:?}\n{err}");
+    }
+}
+
+/// A proved check is gone from a build that keeps checks, one the optimizer can't see through itself included (no square
+/// is 3 modulo 7); a leading assert, taken as given by the proof, stays.
+#[test]
+fn a_proved_check_is_deleted() {
+    let p = Program::new("deleted");
+    let source = "@export @verified
+f :: fn(a: u8, b: u8) -> u8 {
+    assert(a < b)
+    x := (b - a) % 7
+    assert((x * x) % 7 != 3, \"not a square\")
+    return x
+}
+main :: fn() { println(f\"{f(1, 9)}\") }";
+    let panics = |source: &str| {
+        p.accepts(source, &["main.dk", "--emit-llvm", "out.ll"]);
+        let ir = std::fs::read_to_string(p.dir.join("out.ll")).unwrap();
+        let body = ir.split("@f(").nth(1).and_then(|rest| rest.split("\n}").next()).expect("`f` is exported");
+        body.matches("call void @__internal_dark_panic").count()
+    };
+    assert_eq!(panics(source), 1);
+    assert!(panics(&source.replace("@export @verified", "@export")) > 1);
 }

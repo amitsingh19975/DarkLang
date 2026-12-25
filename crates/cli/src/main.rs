@@ -1248,7 +1248,6 @@ fn run_frontend(args: &Args) {
         std::process::exit(1);
     }
     let t_imported = std::time::Instant::now();
-    fe.prepare_proofs(&files);
     if timing {
         eprintln!(
             "[timing] frontend: load_files={:.1}ms parse+declare+import={:.1}ms (files={})",

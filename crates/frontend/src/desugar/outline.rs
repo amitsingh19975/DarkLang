@@ -2059,13 +2059,13 @@ impl<'a> Desugarer<'a> {
             Kind::Unreachable => Kind::Unreachable,
             Kind::IntAssume(v) => Kind::IntAssume(self.clone_arm_into_child(*v, ctx)?),
             Kind::IntBase(v) => Kind::IntBase(self.clone_arm_into_child(*v, ctx)?),
-            Kind::Assert { cond, msg, loc, labels, clause } => {
+            Kind::Assert { cond, msg, loc, labels, clause, stripped } => {
                 let c = self.clone_arm_into_child(*cond, ctx)?;
                 let m = match msg {
                     Some(mv) => Some(self.clone_arm_into_child(*mv, ctx)?),
                     None => None,
                 };
-                Kind::Assert { cond: c, msg: m, loc: *loc, labels: labels.clone(), clause: *clause }
+                Kind::Assert { cond: c, msg: m, loc: *loc, labels: labels.clone(), clause: *clause, stripped: *stripped }
             }
             Kind::Panic { msg } => {
                 let m = match msg {
