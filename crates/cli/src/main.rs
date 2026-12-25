@@ -395,6 +395,10 @@ struct Args {
     #[arg(long, default_value_t = false)]
     verify_report: bool,
 
+    /// Delete the checks that cannot fail; `trap` keeps them and panics naming the prover if one ever does.
+    #[arg(long, value_name = "MODE", num_args = 0..=1, require_equals = true, default_missing_value = "on", value_parser = ["on", "trap"])]
+    check_elim: Option<String>,
+
     /// For a `.dk` program: the fast-math flags float code may use (`reassoc,nnan,ninf,nsz,arcp,contract,afn`; all of
     /// them with no value). `info().fastMath` says which are on.
     #[arg(long, value_name = "FLAGS", num_args = 0..=1, require_equals = true, default_missing_value = "fast")]
@@ -1098,6 +1102,9 @@ fn run_frontend(args: &Args) {
     let mut fe = Frontend::new(consumer.clone());
     if args.verify_report {
         dark_lang_frontend::workspace::enable_verify_report();
+    }
+    if let Some(mode) = &args.check_elim {
+        dark_lang_frontend::workspace::enable_check_elim(mode == "trap");
     }
     let mut build = BuildConfig::host();
     if let Some(spec) = &args.target {

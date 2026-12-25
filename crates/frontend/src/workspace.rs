@@ -106,6 +106,36 @@ pub enum Verify {
     Off,
 }
 
+/// Whether checks that cannot fail are deleted (`check-elim`, `doc/prover.md`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum CheckElim {
+    #[default]
+    Off,
+    On,
+    /// Keep them, and panic naming the prover if one it would have deleted ever fails.
+    Trap,
+}
+
+static CHECK_ELIM: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Has every build of this process run `check-elim` (`--check-elim`).
+pub fn enable_check_elim(trap: bool) {
+    CHECK_ELIM.store(if trap { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// What `--check-elim` asked for, else what `DARK_CHECK_ELIM` (`on`, `trap`) does: how the test suite is run with it.
+pub fn check_elim() -> CheckElim {
+    match CHECK_ELIM.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => CheckElim::On,
+        2 => CheckElim::Trap,
+        _ => match std::env::var("DARK_CHECK_ELIM").as_deref() {
+            Ok("on") => CheckElim::On,
+            Ok("trap") => CheckElim::Trap,
+            _ => CheckElim::Off,
+        },
+    }
+}
+
 static VERIFY_REPORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Has every build of this process report what its proofs took on trust (`--verify-report`).
@@ -142,6 +172,7 @@ pub struct BuildConfig {
     pub verify_unused: bool,
     /// Whether the proofs say what they took on trust (`--verify-report`).
     pub verify_report: bool,
+    pub check_elim: CheckElim,
     /// Where proofs are remembered; `None` proves afresh.
     pub proof_cache: Option<std::path::PathBuf>,
     /// The fast-math flags the build allows float code to use (`core.build.info().fastMath`); none by default.
@@ -176,6 +207,7 @@ impl BuildConfig {
             verify: Verify::Marked,
             verify_unused: false,
             verify_report: VERIFY_REPORT.load(std::sync::atomic::Ordering::Relaxed),
+            check_elim: check_elim(),
             proof_cache: dark_lang_dil::parser::passes::proof_cache_dir(),
             fast_math: Default::default(),
             permissions: BuildPermissions::all(),

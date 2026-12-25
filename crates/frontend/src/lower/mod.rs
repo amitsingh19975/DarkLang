@@ -37,7 +37,7 @@ use dark_lang_diagnostics::consumer::Consumer;
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, FileId, TypeId};
 use crate::sched::Outcome;
-use crate::workspace::Verify;
+use crate::workspace::{CheckElim, Verify};
 use crate::session::{Frontend, Session};
 use crate::syntax::{NodeId, NodeKind as K, Tokens, Tree};
 use crate::types::header::{FnHeader, Header};
@@ -741,6 +741,11 @@ impl LowerSession {
         // every check is written into the IR; the ones this build leaves out go now, after any proofs of them
         if !s.build.safety_checks || !s.build.keeps_debug_checks() {
             strip_checks(&mut built, !s.build.safety_checks, &s.consumer).map_err(LowerStop::Fail)?;
+        }
+        // of the checks that stay, the ones that cannot fail (after stripping: a check left out says nothing)
+        if s.build.check_elim != CheckElim::Off {
+            // (the backend does it, after it has checked ownership: the code is not as written any more)
+            built.module.check_elim = Some(s.build.check_elim == CheckElim::Trap);
         }
         coro_split(&mut built, &s.consumer).map_err(LowerStop::Fail)?;
         if let Some(default) = context {

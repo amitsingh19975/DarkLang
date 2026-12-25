@@ -324,6 +324,7 @@ impl Module {
             keys: self.keys,
             shard_hints: None,
             ownership_checked: self.ownership_checked,
+            check_elim: self.check_elim,
         }
     }
 

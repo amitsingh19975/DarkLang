@@ -123,6 +123,8 @@ pub use facts::ExportFactsPass;
 pub use flatten::FlattenAggregatesPass;
 pub use gvn::GvnPass;
 pub use inline::InlinePass;
+mod check_elim;
+pub use check_elim::{CheckElimPass, TRAPPED};
 pub use ipa::IpaPass;
 pub use licm::LicmPass;
 pub use linalg_to_gpu::LinalgToGpuPass;
@@ -175,7 +177,7 @@ pub const SPECIALIZE: &str = "specialize, simplify-instances, ownership-instance
 
 /// The second pipeline of the native path: MLIR specializes what it can hold generically (`gen-specialize`), so this makes instances
 /// only of the rest (`specialize-for-mlir`).
-pub const SPECIALIZE_FOR_MLIR: &str = "specialize-for-mlir, simplify-instances, ownership-instances, verify-dialects";
+pub const SPECIALIZE_FOR_MLIR: &str = "specialize-for-mlir, simplify-instances, ownership-instances, verify-dialects, check-elim-asked";
 
 /// Both, one after the other: the pass names the standard pipeline is written with.
 pub const STANDARD: &str = "verify-structure, verify-types, verify-target-ops, bufferize, ownership, verify-purity, verify-effects, simplify, specialize, simplify-instances, ownership-instances, verify-dialects";
@@ -204,8 +206,8 @@ pub const OPT_SPECULATE: &str = "semantics-facts, lower-scalable-vectors, flatte
 /// [`VM_CHECKS`] for a module that was optimized: ownership and loans are about the program as written, and an optimizer takes that apart
 /// (a callee's body inlined into its caller has none of the callee's signature). The program is checked before it is optimized.
 pub const VM_CHECKS_OPTIMIZED: &str =
-    "verify-structure, verify-types, verify-target-ops, bufferize, verify-purity, verify-effects, target-eval, specialize, target-eval, verify-dialects";
-pub const VM_CHECKS: &str = "verify-structure, verify-types, verify-target-ops, bufferize, ownership, verify-purity, verify-effects, target-eval, specialize, target-eval, ownership-instances, verify-dialects";
+    "verify-structure, verify-types, verify-target-ops, bufferize, verify-purity, verify-effects, target-eval, specialize, target-eval, verify-dialects, check-elim-asked";
+pub const VM_CHECKS: &str = "verify-structure, verify-types, verify-target-ops, bufferize, ownership, verify-purity, verify-effects, target-eval, specialize, target-eval, ownership-instances, verify-dialects, check-elim-asked";
 
 /// What the VM runs to lower: only the lowerings it needs to run the IR (`LOWER` without its clean-up and its promotions), after dropping
 /// the generic functions nothing reaches.
@@ -325,6 +327,9 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("licm", LicmPass::default)
         .register("licm-early", LicmPass::without_dyn_hoist)
         .register("inline", InlinePass::default)
+        .register("check-elim", CheckElimPass::default)
+        .register("check-elim-trap", || CheckElimPass { trap: true, ..CheckElimPass::default() })
+        .register("check-elim-asked", || CheckElimPass { asked: true, ..CheckElimPass::default() })
         .register("sroa", SroaPass::default)
         .register("legalize-gpu-vectors", LegalizeGpuVectorsPass::default)
         .register("lower-scalable-vectors", LowerScalableVectorsPass::default)

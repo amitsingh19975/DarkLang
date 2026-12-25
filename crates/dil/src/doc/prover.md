@@ -1,0 +1,164 @@
+# The prover (design; step O1 built)
+
+One engine inside the compiler answers one question: **is this condition true every time control gets here?** `verify-contracts` asks it
+to accept or refuse a program ([verification.md](verification.md)); the optimizer asks it to delete run-time checks. No external tool is
+needed to build a program: not Z3, not Lean.
+
+## 1. Goals and non-goals
+
+- A user installs the compiler and nothing else.
+- A fact is found once and used twice: it proves a contract and removes a check.
+- Ordinary, unverified programs get faster.
+- Every integer width the language has (`iN`) is proved, not only the machine's.
+- A wrong "proved" is treated as a miscompilation: it can delete a check that guards memory.
+
+Not goals: hand-written proofs, tactics, or a language for stating arbitrary mathematics. A condition the engine cannot decide stays a
+run-time check, or in a `@verified` function is an error the user answers with an `invariant`, a lemma or a narrower type.
+
+## 2. What exists
+
+| Piece | State |
+|---|---|
+| `verify-contracts` | walks the lowered IR and writes SMT-LIB text for Z3: bit-vectors and Bools only, no arrays or quantifiers yet |
+| `smt` dialect solver (`dialects/tables/smt_solver.rs`, `smt_sat.rs`) | hash-consed terms, bit-blasting, a CDCL SAT solver with a conflict budget; used to fold `smt.solver` ops, not by the verifier |
+| `simplify`, `const-fold`, `egraph` (experimental) | rewrites; no facts that depend on the path taken |
+| `strip-checks`, the verifier's check removal | delete checks by build setting, or after a whole function is proved |
+
+`licm` also drops some bounds checks of counted loops, but no build runs it. `check-elim` (step O1, section 7) is the first pass to
+keep ranges and path conditions.
+
+## 3. The question and its answers
+
+```
+prove(goal, facts) -> Proved | Refuted(values) | Unknown
+```
+
+`goal` and `facts` are terms over bit-vectors and Bools (later arrays and quantifiers). `facts` are what holds where the question is asked.
+
+| Answer | Meaning | Verifier | Optimizer |
+|---|---|---|---|
+| `Proved` | true for all values allowed by `facts` | the obligation is met | the check may go |
+| `Refuted` | values satisfying `facts` make `goal` false | error with the values | the check stays |
+| `Unknown` | not decided within the budget, or unsupported | error | the check stays |
+
+Only `Proved` changes what a program does. A layer that cannot prove something says `Unknown`; only an exact procedure says `Refuted`.
+
+## 4. Layers
+
+A goal goes down the layers until one decides it. Each is cheaper than the next.
+
+| Layer | Method | Decides | Used by |
+|---|---|---|---|
+| 0. Rewrites | constant folding, algebraic simplification of terms | `x == x`, `x & 0 == 0` | both |
+| 1. Facts | per value: interval (signed and unsigned), known bits, equalities; narrowed by the branch taken | `i < 4`, `x / 2 <= x`, most overflow checks | both, every build |
+| 2. Differences | a graph of `x - y <= c` between values and lengths | `i < xs.len()` in a loop, `i + 1 <= n` | verifier; optimizer in release builds |
+| 3. Bits | bit-blasting and SAT (`smt_solver.rs`) | any bit-vector goal within the budget, with a counterexample | verifier |
+| 4. Data | arrays, and quantifiers instantiated at the indices the goal mentions | "the output is sorted" | verifier, phase 3 and later |
+
+Layers 1 and 2 live in `parser/analysis`, over SSA values and block arguments, so a pass can ask about a value without building a query.
+Layers 3 and 4 work on terms. The verifier builds them in a `Store` directly; the SMT-LIB text stays as the key of the proof cache and for
+the test oracle (section 7).
+
+### Use by the optimizer
+
+A new pass, `check-elim`, visits each check in dominance order and asks layers 1 and 2 (and 0). It never bit-blasts: compile time of
+ordinary code must not depend on a search. `--stats` counts checks seen and removed.
+
+## 5. Soundness rules
+
+1. **Facts come from what runs.** A branch condition on its own side; a check that stays, or that was itself proved, after it; a value's
+   definition; a parameter's type.
+2. **A stripped check gives nothing.** In a build that leaves a check out, its condition is not a fact, even though the IR still holds it
+   for the verifier.
+3. **No circles.** Check B is removed because of facts from before it, in dominance order. A fact from a removed check is one those earlier
+   facts already imply.
+4. **Trusted is not proved.** An unchecked `post` of a declaration with no body, `assume`, `nsw`/`nuw` claims nobody proved and raw `#ir`
+   give the optimizer nothing. The verifier may rely on them and reports it, as now.
+5. **Machine arithmetic.** Layers 1 and 2 treat `+`, `-`, `*` as wrapping. A relation such as `a + 1 > a` is used only once no overflow is
+   shown. This holds at any width; multiply and divide on very wide values stay slow to bit-blast, as their clauses grow with the
+   square of the width.
+6. **Memory.** A fact about a loaded value ends at a write or call that may reach it. Ownership modes say which may (as in
+   `verify_contracts/memory.rs`). Nothing is known about memory another thread can write, or behind a raw pointer.
+7. **Loops.** A fact at a loop header holds on entry and after every way round. Ranges are iterated to a fixed point, widening to the type's
+   limits, before any of them is used.
+8. **Determinism.** Budgets count steps and conflicts, never time. The same program gives the same answers on every machine.
+
+## 6. Trusting the engine
+
+- **Trap mode.** A flag keeps every check the engine would delete and turns its failure into a distinct panic, "the prover was wrong here".
+  The whole test suite and the stdlib run this way.
+- **Twins.** Every accepted test has a rejected twin with one broken line, as for the verifier today.
+- **Oracle.** While the engine is young, tests ask Z3 the same questions; a disagreement fails the test. Z3 is a developer's test
+  dependency only: the compiler never runs it.
+- **Fuzzing.** Random small terms at small widths, checked by trying every input.
+- **Proof logs.** For layer 3, the SAT solver writes each learned clause and a small separate checker replays them (LRUP). A cached proof
+  stores that it was checked. This does not cover the translation from terms to clauses, which the fuzzer and the oracle cover.
+
+## 7. Moving off Z3
+
+Gaps in the existing solver, seen in its code:
+
+| Gap | Why it matters |
+|---|---|
+| returns a verdict, no model | every `E379` shows a counterexample |
+| no overflow predicates (`bvsaddo`, `bvumulo`, ...) | every checked operation asks one; add them as terms or widen by one bit (double for `mul`) |
+| one fixed conflict budget | the verifier needs its own, and a clear "gave up" |
+| starts again for each question | a function asks many questions over one growing script |
+| bit-blasts everything | 64-bit multiply and divide are costly: needs word-level rewrites and only the facts connected to the goal |
+| quantifiers expand small domains only | layer 4 |
+| constants wider than 128 bits are `unknown` (held as `u128`) | terms need constants of any width; bit-blasting already takes any width |
+
+Its speed against Z3 has not been measured.
+
+| Step | Work | Done when |
+|---|---|---|
+| M0. Corpus | record every query of the verify tests and the stdlib with Z3's answer | the corpus replays |
+| M1. Shadow | a backend interface in the verifier; ours answers beside Z3 | answers and times are reported per query |
+| M2. Gaps | models, overflow predicates, budgets, slicing to connected facts, word-level rewrites | no disagreement; every corpus goal Z3 proves, ours proves within budget |
+| M3. Default | ours answers; Z3 only in tests | the compiler runs with no `z3` installed; `DARK_Z3` is gone from it |
+| M4. Proof logs | the clause log and its checker | every accepted proof from layer 3 is checked |
+
+The optimizer's track is separate and can start at once, as it never used Z3:
+
+| Step | Work | Done when |
+|---|---|---|
+| O1. Ranges | layer 1 and `check-elim`, with trap mode | the suite passes in trap mode; checks removed and run time are measured |
+| O2. Differences | layer 2 | the bounds check in `for i in 0..xs.len() { xs[i] }` goes without `@verified` |
+| O3. Shared | the verifier asks layers 1 and 2 before the solver | the share of goals they decide is measured |
+
+### O1 as built
+
+`check-elim` (`passes/check_elim.rs`, ranges in `analysis/ranges.rs`) is **off by default**: `--check-elim` turns it on,
+`--check-elim=trap` or `DARK_CHECK_ELIM=trap` is trap mode. The front end only records the request on the module
+(`Module::check_elim`). The backend pipelines hold the pass (`check-elim-asked`) after `ownership`, because it inlines the
+`@inline` library helpers that hold the checks, and ownership is checked on the code as written. `strip-checks` has run by
+then, so a check a build leaves out is no fact.
+
+It differs from the design above:
+
+- A loop is walked once, with all it writes arbitrary at its header: nothing is iterated or widened. So a lower bound that only
+  induction shows (`i >= start` of a `while`) is not known.
+- Relations between values (`i < n`) are followed as chains, up to 8 steps: a little of layer 2.
+- A slice length has no upper limit, so adding up over a slice keeps its overflow check.
+
+Measured on 2026-12-25, a test build of the compiler (not a release one), one machine:
+
+- The whole suite passes in trap mode and no claimed check failed.
+- A hot `while` loop over a slice: 2.41 s to 1.32 s in a default build, no change with `--release` (1.77 s), where LLVM removes
+  the same checks itself.
+- Compile time of 300 small functions: 25.1 s to 12.8 s. Of two very long functions: 6.0 s to 6.9 s.
+
+Not done: a `workspace.dk` setting, and deciding whether it is on by default. The passes after it run on the inlined code;
+running it after them would avoid that, but it would have to understand the lowered form.
+
+**Order: O1, then M0 to M3.** O1 helps every program now and builds the facts that make layer 3's questions smaller.
+
+## 8. Open questions
+
+| Question | Proposal |
+|---|---|
+| Bundle Z3 until M3 ([verification.md](verification.md) decided to)? | no: the goal is to drop it, so do not build the packaging |
+| May `check-elim` delete checks in debug builds? | yes, a proved check cannot fail; trap mode is for testing the engine |
+| May trusted facts ever delete a check? | no (rule 4) |
+| Run layer 2 on unverified code? | release builds only, if O2 shows its compile time is small |
+| A goal the engine cannot decide in `@verified` code | an error, as now; an explicit run-time-check escape can be discussed once M3 shows how often it happens |

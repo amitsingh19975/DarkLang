@@ -55,6 +55,8 @@ pub struct Module {
     /// The ownership of the functions as written has been checked, by whoever built the module: what a later pass
     /// splits or threads out of them is not checked again (`verify-ownership` has nothing to do).
     pub ownership_checked: bool,
+    /// Whoever built the module wants the checks that cannot fail deleted (`check-elim`), or with `true` marked instead.
+    pub check_elim: Option<bool>,
 }
 
 impl Module {
@@ -84,6 +86,7 @@ impl Module {
             keys,
             shard_hints: None,
             ownership_checked: false,
+            check_elim: None,
         };
 
         m.init_root();

@@ -45,6 +45,9 @@ pub fn project(command: &str, words: &[String], lib_dir: &str) -> Result<i32, St
                 no_cache = true;
                 dark_lang_frontend::workspace::enable_verify_report();
             }
+            "--check-elim" | "--check-elim=trap" => {
+                dark_lang_frontend::workspace::enable_check_elim(word.ends_with("trap"));
+            }
             "--no-open" if command == "doc" => open = false,
             "--timing" => dark_lang_frontend::profile::enable(),
             "--" => {

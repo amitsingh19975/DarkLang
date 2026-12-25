@@ -1,6 +1,7 @@
 mod analysis;
 mod dominance;
 mod manager;
+pub mod ranges;
 mod symbols;
 mod use_def;
 
