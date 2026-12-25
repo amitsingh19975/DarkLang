@@ -14,18 +14,19 @@ use std::sync::Mutex;
 
 use super::corpus::{literal, Solver};
 use super::smtlib;
-use crate::parser::dialects::tables::smt_solver::Verdict;
+use crate::parser::{
+    analysis::ranges::max_of,
+    dialects::tables::{smt_eval::mix, smt_solver::Verdict},
+};
 
-/// splitmix64: the same numbers from the same seed, everywhere.
+/// A stream of numbers from a seed, the same everywhere.
 struct Rng(u64);
 
 impl Rng {
     fn next(&mut self) -> u64 {
+        let out = mix(self.0);
         self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
-        z ^ (z >> 31)
+        out
     }
 
     fn below(&mut self, n: usize) -> usize {
@@ -40,12 +41,8 @@ impl Rng {
 const SMALL: &[u32] = &[1, 2, 3, 4, 5, 7, 8];
 const WIDE: &[u32] = &[1, 3, 8, 11, 16, 17, 31, 32, 33, 63, 64, 64, 64, 65, 100, 127, 128];
 
-fn mask(width: u32) -> u128 {
-    if width >= 128 { u128::MAX } else { (1 << width) - 1 }
-}
-
 fn bv(value: u128, width: u32) -> String {
-    format!("(_ bv{} {width})", value & mask(width))
+    format!("(_ bv{} {width})", value & max_of(width))
 }
 
 /// The numbers where arithmetic changes its mind, and small ones.
@@ -54,7 +51,7 @@ fn constant(rng: &mut Rng, width: u32) -> String {
     let value = match rng.below(9) {
         0 => 0,
         1 => 1,
-        2 => mask(width),
+        2 => max_of(width),
         3 => top,
         4 => top - 1,
         5 => 1u128 << rng.below(width.min(128) as usize),

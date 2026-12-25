@@ -1,5 +1,5 @@
-//! `check-elim`: deletes the `cf.assert`s that cannot fail, from the ranges of values and the branches already taken
-//! (`doc/prover.md`, layers 0 and 1).
+//! `check-elim`: deletes the `cf.assert`s that cannot fail, from the ranges of values and the branches already taken, and
+//! asks the solver about what those leave (`doc/prover.md`, layers 0, 1 and 3). One it cannot decide stays.
 //!
 //! Each function is walked once, its blocks after all that lead to them. A loop's header starts from what held on the way in,
 //! with everything the loop writes now arbitrary, so nothing is iterated. What a branch or a check that stays says is a fact
@@ -10,9 +10,13 @@
 //!
 //! With `trap`, nothing is deleted: a check that would have been says so if it ever fails, which would be a bug in this pass.
 
+mod terms;
+
 use ahash::{AHashMap, AHashSet};
 use dark_lang_common::index::Index as _;
+use rayon::prelude::*;
 
+use self::terms::Terms;
 use crate::parser::{
     analysis::{
         ranges::{max_of, Arith, Expr, Facts, Rel, Values, Vn},
@@ -92,17 +96,26 @@ impl Pass for CheckElimPass {
             }
         }
         let module = cx.module();
-        let (mut checks, mut shown) = (0u64, Vec::new());
-        for function in with_checks {
-            let mut walk = Walk::new(module, &ctx, function);
-            if let Some(&region) = module.op(function).regions.first() {
-                walk.region(region, Vec::new(), State::default());
-            }
-            checks += walk.checks;
-            shown.extend(walk.shown.into_iter().map(|op| (function, op)));
+        let (mut checks, mut solved, mut shown) = (0u64, 0u64, Vec::new());
+        // a walk only reads, so each function has its own on whatever core is free; in their order again after
+        let walked: Vec<(OpId, u64, u64, Vec<OpId>)> = with_checks
+            .par_iter()
+            .map(|&function| {
+                let mut walk = Walk::new(module, &ctx, function);
+                if let Some(&region) = module.op(function).regions.first() {
+                    walk.region(region, Vec::new(), State::default());
+                }
+                (function, walk.checks, walk.solved, walk.shown)
+            })
+            .collect();
+        for (function, of, by_solver, ops) in walked {
+            checks += of;
+            solved += by_solver;
+            shown.extend(ops.into_iter().map(|op| (function, op)));
         }
         cx.stat("checks", checks);
         cx.stat("shown", shown.len() as u64);
+        cx.stat("solved", solved);
         if shown.is_empty() {
             return Ok(());
         }
@@ -196,6 +209,8 @@ struct State {
     slots: AHashMap<ValueId, Vn>,
     /// Moves on whenever other memory may have been written, so a load after is not the load before.
     memory: u32,
+    /// The condition under which this point is reached, for the solver.
+    reach: terms::Reach,
 }
 
 /// What an op computes from, for one value number per computation.
@@ -220,6 +235,7 @@ struct Walk<'a> {
     module: &'a Module,
     ctx: &'a Context,
     values: Values,
+    terms: Terms,
     env: AHashMap<ValueId, Vn>,
     numbered: AHashMap<Key, Vn>,
     /// The locals whose address is only loaded from and stored to.
@@ -227,6 +243,8 @@ struct Walk<'a> {
     memories: u32,
     checks: u64,
     shown: Vec<OpId>,
+    /// How many of those the ranges left to the solver.
+    solved: u64,
 }
 
 impl<'a> Walk<'a> {
@@ -260,12 +278,14 @@ impl<'a> Walk<'a> {
             module,
             ctx,
             values: Values::default(),
+            terms: Terms::new(),
             env: AHashMap::new(),
             numbered: AHashMap::new(),
             local,
             memories: 0,
             checks: 0,
             shown: Vec::new(),
+            solved: 0,
         }
     }
 
@@ -437,6 +457,9 @@ impl<'a> Walk<'a> {
                             let mut next = state.clone();
                             if let Some(condition) = condition {
                                 self.values.assume(&mut next.facts, condition, at == 0);
+                                next.reach = self.terms.and(&self.values, next.reach, condition, at == 0);
+                            } else if data.successors.len() > 1 {
+                                next.reach = self.terms.some_way(next.reach);
                             }
                             incoming.entry(successor.block).or_default().push(Edge { state: next, values });
                         }
@@ -460,8 +483,15 @@ impl<'a> Walk<'a> {
         }
         edges.push(first);
         let count = edges[0].values.len();
-        let values = (0..count).map(|i| self.merge(&edges.iter().map(|e| (&e.state.facts, e.values.get(i).copied())).collect::<Vec<_>>())).collect();
+        let values = (0..count)
+            .map(|i| {
+                let out = self.merge(&edges.iter().map(|e| (&e.state.facts, e.values.get(i).copied())).collect::<Vec<_>>());
+                self.joined(out, edges.iter().map(|e| (e.state.reach, e.values.get(i).copied())));
+                out
+            })
+            .collect();
         let mut state = edges[0].state.clone();
+        state.reach = self.terms.either(edges.iter().map(|e| e.state.reach).collect());
         for edge in &edges[1..] {
             state.facts.meet(&edge.state.facts);
             if edge.state.memory != state.memory {
@@ -475,10 +505,17 @@ impl<'a> Walk<'a> {
                 state.slots.remove(&slot);
             } else {
                 let merged = self.merge(&held);
+                self.joined(merged, edges.iter().map(|e| (e.state.reach, e.state.slots.get(&slot).copied())));
                 state.slots.insert(slot, merged);
             }
         }
         Edge { state, values }
+    }
+
+    /// Tells the solver that `out` is the one of `from` whose way was taken.
+    fn joined(&mut self, out: Vn, from: impl Iterator<Item = (terms::Reach, Option<Vn>)>) {
+        let from: Vec<(terms::Reach, Vn)> = from.filter_map(|(reach, v)| v.map(|v| (reach, v))).collect();
+        self.terms.joined(&self.values, out, &from);
     }
 
     /// A value that is one of `from`: itself if they are all one, else anything in the range they span.
@@ -509,9 +546,13 @@ impl<'a> Walk<'a> {
                     let condition = self.of(condition);
                     if self.values.holds(&state.facts, condition, true) {
                         self.shown.push(op);
+                    } else if self.terms.holds(&self.values, state.reach, condition) {
+                        self.solved += 1;
+                        self.shown.push(op);
                     }
                     // it is so afterwards either way
                     self.values.assume(&mut state.facts, condition, true);
+                    state.reach = self.terms.and(&self.values, state.reach, condition, true);
                 }
                 return;
             }
@@ -575,6 +616,7 @@ impl<'a> Walk<'a> {
                     };
                     let bits = self.values.width(a);
                     let sum = self.arithmetic(plain, bits, vec![a, b], state);
+                    self.terms.operation(&self.values, plain, sum, &[a, b]);
                     let v = self.values.any(0);
                     self.env.insert(pair, v);
                     self.numbered.insert(Key::Part(v, 0), sum);
@@ -648,6 +690,24 @@ impl<'a> Walk<'a> {
         if let (Some(out), Some(&result)) = (out, results.first()) {
             self.env.insert(result, out);
         }
+        // and what the solver is told of it
+        if let [result] = results.as_slice()
+            && width > 0
+        {
+            let out = self.of(*result);
+            match name {
+                "arith.constant" => {
+                    if let Some(n) = attr(self.module, self.ctx, op, "value").and_then(|v| integer(self.module, self.ctx, v)) {
+                        self.terms.constant(&self.values, out, n as u128);
+                    }
+                }
+                _ if name.starts_with("arith.") => {
+                    let from = self.env_of(&operands);
+                    self.terms.operation(&self.values, name, out, &from);
+                }
+                _ => {}
+            }
+        }
         if !data.regions.is_empty() {
             self.forget_written(op, state);
         } else if self.may_write(op) {
@@ -703,6 +763,8 @@ impl<'a> Walk<'a> {
                 {
                     Values::relate(&mut inside.facts, if unsigned { Rel::Ule } else { Rel::Sle }, from, v);
                     Values::relate(&mut inside.facts, if unsigned { Rel::Ult } else { Rel::Slt }, v, to);
+                    inside.reach = self.terms.related(&self.values, inside.reach, if unsigned { Rel::Ule } else { Rel::Sle }, from, v);
+                    inside.reach = self.terms.related(&self.values, inside.reach, if unsigned { Rel::Ult } else { Rel::Slt }, v, to);
                 }
                 args.push(v);
             }
@@ -715,6 +777,7 @@ impl<'a> Walk<'a> {
             let mut values = values.into_iter();
             if let Some(condition) = values.next() {
                 self.values.assume(&mut inside.facts, condition, true);
+                inside.reach = self.terms.and(&self.values, inside.reach, condition, true);
             }
             self.region(*after, values.collect(), inside);
         }
@@ -874,6 +937,46 @@ mod tests {
         };
         assert_eq!(loads(""), 1);
         assert_eq!(loads(" llvm.store %i, %q : i32, !llvm.ptr\n"), 2);
+    }
+
+    /// The checks of `body` left, after `%a` and `%b` of 32 bits and `%c`.
+    fn solved(body: &str) -> usize {
+        left(&format!(
+            "func.func @f(%a: i32, %b: i32, %c: i1) {{\n %zero = arith.constant 0 : i32\n %one = arith.constant 1 : i32\n %seven = arith.constant 7 : i32\n{body}\n func.return\n}}"
+        ))
+    }
+
+    /// What the ranges do not show and the solver does.
+    #[test]
+    fn what_the_ranges_leave_is_asked_of_the_solver() {
+        for body in [
+            " %x = arith.xori %a, %a : i32\n %d = arith.cmpi eq, %x, %zero : i32\n cf.assert %d, \"x\"",
+            " %m = arith.andi %a, %seven : i32\n %x = arith.ori %m, %one : i32\n %d = arith.cmpi ne, %x, %zero : i32\n cf.assert %d, \"x\"",
+            // `a - b + b` is `a`
+            " %s = arith.subi %a, %b : i32\n %t = arith.addi %s, %b : i32\n %d = arith.cmpi eq, %t, %a : i32\n cf.assert %d, \"x\"",
+            // on the way a branch says `a < b`, `b - a` is not zero
+            " %l = arith.cmpi ult, %a, %b : i32\n cf.cond_br %l, ^in, ^out\n^in:\n %s = arith.subi %b, %a : i32\n %d = arith.cmpi ne, %s, %zero : i32\n cf.assert %d, \"x\"\n cf.br ^out\n^out:",
+            // either way in, what arrives is odd
+            " cf.cond_br %c, ^l, ^r\n^l:\n %p = arith.ori %a, %one : i32\n cf.br ^m(%p : i32)\n^r:\n %q = arith.ori %b, %one : i32\n cf.br ^m(%q : i32)\n^m(%v: i32):\n %y = arith.andi %v, %one : i32\n %d = arith.cmpi eq, %y, %one : i32\n cf.assert %d, \"x\"",
+        ] {
+            assert_eq!(solved(body), 0, "{body}");
+        }
+    }
+
+    #[test]
+    fn what_can_fail_stays_with_the_solver_too() {
+        for body in [
+            // wraps at the largest number
+            " %n = arith.addi %a, %one : i32\n %d = arith.cmpi ugt, %n, %a : i32\n cf.assert %d, \"x\"",
+            // false on one way in
+            " cf.cond_br %c, ^l, ^r\n^l:\n cf.br ^m(%one : i32)\n^r:\n cf.br ^m(%zero : i32)\n^m(%v: i32):\n %d = arith.cmpi ne, %v, %zero : i32\n cf.assert %d, \"x\"",
+            // nothing says a shift by the width gives zero
+            " %w = arith.constant 40 : i32\n %s = arith.shli %a, %w : i32\n %d = arith.cmpi eq, %s, %zero : i32\n cf.assert %d, \"x\"",
+            // what a branch says does not hold past where the ways meet
+            " %l = arith.cmpi ult, %a, %b : i32\n cf.cond_br %l, ^in, ^out\n^in:\n cf.br ^out\n^out:\n %d = arith.cmpi ne, %a, %b : i32\n cf.assert %d, \"x\"",
+        ] {
+            assert_eq!(solved(body), 1, "{body}");
+        }
     }
 
     #[test]

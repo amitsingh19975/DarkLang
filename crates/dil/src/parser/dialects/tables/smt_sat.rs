@@ -17,6 +17,8 @@ pub struct Sat {
     learnt: usize,
     /// Clauses looked at while propagating.
     work: u64,
+    /// How much of it a search may do.
+    pub limit: u64,
     #[cfg(test)]
     reductions: u32,
     watches: Vec<Vec<u32>>,
@@ -57,6 +59,7 @@ impl Sat {
             spans: Vec::new(),
             learnt: 0,
             work: 0,
+            limit: WORK,
             #[cfg(test)]
             reductions: 0,
             watches: vec![Vec::new(), Vec::new()],
@@ -371,6 +374,24 @@ impl Sat {
 
     /// `Some(true)` satisfiable, `Some(false)` unsatisfiable, `None` when the budget of conflicts, or of work, ran out.
     pub fn solve(&mut self, budget: u64) -> Option<bool> {
+        self.search(&[], budget)
+    }
+
+    /// [`Sat::solve`] with `assumed` literals true for this search alone: the answer is about them, the clauses stay as they
+    /// were but for what was learnt from them, and more may be added. Each call has the whole of its budgets. (No model is
+    /// left to read.)
+    pub fn solve_assuming(&mut self, assumed: &[i32], budget: u64) -> Option<bool> {
+        self.work = 0;
+        let answer = self.search(assumed, budget);
+        self.backtrack(0);
+        // (every variable let go of was put back, and most searches end before taking them all out)
+        if self.heap.len() > 2 * self.vars + 64 {
+            self.heap = (1..=self.vars).filter(|&v| self.assign[v] == 0).map(|v| (key(self.act[v]), v as u32)).collect();
+        }
+        answer
+    }
+
+    fn search(&mut self, assumed: &[i32], budget: u64) -> Option<bool> {
         if !self.ok {
             return Some(false);
         }
@@ -390,7 +411,7 @@ impl Sat {
                         self.ok = false;
                         return Some(false);
                     }
-                    if conflicts > budget || self.work > WORK {
+                    if conflicts > budget || self.work > self.limit {
                         self.backtrack(0);
                         return None;
                     }
@@ -424,6 +445,19 @@ impl Sat {
                             }
                             self.reduce();
                             limit += 1_000;
+                        }
+                        continue;
+                    }
+                    // the assumptions first, a level each
+                    if let Some(&l) = assumed.get(self.lim.len()) {
+                        match self.value(l) {
+                            -1 => return Some(false),
+                            now => {
+                                self.lim.push(self.trail.len());
+                                if now == 0 {
+                                    self.enqueue(l, NONE);
+                                }
+                            }
                         }
                         continue;
                     }
@@ -470,6 +504,20 @@ mod tests {
             s.add_clause(&[-w[0], w[1]]);
         }
         s.add_clause(&[v[0]]);
+        assert_eq!(s.solve(100), Some(true));
+    }
+
+    #[test]
+    fn what_is_assumed_holds_for_one_search() {
+        let mut s = Sat::new();
+        let (a, b, c) = (s.new_var(), s.new_var(), s.new_var());
+        s.add_clause(&[-a, b]);
+        assert_eq!(s.solve_assuming(&[a, -b], 100), Some(false));
+        assert_eq!(s.solve_assuming(&[a], 100), Some(true));
+        // and clauses may follow
+        s.add_clause(&[-b, c]);
+        assert_eq!(s.solve_assuming(&[a, -c], 100), Some(false));
+        assert_eq!(s.solve_assuming(&[-c], 100), Some(true));
         assert_eq!(s.solve(100), Some(true));
     }
 

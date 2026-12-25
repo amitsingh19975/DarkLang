@@ -14,10 +14,11 @@
 //! * `unknown` also for: `div`/`mod` by a non-constant or zero, a quantifier over `Int` or an array, equality of arrays with an `Int` or large index, a constant
 //!   wider than 128 bits, and a search that runs past its budget of conflicts or of work.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::smt_poly::Polys;
 use super::smt_sat::Sat;
+use crate::parser::analysis::ranges::Arith;
 
 pub type T = u32;
 
@@ -157,6 +158,51 @@ impl Store {
         (self.funcs.len() - 1) as u32
     }
 
+    /// `t`, a bit-vector of `from` bits, at `to`: cut, or widened by its sign or by zeros.
+    pub fn extend(&mut self, t: T, from: u32, to: u32, signed: bool) -> T {
+        if to <= from {
+            return if to == from { t } else { self.add(Node::Extract(t, 0, to)) };
+        }
+        let high = if signed {
+            let sign = self.add(Node::Extract(t, from - 1, 1));
+            self.add(Node::Repeat(sign, to - from))
+        } else {
+            self.add(Node::BvC(to - from, 0))
+        };
+        self.add(Node::Bv(BvBin::Concat, high, t))
+    }
+
+    /// Whether `a op b`, on numbers of `width` bits read as signed or unsigned, leaves the width: worked out wide enough to
+    /// hold it, it is not what the width keeps of it.
+    pub fn overflows(&mut self, op: Arith, signed: bool, width: u32, a: T, b: T) -> T {
+        // (an unsigned subtraction overflows when it goes below zero)
+        if op == Arith::Sub && !signed {
+            return self.add(Node::BvCmp(4, a, b));
+        }
+        let wide = width + if op == Arith::Mul { width } else { 1 };
+        let (x, y) = (self.extend(a, width, wide, signed), self.extend(b, width, wide, signed));
+        let exact = match op {
+            Arith::Add => self.add(Node::Bv(BvBin::Add, x, y)),
+            Arith::Sub => {
+                let y = self.add(Node::BvNeg(y));
+                self.add(Node::Bv(BvBin::Add, x, y))
+            }
+            Arith::Mul => self.add(Node::Bv(BvBin::Mul, x, y)),
+        };
+        let low = self.add(Node::Extract(exact, 0, width));
+        let back = self.extend(low, width, wide, signed);
+        self.add(Node::Distinct(vec![exact, back]))
+    }
+
+    /// How many terms there are: they are numbered from 0.
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
     pub fn node(&self, t: T) -> &Node {
         &self.nodes[t as usize]
     }
@@ -273,6 +319,50 @@ impl Store {
     }
 }
 
+/// Questions asked one after another of one [`Store`] of Bools and bit-vectors: the circuit of a term is built the first time a
+/// question holds it, and serves every one after, as does what a search learnt on the way.
+#[derive(Default)]
+pub struct Session {
+    sat: Sat,
+    memo: HashMap<T, Val>,
+    gates: HashMap<(u8, i32, i32, i32), i32>,
+    polys: Polys,
+    dividers: Vec<(Vec<i32>, Vec<i32>, Vec<i32>)>,
+    vars: HashMap<u32, Val>,
+    /// A term was met that has no circuit: nothing is shown from here on.
+    broken: bool,
+}
+
+impl Session {
+    /// Whether the assertions, Bools, are shown to have no values together, within a budget of `conflicts` and of `work`: for
+    /// a caller that would rather not know than wait.
+    pub fn refutes(&mut self, store: &Store, assertions: &[T], conflicts: u64, work: u64) -> bool {
+        if self.broken {
+            return false;
+        }
+        let bounds = HashMap::new();
+        let mut enc = Enc::new(store, &bounds, 8, false);
+        self.swap(&mut enc);
+        enc.encode_below(assertions);
+        let assumed: Vec<i32> = assertions.iter().map(|&t| enc.lit(t)).collect();
+        self.broken = enc.unsupported || enc.approx;
+        enc.sat.limit = work;
+        let refuted = !self.broken && enc.sat.solve_assuming(&assumed, conflicts) == Some(false);
+        self.swap(&mut enc);
+        refuted
+    }
+
+    /// Lends what is kept to an encoder, or takes it back.
+    fn swap(&mut self, enc: &mut Enc<'_>) {
+        std::mem::swap(&mut self.sat, &mut enc.sat);
+        std::mem::swap(&mut self.memo, &mut enc.memo);
+        std::mem::swap(&mut self.gates, &mut enc.gates);
+        std::mem::swap(&mut self.polys, &mut enc.polys);
+        std::mem::swap(&mut self.dividers, &mut enc.dividers);
+        std::mem::swap(&mut self.vars, &mut enc.vars);
+    }
+}
+
 const TRUE: i32 = 1;
 const FALSE: i32 = -1;
 
@@ -376,10 +466,11 @@ impl<'a> Enc<'a> {
     /// chain of terms would else run the thread out of stack. (Not under a quantifier, whose body means something else for
     /// each value of its variables.)
     fn encode_below(&mut self, roots: &[T]) {
-        let mut reached = vec![false; self.st.nodes.len()];
+        let mut reached = HashSet::new();
         let mut work = roots.to_vec();
         while let Some(t) = work.pop() {
-            if std::mem::replace(&mut reached[t as usize], true) {
+            // (one already built has its parts built too)
+            if self.memo.contains_key(&t) || !reached.insert(t) {
                 continue;
             }
             if matches!(self.st.node(t), Node::Quant { .. }) {
@@ -388,8 +479,10 @@ impl<'a> Enc<'a> {
             self.st.node(t).parts(&mut work);
         }
         // (a term is added after its parts, so in number order)
-        for (t, _) in reached.iter().enumerate().filter(|&(_, &r)| r) {
-            self.encode(t as T);
+        let mut reached: Vec<T> = reached.into_iter().collect();
+        reached.sort_unstable();
+        for t in reached {
+            self.encode(t);
         }
     }
 

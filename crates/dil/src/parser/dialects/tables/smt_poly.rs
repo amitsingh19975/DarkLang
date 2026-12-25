@@ -6,6 +6,7 @@
 use ahash::AHashMap;
 
 use super::smt_solver::{BvBin, Node, Store, T};
+use crate::parser::analysis::ranges::max_of;
 
 /// Beyond these a term is left as one unknown: multiplying out can double the size with every factor.
 const TERMS: usize = 64;
@@ -90,7 +91,7 @@ impl Polys {
         if width == 0 || width > 128 {
             return None;
         }
-        let mask = if width == 128 { u128::MAX } else { (1 << width) - 1 };
+        let mask = max_of(width);
         self.work_out(store, width, mask, a);
         self.work_out(store, width, mask, b);
         let difference = self.of[&a].add(&self.of[&b].scale(mask, mask), mask);

@@ -1,9 +1,11 @@
-//! Reads the SMT-LIB the verifier writes into the terms of the compiler's solver (`smt_solver`) and asks it. The overflow
-//! predicates the solver has no term for are written out on wider numbers.
+//! Reads the SMT-LIB the verifier writes into the terms of the compiler's solver (`smt_solver`) and asks it.
 
 use ahash::AHashMap;
 
-use crate::parser::dialects::tables::smt_solver::{BvBin, Node, Sort, Store, Verdict, T};
+use crate::parser::{
+    analysis::ranges::Arith,
+    dialects::tables::smt_solver::{BvBin, Node, Sort, Store, Verdict, T},
+};
 
 /// Whether [`answer`] needs no search for `query`.
 #[cfg(test)]
@@ -142,8 +144,8 @@ impl<'a> Reader<'a> {
                             let (hi, lo) = (number(hi)?, number(lo)?);
                             Ok(self.extract(x, hi, lo))
                         }
-                        [Sexp::Atom("_"), Sexp::Atom("zero_extend"), Sexp::Atom(by)] => Ok(self.zero_extend(x, number(by)?)),
-                        [Sexp::Atom("_"), Sexp::Atom("sign_extend"), Sexp::Atom(by)] => Ok(self.sign_extend(x, number(by)?)),
+                        [Sexp::Atom("_"), Sexp::Atom("zero_extend"), Sexp::Atom(by)] => Ok(self.extend(x, number(by)?, false)),
+                        [Sexp::Atom("_"), Sexp::Atom("sign_extend"), Sexp::Atom(by)] => Ok(self.extend(x, number(by)?, true)),
                         _ => Err("an indexed operation".to_owned()),
                     }
                 }
@@ -213,29 +215,15 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// The result on numbers wide enough to hold it differs from the result brought back to the width.
     fn overflows(&mut self, op: &str, a: Term, b: Term) -> Term {
-        let width = a.1;
+        // `bv` then `u` or `s`, then what is done
         let signed = op.as_bytes()[2] == b's';
-        // (an unsigned subtraction overflows when it goes below zero)
-        if op == "bvusubo" {
-            return self.bool(Node::BvCmp(4, a.0, b.0));
-        }
-        let by = if op.ends_with("mulo") { width } else { 1 };
-        let extend = |reader: &mut Self, x: Term| if signed { reader.sign_extend(x, by) } else { reader.zero_extend(x, by) };
-        let (x, y) = (extend(self, a), extend(self, b));
-        let exact = match op {
-            "bvuaddo" | "bvsaddo" => self.binary(BvBin::Add, x, y),
-            "bvssubo" => {
-                let negated = self.negate(y);
-                self.binary(BvBin::Add, x, negated)
-            }
-            _ => self.binary(BvBin::Mul, x, y),
+        let kind = match &op[3..6] {
+            "add" => Arith::Add,
+            "sub" => Arith::Sub,
+            _ => Arith::Mul,
         };
-        let low = self.extract(exact, width - 1, 0);
-        let back = extend(self, low);
-        let same = self.bool(Node::Eq(vec![exact.0, back.0]));
-        self.not(same)
+        Term(self.store.overflows(kind, signed, a.1, a.0, b.0), 0)
     }
 
     fn bool(&mut self, node: Node) -> Term {
@@ -270,21 +258,9 @@ impl<'a> Reader<'a> {
         Term(self.store.add(Node::Extract(x.0, lo, width)), width)
     }
 
-    fn zero_extend(&mut self, x: Term, by: u32) -> Term {
-        if by == 0 {
-            return x;
-        }
-        let zero = self.constant(by, 0);
-        Term(self.store.add(Node::Bv(BvBin::Concat, zero.0, x.0)), x.1 + by)
-    }
-
-    fn sign_extend(&mut self, x: Term, by: u32) -> Term {
-        if by == 0 {
-            return x;
-        }
-        let sign = self.extract(x, x.1 - 1, x.1 - 1);
-        let copies = self.store.add(Node::Repeat(sign.0, by));
-        Term(self.store.add(Node::Bv(BvBin::Concat, copies, x.0)), x.1 + by)
+    /// `x` with `by` more bits, of its sign or of zeros.
+    fn extend(&mut self, x: Term, by: u32, signed: bool) -> Term {
+        Term(self.store.extend(x.0, x.1, x.1 + by, signed), x.1 + by)
     }
 }
 

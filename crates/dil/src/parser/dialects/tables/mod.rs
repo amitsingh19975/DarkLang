@@ -56,6 +56,7 @@ mod sparse_gen;
 mod sparse_generic;
 mod sparse_ops;
 pub mod sparse_storage;
+pub mod smt_eval;
 mod smt_poly;
 mod smt_sat;
 pub mod smt_solver;

@@ -151,6 +151,52 @@ Measured on 2026-12-25, a test build of the compiler (not a release one), one ma
 Not done: a `workspace.dk` setting, and deciding whether it is on by default. The passes after it run on the inlined code;
 running it after them would avoid that, but it would have to understand the lowered form.
 
+### The solver behind `check-elim`
+
+A check the ranges leave is asked of the solver (`passes/check_elim/terms.rs`): can the code be reached and the check fail? Only
+"no" deletes the check, so every way of giving up is safe, and nothing is reported for a check that stays.
+
+- A term is what a value number computes; anything else (a load, a call, a loop's value) is a free variable. Ranges are not put
+  into terms, as they can hold on one path only.
+- What a path is reached by is a term too: branch conditions, joins as `ite`, loop bounds.
+- One solver session per function (`Session` in `smt_solver.rs`): a term is encoded once and each question is asked by
+  assumption, so what was learnt for one serves the next.
+- Before the search, 16 concrete inputs are tried (`smt_eval.rs`). One that reaches the check and fails it answers "can fail"
+  without a search. It settled half the questions of an 800-check function.
+- Multiplying or dividing more than 16 bits is left out of questions, and a search gives up after 500 conflicts or 120,000
+  clauses looked at.
+- Functions are walked in parallel. One very long function is still walked by one thread.
+
+Measured on 2026-12-25 on one machine of 36 GB:
+
+| program | checks | removed | of those by the solver |
+|---|---|---|---|
+| a CLI test program | 133 | 33 | 4 |
+| `examples/gpu/linalg_gpu.dk` | 1188 | 528 | 8 |
+| `examples/gpu/bench_kernels.dk` | 634 | 245 | 5 |
+| `examples/cli/forge.dk` | 423 | 146 | 3 |
+| `examples/gpu/tensor_nd.dk` | 535 | 53 | 5 |
+
+- The number of panic calls in the native `--release` output of nine programs did not change with the solver: LLVM removes the
+  same simple checks. The gain is for the VM and for what LLVM cannot see.
+- One function with 800 checks is the worst case found: 10 s without the solver, 13 to 14 s with it.
+
+Generated programs (many small functions, one kind of body repeated: a test of scale, not of real code), a release compiler
+running them on the VM:
+
+| lines | without | with `--check-elim` |
+|---|---|---|
+| 9,646 | 0.8 s | 0.7 s |
+| 48,206 | 2.1 s | 3.3 s |
+| 96,406 | 3.9 s | 6.4 s |
+| 241,006 | 9.9 s, 2 GB | 17 s, 3 GB |
+| 506,106 | 22 s, 4 GB | 37 s, 5 GB |
+| 1,000,156 | 47 s, 7 GB | 81 s, 10 GB |
+
+A million lines did not finish with the pass at first: the system killed it near 19 GB. The pass was not holding the memory: the
+VM kept, for each function, a table of its blocks as long as from its lowest block id to its highest, and inlined blocks get the
+last ids of the module. Ids that lie far apart are now looked up (`SlotMap` in `vm/code.rs`), as values' already were.
+
 ### M0 as built
 
 `passes/verify_contracts/corpus.smt2` holds 352 queries of the `verify` tests with Z3 4.16.0's answers (251 `unsat`, 100 `sat`,
