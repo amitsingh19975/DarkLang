@@ -55,7 +55,7 @@ impl<'a> Checker<'a> {
             Ok(()) => {
                 if matches!(kind, SubjectKind::Is | SubjectKind::Match)
                     && self.is_stored(subject)
-                    && let Some(binder) = self.inout_binder(root)
+                    && let Some(binder) = self.inout_binder(root, self.is_variable(subject))
                 {
                     let help = "match it, change the binding, then assign the whole value back".to_string();
                     return self.report(binder, Problem::InoutBinder.help(help));
@@ -162,7 +162,8 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether the value of `n` stays somewhere after the pattern is done with it: a name, a field, an element or a
-    /// dereference, and not a temporary. Writing through to it is not built, so a binder there can't be `inout`.
+    /// dereference, and not a temporary. Writing through to a payload of it is not built, so a binder there can't be
+    /// `inout`.
     fn is_stored(&self, mut n: NodeId) -> bool {
         let t = self.tree;
         while t.kind(n) == K::Paren {
@@ -172,10 +173,20 @@ impl<'a> Checker<'a> {
             || (t.kind(n) == K::Postfix && t.nodes(n).last().is_some_and(|op| self.text(op) == ".*"))
     }
 
-    /// The first `inout x` binder of the pattern `root`.
-    fn inout_binder(&self, root: NodeId) -> Option<NodeId> {
+    fn is_variable(&self, mut n: NodeId) -> bool {
         let t = self.tree;
-        (first(t, root).index()..=root.index()).map(|i| NodeId::new(i as i32)).find(|&n| {
+        while t.kind(n) == K::Paren {
+            n = t.child(n, 0);
+        }
+        t.kind(n) == K::Name
+    }
+
+    /// The first `inout x` binder of the pattern `root` whose writes are lost. Over a whole `variable`, a struct or
+    /// tuple pattern's binder is a place in it and writes through, and only one in a variant's payload is a copy.
+    fn inout_binder(&self, root: NodeId, variable: bool) -> Option<NodeId> {
+        let t = self.tree;
+        let range = |n: NodeId| (first(t, n).index()..=n.index()).map(|i| NodeId::new(i as i32));
+        range(root).filter(|&v| !variable || t.kind(v) == K::PatVariant).flat_map(range).find(|&n| {
             t.kind(n) == K::PatBind && t.kind(t.child(n, 0)) == K::Mode && self.text(t.child(n, 0)) == "inout"
         })
     }

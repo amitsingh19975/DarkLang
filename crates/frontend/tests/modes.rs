@@ -3008,6 +3008,8 @@ fn an_inout_binder_over_a_stored_value_is_refused() {
         "e: E = .one(P.{ a = 1 })\n    if e is .one(inout p) { p.a = 2 }",
         "v: [2]E = [.none, .none]\n    if v[0usize] is .one(inout p) { p.a = 2 }",
         "e: E = .one(P.{ a = 1 })\n    match e { .one(inout p) => p.a = 2, .none => {} }",
+        // a struct pattern writes through a whole variable only
+        "v := [P.{ a = 1 }]\n    if v[0usize] is P.{ a = inout x } { x = 2 }",
     ] {
         let report = check_only(&format!("{types}main :: fn() {{\n    {body}\n}}\n"));
         assert!(report.contains("E385"), "{body}\n{report}");
