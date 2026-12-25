@@ -1,0 +1,1772 @@
+//! XML 1.0 parser and writer: a zero-copy pull [`Reader`], a compact read-only [`Document`] tree,
+//! and an editable [`Tree`] that can be written back with [`Tree.toXml`].
+//!
+//! The input is a `str`, so its encoding is already validated. Names and text borrow from it;
+//! entities and line endings are decoded only when asked for ([`XmlText.decodeInto`]).
+//!
+//! Delimiters are found with [`NativeSimd`]`(u8)` scans.
+//!
+//! Not supported: DTDs (`<!DOCTYPE` is rejected), namespaces (a prefix is part of the name) and
+//! encodings other than UTF-8.
+//!
+//! # Examples
+//!
+//! ```dark check
+//! use std.xml.{ Document }
+//!
+//! if Document.parse("<a k=\"1\"><b>hi</b></a>") is .ok(doc) {
+//!     assert(doc.name(doc.root()) == "a")
+//! }
+//! ```
+
+use std.core.base
+use std.core.ascii.{ digitValue }
+use std.core.char.{ char }
+mem :: use std.core.mem
+use std.core.cmp.{ PartialEq, Eq }
+use std.core.compiler.{ NativeSimd }
+use std.core.dyn.{ Dyn }
+use std.core.error.{ Error }
+use std.core.fmt.{ Format, Writer }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
+use std.core.test.{ test }
+use std.collections.{ Vec }
+use std.string.{ String }
+
+@private(file)
+ByteVec :: NativeSimd(u8)
+
+/// Deepest element nesting accepted.
+MAX_DEPTH :: 1024usize
+
+/// Most attributes accepted on one element (the duplicate check compares every pair).
+MAX_ATTRIBUTES :: 1024usize
+
+// =================================================================================================
+// MARK: Errors
+// =================================================================================================
+
+/// What is wrong with a document.
+XmlErrorKind :: enum: u8 {
+    /// The input ends inside a construct.
+    unexpectedEof,
+    /// A byte that cannot appear here.
+    unexpectedChar,
+    /// An element or attribute name is missing or malformed.
+    invalidName,
+    /// A character that XML forbids.
+    invalidChar,
+    /// An unknown or malformed `&...;` reference.
+    invalidReference,
+    /// An end tag that does not match the open element.
+    mismatchedTag,
+    /// The same attribute twice on one element.
+    duplicateAttribute,
+    /// `<!DOCTYPE` is not supported.
+    doctypeUnsupported,
+    /// A second root element, or text outside the root.
+    contentOutsideRoot,
+    /// There is no root element.
+    missingRoot,
+    /// [`MAX_DEPTH`] or [`MAX_ATTRIBUTES`] exceeded, or the input is 4 GiB or more.
+    limitExceeded,
+}
+
+extend XmlErrorKind: PartialEq, Eq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = match self {
+        .unexpectedEof => other is .unexpectedEof,
+        .unexpectedChar => other is .unexpectedChar,
+        .invalidName => other is .invalidName,
+        .invalidChar => other is .invalidChar,
+        .invalidReference => other is .invalidReference,
+        .mismatchedTag => other is .mismatchedTag,
+        .duplicateAttribute => other is .duplicateAttribute,
+        .doctypeUnsupported => other is .doctypeUnsupported,
+        .contentOutsideRoot => other is .contentOutsideRoot,
+        .missingRoot => other is .missingRoot,
+        .limitExceeded => other is .limitExceeded,
+    }
+}
+
+/// A parse error and the byte offset where it was found.
+XmlError :: struct {
+    kind: XmlErrorKind,
+    offset: usize,
+}
+
+extend XmlErrorKind {
+    /// What went wrong, in words.
+    description :: fn(self) -> str = match self {
+        .unexpectedEof => "the input ends too early",
+        .unexpectedChar => "unexpected character",
+        .invalidName => "invalid name",
+        .invalidChar => "character not allowed in XML",
+        .invalidReference => "invalid reference",
+        .mismatchedTag => "end tag does not match the open element",
+        .duplicateAttribute => "duplicate attribute",
+        .doctypeUnsupported => "DOCTYPE is not supported",
+        .contentOutsideRoot => "content outside the root element",
+        .missingRoot => "no root element",
+        .limitExceeded => "document is too large or too deeply nested",
+    }
+}
+
+extend XmlError: Error {
+    /// Writes the description and the byte offset, without allocating. [`position`] turns the
+    /// offset into a line and column.
+    writeError :: fn(in self, w: inout Dyn(Writer)) {
+        w.writeStr(self.kind.description())
+        w.writeStr(" at byte ")
+        self.offset.show(inout w, Format.{})
+    }
+}
+
+/// The 1-based line and byte column of `offset` in `src`.
+position :: fn(src: str, offset: usize) -> (usize, usize) {
+    bytes := src.asBytes()
+    end := if offset < bytes.len() { offset } else { bytes.len() }
+    head := unsafe { bytes.sliceUnchecked(0usize, end) }
+    line := mem.countByte(head, b'\n') + 1usize
+    col := match mem.rfindByte(head, b'\n') {
+        .some(newline) => end - newline,
+        .none => end + 1usize,
+    }
+    return (line, col)
+}
+
+// =================================================================================================
+// MARK: Characters
+// =================================================================================================
+
+/// The XML 1.0 `Char` production. A `char` is never a surrogate, so none is excluded here.
+@private(file)
+isXmlChar :: fn(c: char) -> bool = c == '\t' || c == '\n' || c == '\r'
+    || (c >= ' ' && c != '\u{FFFE}' && c != '\u{FFFF}')
+
+@private(file)
+isNameStart :: fn(c: char) -> bool {
+    if c <= '\u{7F}' {
+        return c.isAsciiAlphabetic() || c == '_' || c == ':'
+    }
+    return (c >= '\u{C0}' && c <= '\u{D6}') || (c >= '\u{D8}' && c <= '\u{F6}') || (c >= '\u{F8}' && c <= '\u{2FF}')
+        || (c >= '\u{370}' && c <= '\u{37D}') || (c >= '\u{37F}' && c <= '\u{1FFF}')
+        || (c >= '\u{200C}' && c <= '\u{200D}') || (c >= '\u{2070}' && c <= '\u{218F}')
+        || (c >= '\u{2C00}' && c <= '\u{2FEF}') || (c >= '\u{3001}' && c <= '\u{D7FF}')
+        || (c >= '\u{F900}' && c <= '\u{FDCF}') || (c >= '\u{FDF0}' && c <= '\u{FFFD}')
+        || (c >= '\u{10000}' && c <= '\u{EFFFF}')
+}
+
+@private(file)
+isNameChar :: fn(c: char) -> bool = isNameStart(c) || c.isAsciiDigit() || c == '-' || c == '.'
+    || c == '\u{B7}' || (c >= '\u{300}' && c <= '\u{36F}') || (c >= '\u{203F}' && c <= '\u{2040}')
+
+/// XML whitespace: the ASCII whitespace of the stdlib without form feed, which XML forbids.
+@private(file)
+@inline
+isSpace :: fn(b: u8) -> bool = b.isAsciiWhitespace() && b != 0x0Cu8
+
+// =================================================================================================
+// MARK: Scan kernels
+// =================================================================================================
+
+/// Whether a byte ends a run of character data.
+@private(file)
+@inline
+stopsText :: fn(b: u8) -> bool = b == b'<' || b == b'&' || b == b']' || b == 0xEFu8
+    || (b < 0x20u8 && b != b'\n' && b != b'\t')
+
+/// Whether a byte ends a run of an attribute value quoted with `quote`.
+@private(file)
+@inline
+stopsAttr :: fn(b: u8, quote: u8) -> bool = b == quote || b == b'<' || b == b'&' || b == 0xEFu8 || b < 0x20u8
+
+/// Whether a byte ends a run inside a comment, `CDATA` or processing instruction closed by `d`.
+@private(file)
+@inline
+stopsSpan :: fn(b: u8, d: u8) -> bool = b == d || b == 0xEFu8 || (b < 0x20u8 && b != b'\n' && b != b'\t')
+
+@private(file)
+scanText :: fn(p: Ptr(u8), n: usize, start: usize) -> usize {
+    i := start
+    w := ByteVec.lanes()
+    if i +% w <= n {
+        vLt := ByteVec.splat(b'<')
+        vAmp := ByteVec.splat(b'&')
+        vRb := ByteVec.splat(b']')
+        vEf := ByteVec.splat(0xEFu8)
+        vSp := ByteVec.splat(0x20u8)
+        vNl := ByteVec.splat(b'\n')
+        vTb := ByteVec.splat(b'\t')
+        while i +% w <= n {
+            v := unsafe { ByteVec.loadPtr(p.add(i)) }
+            ctrl := (v .< vSp).toBitmask() & (v .!= vNl).toBitmask() & (v .!= vTb).toBitmask()
+            m := (v .== vLt).toBitmask() | (v .== vAmp).toBitmask() | (v .== vRb).toBitmask()
+                | (v .== vEf).toBitmask() | ctrl
+            if m != 0u64 {
+                return i +% m.trailingZeros().to(usize)
+            }
+            i = i +% w
+        }
+    }
+    while i < n && !stopsText(unsafe { p.add(i).read() }) {
+        i += 1usize
+    }
+    return i
+}
+
+@private(file)
+scanAttr :: fn(p: Ptr(u8), n: usize, start: usize, quote: u8) -> usize {
+    i := start
+    w := ByteVec.lanes()
+    if i +% w <= n {
+        vQ := ByteVec.splat(quote)
+        vLt := ByteVec.splat(b'<')
+        vAmp := ByteVec.splat(b'&')
+        vEf := ByteVec.splat(0xEFu8)
+        vSp := ByteVec.splat(0x20u8)
+        while i +% w <= n {
+            v := unsafe { ByteVec.loadPtr(p.add(i)) }
+            m := (v .== vQ).toBitmask() | (v .== vLt).toBitmask() | (v .== vAmp).toBitmask()
+                | (v .== vEf).toBitmask() | (v .< vSp).toBitmask()
+            if m != 0u64 {
+                return i +% m.trailingZeros().to(usize)
+            }
+            i = i +% w
+        }
+    }
+    while i < n && !stopsAttr(unsafe { p.add(i).read() }, quote) {
+        i += 1usize
+    }
+    return i
+}
+
+@private(file)
+scanSpan :: fn(p: Ptr(u8), n: usize, start: usize, d: u8) -> usize {
+    i := start
+    w := ByteVec.lanes()
+    if i +% w <= n {
+        vD := ByteVec.splat(d)
+        vEf := ByteVec.splat(0xEFu8)
+        vSp := ByteVec.splat(0x20u8)
+        vNl := ByteVec.splat(b'\n')
+        vTb := ByteVec.splat(b'\t')
+        while i +% w <= n {
+            v := unsafe { ByteVec.loadPtr(p.add(i)) }
+            ctrl := (v .< vSp).toBitmask() & (v .!= vNl).toBitmask() & (v .!= vTb).toBitmask()
+            m := (v .== vD).toBitmask() | (v .== vEf).toBitmask() | ctrl
+            if m != 0u64 {
+                return i +% m.trailingZeros().to(usize)
+            }
+            i = i +% w
+        }
+    }
+    while i < n && !stopsSpan(unsafe { p.add(i).read() }, d) {
+        i += 1usize
+    }
+    return i
+}
+
+// =================================================================================================
+// MARK: Text
+// =================================================================================================
+
+/// Where a piece of text came from, which decides how it is decoded.
+TextKind :: enum: u8 {
+    /// Character data: references and line endings are decoded.
+    content,
+    /// An attribute value: as `content`, and each literal whitespace character becomes a space.
+    attribute,
+    /// `CDATA`, comments and processing instructions: only line endings are decoded.
+    literal,
+}
+
+/// A slice of the input that may still need decoding.
+XmlText :: struct {
+    /// The bytes as written.
+    raw: str,
+    kind: TextKind,
+    /// Whether decoding would change `raw`.
+    needsDecode: bool,
+}
+
+/// The value of the reference body `name` (between `&` and `;`), or `.none` if it is not one.
+@private(file)
+referenceValue :: fn(p: Ptr(u8), start: usize, end: usize) -> Option(char) {
+    len := end - start
+    if len == 0usize {
+        return .none
+    }
+    b0 := unsafe { p.add(start).read() }
+    if b0 == b'#' {
+        hex := len > 1usize && unsafe { p.add(start + 1usize).read() } == b'x'
+        first := start + if hex { 2usize } else { 1usize }
+        if first >= end {
+            return .none
+        }
+        base := if hex { 16u32 } else { 10u32 }
+        value := 0u32
+        for i in first..end {
+            b := unsafe { p.add(i).read() }
+            digit := match digitValue(b, base) {
+                .some(d) => d,
+                .none => return .none,
+            }
+            value = value * base + digit
+            // stopping here also keeps the multiplication from overflowing
+            if value > 0x10FFFFu32 {
+                return .none
+            }
+        }
+        return match char.fromU32(value) {
+            .some(c) => if isXmlChar(c) { .some(c) } else { .none },
+            .none => .none,
+        }
+    }
+    name := unsafe { str.fromBytesUnchecked(Slice(u8).fromRaw(p.add(start), len)) }
+    if name == "lt" { return .some('<') }
+    if name == "gt" { return .some('>') }
+    if name == "amp" { return .some('&') }
+    if name == "apos" { return .some('\'') }
+    if name == "quot" { return .some('"') }
+    return .none
+}
+
+@private(file)
+decodeText :: fn(text: XmlText, out: inout String) {
+    raw := text.raw
+    bytes := raw.asBytes()
+    n := bytes.len()
+    p := bytes.asPtr()
+    // the start of the bytes not yet copied
+    kept := 0usize
+    i := 0usize
+    while i < n {
+        b := bytes[i]
+        if b == b'&' && !(text.kind is .literal) {
+            end := i + 1usize
+            while end < n && bytes[end] != b';' {
+                end += 1usize
+            }
+            if referenceValue(p, i + 1usize, end) is .some(c) {
+                out.pushStr(raw.slice(kept, i))
+                out.pushChar(c)
+                i = end + 1usize
+                kept = i
+                continue
+            }
+        }
+        if b == b'\r' || ((b == b'\n' || b == b'\t') && text.kind is .attribute) {
+            out.pushStr(raw.slice(kept, i))
+            // the `\r` of `\r\n` is dropped; the `\n` is then handled as itself
+            if !(b == b'\r' && i + 1usize < n && bytes[i + 1usize] == b'\n') {
+                out.pushChar(if text.kind is .attribute { ' ' } else { '\n' })
+            }
+            kept = i + 1usize
+        }
+        i += 1usize
+    }
+    out.pushStr(raw.slice(kept, n))
+}
+
+extend XmlText {
+    /// Appends the decoded text to `out`.
+    decodeInto :: fn(self, out: inout String) {
+        if !self.needsDecode {
+            out.pushStr(self.raw)
+            return
+        }
+        decodeText(self, inout out)
+    }
+
+    /// The decoded text as a new [`String`].
+    decode :: fn(self) -> String {
+        out := String.withCapacity(self.raw.len())
+        self.decodeInto(inout out)
+        return out
+    }
+}
+
+// =================================================================================================
+// MARK: Reader
+// =================================================================================================
+
+/// One attribute of a start tag.
+Attribute :: struct {
+    name: str,
+    value: XmlText,
+}
+
+/// A processing instruction, `<?target data?>`.
+Instruction :: struct {
+    target: str,
+    data: XmlText,
+}
+
+/// What [`Reader.next`] found.
+Event :: enum {
+    /// A start tag. Its attributes are in [`Reader.attributes`] until the next call.
+    /// An empty-element tag `<a/>` gives `start` and then `end`.
+    start(str),
+    /// An end tag.
+    end(str),
+    /// Character data inside an element.
+    text(XmlText),
+    /// The content of a `CDATA` section.
+    cdata(XmlText),
+    comment(XmlText),
+    instruction(Instruction),
+    /// The document ended and was well formed.
+    eof,
+}
+
+/// The end of the name starting at `start`, which is `start` itself if there is none.
+@private(file)
+nameEnd :: fn(src: str, start: usize) -> usize {
+    i := start
+    chars := src.slice(start, src.len()).chars()
+    while chars.next() is .some(c) {
+        ok := if i == start { isNameStart(c) } else { isNameChar(c) }
+        if !ok {
+            break
+        }
+        i += c.lenUtf8()
+    }
+    return i
+}
+
+@private(file)
+textSpan :: fn(src: str, start: usize, end: usize, kind: TextKind, needsDecode: bool) -> XmlText =
+    .{ raw = unsafe { src.sliceUnchecked(start, end) }, kind = kind, needsDecode = needsDecode }
+
+/// A pull parser over a `str`. Call [`Reader.next`] until it returns `.eof` or an error.
+///
+/// The reader borrows the input, and so does everything it returns.
+Reader :: struct {
+    @private(file)
+    src: str,
+    @private(file)
+    pos: usize,
+    @private(file)
+    open: Vec(str),
+    @private(file)
+    attrs: Vec(Attribute),
+    @private(file)
+    seenRoot: bool,
+    /// Set after `<a/>`, whose `end` event is still to come.
+    @private(file)
+    pendingEnd: bool,
+}
+
+extend Reader {
+    new :: fn(src: str) -> Self {
+        // a leading byte order mark is not part of the document
+        start := if src.startsWith("\u{FEFF}") { 3usize } else { 0usize }
+        return .{
+            src = src,
+            pos = start,
+            open = Vec(str).new(),
+            attrs = Vec(Attribute).new(),
+            seenRoot = false,
+            pendingEnd = false,
+        }
+    }
+
+    /// The attributes of the last `start` event.
+    attributes :: fn(in self) -> Slice(Attribute) = self.attrs.asSlice()
+
+    /// The byte offset of the next unread byte.
+    offset :: fn(self) -> usize = self.pos
+
+    /// How many elements are open.
+    depth :: fn(in self) -> usize = self.open.len()
+
+    @private(file)
+    err :: fn(self, kind: XmlErrorKind, at: usize) -> Result(Event, XmlError) =
+        .err(XmlError.{ kind = kind, offset = at })
+
+    /// The byte at `i`, or `0` past the end (`0` is not allowed in XML, so it never matches).
+    @private(file)
+    @inline
+    at :: fn(self, i: usize) -> u8 {
+        if i >= self.src.len() {
+            return 0u8
+        }
+        return unsafe { self.src.asBytes().asPtr().add(i).read() }
+    }
+
+    @private(file)
+    matches :: fn(self, i: usize, lit: str) -> bool {
+        bytes := self.src.asBytes()
+        return unsafe { bytes.sliceUnchecked(i, bytes.len()) }.startsWith(lit.asBytes())
+    }
+
+    @private(file)
+    skipSpace :: fn(inout self) -> bool {
+        start := self.pos
+        while isSpace(self.at(self.pos)) {
+            self.pos += 1usize
+        }
+        return self.pos != start
+    }
+
+    @private(file)
+    name :: fn(inout self) -> Result(str, XmlError) {
+        src := self.src
+        start := self.pos
+        end := nameEnd(src, start)
+        if end == start {
+            kind: XmlErrorKind = if start >= src.len() { .unexpectedEof } else { .invalidName }
+            return .err(XmlError.{ kind = kind, offset = start })
+        }
+        self.pos = end
+        return .ok(unsafe { src.sliceUnchecked(start, end) })
+    }
+
+    /// Checks the `&...;` at `i` and returns the offset after it.
+    @private(file)
+    reference :: fn(self, i: usize) -> Result(usize, XmlError) {
+        // the longest valid body is `#x10FFFF`; zeros in front of a number may make it longer
+        end := i + 1usize
+        while end < self.src.len() && self.at(end) != b';' && self.at(end) != b'<' && self.at(end) != b'&' {
+            end += 1usize
+        }
+        if self.at(end) != b';' || referenceValue(self.src.asBytes().asPtr(), i + 1usize, end) is .none {
+            return .err(XmlError.{ kind = .invalidReference, offset = i })
+        }
+        return .ok(end + 1usize)
+    }
+
+    /// Checks a byte that stopped a scan and is not a delimiter: a control byte or `0xEF`.
+    @private(file)
+    checkByte :: fn(self, i: usize) -> Result(usize, XmlError) {
+        b := self.at(i)
+        if b == 0xEFu8 {
+            src := self.src
+            chars := src.slice(i, src.len()).chars()
+            if chars.next() is .some(c) && isXmlChar(c) {
+                return .ok(i + c.lenUtf8())
+            }
+            return .err(XmlError.{ kind = .invalidChar, offset = i })
+        }
+        if b < 0x20u8 && !isSpace(b) {
+            return .err(XmlError.{ kind = .invalidChar, offset = i })
+        }
+        return .ok(i + 1usize)
+    }
+
+    /// Reads the next event.
+    next :: fn(inout self) -> Result(Event, XmlError) {
+        if self.pendingEnd {
+            self.pendingEnd = false
+            if self.open.pop() is .some(name) {
+                return .ok(.end(name))
+            }
+        }
+        n := self.src.len()
+        if n > 0xFFFF_FFFEusize {
+            return self.err(.limitExceeded, 0usize)
+        }
+        // outside the root only whitespace may stand between constructs
+        if self.open.isEmpty() {
+            self.skipSpace()
+        }
+        if self.pos >= n {
+            if !self.open.isEmpty() {
+                return self.err(.unexpectedEof, n)
+            }
+            if !self.seenRoot {
+                return self.err(.missingRoot, n)
+            }
+            return .ok(.eof)
+        }
+        if self.at(self.pos) != b'<' {
+            if self.open.isEmpty() {
+                return self.err(.contentOutsideRoot, self.pos)
+            }
+            return self.charData()
+        }
+        following := self.at(self.pos + 1usize)
+        if following == b'/' {
+            return self.endTag()
+        }
+        if following == b'!' {
+            if self.matches(self.pos, "<!--") {
+                return self.comment()
+            }
+            if self.matches(self.pos, "<![CDATA[") {
+                return self.cdataSection()
+            }
+            if self.matches(self.pos, "<!DOCTYPE") {
+                return self.err(.doctypeUnsupported, self.pos)
+            }
+            return self.err(.unexpectedChar, self.pos + 1usize)
+        }
+        if following == b'?' {
+            return self.instruction()
+        }
+        return self.startTag()
+    }
+
+    @private(file)
+    charData :: fn(inout self) -> Result(Event, XmlError) {
+        start := self.pos
+        n := self.src.len()
+        p := self.src.asBytes().asPtr()
+        decode := false
+        i := start
+        for {
+            i = scanText(p, n, i)
+            if i >= n {
+                break
+            }
+            b := self.at(i)
+            if b == b'<' {
+                break
+            }
+            if b == b'&' {
+                decode = true
+                i = self.reference(i)?
+            } else if b == b']' {
+                if self.matches(i, "]]>") {
+                    return self.err(.unexpectedChar, i)
+                }
+                i += 1usize
+            } else {
+                if b == b'\r' {
+                    decode = true
+                }
+                i = self.checkByte(i)?
+            }
+        }
+        self.pos = i
+        return .ok(.text(textSpan(self.src, start, i, .content, decode)))
+    }
+
+    @private(file)
+    startTag :: fn(inout self) -> Result(Event, XmlError) {
+        tagStart := self.pos
+        if self.open.isEmpty() && self.seenRoot {
+            return self.err(.contentOutsideRoot, tagStart)
+        }
+        self.pos += 1usize
+        name := self.name()?
+        self.attrs.clear()
+        for {
+            spaced := self.skipSpace()
+            b := self.at(self.pos)
+            if b == b'>' {
+                self.pos += 1usize
+                break
+            }
+            if b == b'/' {
+                if self.at(self.pos + 1usize) != b'>' {
+                    return self.err(.unexpectedChar, self.pos + 1usize)
+                }
+                self.pos += 2usize
+                self.pendingEnd = true
+                break
+            }
+            if self.pos >= self.src.len() {
+                return self.err(.unexpectedEof, self.pos)
+            }
+            if !spaced {
+                return self.err(.unexpectedChar, self.pos)
+            }
+            self.attribute()?
+        }
+        if self.open.len() >= MAX_DEPTH {
+            return self.err(.limitExceeded, tagStart)
+        }
+        self.seenRoot = true
+        self.open.push(name)
+        return .ok(.start(name))
+    }
+
+    @private(file)
+    attribute :: fn(inout self) -> Result(bool, XmlError) {
+        nameStart := self.pos
+        name := self.name()?
+        self.skipSpace()
+        if self.at(self.pos) != b'=' {
+            return .err(XmlError.{ kind = .unexpectedChar, offset = self.pos })
+        }
+        self.pos += 1usize
+        self.skipSpace()
+        quote := self.at(self.pos)
+        if quote != b'"' && quote != b'\'' {
+            return .err(XmlError.{ kind = .unexpectedChar, offset = self.pos })
+        }
+        start := self.pos + 1usize
+        n := self.src.len()
+        p := self.src.asBytes().asPtr()
+        decode := false
+        i := start
+        for {
+            i = scanAttr(p, n, i, quote)
+            if i >= n {
+                return .err(XmlError.{ kind = .unexpectedEof, offset = n })
+            }
+            b := self.at(i)
+            if b == quote {
+                break
+            }
+            if b == b'<' {
+                return .err(XmlError.{ kind = .unexpectedChar, offset = i })
+            }
+            if b == b'&' {
+                decode = true
+                i = self.reference(i)?
+            } else {
+                if isSpace(b) {
+                    decode = true
+                }
+                i = self.checkByte(i)?
+            }
+        }
+        self.pos = i + 1usize
+        if self.attrs.len() >= MAX_ATTRIBUTES {
+            return .err(XmlError.{ kind = .limitExceeded, offset = nameStart })
+        }
+        for k in 0usize..self.attrs.len() {
+            if self.attrs[k].name == name {
+                return .err(XmlError.{ kind = .duplicateAttribute, offset = nameStart })
+            }
+        }
+        self.attrs.push(Attribute.{ name = name, value = textSpan(self.src, start, i, .attribute, decode) })
+        return .ok(true)
+    }
+
+    @private(file)
+    endTag :: fn(inout self) -> Result(Event, XmlError) {
+        tagStart := self.pos
+        self.pos += 2usize
+        name := self.name()?
+        self.skipSpace()
+        if self.at(self.pos) != b'>' {
+            kind: XmlErrorKind = if self.pos >= self.src.len() { .unexpectedEof } else { .unexpectedChar }
+            return self.err(kind, self.pos)
+        }
+        self.pos += 1usize
+        match self.open.pop() {
+            .some(expected) => {
+                if expected != name {
+                    return self.err(.mismatchedTag, tagStart)
+                }
+            }
+            .none => return self.err(.mismatchedTag, tagStart),
+        }
+        return .ok(.end(name))
+    }
+
+    /// Finds the next `d` that starts `close`, checking every character on the way.
+    /// Returns the offset of `close` and whether a `\r` was seen.
+    @private(file)
+    findClose :: fn(self, start: usize, d: u8, close: str) -> Result((usize, bool), XmlError) {
+        n := self.src.len()
+        p := self.src.asBytes().asPtr()
+        decode := false
+        i := start
+        for {
+            i = scanSpan(p, n, i, d)
+            if i >= n {
+                break
+            }
+            b := self.at(i)
+            if b == d {
+                if self.matches(i, close) {
+                    return .ok((i, decode))
+                }
+                i += 1usize
+            } else {
+                if b == b'\r' {
+                    decode = true
+                }
+                i = self.checkByte(i)?
+            }
+        }
+        return .err(XmlError.{ kind = .unexpectedEof, offset = n })
+    }
+
+    @private(file)
+    comment :: fn(inout self) -> Result(Event, XmlError) {
+        start := self.pos + 4usize
+        // `--` may only appear as part of the closing `-->`
+        found := self.findClose(start, b'-', "--")?
+        end := found.0
+        if self.at(end + 2usize) != b'>' {
+            return self.err(.unexpectedChar, end)
+        }
+        self.pos = end + 3usize
+        return .ok(.comment(textSpan(self.src, start, end, .literal, found.1)))
+    }
+
+    @private(file)
+    cdataSection :: fn(inout self) -> Result(Event, XmlError) {
+        if self.open.isEmpty() {
+            return self.err(.contentOutsideRoot, self.pos)
+        }
+        start := self.pos + 9usize
+        found := self.findClose(start, b']', "]]>")?
+        self.pos = found.0 + 3usize
+        return .ok(.cdata(textSpan(self.src, start, found.0, .literal, found.1)))
+    }
+
+    @private(file)
+    instruction :: fn(inout self) -> Result(Event, XmlError) {
+        tagStart := self.pos
+        self.pos += 2usize
+        target := self.name()?
+        // `xml` is the declaration, which may only open the document
+        if target.eqIgnoreAsciiCase("xml") {
+            atStart := tagStart == 0usize || (tagStart == 3usize && self.src.startsWith("\u{FEFF}"))
+            if !atStart || target != "xml" {
+                return self.err(.invalidName, tagStart + 2usize)
+            }
+        }
+        if !self.skipSpace() && !self.matches(self.pos, "?>") {
+            return self.err(.unexpectedChar, self.pos)
+        }
+        start := self.pos
+        found := self.findClose(start, b'?', "?>")?
+        self.pos = found.0 + 2usize
+        data := textSpan(self.src, start, found.0, .literal, found.1)
+        return .ok(.instruction(Instruction.{ target = target, data = data }))
+    }
+}
+
+/// Checks that `src` is a well-formed document.
+validate :: fn(src: str) -> Result(bool, XmlError) {
+    reader := Reader.new(src)
+    for {
+        if reader.next()? is .eof {
+            return .ok(true)
+        }
+    }
+    return .ok(true)
+}
+
+// =================================================================================================
+// MARK: Document
+// =================================================================================================
+
+/// What a [`Document`] node is.
+NodeKind :: enum: u8 {
+    element,
+    text,
+    cdata,
+    comment,
+    instruction,
+}
+
+extend NodeKind: PartialEq, Eq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = match self {
+        .element => other is .element,
+        .text => other is .text,
+        .cdata => other is .cdata,
+        .comment => other is .comment,
+        .instruction => other is .instruction,
+    }
+}
+
+/// One node, as offsets into the input. Nodes are stored in document order.
+@private(file)
+TapeNode :: struct {
+    kind: NodeKind,
+    needsDecode: bool,
+    /// The name of an element or instruction, or the bytes of any other node.
+    start: u32,
+    len: u32,
+    /// The index after the last node inside this one.
+    end: u32,
+    parent: u32,
+    /// An element's first attribute. An instruction's data offset.
+    first: u32,
+    /// An element's attribute count. An instruction's data length.
+    count: u32,
+}
+
+/// An attribute, as offsets into the input.
+@private(file)
+AttributeSpan :: struct {
+    nameStart: u32,
+    nameLen: u32,
+    start: u32,
+    len: u32,
+    needsDecode: bool,
+}
+
+/// A read-only tree of the root element and everything inside it. Comments and instructions
+/// outside the root are not kept.
+///
+/// A node is an index; [`Document.root`] is the first one. The tree borrows the input.
+Document :: struct {
+    @private(file)
+    src: str,
+    @private(file)
+    nodes: Vec(TapeNode),
+    @private(file)
+    attrs: Vec(AttributeSpan),
+}
+
+/// Where `part`, a slice of `src`, starts.
+@private(file)
+offsetIn :: fn(src: str, part: str) -> u32 =
+    (part.asBytes().asPtr().addr() - src.asBytes().asPtr().addr()).to(u32, .wrap)
+
+@private(file)
+leaf :: fn(src: str, kind: NodeKind, text: XmlText, parent: u32, index: usize) -> TapeNode = .{
+    kind = kind,
+    needsDecode = text.needsDecode,
+    start = offsetIn(src, text.raw),
+    len = text.raw.len().to(u32, .wrap),
+    end = (index + 1usize).to(u32, .wrap),
+    parent = parent,
+    first = 0u32,
+    count = 0u32,
+}
+
+extend Document {
+    /// Parses `src` into a tree.
+    parse :: fn(src: str) -> Result(Document, XmlError) {
+        reader := Reader.new(src)
+        nodes := Vec(TapeNode).new()
+        attrs := Vec(AttributeSpan).new()
+        // the element being filled; meaningless while none is open
+        parent := 0u32
+        for {
+            event := reader.next()?
+            inside := reader.depth() > 0usize
+            match event {
+                .start(name) => {
+                    index := nodes.len().to(u32, .wrap)
+                    first := attrs.len().to(u32, .wrap)
+                    list := reader.attributes()
+                    for k in 0usize..list.len() {
+                        a := list[k]
+                        attrs.push(AttributeSpan.{
+                            nameStart = offsetIn(src, a.name),
+                            nameLen = a.name.len().to(u32, .wrap),
+                            start = offsetIn(src, a.value.raw),
+                            len = a.value.raw.len().to(u32, .wrap),
+                            needsDecode = a.value.needsDecode,
+                        })
+                    }
+                    nodes.push(TapeNode.{
+                        kind = .element,
+                        needsDecode = false,
+                        start = offsetIn(src, name),
+                        len = name.len().to(u32, .wrap),
+                        end = 0u32,
+                        parent = parent,
+                        first = first,
+                        count = list.len().to(u32, .wrap),
+                    })
+                    parent = index
+                }
+                .end(_) => {
+                    i := parent.to(usize)
+                    nodes[i].end = nodes.len().to(u32, .wrap)
+                    parent = nodes[i].parent
+                }
+                .text(t) => nodes.push(leaf(src, .text, t, parent, nodes.len())),
+                .cdata(t) => nodes.push(leaf(src, .cdata, t, parent, nodes.len())),
+                .comment(t) => {
+                    if inside {
+                        nodes.push(leaf(src, .comment, t, parent, nodes.len()))
+                    }
+                }
+                .instruction(pi) => {
+                    if inside {
+                        node := leaf(src, .instruction, pi.data, parent, nodes.len())
+                        node.first = node.start
+                        node.count = node.len
+                        node.start = offsetIn(src, pi.target)
+                        node.len = pi.target.len().to(u32, .wrap)
+                        nodes.push(node)
+                    }
+                }
+                .eof => break,
+            }
+        }
+        return .ok(Document.{ src = src, nodes = nodes, attrs = attrs })
+    }
+
+    @private(file)
+    span :: fn(in self, start: u32, len: u32) -> str {
+        src := self.src
+        return unsafe { src.sliceUnchecked(start.to(usize), start.to(usize) + len.to(usize)) }
+    }
+
+    /// The root element.
+    root :: fn(in self) -> usize = 0usize
+
+    /// How many nodes the tree holds.
+    len :: fn(in self) -> usize = self.nodes.len()
+
+    kind :: fn(in self, node: usize) -> NodeKind = self.nodes[node].kind
+
+    /// The name of an element or the target of an instruction; empty for any other node.
+    name :: fn(in self, node: usize) -> str {
+        n := self.nodes[node]
+        if n.kind == .element || n.kind == .instruction {
+            return self.span(n.start, n.len)
+        }
+        return ""
+    }
+
+    /// The content of a text, `CDATA`, comment or instruction node; empty for an element.
+    value :: fn(in self, node: usize) -> XmlText {
+        n := self.nodes[node]
+        if n.kind == .element {
+            return XmlText.{ raw = "", kind = .literal, needsDecode = false }
+        }
+        if n.kind == .instruction {
+            return XmlText.{ raw = self.span(n.first, n.count), kind = .literal, needsDecode = n.needsDecode }
+        }
+        kind: TextKind = if n.kind == .text { .content } else { .literal }
+        return XmlText.{ raw = self.span(n.start, n.len), kind = kind, needsDecode = n.needsDecode }
+    }
+
+    firstChild :: fn(in self, node: usize) -> Option(usize) {
+        if self.nodes[node].end.to(usize) > node + 1usize {
+            return .some(node + 1usize)
+        }
+        return .none
+    }
+
+    nextSibling :: fn(in self, node: usize) -> Option(usize) {
+        if node == 0usize {
+            return .none
+        }
+        next := self.nodes[node].end
+        if next < self.nodes[self.nodes[node].parent.to(usize)].end {
+            return .some(next.to(usize))
+        }
+        return .none
+    }
+
+    attributeCount :: fn(in self, node: usize) -> usize {
+        n := self.nodes[node]
+        return if n.kind == .element { n.count.to(usize) } else { 0usize }
+    }
+
+    /// Attribute `i` of an element, in the order written.
+    attributeAt :: fn(in self, node: usize, i: usize) -> Attribute {
+        assert(i < self.attributeCount(node), "attribute index out of range")
+        a := self.attrs[self.nodes[node].first.to(usize) + i]
+        return Attribute.{
+            name = self.span(a.nameStart, a.nameLen),
+            value = XmlText.{ raw = self.span(a.start, a.len), kind = .attribute, needsDecode = a.needsDecode },
+        }
+    }
+
+    /// The value of the attribute called `name`.
+    attribute :: fn(in self, node: usize, name: str) -> Option(XmlText) {
+        for i in 0usize..self.attributeCount(node) {
+            a := self.attributeAt(node, i)
+            if a.name == name {
+                return .some(a.value)
+            }
+        }
+        return .none
+    }
+}
+
+// =================================================================================================
+// MARK: Editable tree
+// =================================================================================================
+
+/// An attribute of a [`Node`], with its value decoded.
+NodeAttribute :: struct: ~Copy {
+    name: String,
+    value: String,
+}
+
+/// A node of an editable [`Tree`]. It owns its strings, and holds them decoded: escaping happens
+/// when the tree is written.
+///
+/// The methods that change a node take it `inout`. For a child, pass the element of the list:
+/// `Node.setAttribute(inout parent.children[0], "k", "v")`.
+Node :: struct: ~Copy {
+    kind: NodeKind,
+    /// The name of an element or the target of an instruction; empty for any other node.
+    name: String,
+    /// The content of a text, `CDATA`, comment or instruction node; empty for an element.
+    value: String,
+    /// Only an element has attributes and children.
+    attributes: Vec(NodeAttribute),
+    children: Vec(Node),
+}
+
+extend Node {
+    @private(file)
+    of :: fn(kind: NodeKind, name: str, value: str) -> Node = .{
+        kind = kind,
+        name = String.fromStr(name),
+        value = String.fromStr(value),
+        attributes = Vec(NodeAttribute).new(),
+        children = Vec(Node).new(),
+    }
+
+    element :: fn(name: str) -> Node = Node.of(.element, name, "")
+    text :: fn(content: str) -> Node = Node.of(.text, "", content)
+    cdata :: fn(content: str) -> Node = Node.of(.cdata, "", content)
+    comment :: fn(content: str) -> Node = Node.of(.comment, "", content)
+    instruction :: fn(target: str, data: str) -> Node = Node.of(.instruction, target, data)
+
+    /// Adds `child` after the last child.
+    append :: fn(inout self, child: move Node) {
+        self.children.push(child)
+    }
+
+    /// Adds `child` before the child at `index`.
+    insert :: fn(inout self, index: usize, child: move Node) {
+        self.children.insert(index, child)
+    }
+
+    /// Takes the child at `index` out of this node.
+    removeChild :: fn(inout self, index: usize) -> move Node = self.children.remove(index)
+
+    /// The index of the first child element called `name`.
+    find :: fn(in self, name: str) -> Option(usize) {
+        for i in 0usize..self.children.len() {
+            if self.children[i].kind == .element && self.children[i].name.view() == name {
+                return .some(i)
+            }
+        }
+        return .none
+    }
+
+    @private(file)
+    attributeIndex :: fn(in self, name: str) -> Option(usize) {
+        for i in 0usize..self.attributes.len() {
+            if self.attributes[i].name.view() == name {
+                return .some(i)
+            }
+        }
+        return .none
+    }
+
+    /// A copy of the value of the attribute called `name`.
+    attribute :: fn(in self, name: str) -> Option(String) {
+        if self.attributeIndex(name) is .some(i) {
+            return .some(String.fromStr(self.attributes[i].value.view()))
+        }
+        return .none
+    }
+
+    /// Sets an attribute, adding it after the others if it is new.
+    setAttribute :: fn(inout self, name: str, value: str) {
+        attr := NodeAttribute.{ name = String.fromStr(name), value = String.fromStr(value) }
+        if self.attributeIndex(name) is .some(i) {
+            self.attributes[i] = attr
+        } else {
+            self.attributes.push(attr)
+        }
+    }
+
+    /// Removes an attribute. Returns whether there was one.
+    removeAttribute :: fn(inout self, name: str) -> bool {
+        if self.attributeIndex(name) is .some(i) {
+            self.attributes.remove(i)
+            return true
+        }
+        return false
+    }
+}
+
+/// An editable document: the root element, and the comments and instructions around it. The XML
+/// declaration, if any, is the first instruction of `before`.
+Tree :: struct: ~Copy {
+    before: Vec(Node),
+    root: Node,
+    after: Vec(Node),
+}
+
+/// The node an event stands for, when it is a whole node.
+@private(file)
+ownedLeaf :: fn(kind: NodeKind, text: XmlText) -> Node {
+    node := Node.of(kind, "", "")
+    text.decodeInto(inout node.value)
+    return node
+}
+
+extend Tree {
+    new :: fn(root: move Node) -> Tree = .{ before = Vec(Node).new(), root = root, after = Vec(Node).new() }
+
+    parse :: fn(src: str) -> Result(Tree, XmlError) {
+        reader := Reader.new(src)
+        // the open elements, under a holder for what stands outside the root
+        open := Vec(Node).new()
+        open.push(Node.element(""))
+        for {
+            match reader.next()? {
+                .start(name) => {
+                    node := Node.element(name)
+                    list := reader.attributes()
+                    for k in 0usize..list.len() {
+                        a := list[k]
+                        value := a.value.decode()
+                        node.attributes.push(NodeAttribute.{ name = String.fromStr(a.name), value = value })
+                    }
+                    open.push(node)
+                }
+                .end(_) => {
+                    if open.pop() is .some(done) {
+                        Node.append(inout open[open.len() - 1usize], done)
+                    }
+                }
+                .text(t) => Node.append(inout open[open.len() - 1usize], ownedLeaf(.text, t)),
+                .cdata(t) => Node.append(inout open[open.len() - 1usize], ownedLeaf(.cdata, t)),
+                .comment(t) => Node.append(inout open[open.len() - 1usize], ownedLeaf(.comment, t)),
+                .instruction(pi) => {
+                    node := ownedLeaf(.instruction, pi.data)
+                    node.name.pushStr(pi.target)
+                    Node.append(inout open[open.len() - 1usize], node)
+                }
+                .eof => break,
+            }
+        }
+        match open.pop() {
+            .some(holder) => {
+                before := Vec(Node).new()
+                while holder.children[0usize].kind != .element {
+                    before.push(holder.children.remove(0usize))
+                }
+                root := holder.children.remove(0usize)
+                after := Vec(Node).new()
+                while !holder.children.isEmpty() {
+                    after.push(holder.children.remove(0usize))
+                }
+                return .ok(Tree.{ before = before, root = root, after = after })
+            }
+            // the holder is never popped before the end
+            .none => return .err(XmlError.{ kind = .missingRoot, offset = src.len() }),
+        }
+    }
+
+    /// Writes the document as XML, or says why it can't be written.
+    toXml :: fn(in self) -> Result(String, XmlWriteError) {
+        out := String.new()
+        for i in 0usize..self.before.len() {
+            declaration := i == 0usize && self.before[i].kind == .instruction && self.before[i].name.view() == "xml"
+            writeOutside(inout out, self.before[i], declaration)?
+            out.pushChar('\n')
+        }
+        if self.root.kind != .element {
+            return .err(.invalidStructure)
+        }
+        writeNode(inout out, self.root, 0usize, false)?
+        for i in 0usize..self.after.len() {
+            out.pushChar('\n')
+            writeOutside(inout out, self.after[i], false)?
+        }
+        return .ok(out)
+    }
+}
+
+// =================================================================================================
+// MARK: Writer
+// =================================================================================================
+
+/// Why a [`Tree`] can't be written.
+XmlWriteError :: enum: u8 {
+    /// An element, attribute or instruction name is not an XML name.
+    invalidName,
+    /// A string holds a character that XML forbids.
+    invalidChar,
+    /// `--` in a comment, `]]>` in `CDATA`, `?>` in an instruction, or a `\r` in any of them.
+    invalidContent,
+    /// Two attributes of one element have the same name.
+    duplicateAttribute,
+    /// Children on a node that is not an element, text outside the root, or a root that is not one.
+    invalidStructure,
+    /// Elements are nested deeper than [`MAX_DEPTH`].
+    tooDeep,
+}
+
+extend XmlWriteError: PartialEq, Eq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = match self {
+        .invalidName => other is .invalidName,
+        .invalidChar => other is .invalidChar,
+        .invalidContent => other is .invalidContent,
+        .duplicateAttribute => other is .duplicateAttribute,
+        .invalidStructure => other is .invalidStructure,
+        .tooDeep => other is .tooDeep,
+    }
+}
+
+extend XmlWriteError: Error {
+    writeError :: fn(in self, w: inout Dyn(Writer)) {
+        msg := match self {
+            .invalidName => "invalid XML name",
+            .invalidChar => "character not allowed in XML",
+            .invalidContent => "content would end its comment, CDATA section or instruction",
+            .duplicateAttribute => "duplicate attribute",
+            .invalidStructure => "node is not allowed here",
+            .tooDeep => "elements are nested too deeply",
+        }
+        w.writeStr(msg)
+    }
+}
+
+@private(file)
+checkName :: fn(name: str) -> Result(bool, XmlWriteError) {
+    if name.isEmpty() || nameEnd(name, 0usize) != name.len() {
+        return .err(.invalidName)
+    }
+    return .ok(true)
+}
+
+@private(file)
+checkChars :: fn(s: str) -> Result(bool, XmlWriteError) {
+    chars := s.chars()
+    while chars.next() is .some(c) {
+        if !isXmlChar(c) {
+            return .err(.invalidChar)
+        }
+    }
+    return .ok(true)
+}
+
+/// Writes `s` escaped, as character data or as a double-quoted attribute value. Line endings and,
+/// in an attribute, tabs are written as references, since a parser would otherwise change them.
+@private(file)
+writeEscaped :: fn(out: inout String, s: str, attribute: bool) -> Result(bool, XmlWriteError) {
+    checkChars(s)?
+    chars := s.chars()
+    while chars.next() is .some(c) {
+        if c == '&' {
+            out.pushStr("&amp;")
+        } else if c == '<' {
+            out.pushStr("&lt;")
+        } else if c == '>' {
+            out.pushStr("&gt;")
+        } else if c == '\r' {
+            out.pushStr("&#13;")
+        } else if attribute && c == '"' {
+            out.pushStr("&quot;")
+        } else if attribute && c == '\n' {
+            out.pushStr("&#10;")
+        } else if attribute && c == '\t' {
+            out.pushStr("&#9;")
+        } else {
+            out.pushChar(c)
+        }
+    }
+    return .ok(true)
+}
+
+/// Writes a node that stands before or after the root.
+@private(file)
+writeOutside :: fn(out: inout String, node: in Node, declaration: bool) -> Result(bool, XmlWriteError) {
+    if node.kind != .comment && node.kind != .instruction {
+        return .err(.invalidStructure)
+    }
+    return writeNode(inout out, node, 0usize, declaration)
+}
+
+@private(file)
+writeNode :: fn(out: inout String, node: in Node, depth: usize, declaration: bool) -> Result(bool, XmlWriteError) {
+    if node.kind != .element && (!node.children.isEmpty() || !node.attributes.isEmpty()) {
+        return .err(.invalidStructure)
+    }
+    value := node.value.view()
+    match node.kind {
+        .element => {
+            if depth >= MAX_DEPTH {
+                return .err(.tooDeep)
+            }
+            checkName(node.name.view())?
+            out.pushChar('<')
+            out.pushStr(node.name.view())
+            for i in 0usize..node.attributes.len() {
+                name := node.attributes[i].name.view()
+                checkName(name)?
+                for k in 0usize..i {
+                    if node.attributes[k].name.view() == name {
+                        return .err(.duplicateAttribute)
+                    }
+                }
+                out.pushChar(' ')
+                out.pushStr(name)
+                out.pushStr("=\"")
+                writeEscaped(inout out, node.attributes[i].value.view(), true)?
+                out.pushChar('"')
+            }
+            if node.children.isEmpty() {
+                out.pushStr("/>")
+                return .ok(true)
+            }
+            out.pushChar('>')
+            for i in 0usize..node.children.len() {
+                writeNode(inout out, node.children[i], depth + 1usize, false)?
+            }
+            out.pushStr("</")
+            out.pushStr(node.name.view())
+            out.pushChar('>')
+        }
+        .text => {
+            writeEscaped(inout out, value, false)?
+        }
+        .cdata => {
+            checkChars(value)?
+            if value.contains("]]>") || value.contains("\r") {
+                return .err(.invalidContent)
+            }
+            out.pushStr("<![CDATA[")
+            out.pushStr(value)
+            out.pushStr("]]>")
+        }
+        .comment => {
+            checkChars(value)?
+            if value.contains("--") || value.endsWith("-") || value.contains("\r") {
+                return .err(.invalidContent)
+            }
+            out.pushStr("<!--")
+            out.pushStr(value)
+            out.pushStr("-->")
+        }
+        .instruction => {
+            target := node.name.view()
+            checkName(target)?
+            if target.eqIgnoreAsciiCase("xml") && !(declaration && target == "xml") {
+                return .err(.invalidName)
+            }
+            checkChars(value)?
+            // leading whitespace would be read as the space after the target
+            leading := value.startsWith(" ") || value.startsWith("\t") || value.startsWith("\n")
+            if leading || value.contains("?>") || value.contains("\r") {
+                return .err(.invalidContent)
+            }
+            out.pushStr("<?")
+            out.pushStr(target)
+            if !value.isEmpty() {
+                out.pushChar(' ')
+                out.pushStr(value)
+            }
+            out.pushStr("?>")
+        }
+    }
+    return .ok(true)
+}
+
+// =================================================================================================
+// MARK: Tests
+// =================================================================================================
+
+/// The error kind of `src`, or `.none` if it is well formed.
+@private(file)
+failure :: fn(src: str) -> Option(XmlErrorKind) = match validate(src) {
+    .ok(_) => .none,
+    .err(e) => .some(e.kind),
+}
+
+@private(file)
+fails :: fn(src: str, kind: XmlErrorKind) -> bool {
+    if failure(src) is .some(k) {
+        return k == kind
+    }
+    return false
+}
+
+#[test]
+`xml accepts well formed documents` :: fn() {
+    assert(failure("<a/>") is .none)
+    assert(failure("\u{FEFF}<?xml version=\"1.0\"?>\n<!-- c --><a x='1' y=\"&lt;&#65;&#x42;\">t &amp; u<![CDATA[<x>]]]></a>\n") is .none)
+    assert(failure("<é α=\"β\">]] > ｡</é>") is .none)
+}
+
+#[test]
+`xml rejects malformed documents` :: fn() {
+    assert(fails("", .missingRoot))
+    assert(fails("<a>", .unexpectedEof))
+    assert(fails("<a></b>", .mismatchedTag))
+    assert(fails("<a/><b/>", .contentOutsideRoot))
+    assert(fails("x<a/>", .contentOutsideRoot))
+    assert(fails("<a x='1' x='2'/>", .duplicateAttribute))
+    assert(fails("<a x='1'y='2'/>", .unexpectedChar))
+    assert(fails("<a x=1/>", .unexpectedChar))
+    assert(fails("<a x='<'/>", .unexpectedChar))
+    assert(fails("<a>]]></a>", .unexpectedChar))
+    assert(fails("<a>&nope;</a>", .invalidReference))
+    assert(fails("<a>&#0;</a>", .invalidReference))
+    assert(fails("<a>&#99999999999;</a>", .invalidReference))
+    assert(fails("<a>& </a>", .invalidReference))
+    assert(fails("<a>\u{1}</a>", .invalidChar))
+    assert(fails("<a>\u{FFFF}</a>", .invalidChar))
+    assert(fails("<1/>", .invalidName))
+    assert(fails("<a><!-- -- --></a>", .unexpectedChar))
+    assert(fails("<!DOCTYPE a><a/>", .doctypeUnsupported))
+    assert(fails(" <?xml version='1.0'?><a/>", .invalidName))
+}
+
+#[test]
+`xml reader gives events in order` :: fn() {
+    reader := Reader.new("<a k='x\r\ny&amp;'><b/>one\r\ntwo</a>")
+    assert(reader.next() is .ok(.start("a")))
+    assert(reader.attributes().len() == 1usize)
+    value := reader.attributes()[0usize].value.decode()
+    assert(value.view() == "x y&")
+    assert(reader.next() is .ok(.start("b")))
+    assert(reader.next() is .ok(.end("b")))
+    match reader.next() {
+        .ok(.text(t)) => {
+            decoded := t.decode()
+            assert(decoded.view() == "one\ntwo")
+        }
+        _ => assert(false),
+    }
+    assert(reader.next() is .ok(.end("a")))
+    assert(reader.next() is .ok(.eof))
+}
+
+/// Puts each delimiter at every offset across two vector widths, so both the vector loop and the
+/// scalar tail meet it.
+#[test]
+`xml scans find delimiters at every offset` :: fn() {
+    for pad in 0usize..140usize {
+        src := Vec(u8).new()
+        src.extendFromSlice("<a k='".asBytes())
+        pushRun(inout src, pad)
+        src.extendFromSlice("&amp;'>".asBytes())
+        pushRun(inout src, pad)
+        src.extendFromSlice("&lt;<!--".asBytes())
+        pushRun(inout src, pad)
+        src.extendFromSlice("--><![CDATA[".asBytes())
+        pushRun(inout src, pad)
+        src.extendFromSlice("]]></a>".asBytes())
+        doc := unsafe { str.fromBytesUnchecked(src.asSlice()) }
+        assert(failure(doc) is .none, "padded document")
+    }
+}
+
+@private(file)
+pushRun :: fn(out: inout Vec(u8), count: usize) {
+    out.resize(out.len() + count, b'x')
+}
+
+@private(file)
+expectNode :: fn(node: Option(usize)) -> usize {
+    if node is .some(n) {
+        return n
+    }
+    assert(false, "expected a node")
+    return 0usize
+}
+
+#[test]
+`xml document links children and siblings` :: fn() {
+    src := "<?xml version='1.0'?><!--p--><a k='1&amp;' j=''><b/>t<c><![CDATA[<]]></c><?go now?></a>"
+    match Document.parse(src) {
+        .ok(doc) => {
+            root := doc.root()
+            assert(doc.name(root) == "a")
+            assert(doc.attributeCount(root) == 2usize)
+            if doc.attribute(root, "k") is .some(v) {
+                decoded := v.decode()
+                assert(decoded.view() == "1&")
+            } else {
+                assert(false)
+            }
+            assert(doc.attribute(root, "missing") is .none)
+
+            b := expectNode(doc.firstChild(root))
+            assert(doc.name(b) == "b" && doc.firstChild(b) is .none)
+            t := expectNode(doc.nextSibling(b))
+            assert(doc.kind(t) == .text && doc.value(t).raw == "t")
+            c := expectNode(doc.nextSibling(t))
+            assert(doc.name(c) == "c")
+            inner := expectNode(doc.firstChild(c))
+            assert(doc.kind(inner) == .cdata && doc.value(inner).raw == "<")
+            assert(doc.nextSibling(inner) is .none)
+            go := expectNode(doc.nextSibling(c))
+            assert(doc.name(go) == "go" && doc.value(go).raw == "now")
+            assert(doc.nextSibling(go) is .none && doc.nextSibling(root) is .none)
+            assert(doc.len() == 6usize)
+        }
+        .err(_) => assert(false),
+    }
+}
+
+#[test]
+`xml limits nesting depth` :: fn() {
+    src := Vec(u8).new()
+    for k in 0usize..MAX_DEPTH + 1usize {
+        src.extendFromSlice("<a>".asBytes())
+    }
+    deep := unsafe { str.fromBytesUnchecked(src.asSlice()) }
+    assert(fails(deep, .limitExceeded))
+}
+
+/// Cuts a document at every byte and replaces every byte in turn: the reader must answer each
+/// with events or an error, never a trap.
+#[test]
+`xml survives truncated and damaged input` :: fn() {
+    sample := "<?xml version='1.0'?><a k='v&#10;'><!--c--><b/>x &lt; é<![CDATA[]]]]><?p d?></a>"
+    bytes := sample.asBytes()
+    for cut in 0usize..=bytes.len() {
+        if str.fromUtf8(unsafe { bytes.sliceUnchecked(0usize, cut) }) is .ok(part) {
+            validate(part)
+        }
+    }
+    swaps := "<>&;/!?-[]='\"x \r"
+    for at in 0usize..bytes.len() {
+        for w in 0usize..swaps.len() {
+            damaged := Vec(u8).new()
+            damaged.extendFromSlice(bytes)
+            damaged[at] = swaps.asBytes()[w]
+            if str.fromUtf8(damaged.asSlice()) is .ok(text) {
+                validate(text)
+            }
+        }
+    }
+}
+
+#[test]
+`xml errors describe themselves` :: fn() {
+    src := "<a>\n</b>"
+    match validate(src) {
+        .ok(_) => assert(false),
+        .err(e) => {
+            message := f"{e}"
+            assert(message.view() == "end tag does not match the open element at byte 4")
+            where_ := position(src, e.offset)
+            assert(where_.0 == 2usize && where_.1 == 1usize)
+        }
+    }
+}
+
+/// Runs every scan from every start over a mix of all byte values, against the byte-by-byte rule.
+#[test]
+`xml scans agree with the scalar rules` :: fn() {
+    bytes := Vec(u8).new()
+    seed := 1u32
+    for k in 0usize..600usize {
+        seed = seed *% 1103515245u32 +% 12345u32
+        // mostly ordinary bytes, so runs are long enough to cross vector blocks
+        pick := (seed >> 16u32) & 0x3FFu32
+        bytes.push(if pick < 0x100u32 { pick.to(u8, .wrap) } else { b'x' })
+    }
+    p := bytes.asSlice().asPtr()
+    n := bytes.len()
+    for start in 0usize..=n {
+        text := start
+        while text < n && !stopsText(bytes[text]) {
+            text += 1usize
+        }
+        assert(scanText(p, n, start) == text, "text scan")
+        attr := start
+        while attr < n && !stopsAttr(bytes[attr], b'"') {
+            attr += 1usize
+        }
+        assert(scanAttr(p, n, start, b'"') == attr, "attribute scan")
+        span := start
+        while span < n && !stopsSpan(bytes[span], b'-') {
+            span += 1usize
+        }
+        assert(scanSpan(p, n, start, b'-') == span, "span scan")
+    }
+}
+
+#[test]
+`xml character classes hold at their edges` :: fn() {
+    assert(isXmlChar('\t') && isXmlChar(' ') && isXmlChar('\u{FFFD}') && isXmlChar('\u{10000}'))
+    assert(!isXmlChar('\u{8}') && !isXmlChar('\u{1F}') && !isXmlChar('\u{FFFE}') && !isXmlChar('\u{FFFF}'))
+    assert(isNameStart('a') && isNameStart('_') && isNameStart('\u{C0}') && isNameStart('\u{EFFFF}'))
+    assert(!isNameStart('-') && !isNameStart('1') && !isNameStart('\u{D7}') && !isNameStart('\u{F0000}'))
+    assert(isNameChar('-') && isNameChar('9') && isNameChar('\u{B7}') && !isNameChar(' '))
+    assert(fails("<a>\u{C}</a>", .invalidChar))
+    assert(fails("<a\u{C}/>", .unexpectedChar))
+    assert(fails("<a>&#xD800;</a>", .invalidReference))
+    assert(fails("<a>&#x110000;</a>", .invalidReference))
+}
+
+@private(file)
+parsed :: fn(src: str) -> Tree {
+    match Tree.parse(src) {
+        .ok(t) => return t,
+        .err(_) => {
+            assert(false, "expected a document")
+            return Tree.new(Node.element("none"))
+        }
+    }
+}
+
+@private(file)
+written :: fn(tree: in Tree) -> String {
+    match tree.toXml() {
+        .ok(out) => return out,
+        .err(_) => {
+            assert(false, "expected XML")
+            return String.new()
+        }
+    }
+}
+
+@private(file)
+refuses :: fn(node: move Node, expected: XmlWriteError) -> bool {
+    tree := Tree.new(node)
+    match tree.toXml() {
+        .ok(_) => return false,
+        .err(e) => return e == expected,
+    }
+}
+
+#[test]
+`xml tree round trips` :: fn() {
+    src := "<?xml version=\"1.0\"?>\n<!--c-->\n<a k=\"&lt;&quot;&#10;\"><b/>x &amp; y<![CDATA[<z>]]><?p d?></a>\n<!--after-->"
+    tree := parsed(src)
+    assert(tree.before.len() == 2usize && tree.after.len() == 1usize)
+    out := written(tree)
+    assert(out.view() == src, "same text back")
+}
+
+#[test]
+`xml tree edits are written` :: fn() {
+    tree := parsed("<a><b k='1'>old</b><c/></a>")
+    Node.setAttribute(inout tree.root.children[0usize], "k", "2")
+    Node.setAttribute(inout tree.root.children[0usize], "n", "a\tb\r\n\"<")
+    Node.removeChild(inout tree.root.children[0usize], 0usize)
+    Node.append(inout tree.root.children[0usize], Node.text("]]> & \r"))
+    assert(tree.root.find("c") is .some(1usize))
+    tree.root.removeChild(1usize)
+    tree.root.insert(0usize, Node.element("first"))
+    out := written(tree)
+    assert(out.view() == "<a><first/><b k=\"2\" n=\"a&#9;b&#13;&#10;&quot;&lt;\">]]&gt; &amp; &#13;</b></a>")
+
+    // what was written reads back as what was set
+    again := parsed(out.view())
+    if again.root.children[1usize].attribute("n") is .some(v) {
+        assert(v.view() == "a\tb\r\n\"<")
+    } else {
+        assert(false)
+    }
+    assert(again.root.children[1usize].children[0usize].value.view() == "]]> & \r")
+}
+
+#[test]
+`xml writer refuses what would not parse` :: fn() {
+    assert(refuses(Node.element("1a"), .invalidName))
+    assert(refuses(Node.element(""), .invalidName))
+    assert(refuses(Node.text("x"), .invalidStructure))
+    bad := Node.element("a")
+    bad.append(Node.comment("x--y"))
+    assert(refuses(bad, .invalidContent))
+    cdata := Node.element("a")
+    cdata.append(Node.cdata("]]>"))
+    assert(refuses(cdata, .invalidContent))
+    pi := Node.element("a")
+    pi.append(Node.instruction("XML", ""))
+    assert(refuses(pi, .invalidName))
+    ctrl := Node.element("a")
+    ctrl.append(Node.text("\u{1}"))
+    assert(refuses(ctrl, .invalidChar))
+}
