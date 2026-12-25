@@ -46,6 +46,7 @@ impl Consumer for SilentConsumer {
 pub(crate) fn ir_attr(value: &CtValue, ir: Option<Ty>) -> Option<Attr> {
     Some(match (value, ir) {
         (CtValue::Int(v), Some(ty)) => Attr::int_of(ty, *v),
+        (CtValue::WideInt(v), Some(ty)) => Attr::int_of(ty, (**v).clone()),
         (CtValue::Bool(v), _) => Attr::bool(*v),
         (CtValue::Float(bits), Some(ty)) => Attr::float(ty, f64::from_bits(*bits)),
         (CtValue::Bytes(bytes), _) => Attr::str(String::from_utf8_lossy(bytes)),
