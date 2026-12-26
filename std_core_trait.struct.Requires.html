@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.trait.Requires — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_core_trait.html">core.trait</a><span class="crumb-sep">/</span><span class="crumb-current">Requires</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_core_trait.html">← std.core.trait</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Requires</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">9</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-method-466"><span class="nav-link-name">method</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-function-467"><span class="nav-link-name">function</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-field-468"><span class="nav-link-name">field</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-assocType-469"><span class="nav-link-name">assocType</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-op-470"><span class="nav-link-name">op</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-extends-471"><span class="nav-link-name">extends</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-require-472"><span class="nav-link-name">require</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-provide-473"><span class="nav-link-name">provide</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-hasDrop-474"><span class="nav-link-name">hasDrop</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Functions (UCS)</span><span class="nav-group-count">8</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-To-2553"><span class="nav-link-name">To</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-TryTo-2560"><span class="nav-link-name">TryTo</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-Sized-129"><span class="nav-link-name">Sized</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-Copy-130"><span class="nav-link-name">Copy</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-Move-131"><span class="nav-link-name">Move</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-NeedsDrop-134"><span class="nav-link-name">NeedsDrop</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-Pod-135"><span class="nav-link-name">Pod</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-Zst-136"><span class="nav-link-name">Zst</span><span class="nav-link-count">ucs</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.core.trait</span><span class="nav-group-count">3</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_core_trait.enum.Access.html"><span class="nav-link-name">Access</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_trait.enum.Safety.html"><span class="nav-link-name">Safety</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link is-current" href="std_core_trait.struct.Requires.html"><span class="nav-link-name">Requires</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_core_trait.html">std.core.trait</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Requires</code></h1><a class="src-link" href="src/std_core_trait.html#L46-L47" title="Jump to source (L46)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Requires</span> :: <span class="tok-kw">struct</span>.<span class="tok-kw">opaque</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Compile-time context used by <code>fn.trait</code> definitions to register and check requirements on <code>T</code>.</p>
+<p>With a concrete <code>T</code>, each call checks the type and records failures; with an opaque generic binder <code>T</code>, it records the constraint for type-checking generic bodies.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-type">Sized</span> :: <span class="tok-kw">fn</span>.<span class="tok-kw">trait</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>, r: <span class="tok-type">Requires</span>(<span class="tok-type">T</span>)) {
+    r.method(<span class="tok-str">&quot;len&quot;</span>, <span class="tok-kw">fn</span>() -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)
+    r.provide(<span class="tok-str">&quot;isEmpty&quot;</span>, <span class="tok-attr">#code</span> {
+        <span class="tok-fn">isEmpty</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">self</span>.len() == <span class="tok-num">0</span>
+    })
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-465">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Requires</span>(<span class="tok-type">$T</span>)</code><a class="anchor-link" href="#extend-465" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-method-466">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>method</code><a class="anchor-link" href="#fn-method-466" aria-label="Link to method">#</a></h4><a class="src-link" href="src/std_core_trait.html#L53-L59" title="Jump to source (L53)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">method</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">self</span>,
+    name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    sig: <span class="tok-kw">type</span>,
+    static: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    <span class="tok-kw">unsafe</span>: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Requires a method with receiver <code>self</code>, name <code>name</code>, and signature <code>sig</code>.</p>
+<p>Appears in a <code>dyn</code> vtable unless <code>static</code> is <code>true</code>. Set <code>unsafe</code> to <code>true</code> to accept <code>@unsafe</code> witnesses.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-function-467">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>function</code><a class="anchor-link" href="#fn-function-467" aria-label="Link to function">#</a></h4><a class="src-link" href="src/std_core_trait.html#L61" title="Jump to source (L61)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">function</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, sig: <span class="tok-kw">type</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Requires an associated function without a <code>self</code> receiver.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-field-468">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>field</code><a class="anchor-link" href="#fn-field-468" aria-label="Link to field">#</a></h4><a class="src-link" href="src/std_core_trait.html#L63" title="Jump to source (L63)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">field</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, ty: <span class="tok-kw">type</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Requires a struct field named <code>name</code> with type <code>ty</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-assocType-469">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>assocType</code><a class="anchor-link" href="#fn-assocType-469" aria-label="Link to assocType">#</a></h4><a class="src-link" href="src/std_core_trait.html#L65" title="Jump to source (L65)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">assocType</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Requires an associated type named <code>name</code> to be provided by conforming types.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-op-470">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>op</code><a class="anchor-link" href="#fn-op-470" aria-label="Link to op">#</a></h4><a class="src-link" href="src/std_core_trait.html#L67" title="Jump to source (L67)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">op</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, spelling: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, sig: <span class="tok-kw">type</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Requires an operator overload with <code>spelling</code> and signature <code>sig</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-extends-471">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>extends</code><a class="anchor-link" href="#fn-extends-471" aria-label="Link to extends">#</a></h4><a class="src-link" href="src/std_core_trait.html#L69" title="Jump to source (L69)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">extends</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, other: <span class="tok-kw">type</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Merges all requirements from supertrait <code>other</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-require-472">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>require</code><a class="anchor-link" href="#fn-require-472" aria-label="Link to require">#</a></h4><a class="src-link" href="src/std_core_trait.html#L71" title="Jump to source (L71)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">require</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, ok: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>, why: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Asserts a compile-time predicate <code>ok</code>, reporting <code>why</code> if <code>false</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-provide-473">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>provide</code><a class="anchor-link" href="#fn-provide-473" aria-label="Link to provide">#</a></h4><a class="src-link" href="src/std_core_trait.html#L73" title="Jump to source (L73)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">provide</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, body: <a class="tok-type tok-link" href="std_core_syntax.struct.Code.html">Code</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Supplies a default member implementation named <code>name</code> with quoted <code>body</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-hasDrop-474">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>hasDrop</code><a class="anchor-link" href="#fn-hasDrop-474" aria-label="Link to hasDrop">#</a></h4><a class="src-link" href="src/std_core_trait.html#L75" title="Jump to source (L75)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">hasDrop</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Requires a destructor marked <code>@drop</code> on <code>T</code>.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="ucs-functions">Functions (Universal Call &amp; Related)</div>
+<div class="ext-block ucs-block">
+<section class="item method-item ucs-item" id="ucs-fn-To-2553">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>To</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_core_convert.html#fn-To-2553">std.core.convert</a><a class="anchor-link" href="#ucs-fn-To-2553" aria-label="Link to To">#</a></h4><a class="src-link" href="src/std_core_convert.html#L53-L55" title="Jump to source (L53)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">To</span> :: <span class="tok-kw">fn</span>.<span class="tok-kw">trait</span>(r: <span class="tok-type">Requires</span>(<span class="tok-type">$T</span>), <span class="tok-type">$U</span>: <span class="tok-kw">type</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Pure predicate satisfied iff <code>T</code> converts losslessly into <code>U</code> (either <code>T == U</code> or <code>From(U, T)</code>).</p>
+<p><code>To</code> cannot be implemented directly—implement <a href="std_core_convert.trait.From.html"><code>From</code></a> on the destination type instead so <code>From</code> and <code>To</code> can never diverge.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-TryTo-2560">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>TryTo</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_core_convert.html#fn-TryTo-2560">std.core.convert</a><a class="anchor-link" href="#ucs-fn-TryTo-2560" aria-label="Link to TryTo">#</a></h4><a class="src-link" href="src/std_core_convert.html#L92-L94" title="Jump to source (L92)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">TryTo</span> :: <span class="tok-kw">fn</span>.<span class="tok-kw">trait</span>(r: <span class="tok-type">Requires</span>(<span class="tok-type">$T</span>), <span class="tok-type">$U</span>: <span class="tok-kw">type</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Pure predicate satisfied iff <code>T</code> converts into <code>U</code>, either infallibly (<a href="std_core_convert.html#fn-To-2553"><code>To</code></a>) or fallibly (<a href="std_core_convert.trait.TryFrom.html"><code>TryFrom</code></a>).</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-Sized-129">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>Sized</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_core_marker.html#fn-Sized-129">std.core.marker</a><a class="anchor-link" href="#ucs-fn-Sized-129" aria-label="Link to Sized">#</a></h4><a class="src-link" href="src/std_core_marker.html#L11-L13" title="Jump to source (L11)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Sized</span> :: <span class="tok-kw">fn</span>.<span class="tok-kw">trait</span>(r: <span class="tok-type">Requires</span>(<span class="tok-type">$T</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Types with a statically known byte size at compile time (false for scalable SIMD vectors and <code>struct.opaque</code>).</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-Copy-130">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>Copy</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_core_marker.html#fn-Copy-130">std.core.marker</a><a class="anchor-link" href="#ucs-fn-Copy-130" aria-label="Link to Copy">#</a></h4><a class="src-link" href="src/std_core_marker.html#L20-L23" title="Jump to source (L20)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Copy</span> :: <span class="tok-kw">fn</span>.<span class="tok-kw">trait</span>(r: <span class="tok-type">Requires</span>(<span class="tok-type">$T</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Types whose values can be duplicated via a trivial bitwise copy.</p>
+<p>Structs and enums satisfy <code>Copy</code> automatically when they do not opt out via <code>: ~Copy</code> or <code>: ~Move</code>, do not declare <code>@drop</code> / <code>@drop(.explicit)</code>, have no <code>inout</code> field, and all of their owned fields and variant payloads are <code>Copy</code>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-Move-131">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>Move</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_core_marker.html#fn-Move-131">std.core.marker</a><a class="anchor-link" href="#ucs-fn-Move-131" aria-label="Link to Move">#</a></h4><a class="src-link" href="src/std_core_marker.html#L34-L37" title="Jump to source (L34)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Move</span> :: <span class="tok-kw">fn</span>.<span class="tok-kw">trait</span>(r: <span class="tok-type">Requires</span>(<span class="tok-type">$T</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Types whose values can be moved by value.</p>
+<p>Structs and enums satisfy <code>Move</code> by default. Opt out with <code>: ~Move</code> on a declaration (e.g. <code>Node :: struct: ~Move { ... }</code>) for address-pinned types whose meaning depends on their memory address (such as self-relative pointers or intrusive linked nodes). Non-movability propagates transitively through owned fields, enum payloads, tuples, and arrays: <code>~Move</code> types cannot be moved or copied, cannot assert <code>: Copy</code>, and <code>in</code> / <code>inout</code> parameters of <code>~Move</code> types are always passed by pointer regardless of size.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-NeedsDrop-134">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>NeedsDrop</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_core_marker.html#fn-NeedsDrop-134">std.core.marker</a><a class="anchor-link" href="#ucs-fn-NeedsDrop-134" aria-label="Link to NeedsDrop">#</a></h4><a class="src-link" href="src/std_core_marker.html#L62-L64" title="Jump to source (L62)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">NeedsDrop</span> :: <span class="tok-kw">fn</span>.<span class="tok-kw">trait</span>(r: <span class="tok-type">Requires</span>(<span class="tok-type">$T</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Types that have an automatic <code>@drop</code> destructor (directly or via an owned field/variant).</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-Pod-135">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>Pod</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_core_marker.html#fn-Pod-135">std.core.marker</a><a class="anchor-link" href="#ucs-fn-Pod-135" aria-label="Link to Pod">#</a></h4><a class="src-link" href="src/std_core_marker.html#L68-L77" title="Jump to source (L68)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Pod</span> :: <span class="tok-kw">fn</span>.<span class="tok-kw">trait</span>(r: <span class="tok-type">Requires</span>(<span class="tok-type">$T</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Plain Old Data: statically sized, trivially copyable, zero-valid, padding-free, and valid for every bit pattern (safe for FFI, GPU buffers, and zero-copy byte reinterpretation).</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-Zst-136">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>Zst</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_core_marker.html#fn-Zst-136">std.core.marker</a><a class="anchor-link" href="#ucs-fn-Zst-136" aria-label="Link to Zst">#</a></h4><a class="src-link" href="src/std_core_marker.html#L80-L82" title="Jump to source (L80)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Zst</span> :: <span class="tok-kw">fn</span>.<span class="tok-kw">trait</span>(r: <span class="tok-type">Requires</span>(<span class="tok-type">$T</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Zero-sized types (<code>Sized</code> with byte size <code>0</code>).</p>
+  </div>
+</section>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

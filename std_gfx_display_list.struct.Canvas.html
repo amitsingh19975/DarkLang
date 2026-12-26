@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.gfx.display_list.Canvas — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_gfx_display_list.html">gfx.display_list</a><span class="crumb-sep">/</span><span class="crumb-current">Canvas</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_gfx_display_list.html">← std.gfx.display_list</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Canvas</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-list"><span class="nav-link-name">list</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">25</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-5988"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-clear-5989"><span class="nav-link-name">clear</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-finish-5990"><span class="nav-link-name">finish</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pushTransform-5991"><span class="nav-link-name">pushTransform</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-popTransform-5992"><span class="nav-link-name">popTransform</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withTransform-5993"><span class="nav-link-name">withTransform</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pushClip-5994"><span class="nav-link-name">pushClip</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-popClip-5995"><span class="nav-link-name">popClip</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withClip-5996"><span class="nav-link-name">withClip</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pushOpacity-5997"><span class="nav-link-name">pushOpacity</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-popOpacity-5998"><span class="nav-link-name">popOpacity</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withOpacity-5999"><span class="nav-link-name">withOpacity</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-setBlendMode-6000"><span class="nav-link-name">setBlendMode</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fillRect-6001"><span class="nav-link-name">fillRect</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fillRoundedRect-6002"><span class="nav-link-name">fillRoundedRect</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-strokeRect-6003"><span class="nav-link-name">strokeRect</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-drawShadow-6004"><span class="nav-link-name">drawShadow</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-backdropBlur-6005"><span class="nav-link-name">backdropBlur</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-drawLiquidGlass-6006"><span class="nav-link-name">drawLiquidGlass</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-drawLiquidGlassMorph-6007"><span class="nav-link-name">drawLiquidGlassMorph</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-progressiveBlur-6008"><span class="nav-link-name">progressiveBlur</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fillPath-6009"><span class="nav-link-name">fillPath</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-strokePath-6010"><span class="nav-link-name">strokePath</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-drawText-6011"><span class="nav-link-name">drawText</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-drawImage-6012"><span class="nav-link-name">drawImage</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Functions (UCS)</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-drawSvgPath-6400"><span class="nav-link-name">drawSvgPath</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-drawAnnotatedText-9541"><span class="nav-link-name">drawAnnotatedText</span><span class="nav-link-count">ucs</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.gfx.display_list</span><span class="nav-group-count">4</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_gfx_display_list.struct.ImageId.html"><span class="nav-link-name">ImageId</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_display_list.enum.DrawCmd.html"><span class="nav-link-name">DrawCmd</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_display_list.struct.DisplayList.html"><span class="nav-link-name">DisplayList</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_gfx_display_list.struct.Canvas.html"><span class="nav-link-name">Canvas</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_gfx_display_list.html">std.gfx.display_list</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Canvas</code></h1><a class="src-link" href="src/std_gfx_display_list.html#L86-L88" title="Jump to source (L86)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Canvas</span> :: <span class="tok-kw">struct</span> {
+    list: <a class="tok-type tok-link" href="std_gfx_display_list.struct.DisplayList.html">DisplayList</a>,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Stateful immediate-style 2D drawing API that records into a <a href="std_gfx_display_list.struct.DisplayList.html"><code>DisplayList</code></a>.</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th></tr></thead><tbody>
+    <tr id="field-list"><td class="col-name"><code>list</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_gfx_display_list.struct.DisplayList.html">DisplayList</a></code></td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-5987">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Canvas</span></code><a class="anchor-link" href="#extend-5987" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-new-5988">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-5988" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_gfx_display_list.html#L91" title="Jump to source (L91)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-clear-5989">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>clear</code><a class="anchor-link" href="#fn-clear-5989" aria-label="Link to clear">#</a></h4><a class="src-link" href="src/std_gfx_display_list.html#L93-L95" title="Jump to source (L93)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">clear</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-finish-5990">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>finish</code><a class="anchor-link" href="#fn-finish-5990" aria-label="Link to finish">#</a></h4><a class="src-link" href="src/std_gfx_display_list.html#L98" title="Jump to source (L98)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">finish</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_gfx_display_list.struct.DisplayList.html">DisplayList</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Consumes the canvas and returns the recorded <a href="std_gfx_display_list.struct.DisplayList.html"><code>DisplayList</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-pushTransform-5991">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pushTransform</code><a class="anchor-link" href="#fn-pushTransform-5991" aria-label="Link to pushTransform">#</a></h4><a class="src-link" href="src/std_gfx_display_list.html#L102-L104" title="Jump to source (L102)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pushTransform</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, t: <a class="tok-type tok-link" href="std_core_geom_mat.struct.Affine2.html">Affine2</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-popTransform-5992">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>popTransform</code><a class="anchor-link" href="#fn-popTransform-5992" aria-label="Link to popTransform">#</a></h4><a class="src-link" href="src/std_gfx_display_list.html#L106-L108" title="Jump to source (L106)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">popTransform</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-withTransform-5993">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withTransform</code><a class="anchor-link" href="#fn-withTransform-5993" aria-label="Link to withTransform">#</a></h4><a class="src-link" href="src/std_gfx_display_list.html#L111-L115" title="Jump to source (L111)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withTransform</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, t: <a class="tok-type tok-link" href="std_core_geom_mat.struct.Affine2.html">Affine2</a>, body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-type">Canvas</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Runs <code>body</code> with <code>t</code> pushed onto the transform stack, popping it automatically.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-pushClip-5994">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pushClip</code><a class="anchor-link" href="#fn-pushClip-5994" aria-label="Link to pushClip">#</a></h4><a class="src-link" href="src/std_gfx_display_list.html#L117-L119" title="Jump to source (L117)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pushClip</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    rect: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>,
+    radius: <a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a> = <a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a>.zero(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-popClip-5995">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>popClip</code><a class="anchor-link" href="#fn-popClip-5995" aria-label="Link to popClip">#</a></h4><a class="src-link" href="src/std_gfx_display_list.html#L121-L123" title="Jump to source (L121)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">popClip</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-withClip-5996">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withClip</code><a class="anchor-link" href="#fn-withClip-5996" aria-label="Link to withClip">#</a></h4><a class="src-link" href="src/std_gfx_display_list.html#L126-L135" title="Jump to source (L126)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withClip</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    rect: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>,
+    radius: <a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a> = <a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a>.zero(),
+    body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-type">Canvas</span>),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Runs <code>body</code> clipped to <code>rect</code> (with optional rounded corners).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-pushOpacity-5997">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pushOpacity</code><a class="anchor-link" href="#fn-pushOpacity-5997" aria-label="Link to pushOpacity">#</a></h4><a class="src-link" href="src/std_gfx_display_list.html#L137-L139" title="Jump to source (L137)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pushOpacity</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, alpha: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-popOpacity-5998">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>popOpacity</code><a class="anchor-link" href="#fn-popOpacity-5998" aria-label="Link to popOpacity">#</a></h4><a class="src-link" href="src/std_gfx_display_list.html#L141-L143" title="Jump to source (L141)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">popOpacity</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-withOpacity-5999">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withOpacity</code><a class="anchor-link" href="#fn-withOpacity-5999" aria-label="Link to withOpacity">#</a></h4><a class="src-link" href="src/std_gfx_display_list.html#L146-L150" title="Jump to source (L146)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withOpacity</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, alpha: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-type">Canvas</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Runs <code>body</code> with group opacity multiplier <code>alpha</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-setBlendMode-6000">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>setBlendMode</code><a class="anchor-link" href="#fn-setBlendMode-6000" aria-label="Link to setBlendMode">#</a></h4><a class="src-link" href="src/std_gfx_display_list.html#L152-L154" title="Jump to source (L152)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">setBlendMode</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, mode: <a class="tok-type tok-link" href="std_gfx_color.enum.BlendMode.html">BlendMode</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-fillRect-6001">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fillRect</code><a class="anchor-link" href="#fn-fillRect-6001" aria-label="Link to fillRect">#</a></h4><a class="src-link" href="src/std_gfx_display_list.html#L158-L160" title="Jump to source (L158)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fillRect</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, rect: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>, paint: <a class="tok-type tok-link" href="std_gfx_color.enum.Paint.html">Paint</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-fillRoundedRect-6002">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fillRoundedRect</code><a class="anchor-link" href="#fn-fillRoundedRect-6002" aria-label="Link to fillRoundedRect">#</a></h4><a class="src-link" href="src/std_gfx_display_list.html#L162-L164" title="Jump to source (L162)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fillRoundedRect</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    rect: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>,
+    radius: <a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a>,
+    paint: <a class="tok-type tok-link" href="std_gfx_color.enum.Paint.html">Paint</a>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-strokeRect-6003">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>strokeRect</code><a class="anchor-link" href="#fn-strokeRect-6003" aria-label="Link to strokeRect">#</a></h4><a class="src-link" href="src/std_gfx_display_list.html#L166-L168" title="Jump to source (L166)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">strokeRect</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    rect: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>,
+    radius: <a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a>,
+    stroke: <a class="tok-type tok-link" href="std_gfx_color.struct.Stroke.html">Stroke</a>,
+    paint: <a class="tok-type tok-link" href="std_gfx_color.enum.Paint.html">Paint</a>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-drawShadow-6004">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>drawShadow</code><a class="anchor-link" href="#fn-drawShadow-6004" aria-label="Link to drawShadow">#</a></h4><a class="src-link" href="src/std_gfx_display_list.html#L170-L172" title="Jump to source (L170)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">drawShadow</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, rect: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>, radius: <a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a>, shadow: <a class="tok-type tok-link" href="std_gfx_color.struct.Shadow.html">Shadow</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-backdropBlur-6005">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>backdropBlur</code><a class="anchor-link" href="#fn-backdropBlur-6005" aria-label="Link to backdropBlur">#</a></h4><a class="src-link" href="src/std_gfx_display_list.html#L175-L179" title="Jump to source (L175)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">backdropBlur</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    rect: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>,
+    radius: <a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a>,
+    blurRadius: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Blurs the already-rendered backdrop behind <code>(rect, radius)</code> for translucent surfaces.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-drawLiquidGlass-6006">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>drawLiquidGlass</code><a class="anchor-link" href="#fn-drawLiquidGlass-6006" aria-label="Link to drawLiquidGlass">#</a></h4><a class="src-link" href="src/std_gfx_display_list.html#L182-L184" title="Jump to source (L182)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">drawLiquidGlass</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    rect: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>,
+    radius: <a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a>,
+    glass: <a class="tok-type tok-link" href="std_gfx_color.struct.GlassStyle.html">GlassStyle</a>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Renders physical Adaptive Liquid Glass over the already-rendered backdrop behind <code>(rect, radius)</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-drawLiquidGlassMorph-6007">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>drawLiquidGlassMorph</code><a class="anchor-link" href="#fn-drawLiquidGlassMorph-6007" aria-label="Link to drawLiquidGlassMorph">#</a></h4><a class="src-link" href="src/std_gfx_display_list.html#L187-L197" title="Jump to source (L187)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">drawLiquidGlassMorph</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    rectA: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>,
+    radA: <a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a>,
+    rectB: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>,
+    radB: <a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a>,
+    blendK: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    glass: <a class="tok-type tok-link" href="std_gfx_color.struct.GlassStyle.html">GlassStyle</a>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Renders two Liquid Glass droplets that physically merge and split via smooth-min SDF (<code>blendK</code> logical px).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-progressiveBlur-6008">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>progressiveBlur</code><a class="anchor-link" href="#fn-progressiveBlur-6008" aria-label="Link to progressiveBlur">#</a></h4><a class="src-link" href="src/std_gfx_display_list.html#L200-L211" title="Jump to source (L200)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">progressiveBlur</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    rect: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>,
+    radius: <a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a>,
+    maxBlur: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    direction: <a class="tok-type tok-link" href="std_gfx_color.enum.BlurDirection.html">BlurDirection</a> = .topToBottom,
+    tint: <span class="tok-type">Color</span> = <span class="tok-type">Color</span>.<span class="tok-kw">transparent</span>(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Renders an iOS-style progressive / variable blur fading smoothly from <code>maxBlur</code> to sharp along <code>direction</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fillPath-6009">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fillPath</code><a class="anchor-link" href="#fn-fillPath-6009" aria-label="Link to fillPath">#</a></h4><a class="src-link" href="src/std_gfx_display_list.html#L213-L217" title="Jump to source (L213)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fillPath</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, path: <span class="tok-kw">move</span> <span class="tok-type">Path</span>, paint: <a class="tok-type tok-link" href="std_gfx_color.enum.Paint.html">Paint</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-strokePath-6010">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>strokePath</code><a class="anchor-link" href="#fn-strokePath-6010" aria-label="Link to strokePath">#</a></h4><a class="src-link" href="src/std_gfx_display_list.html#L219-L223" title="Jump to source (L219)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">strokePath</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, path: <span class="tok-kw">move</span> <span class="tok-type">Path</span>, stroke: <a class="tok-type tok-link" href="std_gfx_color.struct.Stroke.html">Stroke</a>, paint: <a class="tok-type tok-link" href="std_gfx_color.enum.Paint.html">Paint</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-drawText-6011">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>drawText</code><a class="anchor-link" href="#fn-drawText-6011" aria-label="Link to drawText">#</a></h4><a class="src-link" href="src/std_gfx_display_list.html#L226-L238" title="Jump to source (L226)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">drawText</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, <span class="tok-kw">in</span> layout: <a class="tok-type tok-link" href="std_gfx_text.struct.TextLayout.html">TextLayout</a>, origin: <span class="tok-type">f32x2</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends all glyphs from a laid-out <a href="std_gfx_text.struct.TextLayout.html"><code>TextLayout</code></a> at <code>origin</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-drawImage-6012">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>drawImage</code><a class="anchor-link" href="#fn-drawImage-6012" aria-label="Link to drawImage">#</a></h4><a class="src-link" href="src/std_gfx_display_list.html#L240-L247" title="Jump to source (L240)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">drawImage</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    image: <a class="tok-type tok-link" href="std_gfx_display_list.struct.ImageId.html">ImageId</a>,
+    dst: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>,
+    srcUv: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a> = <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>.new(<span class="tok-num">0</span>.<span class="tok-num">0</span>, <span class="tok-num">0</span>.<span class="tok-num">0</span>, <span class="tok-num">1</span>.<span class="tok-num">0</span>, <span class="tok-num">1</span>.<span class="tok-num">0</span>),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<div class="section-divider" id="ucs-functions">Functions (Universal Call &amp; Related)</div>
+<div class="ext-block ucs-block">
+<section class="item method-item ucs-item" id="ucs-fn-drawSvgPath-6400">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>drawSvgPath</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_gfx_svg.html#fn-drawSvgPath-6400">std.gfx.svg</a><a class="anchor-link" href="#ucs-fn-drawSvgPath-6400" aria-label="Link to drawSvgPath">#</a></h4><a class="src-link" href="src/std_gfx_svg.html#L840-L862" title="Jump to source (L840)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">drawSvgPath</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> canvas: <span class="tok-type">Canvas</span>,
+    d: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    dst: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>,
+    color: <span class="tok-type">Color</span>,
+    viewBoxSize: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">24</span>.<span class="tok-num">0</span>,
+    filled: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">true</span>,
+    strokeWidth: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">2</span>.<span class="tok-num">0</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Convenience helper: parses and draws an SVG path string <code>d=&quot;...&quot;</code> (assumed <code>viewBoxSize × viewBoxSize</code>) directly onto <code>canvas</code> inside <code>dst</code>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-drawAnnotatedText-9541">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>drawAnnotatedText</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_annotated.html#fn-drawAnnotatedText-9541">std.ui.annotated</a><a class="anchor-link" href="#ucs-fn-drawAnnotatedText-9541" aria-label="Link to drawAnnotatedText">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L588-L620" title="Jump to source (L588)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">drawAnnotatedText</span> :: <span class="tok-kw">fn</span>(
+    canvas: <span class="tok-kw">inout</span> <span class="tok-type">Canvas</span>,
+    <span class="tok-kw">in</span> layout: <a class="tok-type tok-link" href="std_ui_annotated.struct.AnnotatedLayout.html">AnnotatedLayout</a>,
+    origin: <span class="tok-type">f32x2</span>,
+    defaultColor: <span class="tok-type">Color</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Paints a laid-out <a href="std_ui_annotated.struct.AnnotatedLayout.html"><code>AnnotatedLayout</code></a> at <code>origin</code> onto <code>canvas</code> (works on both <code>SoftwareRenderer</code> and <code>MetalRenderer</code>).</p>
+  </div>
+</section>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

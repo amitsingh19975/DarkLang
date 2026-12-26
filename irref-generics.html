@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Generics (rewrite) — IR reference</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-book">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="irref.html">IR reference</a><span class="crumb-sep">/</span><span class="crumb-current">Generics (rewrite)</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><a href="ir.html">The IR guide</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="ir-getting-started.html"><span class="nav-link-name">Getting started with DIL</span></a></li>
+    <li><a class="nav-link" href="ir-syntax.html"><span class="nav-link-name">The two syntaxes</span></a></li>
+    <li><a class="nav-link" href="ir-values-and-types.html"><span class="nav-link-name">Values and types</span></a></li>
+    <li><a class="nav-link" href="ir-control-flow.html"><span class="nav-link-name">Control flow</span></a></li>
+    <li><a class="nav-link" href="ir-memory.html"><span class="nav-link-name">Memory</span></a></li>
+    <li><a class="nav-link" href="ir-attributes.html"><span class="nav-link-name">Attributes with a meaning</span></a></li>
+    <li><a class="nav-link" href="ir-passes.html"><span class="nav-link-name">Passes and pipelines</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="irref.html">IR reference</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="irref-overview.html"><span class="nav-link-name">DIL language reference</span></a></li>
+    <li><a class="nav-link" href="irref-lexical.html"><span class="nav-link-name">Lexical structure</span></a></li>
+    <li><a class="nav-link" href="irref-types.html"><span class="nav-link-name">Types</span></a></li>
+    <li><a class="nav-link" href="irref-attributes.html"><span class="nav-link-name">Attributes</span></a></li>
+    <li><a class="nav-link" href="irref-aliases.html"><span class="nav-link-name">Aliases</span></a></li>
+    <li><a class="nav-link" href="irref-operations.html"><span class="nav-link-name">Operations</span></a></li>
+    <li><a class="nav-link" href="irref-grammar.html"><span class="nav-link-name">Grammar</span></a></li>
+    <li><a class="nav-link" href="irref-affine.html"><span class="nav-link-name">Affine maps and sets</span></a></li>
+    <li><a class="nav-link" href="irref-panics.html"><span class="nav-link-name">Panics, format strings and capture tables</span></a></li>
+    <li><a class="nav-link is-active" href="irref-generics.html"><span class="nav-link-name">Generics (rewrite)</span></a></li>
+    <li><a class="nav-link" href="irref-asm.html"><span class="nav-link-name">Inline assembly</span></a></li>
+    <li><a class="nav-link" href="irref-gpu.html"><span class="nav-link-name">GPU kernels</span></a></li>
+    <li><a class="nav-link" href="irref-stdlib.html"><span class="nav-link-name">The first dialects: <code>arith</code> and <code>func</code></span></a></li>
+    <li><a class="nav-link" href="irref-verify.html"><span class="nav-link-name">Checking and the standard pipeline</span></a></li>
+    <li><a class="nav-link" href="irref-verification.html"><span class="nav-link-name">Verification (design; phases 0 to 2 built, phase 3 started)</span></a></li>
+    <li><a class="nav-link" href="irref-declarative.html"><span class="nav-link-name">Declarative op descriptions</span></a></li>
+    <li><a class="nav-link" href="irref-dialects.html"><span class="nav-link-name">Writing a dialect</span></a></li>
+    <li><a class="nav-link" href="irref-builder.html"><span class="nav-link-name">The builder</span></a></li>
+    <li><a class="nav-link" href="irref-converter.html"><span class="nav-link-name">From text to IR: the converter</span></a></li>
+    <li><a class="nav-link" href="irref-recovery.html"><span class="nav-link-name">Error recovery</span></a></li>
+    <li><a class="nav-link" href="irref-testing.html"><span class="nav-link-name">Testing</span></a></li>
+    <li><a class="nav-link" href="irref-vm.html"><span class="nav-link-name">The VM</span></a></li>
+    <li><a class="nav-link" href="irref-jit.html"><span class="nav-link-name">The JIT</span></a></li>
+    <li><a class="nav-link" href="irref-differences.html"><span class="nav-link-name">Differences from MLIR, planned work, limits</span></a></li>
+    <li><a class="nav-link" href="irref-leftovers.html"><span class="nav-link-name">Leftovers: known limitations and caveats</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="ops.html">IR operations</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="op-acc.html"><span class="nav-link-name">acc</span></a></li>
+    <li><a class="nav-link" href="op-affine.html"><span class="nav-link-name">affine</span></a></li>
+    <li><a class="nav-link" href="op-amdgpu.html"><span class="nav-link-name">amdgpu</span></a></li>
+    <li><a class="nav-link" href="op-arith.html"><span class="nav-link-name">arith</span></a></li>
+    <li><a class="nav-link" href="op-arm_neon.html"><span class="nav-link-name">arm_neon</span></a></li>
+    <li><a class="nav-link" href="op-arm_sme.html"><span class="nav-link-name">arm_sme</span></a></li>
+    <li><a class="nav-link" href="op-arm_sve.html"><span class="nav-link-name">arm_sve</span></a></li>
+    <li><a class="nav-link" href="op-array.html"><span class="nav-link-name">array</span></a></li>
+    <li><a class="nav-link" href="op-asm.html"><span class="nav-link-name">asm</span></a></li>
+    <li><a class="nav-link" href="op-async.html"><span class="nav-link-name">async</span></a></li>
+    <li><a class="nav-link" href="op-bufferization.html"><span class="nav-link-name">bufferization</span></a></li>
+    <li><a class="nav-link" href="op-builtin.html"><span class="nav-link-name">builtin</span></a></li>
+    <li><a class="nav-link" href="op-cf.html"><span class="nav-link-name">cf</span></a></li>
+    <li><a class="nav-link" href="op-complex.html"><span class="nav-link-name">complex</span></a></li>
+    <li><a class="nav-link" href="op-contract.html"><span class="nav-link-name">contract</span></a></li>
+    <li><a class="nav-link" href="op-coro.html"><span class="nav-link-name">coro</span></a></li>
+    <li><a class="nav-link" href="op-dyn.html"><span class="nav-link-name">dyn</span></a></li>
+    <li><a class="nav-link" href="op-emitc.html"><span class="nav-link-name">emitc</span></a></li>
+    <li><a class="nav-link" href="op-func.html"><span class="nav-link-name">func</span></a></li>
+    <li><a class="nav-link" href="op-gen.html"><span class="nav-link-name">gen</span></a></li>
+    <li><a class="nav-link" href="op-gpu.html"><span class="nav-link-name">gpu</span></a></li>
+    <li><a class="nav-link" href="op-index.html"><span class="nav-link-name">index</span></a></li>
+    <li><a class="nav-link" href="op-irdl.html"><span class="nav-link-name">irdl</span></a></li>
+    <li><a class="nav-link" href="op-layout.html"><span class="nav-link-name">layout</span></a></li>
+    <li><a class="nav-link" href="op-linalg.html"><span class="nav-link-name">linalg</span></a></li>
+    <li><a class="nav-link" href="op-llvm.html"><span class="nav-link-name">llvm</span></a></li>
+    <li><a class="nav-link" href="op-math.html"><span class="nav-link-name">math</span></a></li>
+    <li><a class="nav-link" href="op-memref.html"><span class="nav-link-name">memref</span></a></li>
+    <li><a class="nav-link" href="op-mpi.html"><span class="nav-link-name">mpi</span></a></li>
+    <li><a class="nav-link" href="op-nvgpu.html"><span class="nav-link-name">nvgpu</span></a></li>
+    <li><a class="nav-link" href="op-nvvm.html"><span class="nav-link-name">nvvm</span></a></li>
+    <li><a class="nav-link" href="op-omp.html"><span class="nav-link-name">omp</span></a></li>
+    <li><a class="nav-link" href="op-pdl.html"><span class="nav-link-name">pdl</span></a></li>
+    <li><a class="nav-link" href="op-pdl_interp.html"><span class="nav-link-name">pdl_interp</span></a></li>
+    <li><a class="nav-link" href="op-quant.html"><span class="nav-link-name">quant</span></a></li>
+    <li><a class="nav-link" href="op-rewrite.html"><span class="nav-link-name">rewrite</span></a></li>
+    <li><a class="nav-link" href="op-rocdl.html"><span class="nav-link-name">rocdl</span></a></li>
+    <li><a class="nav-link" href="op-scf.html"><span class="nav-link-name">scf</span></a></li>
+    <li><a class="nav-link" href="op-shape.html"><span class="nav-link-name">shape</span></a></li>
+    <li><a class="nav-link" href="op-shard.html"><span class="nav-link-name">shard</span></a></li>
+    <li><a class="nav-link" href="op-smt.html"><span class="nav-link-name">smt</span></a></li>
+    <li><a class="nav-link" href="op-sparse_tensor.html"><span class="nav-link-name">sparse_tensor</span></a></li>
+    <li><a class="nav-link" href="op-spirv.html"><span class="nav-link-name">spirv</span></a></li>
+    <li><a class="nav-link" href="op-struct.html"><span class="nav-link-name">struct</span></a></li>
+    <li><a class="nav-link" href="op-target.html"><span class="nav-link-name">target</span></a></li>
+    <li><a class="nav-link" href="op-tensor.html"><span class="nav-link-name">tensor</span></a></li>
+    <li><a class="nav-link" href="op-tosa.html"><span class="nav-link-name">tosa</span></a></li>
+    <li><a class="nav-link" href="op-transform.html"><span class="nav-link-name">transform</span></a></li>
+    <li><a class="nav-link" href="op-type.html"><span class="nav-link-name">type</span></a></li>
+    <li><a class="nav-link" href="op-ub.html"><span class="nav-link-name">ub</span></a></li>
+    <li><a class="nav-link" href="op-vcix.html"><span class="nav-link-name">vcix</span></a></li>
+    <li><a class="nav-link" href="op-vector.html"><span class="nav-link-name">vector</span></a></li>
+    <li><a class="nav-link" href="op-wasmssa.html"><span class="nav-link-name">wasmssa</span></a></li>
+    <li><a class="nav-link" href="op-x86.html"><span class="nav-link-name">x86</span></a></li>
+    <li><a class="nav-link" href="op-xegpu.html"><span class="nav-link-name">xegpu</span></a></li>
+    <li><a class="nav-link" href="op-xevm.html"><span class="nav-link-name">xevm</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="book.html">The language →</a></div>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">IR reference</div>
+<h1>Generics (rewrite)</h1>
+<p>Status: <strong>stages 1 to 5 built</strong> (2026-11-28): positional parameters, the <code>gen</code> dialect with its meaning table and bound checks, specialization in DIL that lowers <code>gen</code> ops per instance, the MLIR <code>gen</code> dialect that a generic DIL function is built into, <code>gen-specialize</code> in MLIR, run by the JIT, and the old forms removed (<code>type.if</code>, universal parameters, concrete ops on a parameter, the instantiation checks), and the header replaced by parameters written where they are used (<code>!gen.t&lt;0: number&gt;</code>, <code>#gen.v&lt;1&gt;</code>). The native path specializes in MLIR: DIL makes instances only of the generic functions MLIR cannot hold generically (see &quot;The native path&quot; below). A <code>.dilm</code> keeps a generic function as DIL and, when MLIR can hold it, as MLIR <code>gen</code> bytecode too.</p>
+<h2 class="book-heading" id="goals">Goals</h2>
+<p>1. A generic function is checked <strong>once</strong>, where it is written. A call that breaks a bound is an error at the call; an instance never fails. 2. A generic body is <strong>optimized once</strong>, generically, in DIL and in MLIR; an instance only redoes what its types change. 3. The same model in <strong>both IRs</strong>: the VM specializes in DIL, native code (JIT, binaries) specializes in MLIR after MLIR's own passes. 4. Instances with the same layout and operations are <strong>one function</strong>.</p>
+<h2 class="book-heading" id="the-model">The model</h2>
+<h5 class="sub-heading">Parameters are written where they are used (built)</h5>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-type">!T</span> = <span class="tok-type">!gen.t</span>&lt;<span class="tok-num">0</span>: numeric&gt;                              the type parameter at position <span class="tok-num">0</span>, bounded by `numeric`
+<span class="tok-kw">func.func</span> <span class="tok-fn">@sum</span>(%xs: <span class="tok-type">memref</span>&lt;?x<span class="tok-type">!T</span>&gt;) -&gt; <span class="tok-type">!T</span>              no header: the signature's parameters are the function's
+<span class="tok-kw">func.func</span> <span class="tok-fn">@lanes</span>(%v: <span class="tok-type">vector</span>&lt;<span class="tok-attr">#gen.v</span>&lt;<span class="tok-num">1</span>&gt;x<span class="tok-type">!T</span>&gt;) -&gt; <span class="tok-type">!T</span>     `<span class="tok-attr">#gen.v</span>&lt;<span class="tok-num">1</span>&gt;`: the value parameter at position <span class="tok-num">1</span>, an `<span class="tok-type">index</span>`
+<span class="tok-kw">type.def</span> <span class="tok-fn">@pair</span> = <span class="tok-type">tuple</span>&lt;<span class="tok-type">!gen.t</span>&lt;<span class="tok-num">0</span>&gt;, <span class="tok-type">!gen.t</span>&lt;<span class="tok-num">0</span>&gt;&gt;        `<span class="tok-type">!gen.t</span>&lt;<span class="tok-num">0</span>&gt;` is bounded by `type`</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>As in MLIR, a parameter is a type of its own, written where it is used: <code>!gen.t&lt;i: trait&gt;</code> is a type parameter (<code>!gen.t&lt;i&gt;</code> is bounded by <code>type</code>), <code>#gen.v&lt;i&gt;</code> a value parameter (an <code>index</code>; <code>#gen.v&lt;i: i32&gt;</code> for another integer), as a dimension (<code>tensor&lt;#gen.v&lt;1&gt;x4x!T&gt;</code>) or as an argument of an application (<code>@matrix&lt;!T, #gen.v&lt;1&gt;&gt;</code>). There is no header: a function's parameters are the ones its signature uses (a <code>type.def</code>'s, the ones its body uses), and the converter records them in the <code>generics</code> attribute, which is what makes the op generic. A position nothing uses is a type parameter bounded by <code>type</code>; explicit arguments (<code>@f&lt;i32, f32&gt;</code>) give every position, in order.</p>
+<ul>
+  <li><strong>The bound is on every use.</strong> <code>Type::Generic(GenericVar { index, bound })</code>: the position and its bound (a trait, or the type of a value),</li>
+</ul>
+<p>so a use stands alone, the printer writes it back as it was written, and a check reads the bound from the parameter itself. Every use of a position carries the same bound (<code>E246</code> otherwise); an alias names it once (<code>!T = !gen.t&lt;0: number&gt;</code>). A malformed one is <code>E245</code>.</p>
+<ul>
+  <li><strong>Positions, not ops.</strong> A parameter names no op, so cloning, inlining and moving a body need no remapping: instantiating is replacing</li>
+</ul>
+<p>position <code>i</code> by the <code>i</code>th argument (bindings are by position). <code>Module::enclosing_generic(ctx, op)</code> is the op itself or the nearest op around it with a <code>generics</code> attribute.</p>
+<ul>
+  <li><strong>Unification</strong>: a callee's <code>!gen.t&lt;0&gt;</code> and a caller's own are the same type, so <code>unify</code> binds a parameter even when the types are equal</li>
+</ul>
+<p>(to the caller's parameter); only a pattern with no parameter in it is done when it equals what it is matched against.</p>
+<ul>
+  <li><code>.dilm</code> writes a parameter as its position and its bound (format 7).</li>
+</ul>
+<p><code>type.def @pair = tuple&lt;!gen.t&lt;0&gt;, !gen.t&lt;0&gt;&gt;</code> is a type function: <code>@pair&lt;i32&gt;</code> is reduced to <code>tuple&lt;i32, i32&gt;</code> when it is written. Only a recursive definition stays applied (<code>@list&lt;!gen.t&lt;0&gt;&gt;</code>).</p>
+<h5 class="sub-heading">Operations on a parameter: the <code>gen</code> dialect (built: <code>parser/dialects/generic</code>)</h5>
+<p>A body applies <code>gen</code> ops to a parameter, which say what is done, not how:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%z = <span class="tok-kw">gen.zero</span> : <span class="tok-type">!T</span>
+%s = <span class="tok-kw">gen.add</span> %a, %b : <span class="tok-type">!T</span>                 <span class="tok-cmt">// arith.addi or arith.addf, chosen per instance</span>
+%c = <span class="tok-kw">gen.lt</span> %a, %b : <span class="tok-type">!T</span>                  <span class="tok-cmt">// cmpi slt or cmpf olt, by the kind of !T; also eq, ne, le, gt, ge</span>
+%w = <span class="tok-kw">gen.cast</span> %a : <span class="tok-type">!T</span> to <span class="tok-type">f64</span>             <span class="tok-cmt">// extsi, trunci, sitofp, fptosi, extf, truncf</span>
+%u = <span class="tok-kw">gen.cast</span> %a {unsigned} : <span class="tok-type">!T</span> to <span class="tok-type">i64</span>  <span class="tok-cmt">// the integer side unsigned: extui, uitofp, fptoui</span>
+%r = <span class="tok-kw">gen.call</span> <span class="tok-fn">@Shape</span>::area(%s) : (<span class="tok-type">!T</span>) -&gt; <span class="tok-type">f64</span>     <span class="tok-cmt">// later: a trait function, the satisfying type's own, per instance</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>The ops: <code>add sub mul div rem neg and or xor shl shr eq ne lt le gt ge zero one cast sizeof alignof</code>. A comparison is an op of its own (no predicate attribute), so all of them are declarative. The table is <code>meaning(op, kind)</code> / <code>meaning_with_sign(op, kind, unsigned)</code> and <code>cast_meaning(ctx, from, to, unsigned)</code>; an integer is signed by default for the comparisons, division, remainder and right shift, and <code>{unsigned}</code> selects the unsigned integer ops (<code>divui</code>, <code>remui</code>, <code>shrui</code>, <code>ult</code>, <code>ule</code>, <code>ugt</code>, <code>uge</code>) in both DIL and MLIR (<code>gen-specialize</code>). A cast says it itself: <code>gen.cast {unsigned}</code> takes its integer side as unsigned (<code>cast_meaning(ctx, from, to, unsigned)</code>, which the MLIR specializer asks too). <code>gen.sizeof : !T</code> and <code>gen.alignof : !T</code> return <code>index</code> and lower to <code>arith.constant</code> via DIL's <code>layout_of</code>/<code>layout_for</code> rules in both DIL and MLIR.</p>
+<ul>
+  <li><strong>Frontend specialization hooks (<code>SpecializeHook</code>)</strong>: frontends can register a <code>SpecializeHook</code> on DIL's <code>Context</code> (<code>generic::register_specialize_hook</code>) to observe or customize per-instance lowering (<code>on_specialize</code>), override <code>gen</code> op meanings (<code>meaning</code>), or opt specific generic functions into DIL-side specialization (<code>keep_for_mlir</code>).</li>
+  <li><strong>Typed DIL builder (<code>GenOps</code>)</strong>: <code>crates/dil/src/builder/dialects/generic.rs</code> provides typed builder methods (<code>gen_add</code>, …, <code>gen_sizeof</code>, <code>gen_alignof</code>) in <code>builder::prelude</code>.</li>
+</ul>
+<ul>
+  <li>Each <code>gen</code> op has a <strong>meaning per kind</strong> (integer, float, a type with a trait implementation), held in one table. Specializing replaces it</li>
+</ul>
+<p>by the concrete op: <code>gen.add : i32</code> is <code>arith.addi</code>, <code>: f32</code> is <code>arith.addf</code>, <code>: @point</code> is a call to its <code>+</code>.</p>
+<ul>
+  <li>The <code>gen</code> ops are pure and carry their algebra (<code>add</code> commutes and associates for integers, not for floats unless fast-math), so the</li>
+</ul>
+<p>generic optimizer folds, reassociates where allowed, and CSEs them without knowing <code>T</code>.</p>
+<ul>
+  <li><strong>There is no <code>type.if</code>.</strong> A choice by type is a trait function (<code>gen.call</code>), whose implementations differ per type. A choice that is truly</li>
+</ul>
+<p>local is <code>gen.select_kind {integer = ^a, float = ^b}</code>, resolved at specialization; it exists for the stdlib's leaves and is rare. Both wait for <code>trait.impl</code> (open); until then a body has no choice by type.</p>
+<h5 class="sub-heading">Bounds: traits as sets of required <code>gen</code> operations (built)</h5>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">gen.trait</span> <span class="tok-fn">@numeric</span> = [add, sub, mul, eq, ord, zero, one]          <span class="tok-cmt">// the operations a type must give a meaning to</span>
+<span class="tok-kw">func.func</span> <span class="tok-fn">@sum</span>(%a: <span class="tok-type">!gen.t</span>&lt;<span class="tok-num">0</span>: numeric&gt;, ...)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>A bound is a list of what the type must provide. The body may use exactly that: using <code>gen.and</code> on a <code>!gen.t&lt;0: numeric&gt;</code> is an error <strong>at the op, where the function is written</strong> (<code>E241</code>, in <code>verify-types</code>). <code>integer</code> gives every operation, <code>float</code> and <code>number</code> all but the bit ones, <code>type</code> none; a <code>type.trait</code> gives what all its kinds have; <code>!gen.t&lt;0&gt;</code> is bounded by <code>type</code>. A concrete op on a parameter (<code>arith.addi</code> on <code>!gen.t&lt;0: integer&gt;</code>) is <code>E244</code>, which names the <code>gen</code> op to use. On a concrete type a <code>gen</code> op needs a meaning (<code>E243</code>); an unknown name in a <code>gen.trait</code> is <code>E242</code>. A <code>gen.trait</code> is registered when it is converted, and one that came from a <code>.dilm</code> is found in the module. Trait functions in a bound (<code>fn @area : (Self) -&gt; f64</code>) come with <code>trait.impl</code>. There are no universal parameters (that accept anything until an instance fails): a parameter bounded by <code>type</code> can only be moved, copied and passed on. A call whose types don't satisfy the bound is an error at the call, naming what is missing.</p>
+<h2 class="book-heading" id="specialization">Specialization</h2>
+<h5 class="sub-heading">Sharing: by what the code is (built)</h5>
+<p>An instance is made per callee and types, its <code>gen</code> ops are lowered (<code>generic::lower</code>), and only then is its content compared with the instances made before it (<code>fingerprint</code>): two sets of types whose code comes out the same share one function. Types with one layout are one IR type already (the front end's <code>Range(u8, 1, 9)</code> is <code>i8</code> here), so they share an instance without a key of their own. Instances keep readable names (<code>@poly$f64</code>); the hash names of the draft would only make them harder to read.</p>
+<h5 class="sub-heading">Re-optimizing an instance</h5>
+<p>The generic body was simplified before <code>specialize</code> (folding, CSE and dead code work on <code>gen</code> ops, which are pure). <code>simplify-instances</code> then runs on the instances only: the pattern driver seeds just the ops some pattern or fold can act on, and returns at once when there are none. The e-graph and hoisting still look at a whole instance, because lowering is what makes the integer arithmetic they work on. Seeding them with only the blocks lowering touched is the next step, once a measurement shows instances costing time.</p>
+<h5 class="sub-heading">In DIL (for the VM) (built)</h5>
+<p><code>specialize</code> makes an instance for each call with concrete types and lowers its <code>gen</code> ops by the meaning table: <code>arith</code> ops, <code>cmpi</code>/<code>cmpf</code> with their predicate, <code>arith.constant</code> for <code>zero</code> and <code>one</code> (splatted with <code>vector.splat</code> for a vector), <code>subi</code> from zero for an integer <code>neg</code>, and the casts by kind and width. The VM's pipeline (<code>VM_CHECKS</code>) runs it, so the VM only ever runs concrete code: the <code>gen</code> tests run one generic body on the VM for <code>i32</code>, <code>i64</code>, <code>f32</code>, <code>f64</code> and a vector. The lowering pipelines (<code>LOWER</code>, <code>VM_LOWER</code>) start by dropping the generic functions nothing reaches (<code>erase-generics</code>: a template is not lowered) and by rewriting a <code>gen</code> op written on a concrete type (<code>gen.mul %a, %a : i64</code>) to the op it means (<code>lower-gen</code>).</p>
+<h5 class="sub-heading">In MLIR (for the JIT and binaries)</h5>
+<p>A C++ dialect in <code>crates/mlir/shim</code>, defined with ODS and built by <code>build.rs</code> through TableGen:</p>
+<ul>
+  <li><code>!gen.param&lt;i&gt;</code> (implements <code>MemRefElementTypeInterface</code>, so <code>memref&lt;?x!gen.param&lt;0&gt;&gt;</code> is valid) and the <code>gen</code> ops above. DIL's</li>
+</ul>
+<p><code>!gen.t&lt;i: bound&gt;</code> is built as <code>!gen.param&lt;i&gt;</code>: MLIR has no bounds, which DIL has already checked.</p>
+<ul>
+  <li>DIL's generic functions are converted to it instead of being specialized first; MLIR's own passes (canonicalize, CSE, inline, the affine</li>
+</ul>
+<p>loop passes) then run once on the generic body.</p>
+<ul>
+  <li><code>gen-specialize</code>, a C++ pass, makes the instances (same key, same rewrite table) before <code>convert-to-llvm</code>. The LLVM dialect and LLVM never</li>
+</ul>
+<p>see a parameter.</p>
+<ul>
+  <li><code>gen-specialize</code> also rewrites a <code>gen</code> op written on a concrete type in a function that is not generic, as <code>lower-gen</code> does in DIL.</li>
+  <li><strong>Value parameters</strong> (built): MLIR's sizes are numbers or <code>?</code>, so a <code>#gen.v&lt;i&gt;</code> dimension of a tensor or memref is built as <code>?</code>, and the</li>
+</ul>
+<p>function carries <code>gen.dims</code>, four numbers per such dimension of its signature: 0 for an input or 1 for a result, its position, the dimension, the parameter (<code>func.func @first(%m: memref&lt;?x!gen.param&lt;0&gt;&gt;) attributes {gen.dims = array&lt;i64: 0, 0, 0, 1&gt;, ...}</code>). A call binds the parameter to the size its own type has there (a dynamic one stays <code>?</code>), the type parameters are matched against the signature with those sizes, and the instance is named after both (<code>@first$i64$4</code>, as DIL names it). Its signature has the sizes; its body, written for <code>?</code>, gets each argument through a <code>memref.cast</code>/<code>tensor.cast</code> at the entry and gives each result through one before its return, and canonicalization folds the casts into what uses them. A generic function is no entry, so the bridge makes no <code>$boxed</code> wrapper for one.</p>
+<ul>
+  <li><strong>A vector's size</strong> (built): MLIR's vector has only numbers for sizes, so a value parameter there is a placeholder number,</li>
+</ul>
+<p><code>PLACEHOLDER + i</code> (2^20 + i, <code>gen_dialect::PLACEHOLDER</code>; no real vector is that long), in a real <code>vector</code> type: every vector op takes it, and a scalable size beside it keeps its flag (<code>vector&lt;[4]x1048577x…&gt;</code>). A call binds the parameter to the size its vector has, and the instance has <code>vector&lt;4xi64&gt;</code> there.</p>
+<ul>
+  <li><strong>DIL's rules, asked</strong> (built): what an instance's layout is depends on its types, and concrete code takes the form DIL gives it, so</li>
+</ul>
+<p><code>gen-specialize</code> asks DIL instead of having rules of its own. <code>gen_dialect::specialize</code> passes a callback (<code>Rules</code>): the shim asks a question about concrete MLIR types (a struct's field order, a packed struct's bit offsets, what a <code>gen</code> op or <code>gen.cast</code> is), and Rust maps the types to DIL's and answers with DIL's own code (<code>physical_order_for</code>, <code>bit_offsets_for</code>, <code>meaning</code>, <code>cast_meaning</code>; the <code>*_for</code> functions take the target's layout <code>Rules</code> instead of a module). The shim only emits ops.</p>
+<ul>
+  <li><strong>Structs, tuples, arrays and packed structs</strong> (built): one with a parameter in it is <code>!gen.struct&lt;[fields in declared order], layout&gt;</code></li>
+</ul>
+<p>(its layout flags: 0 C's order, 1 <code>reorder</code>, 2 <code>packed</code>, 3 both) or <code>!gen.array&lt;length, elem&gt;</code> (a length <code>-1 - i</code> is parameter <code>i</code>); the <code>struct</code> dialect writes its ops as <code>gen.undef</code>, <code>gen.insertvalue</code> and <code>gen.extractvalue</code> by the place a field is *declared* at. <code>gen-specialize</code> gives it DIL's form: an <code>!llvm.struct</code> in DIL's order for the instance's types (a <code>reorder</code> struct the most aligned field first; an <code>index</code> field held as an <code>i64</code>) with the <code>llvm</code> ops at the places that gives, or a packed struct's integer with its fields' bits put and taken as <code>lower-packed</code> does. A struct cannot be bound from the laid-out struct a caller passes, so each <code>gen.call</code> says what DIL bound its type parameters to (<code>gen.types = [i64, unit, …]</code>), and <code>gen-specialize</code> takes that. A type parameter can be a packed struct's field when its bound allows only integers and floats (<code>packable</code>). <code>lower-packed</code> leaves a packed struct with a parameter alone. The IR has no union (see <code>types.md</code>).</p>
+<ul>
+  <li><strong>Deferred ops</strong> (built): an op MLIR does not take on a parameter's type as it is (<code>llvm.load</code> of one, say, or an op that makes a memref of a</li>
+</ul>
+<p>parameter's size from its attributes) is built as <code>gen.op</code> (<code>deferred = &quot;llvm.load&quot;</code>, the operands, results, attributes and regions); <code>gen-specialize</code> builds the real op once the types are concrete, so MLIR checks it then. DIL's <code>defer_for_mlir</code> decides which, for both the bridge and <code>kept_for_mlir</code>.</p>
+<ul>
+  <li><strong>An allocation of a parameter's size</strong> (built): <code>memref.alloca() : memref&lt;#gen.v&lt;1&gt;x!T&gt;</code> is built with its size as an operand,</li>
+</ul>
+<p><code>gen.value 1 : index</code> (the memref dialect's <code>mlir_convert</code>), and <code>gen-specialize</code> makes that the number the call gives, or, when the call's size is <code>?</code>, <code>memref.dim</code> of the argument the parameter came from. DIL's <code>specialize</code> does the same for the VM (<code>size_allocations</code>). <code>kept_for_mlir</code> keeps such a function when each parameter so used is sure to be known: it is a vector's size, or an input's dimension.</p>
+<ul>
+  <li>An instance is <code>linkonce_odr</code>: a program's module and an imported item's may each make <code>@lib::add$i64</code>, and the linker keeps one.</li>
+  <li><strong><code>.dilm</code></strong> (built): a library written with MLIR items (<code>crates/mlir/src/dilm.rs</code>) is compiled with the generic functions MLIR</li>
+</ul>
+<p>holds kept (<code>frontend::compile_library</code>: <code>erase-generics-for-library</code>). A generic function stays an IR item (for the VM and for programs that specialize in DIL) and, when <code>kept_for_mlir</code> holds it, also gets a <code>gen</code> artifact (<code>GEN_ARTIFACT</code>): the function built alone as MLIR, canonicalized and CSE'd, so it is optimized once, where the library is written. Its IR item has an interface (its declaration) like any function. A program that imports with <code>Bodies::None</code> gets such a function as a generic declaration, no IR body; <code>dilm::link_generics</code> (or <code>Imports::link_generics</code>) then puts the stored body into the program's MLIR module before <code>gen-specialize</code>, with the generic functions that body calls, in turn. An MLIR item that calls a generic function of its file gets it the same way when it is read.</p>
+<h5 class="sub-heading">The native path (built)</h5>
+<p><code>frontend::compile</code> runs <code>OPTIMIZE</code>, then <code>SPECIALIZE_FOR_MLIR</code> (<code>specialize-for-mlir, simplify-instances, ownership-instances, verify-dialects</code>), then <code>FOR_MLIR</code>. <code>specialize-for-mlir</code> makes instances only of the generic functions MLIR cannot hold generically (<code>specialize::kept_for_mlir</code>), and leaves the calls of the rest as they are, built as <code>gen.call</code>s for <code>gen-specialize</code>. MLIR keeps a function generic when:</p>
+<ul>
+  <li>every type is one MLIR can write (<code>mlir_type</code>): a type parameter as a value or an element; a value parameter as a dimension, a vector's</li>
+</ul>
+<p>size (a placeholder) or an array's length; a struct, tuple, array or packed struct with a parameter in it (not as the element of a vector, tensor or memref: MLIR's shaped types take no <code>gen</code> type there);</p>
+<ul>
+  <li>every op is one MLIR takes as it is, or one deferred until it is specialized (<code>defer_for_mlir</code>) that does not branch;</li>
+  <li>a value of a tensor or memref type with a value parameter as a size that an op makes has that size in an instance: an allocation's is</li>
+</ul>
+<p>known (a vector's or an array's, or an input's), a deferred op's is a number (a vector's or an array's);</p>
+<ul>
+  <li>every generic function it calls is kept too, so a kept body never calls one DIL specialized.</li>
+</ul>
+<p><code>compile_both</code> builds the MLIR module from that IR and then lowers the same IR for the VM, specializing what was left to MLIR first (<code>specialize, simplify-instances</code> before <code>LOWER</code>). Tests (<code>gen_dialect.rs</code>): a program with every kind (a memref's, a vector's and an array's size, an allocation, a <code>reorder</code> struct, a vector op on a parameter-sized vector) leaves them all to MLIR, MLIR's instances get the sizes and layouts their calls give, and run natively it gives the VM's answers; a scalable size beside a parameter is checked as MLIR.</p>
+<h2 class="book-heading" id="what-changes-by-stage">What changes, by stage</h2>
+<p>1. <strong>Model and syntax</strong> (built): positional parameters, the <code>gen</code> dialect and its table, <code>gen.trait</code>, bounds checked at the op; the parser, converter, printer and <code>.dilm</code> codec. The builder makes <code>gen</code> ops with its generic <code>op</code> call; typed helpers come with stage 2. The old forms kept working until stage 5. 2. <strong>DIL specialization</strong> (built): <code>gen</code> ops lowered per instance before instances are compared, vector constants, VM tests. Seeding the e-graph with only what lowering changed waits for a measurement; a tensor's <code>zero</code> and <code>one</code> are not lowered yet. 3. <strong>MLIR dialect</strong> (built): <code>crates/mlir/shim/gen/Gen.td</code> (ODS: <code>!gen.param&lt;i&gt;</code> with the memref and vector element interfaces, the <code>gen</code> ops) and <code>gen.cpp</code>; <code>build.rs</code> runs <code>mlir-tblgen</code> from the same LLVM and compiles it into the shim, which links the one static MLIR <code>mlir-sys</code> links. <code>jit::context</code> loads it; <code>gen_dialect.rs</code> makes and reads <code>!gen.param&lt;i&gt;</code>. The builder turns a DIL parameter into <code>!gen.param&lt;i&gt;</code>, and the DIL <code>gen</code> ops cross by name (<code>mlir_ops</code>). Tests: parse, verify and print back; the verifier refuses operands of two parameters; a generic DIL function builds into verified generic MLIR. The MLIR <code>gen.lt</code> writes its result type (<code>: !gen.param&lt;0&gt; -&gt; i1</code>), since MLIR's format can't infer it. 4. <strong>MLIR specialization and native code</strong> (built): <code>shim/gen/specialize.cpp</code> is <code>gen-specialize</code>. A call of a generic function is built as <code>gen.call</code> (the <code>func</code> dialect's <code>mlir_name</code> hook: MLIR's <code>func.call</code> checks its types against the callee's parameters); the pass binds the callee's <code>!gen.param&lt;i&gt;</code> by matching its signature against the call, clones it once per set of types (<code>AttrTypeReplacer</code> replaces the parameters everywhere, the function type and block arguments too), rewrites its <code>gen</code> ops to <code>arith</code> with MLIR's typed builders (the same table as DIL's), specializes the calls inside in turn, makes each <code>gen.call</code> a <code>func.call</code> of its instance (<code>@poly$f64</code>), and drops the generic functions. <code>jit::lower_with</code> runs it first. Tests: one instance per set of types and no <code>gen</code> left; an uncalled generic function is dropped; and the same generic program specialized in MLIR and run natively gives the VM's answers (DIL-specialized) for <code>i32</code>, <code>i64</code>, <code>f32</code> and <code>f64</code>. 5. <strong>Removal</strong> (built): <code>type.if</code>/<code>type.yield</code> and their checks (<code>E157</code>–<code>E159</code>), universal parameters, concrete ops on a parameter (<code>E244</code>, replacing <code>E154</code>), the per-instance checks (<code>E155</code>, <code>E156</code>), and <code>specialize</code>'s <code>type.if</code> splicing. Then the header itself: <code>&lt;T: number, N: index&gt;</code> is gone, and a parameter is written where it is used (<code>!gen.t&lt;0: number&gt;</code>, <code>#gen.v&lt;1&gt;</code>), its bound on every use (<code>E245</code> for a malformed one, <code>E246</code> for two bounds of one position). The tests, examples and docs use these forms. Then the native path was switched to MLIR specialization (<code>specialize-for-mlir</code>, see &quot;The native path&quot;), and <code>LOWER</code>/<code>VM_LOWER</code> drop unreached generic functions and lower concrete <code>gen</code> ops (<code>lower-gen</code>) first. Then value parameters in MLIR (<code>?</code> and <code>gen.dims</code>). Then MLIR <code>gen</code> payloads in a <code>.dilm</code> (<code>gen</code> artifacts, <code>link_generics</code>), value parameters as a vector's size and as the size of an allocation (<code>gen.value</code>), then structs, tuples and arrays (<code>!gen.struct</code>/<code>!gen.array</code>, bound by <code>gen.types</code>), any vector op and scalable sizes beside a parameter (placeholder sizes). Then <code>gen-specialize</code> asks DIL's rules through a callback instead of copying them (field order, packed structs, the meaning table), packed structs take a numeric parameter, and any op MLIR refuses on a parameter waits as <code>gen.op</code>. Then unions left the IR (a front end writes the storage) and a struct's layout became words the front end writes (none is C's). What stays specialized in DIL: a <code>gen</code> struct or array as the element of a vector, tensor or memref, a deferred op that branches, an op other than an allocation that makes a memref whose parameter size is not sure to be a number, and a caller of such a function. A library (<code>compile_library</code>) keeps only the generic functions MLIR holds (<code>erase-generics-for-library</code>); the rest are written as IR.</p>
+<p>Each stage is its own commit and leaves every existing test passing.</p>
+<h2 class="book-heading" id="open">Open</h2>
+<ul>
+  <li>The full list of <code>gen</code> ops and of builtin traits (<code>numeric</code>, <code>integer</code>, <code>float</code>, <code>ordered</code>, <code>bits</code>).</li>
+  <li>How a user type gives a <code>gen</code> op a meaning (<code>trait.impl @point : numeric { add = @point_add, ... }</code>).</li>
+  <li>Value parameters beyond <code>index</code> (a <code>bool</code>, an enum) and their use in <code>gen.select_kind</code>.</li>
+</ul>
+
+      </article>
+      <nav class="prev-next" aria-label="Chapter pagination">
+  <a class="pager-card" href="irref-panics.html"><span class="pager-dir">← Previous</span><span class="pager-label">Panics, format strings and capture tables</span></a>
+  <a class="pager-card is-next" href="irref-asm.html"><span class="pager-dir">Next →</span><span class="pager-label">Inline assembly</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#goals">Goals</a></li>
+    <li><a class="toc-link" href="#the-model">The model</a></li>
+    <li><a class="toc-link" href="#specialization">Specialization</a></li>
+    <li><a class="toc-link" href="#what-changes-by-stage">What changes, by stage</a></li>
+    <li><a class="toc-link" href="#open">Open</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

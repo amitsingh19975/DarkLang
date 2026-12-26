@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>A tour of the standard library — Reference</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-book">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="reference.html">Reference</a><span class="crumb-sep">/</span><span class="crumb-current">A tour of the standard library</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><a href="book.html">The Dark Guide</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="book-getting-started.html"><span class="nav-link-name">Getting started</span></a></li>
+    <li><a class="nav-link" href="book-lexical.html"><span class="nav-link-name">Comments, names and literals</span></a></li>
+    <li><a class="nav-link" href="book-variables.html"><span class="nav-link-name">Declarations, variables and constants</span></a></li>
+    <li><a class="nav-link" href="book-types.html"><span class="nav-link-name">Types, tuples and layout</span></a></li>
+    <li><a class="nav-link" href="book-integers.html"><span class="nav-link-name">Numbers</span></a></li>
+    <li><a class="nav-link" href="book-text.html"><span class="nav-link-name">Text and formatting</span></a></li>
+    <li><a class="nav-link" href="book-functions.html"><span class="nav-link-name">Functions</span></a></li>
+    <li><a class="nav-link" href="book-operators.html"><span class="nav-link-name">Operators</span></a></li>
+    <li><a class="nav-link" href="book-control-flow.html"><span class="nav-link-name">Conditions, ranges and jumps</span></a></li>
+    <li><a class="nav-link" href="book-loops.html"><span class="nav-link-name">Loops</span></a></li>
+    <li><a class="nav-link" href="book-patterns.html"><span class="nav-link-name">Pattern matching</span></a></li>
+    <li><a class="nav-link" href="book-structs.html"><span class="nav-link-name">Structs and methods</span></a></li>
+    <li><a class="nav-link" href="book-enums.html"><span class="nav-link-name">Enums</span></a></li>
+    <li><a class="nav-link" href="book-arrays.html"><span class="nav-link-name">Arrays, slices and tensors</span></a></li>
+    <li><a class="nav-link" href="book-collections.html"><span class="nav-link-name">Collections</span></a></li>
+    <li><a class="nav-link" href="book-iterators.html"><span class="nav-link-name">Optionals and coroutines</span></a></li>
+    <li><a class="nav-link" href="book-errors.html"><span class="nav-link-name">Error handling</span></a></li>
+    <li><a class="nav-link" href="book-ownership.html"><span class="nav-link-name">Ownership and modes</span></a></li>
+    <li><a class="nav-link" href="book-generics.html"><span class="nav-link-name">Generics</span></a></li>
+    <li><a class="nav-link" href="book-traits.html"><span class="nav-link-name">Traits</span></a></li>
+    <li><a class="nav-link" href="book-closures.html"><span class="nav-link-name">Closures and function types</span></a></li>
+    <li><a class="nav-link" href="book-context.html"><span class="nav-link-name">The context and allocators</span></a></li>
+    <li><a class="nav-link" href="book-contracts.html"><span class="nav-link-name">Contracts</span></a></li>
+    <li><a class="nav-link" href="book-attributes.html"><span class="nav-link-name">Attributes</span></a></li>
+    <li><a class="nav-link" href="book-concurrency.html"><span class="nav-link-name">Threads and synchronisation</span></a></li>
+    <li><a class="nav-link" href="book-async.html"><span class="nav-link-name">Async</span></a></li>
+    <li><a class="nav-link" href="book-parallel.html"><span class="nav-link-name">Parallel loops</span></a></li>
+    <li><a class="nav-link" href="book-simd.html"><span class="nav-link-name">Vectors (SIMD)</span></a></li>
+    <li><a class="nav-link" href="book-gpu.html"><span class="nav-link-name">GPU</span></a></li>
+    <li><a class="nav-link" href="book-modules.html"><span class="nav-link-name">Modules and packages</span></a></li>
+    <li><a class="nav-link" href="book-testing.html"><span class="nav-link-name">Testing and documentation</span></a></li>
+    <li><a class="nav-link" href="book-ui-inspector.html"><span class="nav-link-name">Inspecting a UI</span></a></li>
+    <li><a class="nav-link" href="book-docs.html"><span class="nav-link-name">Documentation</span></a></li>
+    <li><a class="nav-link" href="book-ffi.html"><span class="nav-link-name">Calling other languages</span></a></li>
+    <li><a class="nav-link" href="book-unsafe.html"><span class="nav-link-name">Unsafe code</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="comptime.html">Compile time</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="comptime-run.html"><span class="nav-link-name">Running code at compile time</span></a></li>
+    <li><a class="nav-link" href="comptime-if.html"><span class="nav-link-name">Compile-time decisions</span></a></li>
+    <li><a class="nav-link" href="comptime-reflection.html"><span class="nav-link-name">Type information</span></a></li>
+    <li><a class="nav-link" href="comptime-extend.html"><span class="nav-link-name">Extending the language</span></a></li>
+    <li><a class="nav-link" href="comptime-rewrite.html"><span class="nav-link-name">Rewrite laws</span></a></li>
+    <li><a class="nav-link" href="comptime-code.html"><span class="nav-link-name">Code as a value</span></a></li>
+    <li><a class="nav-link" href="comptime-tokens.html"><span class="nav-link-name">Token streams</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="project.html">Projects and packages</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="project-build.html"><span class="nav-link-name">build.dk: the build script</span></a></li>
+    <li><a class="nav-link" href="project-interceptors.html"><span class="nav-link-name">Compiler messages</span></a></li>
+    <li><a class="nav-link" href="project-packages.html"><span class="nav-link-name">pkg.dk: library packages</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="tutorial.html">Tutorial</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="tutorial-1-setup.html"><span class="nav-link-name">1. Set up the project</span></a></li>
+    <li><a class="nav-link" href="tutorial-2-model.html"><span class="nav-link-name">2. Model a task</span></a></li>
+    <li><a class="nav-link" href="tutorial-3-list.html"><span class="nav-link-name">3. Keep a list</span></a></li>
+    <li><a class="nav-link" href="tutorial-4-change.html"><span class="nav-link-name">4. Change the list</span></a></li>
+    <li><a class="nav-link" href="tutorial-5-errors.html"><span class="nav-link-name">5. Handle mistakes</span></a></li>
+    <li><a class="nav-link" href="tutorial-6-tests.html"><span class="nav-link-name">6. Add tests</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="reference.html">Reference</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="ref-cheatsheet.html"><span class="nav-link-name">Cheat sheet</span></a></li>
+    <li><a class="nav-link" href="ref-commands.html"><span class="nav-link-name">Commands</span></a></li>
+    <li><a class="nav-link is-active" href="std-overview.html"><span class="nav-link-name">A tour of the standard library</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="ir.html">The IR (DIL) →</a></div>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Reference</div>
+<h1>A tour of the standard library</h1>
+<p>The <a href="index.html">API reference</a> lists every symbol. This page shows where to look.</p>
+<h2 class="book-heading" id="files">Files</h2>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-kw">use</span> std.io.{ println }
+<span class="tok-fn">fs</span> :: <span class="tok-kw">use</span> std.fs
+
+<span class="tok-fn">main</span> :: <span class="tok-kw">fn</span>() {
+    _ = fs.write(<span class="tok-str">&quot;note.txt&quot;</span>, <span class="tok-str">&quot;hello from Dark&quot;</span>)
+    <span class="tok-kw">match</span> fs.readToString(<span class="tok-str">&quot;note.txt&quot;</span>) {
+        .ok(text) =&gt; println(f<span class="tok-str">&quot;{text}&quot;</span>),
+        .err(_) =&gt; println(<span class="tok-str">&quot;could not read it&quot;</span>),
+    }
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="code-wrap is-output"><pre><code class="lang-output">hello from Dark</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="environment">Environment</h2>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-kw">use</span> std.io.{ println }
+<span class="tok-fn">env</span> :: <span class="tok-kw">use</span> std.env
+
+<span class="tok-fn">main</span> :: <span class="tok-kw">fn</span>() {
+    value := env.varOr(<span class="tok-str">&quot;DARK_GUIDE_UNSET&quot;</span>, <span class="tok-str">&quot;not set&quot;</span>)
+    println(f<span class="tok-str">&quot;{value}&quot;</span>)
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="code-wrap is-output"><pre><code class="lang-output">not set</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="command-line">Command line</h2>
+<p>A struct describes the options and <code>cli.parse</code> reads them. <code>--help</code> is made from the doc comments.</p>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-kw">use</span> std.io.{ println }
+<span class="tok-fn">cli</span> :: <span class="tok-kw">use</span> std.cli
+
+<span class="tok-type">Flags</span> :: <span class="tok-kw">struct</span> {
+    <span class="tok-cmt">/// Who to greet.</span>
+    name: <span class="tok-type">str</span> = <span class="tok-str">&quot;world&quot;</span>,
+}
+
+<span class="tok-fn">main</span> :: <span class="tok-kw">fn</span>(args: <span class="tok-type">Slice</span>(<span class="tok-type">str</span>)) -&gt; <span class="tok-type">i32</span> {
+    flags := cli.parse(<span class="tok-type">Flags</span>, args) ?? { |e| <span class="tok-kw">return</span> cli.report(e) }
+    println(f<span class="tok-str">&quot;hello {flags.name}&quot;</span>)
+    <span class="tok-kw">return</span> <span class="tok-num">0</span>
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="code-wrap is-output"><pre><code class="lang-output">hello world</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="json">JSON</h2>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-kw">use</span> std.io.{ println }
+<span class="tok-fn">json</span> :: <span class="tok-kw">use</span> std.json
+
+<span class="tok-type">Point</span> :: <span class="tok-kw">struct</span> { x: <span class="tok-type">i32</span>, y: <span class="tok-type">i32</span> }
+
+<span class="tok-fn">main</span> :: <span class="tok-kw">fn</span>() {
+    p := <span class="tok-type">Point</span>.{ x = <span class="tok-num">10</span>, y = <span class="tok-num">20</span> }
+    text := json.stringify(p)
+    println(f<span class="tok-str">&quot;{text}&quot;</span>)
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="code-wrap is-output"><pre><code class="lang-output">{&quot;x&quot;:10,&quot;y&quot;:20}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="everything-else">Everything else</h2>
+<ul>
+  <li><code>std.io</code>: printing, readers and writers.</li>
+  <li><code>std.collections</code>: <code>Vec</code>, <code>Dict</code>, <code>Set</code>, <code>Deque</code>, <code>BinaryHeap</code>.</li>
+  <li><code>std.thread</code>, <code>std.sync</code>, <code>std.async</code>: concurrency.</li>
+  <li><code>std.net</code>, <code>std.http</code>: networking.</li>
+  <li><code>std.process</code>: running programs.</li>
+  <li><code>std.time</code>, <code>std.rand</code>, <code>std.uuid</code>, <code>std.semver</code>, <code>std.hash</code>, <code>std.crypto</code>.</li>
+  <li><code>std.arena</code>, <code>std.allocator</code>, <code>std.box</code>: memory.</li>
+  <li><code>std.ui</code>, <code>std.gfx</code>, <code>std.window</code>: user interfaces and graphics.</li>
+  <li><code>std.gpu</code>, <code>std.tensor</code>: GPU and tensor computing.</li>
+  <li><code>std.build</code>, <code>std.testing</code>: the build program and tests.</li>
+</ul>
+<h2 class="book-heading" id="every-module">Every module</h2>
+<div class="table-wrap"><table><thead><tr><th>Module</th><th>For</th></tr></thead><tbody>
+<tr><td><code>std.fs</code>, <code>std.path</code>, <code>std.fs_watch</code></td><td>files, paths, watching for changes</td></tr>
+<tr><td><code>std.process</code>, <code>std.env</code></td><td>child processes, environment variables</td></tr>
+<tr><td><code>std.cli</code>, <code>std.term</code></td><td>command line options, terminal styling</td></tr>
+<tr><td><code>std.json</code>, <code>std.semver</code>, <code>std.uuid</code></td><td>data formats</td></tr>
+<tr><td><code>std.net</code>, <code>std.http</code></td><td>TCP, UDP and HTTP</td></tr>
+<tr><td><code>std.db</code></td><td>SQLite and stored preferences</td></tr>
+<tr><td><code>std.crypto</code>, <code>std.hash</code>, <code>std.rand</code></td><td>cryptography, hashing, random numbers</td></tr>
+<tr><td><code>std.time</code>, <code>std.logger</code></td><td>clocks and logging</td></tr>
+<tr><td><code>std.thread</code>, <code>std.sync</code>, <code>std.async</code>, <code>std.coro</code></td><td>see <a href="book-concurrency.html">Threads</a> and <a href="book-async.html">Async</a></td></tr>
+<tr><td><code>std.arena</code>, <code>std.allocator</code>, <code>std.box</code></td><td>memory, see <a href="book-context.html">The context</a></td></tr>
+<tr><td><code>std.tensor</code>, <code>std.gpu</code></td><td>tensors and the <a href="book-gpu.html">GPU</a></td></tr>
+<tr><td><code>std.ui</code>, <code>std.gfx</code>, <code>std.window</code></td><td>user interfaces and 2D graphics</td></tr>
+<tr><td><code>std.any</code></td><td>values whose type is known only while running</td></tr>
+<tr><td><code>std.build</code>, <code>std.pkg</code></td><td>build scripts and packages</td></tr>
+<tr><td><code>std.testing</code></td><td>the test reporter, see <a href="book-testing.html">Testing</a></td></tr>
+</tbody></table></div>
+
+      </article>
+      <nav class="prev-next" aria-label="Chapter pagination">
+  <a class="pager-card" href="ref-commands.html"><span class="pager-dir">← Previous</span><span class="pager-label">Commands</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#files">Files</a></li>
+    <li><a class="toc-link" href="#environment">Environment</a></li>
+    <li><a class="toc-link" href="#command-line">Command line</a></li>
+    <li><a class="toc-link" href="#json">JSON</a></li>
+    <li><a class="toc-link" href="#everything-else">Everything else</a></li>
+    <li><a class="toc-link" href="#every-module">Every module</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

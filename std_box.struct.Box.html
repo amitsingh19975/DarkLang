@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.box.Box — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_box.html">box</a><span class="crumb-sep">/</span><span class="crumb-current">Box</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_box.html">← std.box</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Box</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">7</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-871"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-tryNew-872"><span class="nav-link-name">tryNew</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-asPtr-873"><span class="nav-link-name">asPtr</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fromRaw-874"><span class="nav-link-name">fromRaw</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-intoRaw-875"><span class="nav-link-name">intoRaw</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-intoInner-876"><span class="nav-link-name">intoInner</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-drop-877"><span class="nav-link-name">drop</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">4</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-878"><span class="nav-link-name">Deref</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-882"><span class="nav-link-name">Clone</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-884"><span class="nav-link-name">Default</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-886"><span class="nav-link-name">PartialEq</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_box.html">std.box</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Box</code> <span class="badge" data-badge="info">@drop</span></h1><a class="src-link" href="src/std_box.html#L25-L32" title="Jump to source (L25)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Box</span> :: <span class="tok-kw">struct</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Owned heap-allocated value of type <code>T</code>, allocated through the allocator <code>context</code> had when it was made.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-870">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Box</span>(<span class="tok-type">$T</span>)</code><a class="anchor-link" href="#extend-870" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-new-871">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-871" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_box.html#L37-L44" title="Jump to source (L37)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>(value: <span class="tok-kw">move</span> <span class="tok-type">T</span>, at: <a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a> = <span class="tok-attr">#loc</span>) -&gt; <span class="tok-kw">Self</span>
+<span class="tok-kw">where</span> !<span class="tok-type">T</span>.<span class="tok-type">Info</span>.flags.explicitDrop &amp;&amp; <a class="tok-type tok-link" href="std_core_marker.html#fn-Move-131">Move</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Allocates space through <code>context.allocator</code> and moves <code>value</code> into it, panicking on out-of-memory.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-tryNew-872">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tryNew</code><a class="anchor-link" href="#fn-tryNew-872" aria-label="Link to tryNew">#</a></h4><a class="src-link" href="src/std_box.html#L48-L67" title="Jump to source (L48)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tryNew</span> :: <span class="tok-kw">fn</span>(value: <span class="tok-kw">move</span> <span class="tok-type">T</span>, at: <a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a> = <span class="tok-attr">#loc</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-kw">Self</span>)
+<span class="tok-kw">where</span> !<span class="tok-type">T</span>.<span class="tok-type">Info</span>.flags.explicitDrop &amp;&amp; <a class="tok-type tok-link" href="std_core_marker.html#fn-Move-131">Move</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Fallibly allocates space through <code>context.allocator</code> and moves <code>value</code> into it, returning <code>.none</code> on out-of-memory.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-asPtr-873">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asPtr</code><a class="anchor-link" href="#fn-asPtr-873" aria-label="Link to asPtr">#</a></h4><a class="src-link" href="src/std_box.html#L70-L71" title="Jump to source (L70)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asPtr</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the raw pointer to the boxed value without transferring ownership.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fromRaw-874">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromRaw</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-fromRaw-874" aria-label="Link to fromRaw">#</a></h4><a class="src-link" href="src/std_box.html#L79-L84" title="Jump to source (L79)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-fn">fromRaw</span> :: <span class="tok-kw">fn</span>(ptr: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">T</span>)) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reconstructs a <a href="#main-content"><code>Box</code></a> from a raw pointer <code>ptr</code> previously returned by <a href="#fn-intoRaw-875"><code>Box.intoRaw</code></a> while <code>context.allocator</code> is the one that owns the allocation.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>ptr</code> must point to a valid initialized <code>T</code> allocated with <code>sizeOf(T)</code> and <code>Align.of(T)</code>
+from <code>context.allocator</code> (or be dangling for ZSTs), and must not be aliased by another owner.</p></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-intoRaw-875">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>intoRaw</code><a class="anchor-link" href="#fn-intoRaw-875" aria-label="Link to intoRaw">#</a></h4><a class="src-link" href="src/std_box.html#L89-L94" title="Jump to source (L89)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">intoRaw</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Consumes this <a href="#main-content"><code>Box</code></a> and returns its raw pointer without freeing the heap allocation.</p>
+<p>Reclaim the allocation later with <a href="#fn-fromRaw-874"><code>Box.fromRaw</code></a> or free it manually through its allocator.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-intoInner-876">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>intoInner</code><a class="anchor-link" href="#fn-intoInner-876" aria-label="Link to intoInner">#</a></h4><a class="src-link" href="src/std_box.html#L97-L109" title="Jump to source (L97)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">intoInner</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Consumes this <a href="#main-content"><code>Box</code></a>, moves the inner <code>T</code> out, and frees the heap allocation.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-drop-877">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>drop</code> <span class="badge" data-badge="info">@drop</span><a class="anchor-link" href="#fn-drop-877" aria-label="Link to drop">#</a></h4><a class="src-link" href="src/std_box.html#L112-L126" title="Jump to source (L112)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@drop</span>
+<span class="tok-fn">drop</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Runs <code>T</code>'s destructor (if any) and frees the heap allocation through this box's provenance allocator.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-878">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Box</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_deref.trait.Deref.html">Deref</a></code> <a class="origin-pill is-trait" href="std_core_deref.trait.Deref.html">trait Deref</a><a class="anchor-link" href="#extend-878" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-deref-879">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>deref</code><a class="anchor-link" href="#fn-deref-879" aria-label="Link to deref">#</a></h4><a class="src-link" href="src/std_box.html#L131-L132" title="Jump to source (L131)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">deref</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-kw">in</span> <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Borrows the boxed value immutably (<code>b.*</code>, <code>b.field</code>, <code>b.method()</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-deref-880">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>deref</code><a class="anchor-link" href="#fn-deref-880" aria-label="Link to deref">#</a></h4><a class="src-link" href="src/std_box.html#L135-L136" title="Jump to source (L135)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">deref</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-kw">inout</span> <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Borrows the boxed value mutably (<code>b.* = v</code>, <code>b.field = v</code>, <code>b.mutMethod()</code>, <code>&amp;b</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-deref-881">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>deref</code><a class="anchor-link" href="#fn-deref-881" aria-label="Link to deref">#</a></h4><a class="src-link" href="src/std_box.html#L139-L140" title="Jump to source (L139)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">deref</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Moves the owned value out of the box and frees its heap storage (<code>move b.*</code>).</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-882">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Box</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_marker.trait.Clone.html">Clone</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.trait.Clone.html">Clone</a>(<span class="tok-type">T</span>) &amp;&amp; !<span class="tok-type">T</span>.<span class="tok-type">Info</span>.flags.explicitDrop &amp;&amp; <a class="tok-type tok-link" href="std_core_marker.html#fn-Move-131">Move</a>(<span class="tok-type">T</span>)</code> <a class="origin-pill is-trait" href="std_core_marker.trait.Clone.html">trait Clone</a><a class="anchor-link" href="#extend-882" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-clone-883">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>clone</code><a class="anchor-link" href="#fn-clone-883" aria-label="Link to clone">#</a></h4><a class="src-link" href="src/std_box.html#L145-L146" title="Jump to source (L145)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">clone</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Allocates a new <a href="#main-content"><code>Box</code></a> containing a clone of the inner value.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-884">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Box</span>(<span class="tok-type">$T</span>): <span class="tok-type">Default</span> <span class="tok-kw">where</span> <span class="tok-type">Default</span>(<span class="tok-type">T</span>) &amp;&amp; !<span class="tok-type">T</span>.<span class="tok-type">Info</span>.flags.explicitDrop &amp;&amp; <a class="tok-type tok-link" href="std_core_marker.html#fn-Move-131">Move</a>(<span class="tok-type">T</span>)</code> <a class="origin-pill is-trait" href="std_core_default.trait.Default.html">trait Default</a><a class="anchor-link" href="#extend-884" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-default-885">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>default</code><a class="anchor-link" href="#fn-default-885" aria-label="Link to default">#</a></h4><a class="src-link" href="src/std_box.html#L151-L152" title="Jump to source (L151)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">default</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Allocates a new <a href="#main-content"><code>Box</code></a> initialized with <code>T.default()</code>.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-886">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Box</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<span class="tok-type">T</span>)</code> <a class="origin-pill is-trait" href="std_core_cmp.trait.PartialEq.html">trait PartialEq</a><a class="anchor-link" href="#extend-886" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-eq-887">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>eq</code><a class="anchor-link" href="#fn-eq-887" aria-label="Link to eq">#</a></h4><a class="src-link" href="src/std_box.html#L157-L158" title="Jump to source (L157)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">eq</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Compares the inner values of two boxes for equality.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

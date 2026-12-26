@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.uuid.Uuid — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_uuid.html">uuid</a><span class="crumb-sep">/</span><span class="crumb-current">Uuid</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_uuid.html">← std.uuid</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Uuid</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-bytes"><span class="nav-link-name">bytes</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">25</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-nil-11106"><span class="nav-link-name">nil</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-max-11107"><span class="nav-link-name">max</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fromBytes-11108"><span class="nav-link-name">fromBytes</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fromSlice-11109"><span class="nav-link-name">fromSlice</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fromU128-11110"><span class="nav-link-name">fromU128</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toU128-11111"><span class="nav-link-name">toU128</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-asBytes-11112"><span class="nav-link-name">asBytes</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-v4-11113"><span class="nav-link-name">v4</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-v4FromRng-11114"><span class="nav-link-name">v4FromRng</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-v7-11115"><span class="nav-link-name">v7</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-v7FromTimestamp-11116"><span class="nav-link-name">v7FromTimestamp</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-v5-11117"><span class="nav-link-name">v5</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-v5Str-11118"><span class="nav-link-name">v5Str</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-parse-11119"><span class="nav-link-name">parse</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-version-11120"><span class="nav-link-name">version</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-variant-11121"><span class="nav-link-name">variant</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isNil-11122"><span class="nav-link-name">isNil</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isMax-11123"><span class="nav-link-name">isMax</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-timestampMs-11124"><span class="nav-link-name">timestampMs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-formatHyphenated-11125"><span class="nav-link-name">formatHyphenated</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toString-11127"><span class="nav-link-name">toString</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toUpperString-11128"><span class="nav-link-name">toUpperString</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toSimpleString-11129"><span class="nav-link-name">toSimpleString</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toUrnString-11130"><span class="nav-link-name">toUrnString</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-cmp-11138"><span class="nav-link-name">cmp</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">6</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-5393"><span class="nav-link-name">SqlField</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-11131"><span class="nav-link-name">PartialEq</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-11131"><span class="nav-link-name">Eq</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-11133"><span class="nav-link-name">Hash</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-11135"><span class="nav-link-name">PartialOrd</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-11139"><span class="nav-link-name">Display</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.uuid</span><span class="nav-group-count">9</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_uuid.enum.UuidError.html"><span class="nav-link-name">UuidError</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_uuid.enum.UuidVariant.html"><span class="nav-link-name">UuidVariant</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link is-current" href="std_uuid.struct.Uuid.html"><span class="nav-link-name">Uuid</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_uuid.html#const-NIL-11095"><span class="nav-link-name">NIL</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_uuid.html#const-MAX-11096"><span class="nav-link-name">MAX</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_uuid.html#const-NAMESPACE_DNS-11097"><span class="nav-link-name">NAMESPACE_DNS</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_uuid.html#const-NAMESPACE_URL-11098"><span class="nav-link-name">NAMESPACE_URL</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_uuid.html#const-NAMESPACE_OID-11099"><span class="nav-link-name">NAMESPACE_OID</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_uuid.html#const-NAMESPACE_X500-11100"><span class="nav-link-name">NAMESPACE_X500</span><span class="nav-link-count">const</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_uuid.html">std.uuid</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Uuid</code></h1><a class="src-link" href="src/std_uuid.html#L93-L96" title="Jump to source (L93)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Uuid</span> :: <span class="tok-kw">struct</span> {
+    bytes: [<span class="tok-num">16</span>]<span class="tok-type">u8</span>,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>128-bit RFC 9562 Universally Unique Identifier stored in big-endian byte order.</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="field-bytes"><td class="col-name"><code>bytes</code></td><td class="col-type"><code>[<span class="tok-num">16</span>]<span class="tok-type">u8</span></code></td><td class="col-desc">Raw 16 bytes in big-endian (network) order.</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-11105">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Uuid</span></code><a class="anchor-link" href="#extend-11105" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-nil-11106">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>nil</code><a class="anchor-link" href="#fn-nil-11106" aria-label="Link to nil">#</a></h4><a class="src-link" href="src/std_uuid.html#L182" title="Jump to source (L182)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">nil</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the nil UUID (<code>00000000-0000-0000-0000-000000000000</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-max-11107">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>max</code><a class="anchor-link" href="#fn-max-11107" aria-label="Link to max">#</a></h4><a class="src-link" href="src/std_uuid.html#L185" title="Jump to source (L185)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">max</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the max UUID (<code>ffffffff-ffff-ffff-ffff-ffffffffffff</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fromBytes-11108">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromBytes</code><a class="anchor-link" href="#fn-fromBytes-11108" aria-label="Link to fromBytes">#</a></h4><a class="src-link" href="src/std_uuid.html#L188" title="Jump to source (L188)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromBytes</span> :: <span class="tok-kw">fn</span>(bytes: [<span class="tok-num">16</span>]<span class="tok-type">u8</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates a <a href="#main-content"><code>Uuid</code></a> from a 16-byte big-endian array.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fromSlice-11109">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromSlice</code><a class="anchor-link" href="#fn-fromSlice-11109" aria-label="Link to fromSlice">#</a></h4><a class="src-link" href="src/std_uuid.html#L191-L200" title="Jump to source (L191)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromSlice</span> :: <span class="tok-kw">fn</span>(slice: []<span class="tok-type">u8</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-kw">Self</span>, <a class="tok-type tok-link" href="std_uuid.enum.UuidError.html">UuidError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates a <a href="#main-content"><code>Uuid</code></a> from a 16-byte slice.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fromU128-11110">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromU128</code><a class="anchor-link" href="#fn-fromU128-11110" aria-label="Link to fromU128">#</a></h4><a class="src-link" href="src/std_uuid.html#L203-L210" title="Jump to source (L203)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromU128</span> :: <span class="tok-kw">fn</span>(v: <span class="tok-type">u128</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates a <a href="#main-content"><code>Uuid</code></a> from a big-endian <code>u128</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-toU128-11111">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toU128</code><a class="anchor-link" href="#fn-toU128-11111" aria-label="Link to toU128">#</a></h4><a class="src-link" href="src/std_uuid.html#L213-L219" title="Jump to source (L213)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toU128</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-type">u128</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Converts this <a href="#main-content"><code>Uuid</code></a> to a big-endian <code>u128</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-asBytes-11112">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asBytes</code><a class="anchor-link" href="#fn-asBytes-11112" aria-label="Link to asBytes">#</a></h4><a class="src-link" href="src/std_uuid.html#L222" title="Jump to source (L222)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asBytes</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; [<span class="tok-num">16</span>]<span class="tok-type">u8</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a copy of the raw 16 big-endian bytes.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-v4-11113">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>v4</code><a class="anchor-link" href="#fn-v4-11113" aria-label="Link to v4">#</a></h4><a class="src-link" href="src/std_uuid.html#L225-L232" title="Jump to source (L225)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">v4</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Generates a cryptographically random RFC 9562 <strong>UUIDv4</strong> using OS entropy (<code>OsRng</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-v4FromRng-11114">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>v4FromRng</code><a class="anchor-link" href="#fn-v4FromRng-11114" aria-label="Link to v4FromRng">#</a></h4><a class="src-link" href="src/std_uuid.html#L235-L247" title="Jump to source (L235)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">v4FromRng</span> :: <span class="tok-kw">fn</span>(rng: <span class="tok-kw">inout</span> some <a class="tok-type tok-link" href="std_rand.trait.Rng.html">Rng</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Generates a deterministic <strong>UUIDv4</strong> from any caller-supplied <a href="std_rand.trait.Rng.html"><code>Rng</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-v7-11115">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>v7</code><a class="anchor-link" href="#fn-v7-11115" aria-label="Link to v7">#</a></h4><a class="src-link" href="src/std_uuid.html#L254-L257" title="Jump to source (L254)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">v7</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Generates a time-ordered RFC 9562 <strong>UUIDv7</strong> using the current Unix millisecond timestamp and 74 bits of OS cryptographic randomness.</p>
+<p>Lexicographical sorting of UUIDv7 bytes or strings matches chronological creation order, making it ideal for SQLite / B-tree primary keys.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-v7FromTimestamp-11116">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>v7FromTimestamp</code><a class="anchor-link" href="#fn-v7FromTimestamp-11116" aria-label="Link to v7FromTimestamp">#</a></h4><a class="src-link" href="src/std_uuid.html#L261-L275" title="Jump to source (L261)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">v7FromTimestamp</span> :: <span class="tok-kw">fn</span>(unixMs: <span class="tok-type">u64</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Generates an RFC 9562 <strong>UUIDv7</strong> with an explicit 48-bit Unix millisecond timestamp and 74 bits of OS cryptographic randomness.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-v5-11117">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>v5</code><a class="anchor-link" href="#fn-v5-11117" aria-label="Link to v5">#</a></h4><a class="src-link" href="src/std_uuid.html#L278-L290" title="Jump to source (L278)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">v5</span> :: <span class="tok-kw">fn</span>(namespace: <span class="tok-kw">Self</span>, name: []<span class="tok-type">u8</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Generates a deterministic RFC 9562 <strong>UUIDv5</strong> (SHA-1) from a namespace UUID and raw name bytes.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-v5Str-11118">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>v5Str</code><a class="anchor-link" href="#fn-v5Str-11118" aria-label="Link to v5Str">#</a></h4><a class="src-link" href="src/std_uuid.html#L293-L294" title="Jump to source (L293)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">v5Str</span> :: <span class="tok-kw">fn</span>(namespace: <span class="tok-kw">Self</span>, name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Generates a deterministic RFC 9562 <strong>UUIDv5</strong> (SHA-1) from a namespace UUID and string name.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-parse-11119">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>parse</code><a class="anchor-link" href="#fn-parse-11119" aria-label="Link to parse">#</a></h4><a class="src-link" href="src/std_uuid.html#L298-L374" title="Jump to source (L298)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">parse</span> :: <span class="tok-kw">fn</span>(s: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-kw">Self</span>, <a class="tok-type tok-link" href="std_uuid.enum.UuidError.html">UuidError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Parses a <a href="#main-content"><code>Uuid</code></a> from canonical hyphenated (<code>36</code>), simple (<code>32</code>), braced (<code>{...}</code>), or URN (<code>urn:uuid:...</code>) hexadecimal text (case-insensitive).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-version-11120">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>version</code><a class="anchor-link" href="#fn-version-11120" aria-label="Link to version">#</a></h4><a class="src-link" href="src/std_uuid.html#L377" title="Jump to source (L377)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">version</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-type">u8</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the 4-bit version number (e.g. <code>4</code>, <code>5</code>, <code>7</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-variant-11121">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>variant</code><a class="anchor-link" href="#fn-variant-11121" aria-label="Link to variant">#</a></h4><a class="src-link" href="src/std_uuid.html#L380-L392" title="Jump to source (L380)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">variant</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_uuid.enum.UuidVariant.html">UuidVariant</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the <a href="std_uuid.enum.UuidVariant.html"><code>UuidVariant</code></a> encoded in byte 8.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isNil-11122">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isNil</code><a class="anchor-link" href="#fn-isNil-11122" aria-label="Link to isNil">#</a></h4><a class="src-link" href="src/std_uuid.html#L395-L400" title="Jump to source (L395)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isNil</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if all 16 bytes are zero (<a href="std_uuid.html#const-NIL-11095"><code>NIL</code></a>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isMax-11123">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isMax</code><a class="anchor-link" href="#fn-isMax-11123" aria-label="Link to isMax">#</a></h4><a class="src-link" href="src/std_uuid.html#L403-L408" title="Jump to source (L403)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isMax</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if all 16 bytes are <code>0xFF</code> (<a href="std_uuid.html#const-MAX-11096"><code>MAX</code></a>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-timestampMs-11124">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>timestampMs</code><a class="anchor-link" href="#fn-timestampMs-11124" aria-label="Link to timestampMs">#</a></h4><a class="src-link" href="src/std_uuid.html#L411-L422" title="Jump to source (L411)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">timestampMs</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">u64</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Extracts the 48-bit Unix millisecond timestamp if this is a <strong>UUIDv7</strong>, or <code>.none</code> otherwise.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-formatHyphenated-11125">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>formatHyphenated</code><a class="anchor-link" href="#fn-formatHyphenated-11125" aria-label="Link to formatHyphenated">#</a></h4><a class="src-link" href="src/std_uuid.html#L425-L443" title="Jump to source (L425)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">formatHyphenated</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, upper: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>) -&gt; [<span class="tok-num">36</span>]<span class="tok-type">u8</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Formats into a stack-allocated 36-byte canonical hyphenated buffer (<code>xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-toString-11127">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toString</code><a class="anchor-link" href="#fn-toString-11127" aria-label="Link to toString">#</a></h4><a class="src-link" href="src/std_uuid.html#L460-L464" title="Jump to source (L460)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toString</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_string.struct.String.html">String</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Formats as a canonical lowercase hyphenated <a href="std_string.struct.String.html"><code>String</code></a> (<code>36</code> chars).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-toUpperString-11128">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toUpperString</code><a class="anchor-link" href="#fn-toUpperString-11128" aria-label="Link to toUpperString">#</a></h4><a class="src-link" href="src/std_uuid.html#L467-L471" title="Jump to source (L467)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toUpperString</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_string.struct.String.html">String</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Formats as an uppercase hyphenated <a href="std_string.struct.String.html"><code>String</code></a> (<code>36</code> chars).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-toSimpleString-11129">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toSimpleString</code><a class="anchor-link" href="#fn-toSimpleString-11129" aria-label="Link to toSimpleString">#</a></h4><a class="src-link" href="src/std_uuid.html#L474-L482" title="Jump to source (L474)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toSimpleString</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_string.struct.String.html">String</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Formats as a 32-character lowercase hex <a href="std_string.struct.String.html"><code>String</code></a> with no hyphens.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-toUrnString-11130">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toUrnString</code><a class="anchor-link" href="#fn-toUrnString-11130" aria-label="Link to toUrnString">#</a></h4><a class="src-link" href="src/std_uuid.html#L485-L490" title="Jump to source (L485)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toUrnString</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_string.struct.String.html">String</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Formats as an RFC 9562 URN (<code>urn:uuid:xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx</code>).</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-11137">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Uuid</span></code><a class="anchor-link" href="#extend-11137" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-cmp-11138">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>cmp</code><a class="anchor-link" href="#fn-cmp-11138" aria-label="Link to cmp">#</a></h4><a class="src-link" href="src/std_uuid.html#L516-L522" title="Jump to source (L516)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">cmp</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <span class="tok-type">Ordering</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Total lexicographical comparison in big-endian byte order (chronological for UUIDv7).</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-5393">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Uuid</span>: <a class="tok-type tok-link" href="std_db_orm.trait.SqlField.html">SqlField</a></code> <a class="origin-pill is-trait" href="std_db_orm.trait.SqlField.html">trait SqlField</a> <a class="origin-pill" href="std_db_orm.html">in std.db.orm</a><a class="anchor-link" href="#extend-5393" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-empty-5394">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>empty</code><a class="anchor-link" href="#fn-empty-5394" aria-label="Link to empty">#</a></h4><a class="src-link" href="src/std_db_orm.html#L184" title="Jump to source (L184)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">empty</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sqlType-5395">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sqlType</code><a class="anchor-link" href="#fn-sqlType-5395" aria-label="Link to sqlType">#</a></h4><a class="src-link" href="src/std_db_orm.html#L185" title="Jump to source (L185)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sqlType</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-nullable-5396">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>nullable</code><a class="anchor-link" href="#fn-nullable-5396" aria-label="Link to nullable">#</a></h4><a class="src-link" href="src/std_db_orm.html#L186" title="Jump to source (L186)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">nullable</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-bind-5397">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>bind</code><a class="anchor-link" href="#fn-bind-5397" aria-label="Link to bind">#</a></h4><a class="src-link" href="src/std_db_orm.html#L187-L190" title="Jump to source (L187)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">bind</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, stmt: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Stmt.html">Stmt</a>, idx: <span class="tok-type">i32</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-readInto-5398">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>readInto</code><a class="anchor-link" href="#fn-readInto-5398" aria-label="Link to readInto">#</a></h4><a class="src-link" href="src/std_db_orm.html#L191-L197" title="Jump to source (L191)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">readInto</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, row: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Row.html">Row</a>, idx: <span class="tok-type">i32</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-11131">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Uuid</span>: <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>, <a class="tok-type tok-link" href="std_core_cmp.trait.Eq.html">Eq</a></code> <a class="origin-pill is-trait" href="std_core_cmp.trait.PartialEq.html">trait PartialEq</a><a class="anchor-link" href="#extend-11131" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-eq-11132">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>eq</code><a class="anchor-link" href="#fn-eq-11132" aria-label="Link to eq">#</a></h4><a class="src-link" href="src/std_uuid.html#L496-L501" title="Jump to source (L496)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">eq</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-11131">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Uuid</span>: <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>, <a class="tok-type tok-link" href="std_core_cmp.trait.Eq.html">Eq</a></code> <a class="origin-pill is-trait" href="std_core_cmp.trait.Eq.html">trait Eq</a><a class="anchor-link" href="#extend-11131" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-eq-11132">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>eq</code><a class="anchor-link" href="#fn-eq-11132" aria-label="Link to eq">#</a></h4><a class="src-link" href="src/std_uuid.html#L496-L501" title="Jump to source (L496)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">eq</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-11133">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Uuid</span>: <a class="tok-type tok-link" href="std_hash.trait.Hash.html">Hash</a></code> <a class="origin-pill is-trait" href="std_hash.trait.Hash.html">trait Hash</a><a class="anchor-link" href="#extend-11133" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-hash-11134">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>hash</code><a class="anchor-link" href="#fn-hash-11134" aria-label="Link to hash">#</a></h4><a class="src-link" href="src/std_uuid.html#L505-L507" title="Jump to source (L505)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">hash</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, state: <span class="tok-kw">inout</span> some <a class="tok-type tok-link" href="std_hash.trait.Hasher.html">Hasher</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-11135">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Uuid</span>: <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a></code> <a class="origin-pill is-trait" href="std_core_cmp.trait.PartialOrd.html">trait PartialOrd</a><a class="anchor-link" href="#extend-11135" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-partialCmp-11136">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>partialCmp</code><a class="anchor-link" href="#fn-partialCmp-11136" aria-label="Link to partialCmp">#</a></h4><a class="src-link" href="src/std_uuid.html#L511" title="Jump to source (L511)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">partialCmp</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Ordering</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-11139">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Uuid</span>: <a class="tok-type tok-link" href="std_core_fmt.trait.Display.html">Display</a></code> <a class="origin-pill is-trait" href="std_core_fmt.trait.Display.html">trait Display</a><a class="anchor-link" href="#extend-11139" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-show-11140">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>show</code><a class="anchor-link" href="#fn-show-11140" aria-label="Link to show">#</a></h4><a class="src-link" href="src/std_uuid.html#L526-L529" title="Jump to source (L526)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">show</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, w: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_dyn.struct.Dyn.html">Dyn</a>(<span class="tok-type">Writer</span>), _f: <a class="tok-type tok-link" href="std_core_fmt.struct.Format.html">Format</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

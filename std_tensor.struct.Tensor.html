@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.tensor.Tensor — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_tensor.html">tensor</a><span class="crumb-sep">/</span><span class="crumb-current">Tensor</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_tensor.html">← std.tensor</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Tensor</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">29</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-zeros-9091"><span class="nav-link-name">zeros</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-filled-9092"><span class="nav-link-name">filled</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fromSlice-9093"><span class="nav-link-name">fromSlice</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fromView-9094"><span class="nav-link-name">fromView</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-rank-9095"><span class="nav-link-name">rank</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-dim-9096"><span class="nav-link-name">dim</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-len-9097"><span class="nav-link-name">len</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isEmpty-9098"><span class="nav-link-name">isEmpty</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-asPtr-9099"><span class="nav-link-name">asPtr</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-asSlice-9100"><span class="nav-link-name">asSlice</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-flatten-9101"><span class="nav-link-name">flatten</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-reshape2d-9102"><span class="nav-link-name">reshape2d</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-reshape3d-9103"><span class="nav-link-name">reshape3d</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-dot-9104"><span class="nav-link-name">dot</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fill-9105"><span class="nav-link-name">fill</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-copyFrom-9106"><span class="nav-link-name">copyFrom</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-matmulSet-9107"><span class="nav-link-name">matmulSet</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-matmulInto-9108"><span class="nav-link-name">matmulInto</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-matvecInto-9109"><span class="nav-link-name">matvecInto</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-batchMatmulInto-9110"><span class="nav-link-name">batchMatmulInto</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-drop-9111"><span class="nav-link-name">drop</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-subview-9115"><span class="nav-link-name">subview</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-asDynView-9116"><span class="nav-link-name">asDynView</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-subview-9122"><span class="nav-link-name">subview</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-sliceAt-9123"><span class="nav-link-name">sliceAt</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-asDynView-9124"><span class="nav-link-name">asDynView</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-subview-9130"><span class="nav-link-name">subview</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-sliceAt-9131"><span class="nav-link-name">sliceAt</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-asDynView-9132"><span class="nav-link-name">asDynView</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">10</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-9112"><span class="nav-link-name">View</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-9117"><span class="nav-link-name">RangeIndex</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-9125"><span class="nav-link-name">RangeIndex</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-9133"><span class="nav-link-name">RangeIndex</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-9139"><span class="nav-link-name">StepRangeIndex</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-9142"><span class="nav-link-name">MultiRangeIndex</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-9146"><span class="nav-link-name">MultiRangeIndex</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-9150"><span class="nav-link-name">MultiRangeIndex</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-9154"><span class="nav-link-name">Shaped</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-9157"><span class="nav-link-name">Index</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_tensor.html">std.tensor</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Tensor</code> <span class="badge" data-badge="info">@drop</span></h1><a class="src-link" href="src/std_tensor.html#L48-L56" title="Jump to source (L48)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Tensor</span> :: <span class="tok-kw">struct</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>, <span class="tok-type">$Dims</span>: []<a class="tok-type tok-link" href="std_core_int.html#const-isize-3209">isize</a>) { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>An owning, heap-allocated multi-dimensional tensor backed by DIL N-D <code>memref&lt;...xT&gt;</code> and allocated through the ambient <code>context.allocator</code>.</p>
+<p>Frees its backing buffer automatically when dropped. Use <a href="#fn-asView-9113"><code>Tensor.asView</code></a> to borrow a zero-copy <a href="std_core_tensor.struct.TensorView.html"><code>TensorView</code></a> (<code>memref.view</code>).</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">t: [<span class="tok-num">2</span>, <span class="tok-num">3</span>]<a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = ([<span class="tok-num">2</span>, <span class="tok-num">3</span>]<a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>).filled(<span class="tok-num">1</span>.<span class="tok-num">0</span>)
+assert(t.rank() == <span class="tok-num">2</span>)
+assert(t.len() == <span class="tok-num">6</span>)
+t[<span class="tok-num">1</span>, <span class="tok-num">2</span>] = <span class="tok-num">9</span>.<span class="tok-num">0</span>
+assert(t[<span class="tok-num">1</span>, <span class="tok-num">2</span>] == <span class="tok-num">9</span>.<span class="tok-num">0</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-9089">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Tensor</span>(<span class="tok-type">$T</span>, <span class="tok-type">$Dims</span>)</code><a class="anchor-link" href="#extend-9089" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-zeros-9091">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>zeros</code><a class="anchor-link" href="#fn-zeros-9091" aria-label="Link to zeros">#</a></h4><a class="src-link" href="src/std_tensor.html#L77-L97" title="Jump to source (L77)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">zeros</span> :: <span class="tok-kw">fn</span>(...[dynCount(<span class="tok-type">Dims</span>)] dynDims: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <span class="tok-kw">Self</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_mem.html#fn-ZeroValid-3936">ZeroValid</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Allocates a zero-initialized tensor through <code>context.allocator</code>, taking only the dynamic (<code>?</code>) dimensions.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-filled-9092">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>filled</code><a class="anchor-link" href="#fn-filled-9092" aria-label="Link to filled">#</a></h4><a class="src-link" href="src/std_tensor.html#L100-L119" title="Jump to source (L100)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">filled</span> :: <span class="tok-kw">fn</span>(
+    value: <span class="tok-type">T</span>,
+    ...[dynCount(<span class="tok-type">Dims</span>)] dynDims: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+) -&gt; <span class="tok-kw">Self</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Allocates a tensor through <code>context.allocator</code> filled with <code>value</code>, taking only the dynamic (<code>?</code>) dimensions.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fromSlice-9093">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromSlice</code><a class="anchor-link" href="#fn-fromSlice-9093" aria-label="Link to fromSlice">#</a></h4><a class="src-link" href="src/std_tensor.html#L122-L145" title="Jump to source (L122)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromSlice</span> :: <span class="tok-kw">fn</span>(
+    src: []<span class="tok-type">T</span>,
+    ...[dynCount(<span class="tok-type">Dims</span>)] dynDims: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+) -&gt; <span class="tok-kw">Self</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Allocates an owning tensor initialized from row-major <code>src</code>, taking only the dynamic (<code>?</code>) dimensions.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fromView-9094">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromView</code><a class="anchor-link" href="#fn-fromView-9094" aria-label="Link to fromView">#</a></h4><a class="src-link" href="src/std_tensor.html#L148-L178" title="Jump to source (L148)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromView</span> :: <span class="tok-kw">fn</span>(view: <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, <span class="tok-type">Dims</span>)) -&gt; <span class="tok-kw">Self</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Allocates an owning <a href="#main-content"><code>Tensor</code></a> copied from <code>view</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-rank-9095">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>rank</code><a class="anchor-link" href="#fn-rank-9095" aria-label="Link to rank">#</a></h4><a class="src-link" href="src/std_tensor.html#L181-L185" title="Jump to source (L181)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">rank</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the compile-time rank (number of dimensions).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-dim-9096">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>dim</code><a class="anchor-link" href="#fn-dim-9096" aria-label="Link to dim">#</a></h4><a class="src-link" href="src/std_tensor.html#L188-L196" title="Jump to source (L188)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">dim</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, axis: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the extent along <code>axis</code> (<code>0 &lt;= axis &lt; rank</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-len-9097">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>len</code><a class="anchor-link" href="#fn-len-9097" aria-label="Link to len">#</a></h4><a class="src-link" href="src/std_tensor.html#L199-L207" title="Jump to source (L199)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">len</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the total number of elements (<code>d0 * d1 * ...</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isEmpty-9098">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isEmpty</code><a class="anchor-link" href="#fn-isEmpty-9098" aria-label="Link to isEmpty">#</a></h4><a class="src-link" href="src/std_tensor.html#L210-L211" title="Jump to source (L210)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isEmpty</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if this tensor contains zero elements.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-asPtr-9099">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asPtr</code><a class="anchor-link" href="#fn-asPtr-9099" aria-label="Link to asPtr">#</a></h4><a class="src-link" href="src/std_tensor.html#L214-L220" title="Jump to source (L214)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asPtr</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the raw base pointer to the first element.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-asSlice-9100">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asSlice</code><a class="anchor-link" href="#fn-asSlice-9100" aria-label="Link to asSlice">#</a></h4><a class="src-link" href="src/std_tensor.html#L223-L226" title="Jump to source (L223)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asSlice</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$m</span> <span class="tok-kw">self</span>) -&gt; []<span class="tok-type">T</span> <span class="tok-kw">where</span> m != .<span class="tok-kw">move</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Borrows this tensor as a flat 1D row-major <a href="std_core_slice.struct.Slice.html"><code>Slice</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-flatten-9101">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>flatten</code><a class="anchor-link" href="#fn-flatten-9101" aria-label="Link to flatten">#</a></h4><a class="src-link" href="src/std_tensor.html#L229-L231" title="Jump to source (L229)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">flatten</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$m</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>]) <span class="tok-kw">where</span> m != .<span class="tok-kw">move</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Flattens this tensor into a zero-copy 1D <a href="std_core_tensor.struct.TensorView.html"><code>TensorView</code></a> (<code>TensorView(T, [-1])</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-reshape2d-9102">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>reshape2d</code><a class="anchor-link" href="#fn-reshape2d-9102" aria-label="Link to reshape2d">#</a></h4><a class="src-link" href="src/std_tensor.html#L234-L236" title="Jump to source (L234)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">reshape2d</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-type">$m</span> <span class="tok-kw">self</span>,
+    rows: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    cols: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+) -&gt; <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>, <a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>]) <span class="tok-kw">where</span> m != .<span class="tok-kw">move</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reinterprets this tensor's contiguous buffer as a 2D <a href="std_core_tensor.struct.TensorView.html"><code>TensorView</code></a> (<code>[?, ?]</code>) with zero copy.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-reshape3d-9103">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>reshape3d</code><a class="anchor-link" href="#fn-reshape3d-9103" aria-label="Link to reshape3d">#</a></h4><a class="src-link" href="src/std_tensor.html#L239-L241" title="Jump to source (L239)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">reshape3d</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-type">$m</span> <span class="tok-kw">self</span>,
+    d0: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    d1: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    d2: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+) -&gt; <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>, <a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>, <a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>]) <span class="tok-kw">where</span> m != .<span class="tok-kw">move</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reinterprets this tensor's contiguous buffer as a 3D <a href="std_core_tensor.struct.TensorView.html"><code>TensorView</code></a> (<code>[?, ?, ?]</code>) with zero copy.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-dot-9104">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>dot</code><a class="anchor-link" href="#fn-dot-9104" aria-label="Link to dot">#</a></h4><a class="src-link" href="src/std_tensor.html#L244-L246" title="Jump to source (L244)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">dot</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<span class="tok-type">$N2</span>])) -&gt; <span class="tok-type">T</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>1D dot product (<code>sum_i self[i] * other[i]</code>) against another 1D <a href="std_core_tensor.struct.TensorView.html"><code>TensorView</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fill-9105">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fill</code><a class="anchor-link" href="#fn-fill-9105" aria-label="Link to fill">#</a></h4><a class="src-link" href="src/std_tensor.html#L249-L255" title="Jump to source (L249)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fill</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, value: <span class="tok-type">T</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Fills every element of this tensor with <code>value</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-copyFrom-9106">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>copyFrom</code><a class="anchor-link" href="#fn-copyFrom-9106" aria-label="Link to copyFrom">#</a></h4><a class="src-link" href="src/std_tensor.html#L258-L268" title="Jump to source (L258)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">copyFrom</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, src: <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, <span class="tok-type">Dims</span>)) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Copies all elements from <code>src</code> into this tensor (shapes must match).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-matmulSet-9107">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>matmulSet</code><a class="anchor-link" href="#fn-matmulSet-9107" aria-label="Link to matmulSet">#</a></h4><a class="src-link" href="src/std_tensor.html#L275-L296" title="Jump to source (L275)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">matmulSet</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    rhs: <span class="tok-kw">in</span> [<span class="tok-type">$K2</span>, <span class="tok-type">$N</span>]<span class="tok-type">$B</span>,
+    dst: <span class="tok-kw">inout</span> [<span class="tok-type">$M2</span>, <span class="tok-type">$N2</span>]<span class="tok-type">$U</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Matrix multiplication overwriting <code>dst</code> (<code>dst = self * rhs</code>) via <code>linalg.fill(0)</code> + <code>linalg.matmul</code>.</p>
+<p>Supports both floating-point (<code>f32</code>, <code>f16</code>, <code>bf16</code>, <code>f64</code>) and integer (<code>i8</code>, <code>i16</code>, <code>i32</code>, <code>i64</code>) tensors, including mixed-precision combinations (e.g. <code>i8 * i8 -&gt; i32</code>, <code>f16 * f16 -&gt; f32</code>). On GPU targets, <code>linalg-to-gpu</code> fuses the zero-fill into <code>mode::multiply</code> (<code>beta = 0.0</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-matmulInto-9108">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>matmulInto</code><a class="anchor-link" href="#fn-matmulInto-9108" aria-label="Link to matmulInto">#</a></h4><a class="src-link" href="src/std_tensor.html#L302-L313" title="Jump to source (L302)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">matmulInto</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    rhs: <span class="tok-kw">in</span> [<span class="tok-type">$K2</span>, <span class="tok-type">$N</span>]<span class="tok-type">$B</span>,
+    dst: <span class="tok-kw">inout</span> [<span class="tok-type">$M2</span>, <span class="tok-type">$N2</span>]<span class="tok-type">$U</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Matrix multiplication accumulating into <code>dst</code> (<code>dst += self * rhs</code>) via <code>linalg.matmul</code>.</p>
+<p>Supports both floating-point and integer tensors, including mixed-precision outputs (e.g. <code>i8 * i8 -&gt; i32</code>, <code>f16 * f16 -&gt; f32</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-matvecInto-9109">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>matvecInto</code><a class="anchor-link" href="#fn-matvecInto-9109" aria-label="Link to matvecInto">#</a></h4><a class="src-link" href="src/std_tensor.html#L318-L329" title="Jump to source (L318)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">matvecInto</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    x: <span class="tok-kw">in</span> <span class="tok-type">Tensor</span>(<span class="tok-type">$B</span>, [<span class="tok-type">$K2</span>]),
+    dst: <span class="tok-kw">inout</span> <span class="tok-type">Tensor</span>(<span class="tok-type">$U</span>, [<span class="tok-type">$M2</span>]),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Matrix-vector multiplication accumulating into <code>dst</code> (<code>dst += self * x</code>) via <code>linalg.matvec</code>.</p>
+<p>Automatically lowers to coalesced Metal <code>simd_sum</code>, NVIDIA cuBLAS, AMD rocBLAS, or CPU fallback.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-batchMatmulInto-9110">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>batchMatmulInto</code><a class="anchor-link" href="#fn-batchMatmulInto-9110" aria-label="Link to batchMatmulInto">#</a></h4><a class="src-link" href="src/std_tensor.html#L332-L344" title="Jump to source (L332)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">batchMatmulInto</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    rhs: <span class="tok-kw">in</span> [<span class="tok-type">$B2</span>, <span class="tok-type">$K2</span>, <span class="tok-type">$N</span>]<span class="tok-type">$B</span>,
+    dst: <span class="tok-kw">inout</span> [<span class="tok-type">$B3</span>, <span class="tok-type">$M2</span>, <span class="tok-type">$N2</span>]<span class="tok-type">$U</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Batched 3D matrix multiplication accumulating into <code>dst</code> (<code>dst[b] += self[b] * rhs[b]</code>) via <code>linalg.batch_matmul</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-drop-9111">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>drop</code> <span class="badge" data-badge="info">@drop</span><a class="anchor-link" href="#fn-drop-9111" aria-label="Link to drop">#</a></h4><a class="src-link" href="src/std_tensor.html#L347-L361" title="Jump to source (L347)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@drop</span>
+<span class="tok-fn">drop</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Releases the heap-allocated backing buffer back to <code>self.alloc</code> when dropped.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-9114">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Tensor</span>(<span class="tok-type">$T</span>, [<span class="tok-type">$D0</span>])</code><a class="anchor-link" href="#extend-9114" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-subview-9115">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>subview</code><a class="anchor-link" href="#fn-subview-9115" aria-label="Link to subview">#</a></h4><a class="src-link" href="src/std_tensor.html#L384-L386" title="Jump to source (L384)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">subview</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-type">$m</span> <span class="tok-kw">self</span>,
+    start: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    end: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+) -&gt; <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>]) <span class="tok-kw">where</span> m != .<span class="tok-kw">move</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-asDynView-9116">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asDynView</code><a class="anchor-link" href="#fn-asDynView-9116" aria-label="Link to asDynView">#</a></h4><a class="src-link" href="src/std_tensor.html#L387-L389" title="Jump to source (L387)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asDynView</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$m</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>]) <span class="tok-kw">where</span> m != .<span class="tok-kw">move</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-9121">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Tensor</span>(<span class="tok-type">$T</span>, [<span class="tok-type">$D0</span>, <span class="tok-type">$D1</span>])</code><a class="anchor-link" href="#extend-9121" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-subview-9122">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>subview</code><a class="anchor-link" href="#fn-subview-9122" aria-label="Link to subview">#</a></h4><a class="src-link" href="src/std_tensor.html#L401-L403" title="Jump to source (L401)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">subview</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-type">$m</span> <span class="tok-kw">self</span>,
+    start: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    end: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+) -&gt; <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>, <span class="tok-type">D1</span>]) <span class="tok-kw">where</span> m != .<span class="tok-kw">move</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sliceAt-9123">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sliceAt</code><a class="anchor-link" href="#fn-sliceAt-9123" aria-label="Link to sliceAt">#</a></h4><a class="src-link" href="src/std_tensor.html#L404-L406" title="Jump to source (L404)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sliceAt</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$m</span> <span class="tok-kw">self</span>, idx: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<span class="tok-type">D1</span>]) <span class="tok-kw">where</span> m != .<span class="tok-kw">move</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-asDynView-9124">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asDynView</code><a class="anchor-link" href="#fn-asDynView-9124" aria-label="Link to asDynView">#</a></h4><a class="src-link" href="src/std_tensor.html#L407-L409" title="Jump to source (L407)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asDynView</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$m</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>, <a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>]) <span class="tok-kw">where</span> m != .<span class="tok-kw">move</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-9129">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Tensor</span>(<span class="tok-type">$T</span>, [<span class="tok-type">$D0</span>, <span class="tok-type">$D1</span>, <span class="tok-type">$D2</span>])</code><a class="anchor-link" href="#extend-9129" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-subview-9130">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>subview</code><a class="anchor-link" href="#fn-subview-9130" aria-label="Link to subview">#</a></h4><a class="src-link" href="src/std_tensor.html#L421-L423" title="Jump to source (L421)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">subview</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-type">$m</span> <span class="tok-kw">self</span>,
+    start: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    end: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+) -&gt; <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>, <span class="tok-type">D1</span>, <span class="tok-type">D2</span>]) <span class="tok-kw">where</span> m != .<span class="tok-kw">move</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sliceAt-9131">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sliceAt</code><a class="anchor-link" href="#fn-sliceAt-9131" aria-label="Link to sliceAt">#</a></h4><a class="src-link" href="src/std_tensor.html#L424-L426" title="Jump to source (L424)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sliceAt</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$m</span> <span class="tok-kw">self</span>, idx: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<span class="tok-type">D1</span>, <span class="tok-type">D2</span>]) <span class="tok-kw">where</span> m != .<span class="tok-kw">move</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-asDynView-9132">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asDynView</code><a class="anchor-link" href="#fn-asDynView-9132" aria-label="Link to asDynView">#</a></h4><a class="src-link" href="src/std_tensor.html#L427-L429" title="Jump to source (L427)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asDynView</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$m</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>, <a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>, <a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>]) <span class="tok-kw">where</span> m != .<span class="tok-kw">move</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-9112">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Tensor</span>(<span class="tok-type">$T</span>, <span class="tok-type">$Dims</span>): <a class="tok-type tok-link" href="std_core_view.trait.View.html">View</a>(<a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, <span class="tok-type">Dims</span>))</code> <a class="origin-pill is-trait" href="std_core_view.trait.View.html">trait View</a><a class="anchor-link" href="#extend-9112" aria-label="Link to trait implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Implicit <code>View</code> coercion from <a href="#main-content"><code>Tensor</code></a> to <a href="std_core_tensor.struct.TensorView.html"><code>TensorView</code></a> for both <code>in</code> and <code>inout</code> borrows.</p>
+</div>
+<section class="item method-item" id="fn-asView-9113">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asView</code><a class="anchor-link" href="#fn-asView-9113" aria-label="Link to asView">#</a></h4><a class="src-link" href="src/std_tensor.html#L367-L380" title="Jump to source (L367)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asView</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$m</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, <span class="tok-type">Dims</span>) <span class="tok-kw">where</span> m != .<span class="tok-kw">move</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Borrows this tensor as a zero-copy non-owning <a href="std_core_tensor.struct.TensorView.html"><code>TensorView</code></a> (<code>memref.view</code>).</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-9117">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Tensor</span>(<span class="tok-type">$T</span>, [<span class="tok-type">$D0</span>]): <a class="tok-type tok-link" href="std_core_index.trait.RangeIndex.html">RangeIndex</a></code> <a class="origin-pill is-trait" href="std_core_index.trait.RangeIndex.html">trait RangeIndex</a><a class="anchor-link" href="#extend-9117" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="const-Output-9118">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>Output</code><a class="anchor-link" href="#const-Output-9118" aria-label="Link to Output">#</a></h4><a class="src-link" href="src/std_tensor.html#L393" title="Jump to source (L393)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Output</span> :: <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>])</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sliceLen-9119">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sliceLen</code><a class="anchor-link" href="#fn-sliceLen-9119" aria-label="Link to sliceLen">#</a></h4><a class="src-link" href="src/std_tensor.html#L394-L395" title="Jump to source (L394)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sliceLen</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sliceRange-9120">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sliceRange</code><a class="anchor-link" href="#fn-sliceRange-9120" aria-label="Link to sliceRange">#</a></h4><a class="src-link" href="src/std_tensor.html#L396-L397" title="Jump to source (L396)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sliceRange</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, start: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, end: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>])</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-9125">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Tensor</span>(<span class="tok-type">$T</span>, [<span class="tok-type">$D0</span>, <span class="tok-type">$D1</span>]): <a class="tok-type tok-link" href="std_core_index.trait.RangeIndex.html">RangeIndex</a></code> <a class="origin-pill is-trait" href="std_core_index.trait.RangeIndex.html">trait RangeIndex</a><a class="anchor-link" href="#extend-9125" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="const-Output-9126">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>Output</code><a class="anchor-link" href="#const-Output-9126" aria-label="Link to Output">#</a></h4><a class="src-link" href="src/std_tensor.html#L413" title="Jump to source (L413)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Output</span> :: <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>, <span class="tok-type">D1</span>])</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sliceLen-9127">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sliceLen</code><a class="anchor-link" href="#fn-sliceLen-9127" aria-label="Link to sliceLen">#</a></h4><a class="src-link" href="src/std_tensor.html#L414-L415" title="Jump to source (L414)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sliceLen</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sliceRange-9128">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sliceRange</code><a class="anchor-link" href="#fn-sliceRange-9128" aria-label="Link to sliceRange">#</a></h4><a class="src-link" href="src/std_tensor.html#L416-L417" title="Jump to source (L416)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sliceRange</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    start: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    end: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+) -&gt; <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>, <span class="tok-type">D1</span>])</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-9133">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Tensor</span>(<span class="tok-type">$T</span>, [<span class="tok-type">$D0</span>, <span class="tok-type">$D1</span>, <span class="tok-type">$D2</span>]): <a class="tok-type tok-link" href="std_core_index.trait.RangeIndex.html">RangeIndex</a></code> <a class="origin-pill is-trait" href="std_core_index.trait.RangeIndex.html">trait RangeIndex</a><a class="anchor-link" href="#extend-9133" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="const-Output-9134">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>Output</code><a class="anchor-link" href="#const-Output-9134" aria-label="Link to Output">#</a></h4><a class="src-link" href="src/std_tensor.html#L433" title="Jump to source (L433)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Output</span> :: <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>, <span class="tok-type">D1</span>, <span class="tok-type">D2</span>])</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sliceLen-9135">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sliceLen</code><a class="anchor-link" href="#fn-sliceLen-9135" aria-label="Link to sliceLen">#</a></h4><a class="src-link" href="src/std_tensor.html#L434-L435" title="Jump to source (L434)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sliceLen</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sliceRange-9136">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sliceRange</code><a class="anchor-link" href="#fn-sliceRange-9136" aria-label="Link to sliceRange">#</a></h4><a class="src-link" href="src/std_tensor.html#L436-L437" title="Jump to source (L436)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sliceRange</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    start: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    end: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+) -&gt; <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>, <span class="tok-type">D1</span>, <span class="tok-type">D2</span>])</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-9139">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Tensor</span>(<span class="tok-type">$T</span>, [<span class="tok-type">$D0</span>]): <a class="tok-type tok-link" href="std_core_tensor.trait.StepRangeIndex.html">StepRangeIndex</a></code> <a class="origin-pill is-trait" href="std_core_tensor.trait.StepRangeIndex.html">trait StepRangeIndex</a><a class="anchor-link" href="#extend-9139" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="const-StepOutput-9140">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>StepOutput</code><a class="anchor-link" href="#const-StepOutput-9140" aria-label="Link to StepOutput">#</a></h4><a class="src-link" href="src/std_tensor.html#L447" title="Jump to source (L447)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">StepOutput</span> :: <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>])</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sliceStep-9141">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sliceStep</code><a class="anchor-link" href="#fn-sliceStep-9141" aria-label="Link to sliceStep">#</a></h4><a class="src-link" href="src/std_tensor.html#L448-L449" title="Jump to source (L448)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sliceStep</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, ax: <a class="tok-type tok-link" href="std_core_range.struct.AxisSlice.html">AxisSlice</a>) -&gt; <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>])</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-9142">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Tensor</span>(<span class="tok-type">$T</span>, [<span class="tok-type">$D0</span>, <span class="tok-type">$D1</span>]): <a class="tok-type tok-link" href="std_core_index.trait.MultiRangeIndex.html">MultiRangeIndex</a></code> <a class="origin-pill is-trait" href="std_core_index.trait.MultiRangeIndex.html">trait MultiRangeIndex</a><a class="anchor-link" href="#extend-9142" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="const-StridedOutput-9143">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>StridedOutput</code><a class="anchor-link" href="#const-StridedOutput-9143" aria-label="Link to StridedOutput">#</a></h4><a class="src-link" href="src/std_tensor.html#L453" title="Jump to source (L453)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">StridedOutput</span> :: <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>, <a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>])</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="const-Axes-9144">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>Axes</code><a class="anchor-link" href="#const-Axes-9144" aria-label="Link to Axes">#</a></h4><a class="src-link" href="src/std_tensor.html#L454" title="Jump to source (L454)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Axes</span> :: <span class="tok-num">2</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sliceAxes-9145">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sliceAxes</code><a class="anchor-link" href="#fn-sliceAxes-9145" aria-label="Link to sliceAxes">#</a></h4><a class="src-link" href="src/std_tensor.html#L455-L457" title="Jump to source (L455)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sliceAxes</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    a0: <a class="tok-type tok-link" href="std_core_range.struct.AxisSlice.html">AxisSlice</a>,
+    a1: <a class="tok-type tok-link" href="std_core_range.struct.AxisSlice.html">AxisSlice</a>,
+) -&gt; <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>, <a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>])</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-9146">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Tensor</span>(<span class="tok-type">$T</span>, [<span class="tok-type">$D0</span>, <span class="tok-type">$D1</span>, <span class="tok-type">$D2</span>]): <a class="tok-type tok-link" href="std_core_index.trait.MultiRangeIndex.html">MultiRangeIndex</a></code> <a class="origin-pill is-trait" href="std_core_index.trait.MultiRangeIndex.html">trait MultiRangeIndex</a><a class="anchor-link" href="#extend-9146" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="const-StridedOutput-9147">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>StridedOutput</code><a class="anchor-link" href="#const-StridedOutput-9147" aria-label="Link to StridedOutput">#</a></h4><a class="src-link" href="src/std_tensor.html#L461" title="Jump to source (L461)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">StridedOutput</span> :: <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>, <a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>, <a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>])</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="const-Axes-9148">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>Axes</code><a class="anchor-link" href="#const-Axes-9148" aria-label="Link to Axes">#</a></h4><a class="src-link" href="src/std_tensor.html#L462" title="Jump to source (L462)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Axes</span> :: <span class="tok-num">3</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sliceAxes-9149">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sliceAxes</code><a class="anchor-link" href="#fn-sliceAxes-9149" aria-label="Link to sliceAxes">#</a></h4><a class="src-link" href="src/std_tensor.html#L463-L465" title="Jump to source (L463)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sliceAxes</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    a0: <a class="tok-type tok-link" href="std_core_range.struct.AxisSlice.html">AxisSlice</a>,
+    a1: <a class="tok-type tok-link" href="std_core_range.struct.AxisSlice.html">AxisSlice</a>,
+    a2: <a class="tok-type tok-link" href="std_core_range.struct.AxisSlice.html">AxisSlice</a>,
+) -&gt; <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>, <a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>, <a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>])</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-9150">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Tensor</span>(<span class="tok-type">$T</span>, [<span class="tok-type">$D0</span>, <span class="tok-type">$D1</span>, <span class="tok-type">$D2</span>, <span class="tok-type">$D3</span>]): <a class="tok-type tok-link" href="std_core_index.trait.MultiRangeIndex.html">MultiRangeIndex</a></code> <a class="origin-pill is-trait" href="std_core_index.trait.MultiRangeIndex.html">trait MultiRangeIndex</a><a class="anchor-link" href="#extend-9150" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="const-StridedOutput-9151">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>StridedOutput</code><a class="anchor-link" href="#const-StridedOutput-9151" aria-label="Link to StridedOutput">#</a></h4><a class="src-link" href="src/std_tensor.html#L469" title="Jump to source (L469)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">StridedOutput</span> :: <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>, <a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>, <a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>, <a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>])</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="const-Axes-9152">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>Axes</code><a class="anchor-link" href="#const-Axes-9152" aria-label="Link to Axes">#</a></h4><a class="src-link" href="src/std_tensor.html#L470" title="Jump to source (L470)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Axes</span> :: <span class="tok-num">4</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sliceAxes-9153">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sliceAxes</code><a class="anchor-link" href="#fn-sliceAxes-9153" aria-label="Link to sliceAxes">#</a></h4><a class="src-link" href="src/std_tensor.html#L471-L473" title="Jump to source (L471)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sliceAxes</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    a0: <a class="tok-type tok-link" href="std_core_range.struct.AxisSlice.html">AxisSlice</a>,
+    a1: <a class="tok-type tok-link" href="std_core_range.struct.AxisSlice.html">AxisSlice</a>,
+    a2: <a class="tok-type tok-link" href="std_core_range.struct.AxisSlice.html">AxisSlice</a>,
+    a3: <a class="tok-type tok-link" href="std_core_range.struct.AxisSlice.html">AxisSlice</a>,
+) -&gt; <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>, <a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>, <a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>, <a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>])</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-9154">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Tensor</span>(<span class="tok-type">$T</span>, <span class="tok-type">$Dims</span>): <a class="tok-type tok-link" href="std_core_iter.trait.Shaped.html">Shaped</a></code> <a class="origin-pill is-trait" href="std_core_iter.trait.Shaped.html">trait Shaped</a><a class="anchor-link" href="#extend-9154" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="const-Rank-9155">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>Rank</code><a class="anchor-link" href="#const-Rank-9155" aria-label="Link to Rank">#</a></h4><a class="src-link" href="src/std_tensor.html#L477" title="Jump to source (L477)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Rank</span> :: <span class="tok-type">Dims</span>.len()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-shape-9156">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>shape</code><a class="anchor-link" href="#fn-shape-9156" aria-label="Link to shape">#</a></h4><a class="src-link" href="src/std_tensor.html#L478-L485" title="Jump to source (L478)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">shape</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; [<span class="tok-type">Dims</span>.len()]<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-9157">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Tensor</span>(<span class="tok-type">$T</span>, <span class="tok-type">$Dims</span>): <a class="tok-type tok-link" href="std_core_index.trait.Index.html">Index</a></code> <a class="origin-pill is-trait" href="std_core_index.trait.Index.html">trait Index</a><a class="anchor-link" href="#extend-9157" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="const-Elem-9158">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>Elem</code><a class="anchor-link" href="#const-Elem-9158" aria-label="Link to Elem">#</a></h4><a class="src-link" href="src/std_tensor.html#L489" title="Jump to source (L489)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Elem</span> :: <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="const-Rank-9159">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>Rank</code><a class="anchor-link" href="#const-Rank-9159" aria-label="Link to Rank">#</a></h4><a class="src-link" href="src/std_tensor.html#L490" title="Jump to source (L490)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Rank</span> :: <span class="tok-type">Dims</span>.len()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-index-9160">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>index</code><a class="anchor-link" href="#fn-index-9160" aria-label="Link to index">#</a></h4><a class="src-link" href="src/std_tensor.html#L491-L501" title="Jump to source (L491)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">index</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$m</span> <span class="tok-kw">self</span>, ...[<span class="tok-type">Dims</span>.len()] idx: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; m <span class="tok-type">T</span> <span class="tok-kw">where</span> m != .<span class="tok-kw">move</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

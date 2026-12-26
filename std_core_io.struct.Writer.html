@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.io.Writer — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_core_io.html">core.io</a><span class="crumb-sep">/</span><span class="crumb-current">Writer</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_core_io.html">← std.core.io</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Writer</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">13</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-fromRaw-3481"><span class="nav-link-name">fromRaw</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fixed-3482"><span class="nav-link-name">fixed</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-discard-3483"><span class="nav-link-name">discard</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-buffered-3484"><span class="nav-link-name">buffered</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-bufferedLen-3485"><span class="nav-link-name">bufferedLen</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-unusedCapacity-3486"><span class="nav-link-name">unusedCapacity</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-write-3488"><span class="nav-link-name">write</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-writeAll-3490"><span class="nav-link-name">writeAll</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-writeByte-3492"><span class="nav-link-name">writeByte</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-writeStr-3493"><span class="nav-link-name">writeStr</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-splatByte-3494"><span class="nav-link-name">splatByte</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-writeText-3495"><span class="nav-link-name">writeText</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-flush-3496"><span class="nav-link-name">flush</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.core.io</span><span class="nav-group-count">6</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_core_io.enum.IoErrorKind.html"><span class="nav-link-name">IoErrorKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_io.struct.IoError.html"><span class="nav-link-name">IoError</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_core_io.struct.Writer.html"><span class="nav-link-name">Writer</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_io.struct.CountingWriter.html"><span class="nav-link-name">CountingWriter</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_io.struct.Reader.html"><span class="nav-link-name">Reader</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_io.html#fn-copy-3522"><span class="nav-link-name">copy</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_core_io.html">std.core.io</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Writer</code></h1><a class="src-link" href="src/std_core_io.html#L156-L165" title="Jump to source (L156)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Writer</span> :: <span class="tok-kw">struct</span> { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Concrete buffered byte writer with the buffer embedded directly in the interface.</p>
+<p>Small writes copy directly into <code>buf[end..]</code> without indirect calls. When the buffer fills (or <a href="#fn-flush-3496"><code>Writer.flush</code></a> is called), the single-word <code>drainFn</code> callback receives both the buffered prefix and the new incoming slice so OS sinks can flush both in one vectored <code>writev</code> syscall.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-3480">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Writer</span></code><a class="anchor-link" href="#extend-3480" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-fromRaw-3481">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromRaw</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-fromRaw-3481" aria-label="Link to fromRaw">#</a></h4><a class="src-link" href="src/std_core_io.html#L193-L205" title="Jump to source (L193)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@borrows</span>(buf)
+<span class="tok-fn">fromRaw</span> :: <span class="tok-kw">fn</span>(
+    buf: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>),
+    ctx: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>),
+    drainFn: <span class="tok-kw">fn</span>.thin(<a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>), <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>), <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, <a class="tok-type tok-link" href="std_core_io.struct.IoError.html">IoError</a>),
+) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs a <a href="#main-content"><code>Writer</code></a> backed by buffer <code>buf</code>, opaque context pointer <code>ctx</code>, and <code>drainFn</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>ctx</code> and <code>buf</code> must remain valid for the entire lifetime of the returned <a href="#main-content"><code>Writer</code></a>
+and must uphold the pointer contract expected by <code>drainFn</code>.</p></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-fixed-3482">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fixed</code><a class="anchor-link" href="#fn-fixed-3482" aria-label="Link to fixed">#</a></h4><a class="src-link" href="src/std_core_io.html#L211-L218" title="Jump to source (L211)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@borrows</span>(dst)
+<span class="tok-fn">fixed</span> :: <span class="tok-kw">fn</span>(dst: <span class="tok-kw">out</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs a fixed-capacity in-memory <a href="#main-content"><code>Writer</code></a> targeting <code>dst</code>.</p>
+<p>No bytes of <code>dst</code> are read before being written; <a href="#fn-buffered-3484"><code>Writer.buffered</code></a> always returns the validly initialized prefix written so far, and writes exceeding <code>dst.len()</code> fail with <a href="std_core_io.enum.IoErrorKind.html#variant-noSpace"><code>IoErrorKind.noSpace</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-discard-3483">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>discard</code><a class="anchor-link" href="#fn-discard-3483" aria-label="Link to discard">#</a></h4><a class="src-link" href="src/std_core_io.html#L221-L227" title="Jump to source (L221)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">discard</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs a sink <a href="#main-content"><code>Writer</code></a> that discards all written bytes and never fails.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-buffered-3484">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>buffered</code><a class="anchor-link" href="#fn-buffered-3484" aria-label="Link to buffered">#</a></h4><a class="src-link" href="src/std_core_io.html#L230-L231" title="Jump to source (L230)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">buffered</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the slice of currently buffered (not yet drained) bytes <code>buf[0..end]</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-bufferedLen-3485">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>bufferedLen</code><a class="anchor-link" href="#fn-bufferedLen-3485" aria-label="Link to bufferedLen">#</a></h4><a class="src-link" href="src/std_core_io.html#L234-L235" title="Jump to source (L234)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">bufferedLen</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the number of currently buffered bytes.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-unusedCapacity-3486">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>unusedCapacity</code><a class="anchor-link" href="#fn-unusedCapacity-3486" aria-label="Link to unusedCapacity">#</a></h4><a class="src-link" href="src/std_core_io.html#L238-L239" title="Jump to source (L238)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">unusedCapacity</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the remaining unused byte capacity in the internal buffer before the next drain.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-write-3488">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>write</code><a class="anchor-link" href="#fn-write-3488" aria-label="Link to write">#</a></h4><a class="src-link" href="src/std_core_io.html#L261-L274" title="Jump to source (L261)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">write</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, data: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, <a class="tok-type tok-link" href="std_core_io.struct.IoError.html">IoError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Writes bytes from <code>data</code>, returning the number of bytes from <code>data</code> accepted.</p>
+<p>Fast path copies straight into <code>self.buf[self.end..]</code> with zero indirect calls.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-writeAll-3490">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>writeAll</code><a class="anchor-link" href="#fn-writeAll-3490" aria-label="Link to writeAll">#</a></h4><a class="src-link" href="src/std_core_io.html#L300-L313" title="Jump to source (L300)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">writeAll</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, data: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_core_io.struct.IoError.html">IoError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Writes every byte in <code>data</code>, looping over partial drains until all bytes are accepted.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-writeByte-3492">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>writeByte</code><a class="anchor-link" href="#fn-writeByte-3492" aria-label="Link to writeByte">#</a></h4><a class="src-link" href="src/std_core_io.html#L342-L352" title="Jump to source (L342)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">writeByte</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, b: <span class="tok-type">u8</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_core_io.struct.IoError.html">IoError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Writes a single byte <code>b</code> into the buffer, draining only when full.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-writeStr-3493">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>writeStr</code><a class="anchor-link" href="#fn-writeStr-3493" aria-label="Link to writeStr">#</a></h4><a class="src-link" href="src/std_core_io.html#L355-L356" title="Jump to source (L355)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">writeStr</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, s: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_core_io.struct.IoError.html">IoError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Writes UTF-8 string slice <code>s</code> completely into this writer.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-splatByte-3494">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>splatByte</code><a class="anchor-link" href="#fn-splatByte-3494" aria-label="Link to splatByte">#</a></h4><a class="src-link" href="src/std_core_io.html#L359-L384" title="Jump to source (L359)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">splatByte</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, b: <span class="tok-type">u8</span>, count: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_core_io.struct.IoError.html">IoError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Writes <code>count</code> repetitions of byte <code>b</code> into this writer (zero heap allocation).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-writeText-3495">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>writeText</code><a class="anchor-link" href="#fn-writeText-3495" aria-label="Link to writeText">#</a></h4><a class="src-link" href="src/std_core_io.html#L387-L397" title="Jump to source (L387)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">writeText</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, t: fmt.<span class="tok-type">Text</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_core_io.struct.IoError.html">IoError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Streams interpolated <code>fmt.Text</code> <code>t</code> into this buffered writer, propagating any <a href="std_core_io.struct.IoError.html"><code>IoError</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-flush-3496">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>flush</code><a class="anchor-link" href="#fn-flush-3496" aria-label="Link to flush">#</a></h4><a class="src-link" href="src/std_core_io.html#L400-L412" title="Jump to source (L400)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">flush</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_core_io.struct.IoError.html">IoError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Flushes all buffered bytes (<code>buf[0..end]</code>) to the underlying sink until <code>bufferedLen() == 0</code>.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

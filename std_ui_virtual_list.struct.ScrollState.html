@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.ui.virtual_list.ScrollState — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_ui_virtual_list.html">ui.virtual_list</a><span class="crumb-sep">/</span><span class="crumb-current">ScrollState</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_ui_virtual_list.html">← std.ui.virtual_list</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>ScrollState</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-cell"><span class="nav-link-name">cell</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">20</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-scrollToItem-10654"><span class="nav-link-name">scrollToItem</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-animateScrollToItem-10655"><span class="nav-link-name">animateScrollToItem</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-scrollToId-10656"><span class="nav-link-name">scrollToId</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-animateScrollToId-10657"><span class="nav-link-name">animateScrollToId</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-scrollToOffset-10658"><span class="nav-link-name">scrollToOffset</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-animateScrollToOffset-10659"><span class="nav-link-name">animateScrollToOffset</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-scrollBy-10660"><span class="nav-link-name">scrollBy</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-scrollToTop-10661"><span class="nav-link-name">scrollToTop</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-scrollToBottom-10662"><span class="nav-link-name">scrollToBottom</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-firstVisibleItemIndex-10663"><span class="nav-link-name">firstVisibleItemIndex</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-firstVisibleItemScrollOffset-10664"><span class="nav-link-name">firstVisibleItemScrollOffset</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-visibleRange-10665"><span class="nav-link-name">visibleRange</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-scrollOffset-10666"><span class="nav-link-name">scrollOffset</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-viewportHeight-10667"><span class="nav-link-name">viewportHeight</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-totalHeight-10668"><span class="nav-link-name">totalHeight</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-canScrollBackward-10669"><span class="nav-link-name">canScrollBackward</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-canScrollForward-10670"><span class="nav-link-name">canScrollForward</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isScrolling-10671"><span class="nav-link-name">isScrolling</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isNearEnd-10672"><span class="nav-link-name">isNearEnd</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-invalidateHeights-10673"><span class="nav-link-name">invalidateHeights</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Functions (UCS)</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-useScrollState-10674"><span class="nav-link-name">useScrollState</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.ui.virtual_list</span><span class="nav-group-count">8</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_ui_virtual_list.enum.ScrollAlign.html"><span class="nav-link-name">ScrollAlign</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link is-current" href="std_ui_virtual_list.struct.ScrollState.html"><span class="nav-link-name">ScrollState</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_virtual_list.html#fn-useScrollState-10674"><span class="nav-link-name">useScrollState</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_virtual_list.html#fn-virtualList-10681"><span class="nav-link-name">virtualList</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_virtual_list.html#fn-virtualListFor-10682"><span class="nav-link-name">virtualListFor</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_virtual_list.html#fn-virtualGrid-10683"><span class="nav-link-name">virtualGrid</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_virtual_list.html#fn-virtualGridFor-10684"><span class="nav-link-name">virtualGridFor</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_virtual_list.struct.TestFeedItem.html"><span class="nav-link-name">TestFeedItem</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_ui_virtual_list.html">std.ui.virtual_list</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>ScrollState</code></h1><a class="src-link" href="src/std_ui_virtual_list.html#L287-L289" title="Jump to source (L287)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">ScrollState</span> :: <span class="tok-kw">struct</span> {
+    cell: <a class="tok-type tok-link" href="std_ui_state.struct.State.html">State</a>(<span class="tok-type">ScrollStateData</span>),
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Persistent scroll controller and position observer for <a href="std_ui_virtual_list.html#fn-virtualList-10681"><code>virtualList</code></a>, <a href="std_ui_virtual_list.html#fn-virtualListFor-10682"><code>virtualListFor</code></a>, <a href="std_ui_virtual_list.html#fn-virtualGrid-10683"><code>virtualGrid</code></a>, and <a href="std_ui_virtual_list.html#fn-virtualGridFor-10684"><code>virtualGridFor</code></a> — modeled after Jetpack Compose's <code>LazyListState</code> and SwiftUI's <code>ScrollViewReader</code> / <code>ScrollPosition</code>.</p>
+<p>Create one inside your view with <a href="std_ui_virtual_list.html#fn-useScrollState-10674"><code>useScrollState</code></a>.</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th></tr></thead><tbody>
+    <tr id="field-cell"><td class="col-name"><code>cell</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_state.struct.State.html">State</a>(<span class="tok-type">ScrollStateData</span>)</code></td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-10653">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">ScrollState</span></code><a class="anchor-link" href="#extend-10653" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-scrollToItem-10654">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>scrollToItem</code><a class="anchor-link" href="#fn-scrollToItem-10654" aria-label="Link to scrollToItem">#</a></h4><a class="src-link" href="src/std_ui_virtual_list.html#L295-L305" title="Jump to source (L295)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">scrollToItem</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    index: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    align: <a class="tok-type tok-link" href="std_ui_virtual_list.enum.ScrollAlign.html">ScrollAlign</a> = .start,
+    offset: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    animated: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Scrolls so that item <code>index</code> is positioned according to <code>align</code> plus an optional pixel <code>offset</code> (positive shifts further down, negative leaves breathing room above). Pass <code>animated = true</code> (or call <code>animateScrollToItem</code>) for smooth eased scrolling.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-animateScrollToItem-10655">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>animateScrollToItem</code><a class="anchor-link" href="#fn-animateScrollToItem-10655" aria-label="Link to animateScrollToItem">#</a></h4><a class="src-link" href="src/std_ui_virtual_list.html#L308-L315" title="Jump to source (L308)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">animateScrollToItem</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    index: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    align: <a class="tok-type tok-link" href="std_ui_virtual_list.enum.ScrollAlign.html">ScrollAlign</a> = .start,
+    offset: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Smoothly animates scrolling to item <code>index</code> with <code>align</code> and optional pixel <code>offset</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-scrollToId-10656">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>scrollToId</code><a class="anchor-link" href="#fn-scrollToId-10656" aria-label="Link to scrollToId">#</a></h4><a class="src-link" href="src/std_ui_virtual_list.html#L319-L330" title="Jump to source (L319)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">scrollToId</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    id: <span class="tok-kw">in</span> <span class="tok-type">$Id</span>,
+    align: <a class="tok-type tok-link" href="std_ui_virtual_list.enum.ScrollAlign.html">ScrollAlign</a> = .start,
+    offset: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    animated: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_hash.trait.Hash.html">Hash</a>(<span class="tok-type">Id</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Scrolls to the item whose <a href="std_core_keypath.struct.KeyPath.html"><code>KeyPath</code></a> ID equals <code>id</code> (SwiftUI <code>proxy.scrollTo(id)</code> style). Used with <a href="std_ui_virtual_list.html#fn-virtualListFor-10682"><code>virtualListFor</code></a> and <a href="std_ui_virtual_list.html#fn-virtualGridFor-10684"><code>virtualGridFor</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-animateScrollToId-10657">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>animateScrollToId</code><a class="anchor-link" href="#fn-animateScrollToId-10657" aria-label="Link to animateScrollToId">#</a></h4><a class="src-link" href="src/std_ui_virtual_list.html#L333-L340" title="Jump to source (L333)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">animateScrollToId</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    id: <span class="tok-kw">in</span> <span class="tok-type">$Id</span>,
+    align: <a class="tok-type tok-link" href="std_ui_virtual_list.enum.ScrollAlign.html">ScrollAlign</a> = .start,
+    offset: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_hash.trait.Hash.html">Hash</a>(<span class="tok-type">Id</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Smoothly animates scrolling to the item whose <a href="std_core_keypath.struct.KeyPath.html"><code>KeyPath</code></a> ID equals <code>id</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-scrollToOffset-10658">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>scrollToOffset</code><a class="anchor-link" href="#fn-scrollToOffset-10658" aria-label="Link to scrollToOffset">#</a></h4><a class="src-link" href="src/std_ui_virtual_list.html#L343-L347" title="Jump to source (L343)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">scrollToOffset</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, y: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, animated: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Scrolls directly to vertical pixel offset <code>y</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-animateScrollToOffset-10659">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>animateScrollToOffset</code><a class="anchor-link" href="#fn-animateScrollToOffset-10659" aria-label="Link to animateScrollToOffset">#</a></h4><a class="src-link" href="src/std_ui_virtual_list.html#L350-L352" title="Jump to source (L350)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">animateScrollToOffset</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, y: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Smoothly animates scrolling to vertical pixel offset <code>y</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-scrollBy-10660">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>scrollBy</code><a class="anchor-link" href="#fn-scrollBy-10660" aria-label="Link to scrollBy">#</a></h4><a class="src-link" href="src/std_ui_virtual_list.html#L356-L360" title="Jump to source (L356)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">scrollBy</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, delta: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, animated: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Scrolls relative to the current vertical offset by <code>delta</code> logical pixels (positive scrolls down, negative scrolls up).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-scrollToTop-10661">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>scrollToTop</code><a class="anchor-link" href="#fn-scrollToTop-10661" aria-label="Link to scrollToTop">#</a></h4><a class="src-link" href="src/std_ui_virtual_list.html#L363-L365" title="Jump to source (L363)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">scrollToTop</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, animated: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Scrolls to the top of the list (<code>y = 0</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-scrollToBottom-10662">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>scrollToBottom</code><a class="anchor-link" href="#fn-scrollToBottom-10662" aria-label="Link to scrollToBottom">#</a></h4><a class="src-link" href="src/std_ui_virtual_list.html#L368-L372" title="Jump to source (L368)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">scrollToBottom</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, animated: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Scrolls to the bottom of the list.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-firstVisibleItemIndex-10663">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>firstVisibleItemIndex</code><a class="anchor-link" href="#fn-firstVisibleItemIndex-10663" aria-label="Link to firstVisibleItemIndex">#</a></h4><a class="src-link" href="src/std_ui_virtual_list.html#L375" title="Jump to source (L375)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">firstVisibleItemIndex</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Index of the first item currently visible at the top of the viewport (excluding overscan).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-firstVisibleItemScrollOffset-10664">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>firstVisibleItemScrollOffset</code><a class="anchor-link" href="#fn-firstVisibleItemScrollOffset-10664" aria-label="Link to firstVisibleItemScrollOffset">#</a></h4><a class="src-link" href="src/std_ui_virtual_list.html#L378" title="Jump to source (L378)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">firstVisibleItemScrollOffset</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Pixel offset scrolled past the top edge of <code>firstVisibleItemIndex</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-visibleRange-10665">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>visibleRange</code><a class="anchor-link" href="#fn-visibleRange-10665" aria-label="Link to visibleRange">#</a></h4><a class="src-link" href="src/std_ui_virtual_list.html#L381-L383" title="Jump to source (L381)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">visibleRange</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; (<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Inclusive-exclusive <code>(start, end)</code> index range rendered in the last frame (including overscan).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-scrollOffset-10666">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>scrollOffset</code><a class="anchor-link" href="#fn-scrollOffset-10666" aria-label="Link to scrollOffset">#</a></h4><a class="src-link" href="src/std_ui_virtual_list.html#L386" title="Jump to source (L386)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">scrollOffset</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Current vertical scroll offset in logical pixels.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-viewportHeight-10667">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>viewportHeight</code><a class="anchor-link" href="#fn-viewportHeight-10667" aria-label="Link to viewportHeight">#</a></h4><a class="src-link" href="src/std_ui_virtual_list.html#L389" title="Jump to source (L389)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">viewportHeight</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Current viewport height of the scroll container in logical pixels.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-totalHeight-10668">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>totalHeight</code><a class="anchor-link" href="#fn-totalHeight-10668" aria-label="Link to totalHeight">#</a></h4><a class="src-link" href="src/std_ui_virtual_list.html#L392" title="Jump to source (L392)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">totalHeight</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Total virtual content height in logical pixels.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-canScrollBackward-10669">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>canScrollBackward</code><a class="anchor-link" href="#fn-canScrollBackward-10669" aria-label="Link to canScrollBackward">#</a></h4><a class="src-link" href="src/std_ui_virtual_list.html#L395" title="Jump to source (L395)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">canScrollBackward</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if the list can scroll further upward (<code>scrollOffset &gt; 0</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-canScrollForward-10670">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>canScrollForward</code><a class="anchor-link" href="#fn-canScrollForward-10670" aria-label="Link to canScrollForward">#</a></h4><a class="src-link" href="src/std_ui_virtual_list.html#L398-L404" title="Jump to source (L398)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">canScrollForward</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if the list can scroll further downward (<code>scrollOffset &lt; maxY</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isScrolling-10671">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isScrolling</code><a class="anchor-link" href="#fn-isScrolling-10671" aria-label="Link to isScrolling">#</a></h4><a class="src-link" href="src/std_ui_virtual_list.html#L407-L414" title="Jump to source (L407)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isScrolling</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> while a user drag, fling, or animated programmatic scroll is in progress.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isNearEnd-10672">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isNearEnd</code><a class="anchor-link" href="#fn-isNearEnd-10672" aria-label="Link to isNearEnd">#</a></h4><a class="src-link" href="src/std_ui_virtual_list.html#L417-L427" title="Jump to source (L417)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isNearEnd</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, threshold: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">240</span>.<span class="tok-num">0</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when the scroll position is within <code>threshold</code> logical pixels of the end.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-invalidateHeights-10673">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>invalidateHeights</code><a class="anchor-link" href="#fn-invalidateHeights-10673" aria-label="Link to invalidateHeights">#</a></h4><a class="src-link" href="src/std_ui_virtual_list.html#L430-L437" title="Jump to source (L430)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">invalidateHeights</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Clears all cached row heights (e.g. if underlying variable-height data changed in place).</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="ucs-functions">Functions (Universal Call &amp; Related)</div>
+<div class="ext-block ucs-block">
+<section class="item method-item ucs-item" id="ucs-fn-useScrollState-10674">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>useScrollState</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_ui_virtual_list.html#fn-useScrollState-10674">std.ui.virtual_list</a><a class="anchor-link" href="#ucs-fn-useScrollState-10674" aria-label="Link to useScrollState">#</a></h4><a class="src-link" href="src/std_ui_virtual_list.html#L442-L444" title="Jump to source (L442)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">useScrollState</span> :: <span class="tok-kw">fn</span>(key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>) -&gt; <span class="tok-type">ScrollState</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Allocates or retrieves a persistent <a href="#main-content"><code>ScrollState</code></a> across frames (equivalent to Jetpack Compose's <code>rememberLazyListState()</code> / SwiftUI's <code>@State var scrollPosition</code>).</p>
+  </div>
+</section>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

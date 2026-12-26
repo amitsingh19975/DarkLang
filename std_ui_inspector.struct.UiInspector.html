@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.ui.inspector.UiInspector — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_ui_inspector.html">ui.inspector</a><span class="crumb-sep">/</span><span class="crumb-current">UiInspector</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_ui_inspector.html">← std.ui.inspector</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>UiInspector</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">9</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-driver"><span class="nav-link-name">driver</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-renderer"><span class="nav-link-name">renderer</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-gpu"><span class="nav-link-name">gpu</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-textBackend"><span class="nav-link-name">textBackend</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-atlas"><span class="nav-link-name">atlas</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-a11y"><span class="nav-link-name">a11y</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-viewport"><span class="nav-link-name">viewport</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-scale"><span class="nav-link-name">scale</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-frameNum"><span class="nav-link-name">frameNum</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">19</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-9792"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-renderFrame-9794"><span class="nav-link-name">renderFrame</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-tick-9795"><span class="nav-link-name">tick</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-tickFrames-9796"><span class="nav-link-name">tickFrames</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-settle-9797"><span class="nav-link-name">settle</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-findBounds-9798"><span class="nav-link-name">findBounds</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-moveTo-9799"><span class="nav-link-name">moveTo</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-hover-9800"><span class="nav-link-name">hover</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-downAt-9801"><span class="nav-link-name">downAt</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-upAt-9802"><span class="nav-link-name">upAt</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-clickAt-9803"><span class="nav-link-name">clickAt</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-press-9804"><span class="nav-link-name">press</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-release-9805"><span class="nav-link-name">release</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-click-9806"><span class="nav-link-name">click</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pressKey-9807"><span class="nav-link-name">pressKey</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-typeText-9808"><span class="nav-link-name">typeText</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-savePng-9809"><span class="nav-link-name">savePng</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-dumpTree-9810"><span class="nav-link-name">dumpTree</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-runScript-9811"><span class="nav-link-name">runScript</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.ui.inspector</span><span class="nav-group-count">4</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_ui_inspector.html#fn-encodePng-9782"><span class="nav-link-name">encodePng</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link is-current" href="std_ui_inspector.struct.UiInspector.html"><span class="nav-link-name">UiInspector</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_inspector.html#fn-runApp-9813"><span class="nav-link-name">runApp</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_inspector.html#fn-runApp-9814"><span class="nav-link-name">runApp</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_ui_inspector.html">std.ui.inspector</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>UiInspector</code></h1><a class="src-link" href="src/std_ui_inspector.html#L358-L369" title="Jump to source (L358)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">UiInspector</span> :: <span class="tok-kw">struct</span> {
+    driver: <a class="tok-type tok-link" href="std_ui_shell.struct.UiDriver.html">UiDriver</a>,
+    renderer: <a class="tok-type tok-link" href="std_gfx_software.struct.SoftwareRenderer.html">SoftwareRenderer</a>,
+    gpu: <a class="tok-type tok-link" href="std_ui_shell.struct.GpuSurface.html">GpuSurface</a>,
+    textBackend: <a class="tok-type tok-link" href="std_gfx_platform.html#const-DefaultTextBackend-70762">DefaultTextBackend</a>,
+    atlas: <a class="tok-type tok-link" href="std_gfx_text.struct.GlyphAtlas.html">GlyphAtlas</a>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.NoopA11yBackend.html">NoopA11yBackend</a>,
+    viewport: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>,
+    scale: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    frameNum: <span class="tok-type">u64</span> = <span class="tok-num">0u64</span>,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Deterministic headless UI inspector for visual debugging, AI observation, and automated testing.</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="field-driver"><td class="col-name"><code>driver</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_shell.struct.UiDriver.html">UiDriver</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-renderer"><td class="col-name"><code>renderer</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_gfx_software.struct.SoftwareRenderer.html">SoftwareRenderer</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-gpu"><td class="col-name"><code>gpu</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_shell.struct.GpuSurface.html">GpuSurface</a></code></td><td class="col-desc">Used instead of <code>renderer</code> when <code>DARK_UI_RENDERER=gpu</code>.</td></tr>
+    <tr id="field-textBackend"><td class="col-name"><code>textBackend</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_gfx_platform.html#const-DefaultTextBackend-70762">DefaultTextBackend</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-atlas"><td class="col-name"><code>atlas</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_gfx_text.struct.GlyphAtlas.html">GlyphAtlas</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-a11y"><td class="col-name"><code>a11y</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_a11y.struct.NoopA11yBackend.html">NoopA11yBackend</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-viewport"><td class="col-name"><code>viewport</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-scale"><td class="col-name"><code>scale</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-frameNum"><td class="col-name"><code>frameNum</code></td><td class="col-type"><code><span class="tok-type">u64</span></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-9791">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">UiInspector</span></code><a class="anchor-link" href="#extend-9791" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-new-9792">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-9792" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_ui_inspector.html#L373-L395" title="Jump to source (L373)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>(
+    width: <span class="tok-type">u32</span> = <span class="tok-num">900u32</span>,
+    height: <span class="tok-type">u32</span> = <span class="tok-num">600u32</span>,
+    scale: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">0</span>,
+    theme: <a class="tok-type tok-link" href="std_ui_theme.struct.Theme.html">Theme</a> = <a class="tok-type tok-link" href="std_ui_theme.struct.Theme.html">Theme</a>.dark(),
+) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates a headless <a href="#main-content"><code>UiInspector</code></a> matching a logical <code>width × height</code> window at <code>scale</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-renderFrame-9794">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>renderFrame</code><a class="anchor-link" href="#fn-renderFrame-9794" aria-label="Link to renderFrame">#</a></h4><a class="src-link" href="src/std_ui_inspector.html#L417-L420" title="Jump to source (L417)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">renderFrame</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, view: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Renders the current state immediately with <code>dt = 0.0</code> (no animation time advance).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-tick-9795">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tick</code><a class="anchor-link" href="#fn-tick-9795" aria-label="Link to tick">#</a></h4><a class="src-link" href="src/std_ui_inspector.html#L423-L426" title="Jump to source (L423)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tick</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, dt: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">0</span> / <span class="tok-num">60</span>.<span class="tok-num">0</span>, view: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>()) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Deterministically advances all animations by <code>dt</code> seconds and renders one frame.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-tickFrames-9796">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tickFrames</code><a class="anchor-link" href="#fn-tickFrames-9796" aria-label="Link to tickFrames">#</a></h4><a class="src-link" href="src/std_ui_inspector.html#L429-L433" title="Jump to source (L429)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tickFrames</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    count: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    dt: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">0</span> / <span class="tok-num">60</span>.<span class="tok-num">0</span>,
+    view: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Advances <code>count</code> deterministic frames at <code>dt</code> seconds per frame.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-settle-9797">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>settle</code><a class="anchor-link" href="#fn-settle-9797" aria-label="Link to settle">#</a></h4><a class="src-link" href="src/std_ui_inspector.html#L436-L449" title="Jump to source (L436)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">settle</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    maxFrames: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> = <span class="tok-num">180usize</span>,
+    dt: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">0</span> / <span class="tok-num">60</span>.<span class="tok-num">0</span>,
+    view: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Waits for background jobs, then advances frames until all animations settle (up to <code>maxFrames</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-findBounds-9798">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>findBounds</code><a class="anchor-link" href="#fn-findBounds-9798" aria-label="Link to findBounds">#</a></h4><a class="src-link" href="src/std_ui_inspector.html#L452-L465" title="Jump to source (L452)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">findBounds</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, label: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Finds the laid-out bounds of the first A11y node matching <code>label</code> (exact match first, then substring).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-moveTo-9799">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>moveTo</code><a class="anchor-link" href="#fn-moveTo-9799" aria-label="Link to moveTo">#</a></h4><a class="src-link" href="src/std_ui_inspector.html#L468-L471" title="Jump to source (L468)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">moveTo</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, x: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, y: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, view: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Moves the pointer to logical coordinates <code>(x, y)</code> and renders.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-hover-9800">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>hover</code><a class="anchor-link" href="#fn-hover-9800" aria-label="Link to hover">#</a></h4><a class="src-link" href="src/std_ui_inspector.html#L474-L481" title="Jump to source (L474)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">hover</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, label: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, view: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>()) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Hovers the center of the widget matching <code>label</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-downAt-9801">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>downAt</code><a class="anchor-link" href="#fn-downAt-9801" aria-label="Link to downAt">#</a></h4><a class="src-link" href="src/std_ui_inspector.html#L484-L489" title="Jump to source (L484)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">downAt</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, x: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, y: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, view: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Presses primary mouse button at <code>(x, y)</code> and renders (without releasing).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-upAt-9802">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>upAt</code><a class="anchor-link" href="#fn-upAt-9802" aria-label="Link to upAt">#</a></h4><a class="src-link" href="src/std_ui_inspector.html#L492-L496" title="Jump to source (L492)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">upAt</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, x: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, y: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, view: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Releases primary mouse button at <code>(x, y)</code> and renders.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-clickAt-9803">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>clickAt</code><a class="anchor-link" href="#fn-clickAt-9803" aria-label="Link to clickAt">#</a></h4><a class="src-link" href="src/std_ui_inspector.html#L499-L502" title="Jump to source (L499)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">clickAt</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, x: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, y: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, view: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Clicks (moves, presses, renders, releases, renders) at <code>(x, y)</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-press-9804">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>press</code><a class="anchor-link" href="#fn-press-9804" aria-label="Link to press">#</a></h4><a class="src-link" href="src/std_ui_inspector.html#L505-L512" title="Jump to source (L505)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">press</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, label: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, view: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>()) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Presses and holds the widget matching <code>label</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-release-9805">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>release</code><a class="anchor-link" href="#fn-release-9805" aria-label="Link to release">#</a></h4><a class="src-link" href="src/std_ui_inspector.html#L515-L522" title="Jump to source (L515)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">release</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, label: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, view: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>()) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Releases the pointer over the widget matching <code>label</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-click-9806">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>click</code><a class="anchor-link" href="#fn-click-9806" aria-label="Link to click">#</a></h4><a class="src-link" href="src/std_ui_inspector.html#L525-L532" title="Jump to source (L525)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">click</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, label: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, view: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>()) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Clicks the center of the widget matching <code>label</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-pressKey-9807">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pressKey</code><a class="anchor-link" href="#fn-pressKey-9807" aria-label="Link to pressKey">#</a></h4><a class="src-link" href="src/std_ui_inspector.html#L535-L538" title="Jump to source (L535)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pressKey</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    key: <span class="tok-type">Key</span>,
+    mods: <a class="tok-type tok-link" href="std_window_types.struct.Modifiers.html">Modifiers</a> = <a class="tok-type tok-link" href="std_window_types.struct.Modifiers.html">Modifiers</a>.none(),
+    view: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Dispatches a keyboard key press and renders.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-typeText-9808">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>typeText</code><a class="anchor-link" href="#fn-typeText-9808" aria-label="Link to typeText">#</a></h4><a class="src-link" href="src/std_ui_inspector.html#L541-L549" title="Jump to source (L541)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">typeText</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, text: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, view: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Types UTF-8 text into the currently focused textField and renders.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-savePng-9809">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>savePng</code><a class="anchor-link" href="#fn-savePng-9809" aria-label="Link to savePng">#</a></h4><a class="src-link" href="src/std_ui_inspector.html#L552-L568" title="Jump to source (L552)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">savePng</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, path: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Saves the current rendered framebuffer as a PNG image at <code>path</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-dumpTree-9810">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>dumpTree</code><a class="anchor-link" href="#fn-dumpTree-9810" aria-label="Link to dumpTree">#</a></h4><a class="src-link" href="src/std_ui_inspector.html#L571-L587" title="Jump to source (L571)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">dumpTree</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Prints a structured summary of the A11y tree, focus state, and active animation tracks.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-runScript-9811">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>runScript</code><a class="anchor-link" href="#fn-runScript-9811" aria-label="Link to runScript">#</a></h4><a class="src-link" href="src/std_ui_inspector.html#L601-L620" title="Jump to source (L601)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">runScript</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, script: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, view: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Executes a semicolon-separated inspection script against <code>view</code>.</p>
+<p>Supported commands:</p>
+<ul>
+  <li><code>shot &lt;path.png&gt;</code> — save current framebuffer as PNG</li>
+  <li><code>dump</code> — print layout tree + active animations</li>
+  <li><code>hover &lt;label&gt;</code> / <code>move &lt;x&gt; &lt;y&gt;</code></li>
+  <li><code>down &lt;label&gt;</code> / <code>up &lt;label&gt;</code> / <code>click &lt;label&gt;</code> / <code>clickAt &lt;x&gt; &lt;y&gt;</code></li>
+  <li><code>key &lt;tab|shift+tab|enter|space|left|right|up|down|backspace|esc&gt;</code></li>
+  <li><code>scroll &lt;x&gt; &lt;y&gt; &lt;dy&gt;</code> (wheel delta in pixels at a point; negative <code>dy</code> scrolls down)</li>
+  <li><code>type &lt;text&gt;</code></li>
+  <li><code>tick [frames] [dt_ms]</code> (default: 1 frame at 16.667ms)</li>
+  <li><code>settle</code> (tick until all animations finish)</li>
+</ul>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

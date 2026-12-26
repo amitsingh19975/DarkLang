@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.testing.TestOutcome — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_testing.html">testing</a><span class="crumb-sep">/</span><span class="crumb-current">TestOutcome</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_testing.html">← std.testing</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="enum">enum</span><code>TestOutcome</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Variants</span><span class="nav-group-count">3</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#variant-passed"><span class="nav-link-name">passed</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-failed"><span class="nav-link-name">failed</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-skipped"><span class="nav-link-name">skipped</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.testing</span><span class="nav-group-count">17</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link is-current" href="std_testing.enum.TestOutcome.html"><span class="nav-link-name">TestOutcome</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_testing.html#fn-formatDuration-9259"><span class="nav-link-name">formatDuration</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_testing.html#fn-printSpinner-9261"><span class="nav-link-name">printSpinner</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_testing.html#fn-printCompiling-9262"><span class="nav-link-name">printCompiling</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_testing.html#fn-printHeader-9263"><span class="nav-link-name">printHeader</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_testing.html#fn-printRunning-9264"><span class="nav-link-name">printRunning</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_testing.html#fn-printResult-9265"><span class="nav-link-name">printResult</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_testing.html#fn-printFailureBox-9266"><span class="nav-link-name">printFailureBox</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_testing.html#fn-printBanner-9268"><span class="nav-link-name">printBanner</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_testing.html#fn-printLiveProgress-9270"><span class="nav-link-name">printLiveProgress</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_testing.html#fn-clearLiveProgress-9271"><span class="nav-link-name">clearLiveProgress</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_testing.html#fn-printGroupHeader-9272"><span class="nav-link-name">printGroupHeader</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_testing.html#fn-printGroupRow-9273"><span class="nav-link-name">printGroupRow</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_testing.html#fn-printGroupFooter-9274"><span class="nav-link-name">printGroupFooter</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_testing.html#fn-printFailureCard-9275"><span class="nav-link-name">printFailureCard</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_testing.html#fn-printSummaryCard-9276"><span class="nav-link-name">printSummaryCard</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_testing.html#fn-printSummary-9277"><span class="nav-link-name">printSummary</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Enum <a href="std_testing.html">std.testing</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="enum">enum</span><code>TestOutcome</code></h1><a class="src-link" href="src/std_testing.html#L35-L39" title="Jump to source (L35)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">TestOutcome</span> :: <span class="tok-kw">enum</span>: <span class="tok-type">u8</span> {
+    passed,
+    failed,
+    skipped,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Outcome of a single executed test.</p>
+</div>
+<section id="variants">
+  <h3 class="sub-heading">Variants</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th></tr></thead><tbody>
+    <tr id="variant-passed"><td class="col-name"><code>passed</code></td></tr>
+    <tr id="variant-failed"><td class="col-name"><code>failed</code></td></tr>
+    <tr id="variant-skipped"><td class="col-name"><code>skipped</code></td></tr>
+  </tbody></table></div>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

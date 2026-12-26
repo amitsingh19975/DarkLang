@@ -1,0 +1,1095 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.os.raw.wasi — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-module">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><span class="crumb-current">os.raw.wasi</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><span>std</span><span class="nav-group-count">189</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_allocator.html"><span class="nav-link-name">allocator</span><span class="nav-link-count">56</span></a></li>
+    <li><a class="nav-link" href="std_any.html"><span class="nav-link-name">any</span><span class="nav-link-count">35</span></a></li>
+    <li><a class="nav-link" href="std_arena.html"><span class="nav-link-name">arena</span><span class="nav-link-count">25</span></a></li>
+    <li><a class="nav-link" href="std_async.html"><span class="nav-link-name">async</span><span class="nav-link-count">47</span></a></li>
+    <li><a class="nav-link" href="std_box.html"><span class="nav-link-name">box</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_build.html"><span class="nav-link-name">build</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.html"><span class="nav-link-name">build.plugin</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html"><span class="nav-link-name">build.workspace</span><span class="nav-link-count">134</span></a></li>
+    <li><a class="nav-link" href="std_cli.html"><span class="nav-link-name">cli</span><span class="nav-link-count">115</span></a></li>
+    <li><a class="nav-link" href="std_collections.html"><span class="nav-link-name">collections</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_collections_binary_heap.html"><span class="nav-link-name">collections.binary_heap</span><span class="nav-link-count">19</span></a></li>
+    <li><a class="nav-link" href="std_collections_deque.html"><span class="nav-link-name">collections.deque</span><span class="nav-link-count">39</span></a></li>
+    <li><a class="nav-link" href="std_collections_dict.html"><span class="nav-link-name">collections.dict</span><span class="nav-link-count">30</span></a></li>
+    <li><a class="nav-link" href="std_collections_set.html"><span class="nav-link-name">collections.set</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_collections_vec.html"><span class="nav-link-name">collections.vec</span><span class="nav-link-count">64</span></a></li>
+    <li><a class="nav-link" href="std_context.html"><span class="nav-link-name">context</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_core_algo.html"><span class="nav-link-name">core.algo</span><span class="nav-link-count">107</span></a></li>
+    <li><a class="nav-link" href="std_core_arith.html"><span class="nav-link-name">core.arith</span><span class="nav-link-count">36</span></a></li>
+    <li><a class="nav-link" href="std_core_array.html"><span class="nav-link-name">core.array</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_core_ascii.html"><span class="nav-link-name">core.ascii</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_core_assert.html"><span class="nav-link-name">core.assert</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_core_atomic.html"><span class="nav-link-name">core.atomic</span><span class="nav-link-count">31</span></a></li>
+    <li><a class="nav-link" href="std_core_base.html"><span class="nav-link-name">core.base</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_core_char.html"><span class="nav-link-name">core.char</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_cmp.html"><span class="nav-link-name">core.cmp</span><span class="nav-link-count">27</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.html"><span class="nav-link-name">core.compiler</span><span class="nav-link-count">168</span></a></li>
+    <li><a class="nav-link" href="std_core_convert.html"><span class="nav-link-name">core.convert</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_core_cstr.html"><span class="nav-link-name">core.cstr</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_core_default.html"><span class="nav-link-name">core.default</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_core_deref.html"><span class="nav-link-name">core.deref</span><span class="nav-link-count">1</span></a></li>
+    <li><a class="nav-link" href="std_core_diag.html"><span class="nav-link-name">core.diag</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_core_dyn.html"><span class="nav-link-name">core.dyn</span><span class="nav-link-count">21</span></a></li>
+    <li><a class="nav-link" href="std_core_enum.html"><span class="nav-link-name">core.enum</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_core_error.html"><span class="nav-link-name">core.error</span><span class="nav-link-count">4</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html"><span class="nav-link-name">core.float</span><span class="nav-link-count">52</span></a></li>
+    <li><a class="nav-link" href="std_core_fmt.html"><span class="nav-link-name">core.fmt</span><span class="nav-link-count">44</span></a></li>
+    <li><a class="nav-link" href="std_core_geom.html"><span class="nav-link-name">core.geom</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_angle.html"><span class="nav-link-name">core.geom.angle</span><span class="nav-link-count">30</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_mat.html"><span class="nav-link-name">core.geom.mat</span><span class="nav-link-count">74</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_rect.html"><span class="nav-link-name">core.geom.rect</span><span class="nav-link-count">65</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_vec.html"><span class="nav-link-name">core.geom.vec</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_index.html"><span class="nav-link-name">core.index</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_core_int.html"><span class="nav-link-name">core.int</span><span class="nav-link-count">194</span></a></li>
+    <li><a class="nav-link" href="std_core_io.html"><span class="nav-link-name">core.io</span><span class="nav-link-count">45</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.html"><span class="nav-link-name">core.iter</span><span class="nav-link-count">198</span></a></li>
+    <li><a class="nav-link" href="std_core_keypath.html"><span class="nav-link-name">core.keypath</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_core_literal.html"><span class="nav-link-name">core.literal</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_core_loc.html"><span class="nav-link-name">core.loc</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_core_loop.html"><span class="nav-link-name">core.loop</span><span class="nav-link-count">3</span></a></li>
+    <li><a class="nav-link" href="std_core_marker.html"><span class="nav-link-name">core.marker</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_core_math.html"><span class="nav-link-name">core.math</span><span class="nav-link-count">68</span></a></li>
+    <li><a class="nav-link" href="std_core_mem.html"><span class="nav-link-name">core.mem</span><span class="nav-link-count">83</span></a></li>
+    <li><a class="nav-link" href="std_core_meta.html"><span class="nav-link-name">core.meta</span><span class="nav-link-count">154</span></a></li>
+    <li><a class="nav-link" href="std_core_num.html"><span class="nav-link-name">core.num</span><span class="nav-link-count">31</span></a></li>
+    <li><a class="nav-link" href="std_core_ops.html"><span class="nav-link-name">core.ops</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_option.html"><span class="nav-link-name">core.option</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_core_prelude.html"><span class="nav-link-name">core.prelude</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_core_ptr.html"><span class="nav-link-name">core.ptr</span><span class="nav-link-count">21</span></a></li>
+    <li><a class="nav-link" href="std_core_range.html"><span class="nav-link-name">core.range</span><span class="nav-link-count">40</span></a></li>
+    <li><a class="nav-link" href="std_core_reflection.html"><span class="nav-link-name">core.reflection</span><span class="nav-link-count">37</span></a></li>
+    <li><a class="nav-link" href="std_core_result.html"><span class="nav-link-name">core.result</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_core_schema.html"><span class="nav-link-name">core.schema</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_simd.html"><span class="nav-link-name">core.simd</span><span class="nav-link-count">91</span></a></li>
+    <li><a class="nav-link" href="std_core_slice.html"><span class="nav-link-name">core.slice</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_core_softfloat.html"><span class="nav-link-name">core.softfloat</span><span class="nav-link-count">60</span></a></li>
+    <li><a class="nav-link" href="std_core_str.html"><span class="nav-link-name">core.str</span><span class="nav-link-count">83</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.html"><span class="nav-link-name">core.syntax</span><span class="nav-link-count">103</span></a></li>
+    <li><a class="nav-link" href="std_core_tensor.html"><span class="nav-link-name">core.tensor</span><span class="nav-link-count">75</span></a></li>
+    <li><a class="nav-link" href="std_core_test.html"><span class="nav-link-name">core.test</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_core_time.html"><span class="nav-link-name">core.time</span><span class="nav-link-count">80</span></a></li>
+    <li><a class="nav-link" href="std_core_trait.html"><span class="nav-link-name">core.trait</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_core_unicode.html"><span class="nav-link-name">core.unicode</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_core_view.html"><span class="nav-link-name">core.view</span><span class="nav-link-count">1</span></a></li>
+    <li><a class="nav-link" href="std_coro.html"><span class="nav-link-name">coro</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_crypto.html"><span class="nav-link-name">crypto</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_crypto_cipher.html"><span class="nav-link-name">crypto.cipher</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_crypto_digest.html"><span class="nav-link-name">crypto.digest</span><span class="nav-link-count">36</span></a></li>
+    <li><a class="nav-link" href="std_crypto_ec.html"><span class="nav-link-name">crypto.ec</span><span class="nav-link-count">6</span></a></li>
+    <li><a class="nav-link" href="std_crypto_encoding.html"><span class="nav-link-name">crypto.encoding</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_db.html"><span class="nav-link-name">db</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_db_orm.html"><span class="nav-link-name">db.orm</span><span class="nav-link-count">74</span></a></li>
+    <li><a class="nav-link" href="std_db_prefs.html"><span class="nav-link-name">db.prefs</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_db_secure.html"><span class="nav-link-name">db.secure</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_db_sqlite.html"><span class="nav-link-name">db.sqlite</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_env.html"><span class="nav-link-name">env</span><span class="nav-link-count">25</span></a></li>
+    <li><a class="nav-link" href="std_fs.html"><span class="nav-link-name">fs</span><span class="nav-link-count">52</span></a></li>
+    <li><a class="nav-link" href="std_fs_watch.html"><span class="nav-link-name">fs_watch</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_gfx.html"><span class="nav-link-name">gfx</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_gfx_backend.html"><span class="nav-link-name">gfx.backend</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.html"><span class="nav-link-name">gfx.color</span><span class="nav-link-count">156</span></a></li>
+    <li><a class="nav-link" href="std_gfx_display_list.html"><span class="nav-link-name">gfx.display_list</span><span class="nav-link-count">32</span></a></li>
+    <li><a class="nav-link" href="std_gfx_image.html"><span class="nav-link-name">gfx.image</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_gfx_layout.html"><span class="nav-link-name">gfx.layout</span><span class="nav-link-count">31</span></a></li>
+    <li><a class="nav-link" href="std_gfx_path.html"><span class="nav-link-name">gfx.path</span><span class="nav-link-count">23</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform.html"><span class="nav-link-name">gfx.platform</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform_apple_coretext.html"><span class="nav-link-name">gfx.platform.apple.coretext</span><span class="nav-link-count">4</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform_apple_metal.html"><span class="nav-link-name">gfx.platform.apple.metal</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform_apple_renderer.html"><span class="nav-link-name">gfx.platform.apple.renderer</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_gfx_software.html"><span class="nav-link-name">gfx.software</span><span class="nav-link-count">16</span></a></li>
+    <li><a class="nav-link" href="std_gfx_svg.html"><span class="nav-link-name">gfx.svg</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_gfx_text.html"><span class="nav-link-name">gfx.text</span><span class="nav-link-count">72</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html"><span class="nav-link-name">gpu</span><span class="nav-link-count">82</span></a></li>
+    <li><a class="nav-link" href="std_gpu_rt.html"><span class="nav-link-name">gpu.rt</span><span class="nav-link-count">24</span></a></li>
+    <li><a class="nav-link" href="std_hash.html"><span class="nav-link-name">hash</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_http.html"><span class="nav-link-name">http</span><span class="nav-link-count">93</span></a></li>
+    <li><a class="nav-link" href="std_io.html"><span class="nav-link-name">io</span><span class="nav-link-count">40</span></a></li>
+    <li><a class="nav-link" href="std_json.html"><span class="nav-link-name">json</span><span class="nav-link-count">53</span></a></li>
+    <li><a class="nav-link" href="std_logger.html"><span class="nav-link-name">logger</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_markdown.html"><span class="nav-link-name">markdown</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_net.html"><span class="nav-link-name">net</span><span class="nav-link-count">68</span></a></li>
+    <li><a class="nav-link" href="std_os.html"><span class="nav-link-name">os</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_os_error.html"><span class="nav-link-name">os.error</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_os_fd.html"><span class="nav-link-name">os.fd</span><span class="nav-link-count">45</span></a></li>
+    <li><a class="nav-link" href="std_os_fs.html"><span class="nav-link-name">os.fs</span><span class="nav-link-count">28</span></a></li>
+    <li><a class="nav-link" href="std_os_raw.html"><span class="nav-link-name">os.raw</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html"><span class="nav-link-name">os.raw.apple</span><span class="nav-link-count">93</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_bsd.html"><span class="nav-link-name">os.raw.bsd</span><span class="nav-link-count">87</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html"><span class="nav-link-name">os.raw.linux</span><span class="nav-link-count">93</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html"><span class="nav-link-name">os.raw.posix</span><span class="nav-link-count">139</span></a></li>
+    <li><a class="nav-link is-active" href="std_os_raw_wasi.html"><span class="nav-link-name">os.raw.wasi</span><span class="nav-link-count">83</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html"><span class="nav-link-name">os.raw.windows</span><span class="nav-link-count">47</span></a></li>
+    <li><a class="nav-link" href="std_path.html"><span class="nav-link-name">path</span><span class="nav-link-count">62</span></a></li>
+    <li><a class="nav-link" href="std_prelude.html"><span class="nav-link-name">prelude</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_process.html"><span class="nav-link-name">process</span><span class="nav-link-count">37</span></a></li>
+    <li><a class="nav-link" href="std_rand.html"><span class="nav-link-name">rand</span><span class="nav-link-count">34</span></a></li>
+    <li><a class="nav-link" href="std_semver.html"><span class="nav-link-name">semver</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_start.html"><span class="nav-link-name">start</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_string.html"><span class="nav-link-name">string</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_sync.html"><span class="nav-link-name">sync</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_sync_arc.html"><span class="nav-link-name">sync.arc</span><span class="nav-link-count">20</span></a></li>
+    <li><a class="nav-link" href="std_sync_barrier.html"><span class="nav-link-name">sync.barrier</span><span class="nav-link-count">5</span></a></li>
+    <li><a class="nav-link" href="std_sync_channel.html"><span class="nav-link-name">sync.channel</span><span class="nav-link-count">50</span></a></li>
+    <li><a class="nav-link" href="std_sync_condvar.html"><span class="nav-link-name">sync.condvar</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_sync_futex.html"><span class="nav-link-name">sync.futex</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_sync_latch.html"><span class="nav-link-name">sync.latch</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_sync_mpmc.html"><span class="nav-link-name">sync.mpmc</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_sync_mpsc.html"><span class="nav-link-name">sync.mpsc</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_sync_mutex.html"><span class="nav-link-name">sync.mutex</span><span class="nav-link-count">20</span></a></li>
+    <li><a class="nav-link" href="std_sync_once.html"><span class="nav-link-name">sync.once</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_sync_rc.html"><span class="nav-link-name">sync.rc</span><span class="nav-link-count">18</span></a></li>
+    <li><a class="nav-link" href="std_sync_rwlock.html"><span class="nav-link-name">sync.rwlock</span><span class="nav-link-count">25</span></a></li>
+    <li><a class="nav-link" href="std_sync_semaphore.html"><span class="nav-link-name">sync.semaphore</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_sync_signal_tree.html"><span class="nav-link-name">sync.signal_tree</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_sync_spsc.html"><span class="nav-link-name">sync.spsc</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_sync_stack.html"><span class="nav-link-name">sync.stack</span><span class="nav-link-count">16</span></a></li>
+    <li><a class="nav-link" href="std_sync_work_steal.html"><span class="nav-link-name">sync.work_steal</span><span class="nav-link-count">18</span></a></li>
+    <li><a class="nav-link" href="std_tensor.html"><span class="nav-link-name">tensor</span><span class="nav-link-count">57</span></a></li>
+    <li><a class="nav-link" href="std_term.html"><span class="nav-link-name">term</span><span class="nav-link-count">44</span></a></li>
+    <li><a class="nav-link" href="std_testing.html"><span class="nav-link-name">testing</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_thread.html"><span class="nav-link-name">thread</span><span class="nav-link-count">19</span></a></li>
+    <li><a class="nav-link" href="std_time.html"><span class="nav-link-name">time</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_ui.html"><span class="nav-link-name">ui</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_ui_a11y.html"><span class="nav-link-name">ui.a11y</span><span class="nav-link-count">24</span></a></li>
+    <li><a class="nav-link" href="std_ui_anim.html"><span class="nav-link-name">ui.anim</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_ui_annotated.html"><span class="nav-link-name">ui.annotated</span><span class="nav-link-count">43</span></a></li>
+    <li><a class="nav-link" href="std_ui_components.html"><span class="nav-link-name">ui.components</span><span class="nav-link-count">51</span></a></li>
+    <li><a class="nav-link" href="std_ui_doc.html"><span class="nav-link-name">ui.doc</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_ui_gesture.html"><span class="nav-link-name">ui.gesture</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_ui_inspector.html"><span class="nav-link-name">ui.inspector</span><span class="nav-link-count">23</span></a></li>
+    <li><a class="nav-link" href="std_ui_lifecycle.html"><span class="nav-link-name">ui.lifecycle</span><span class="nav-link-count">5</span></a></li>
+    <li><a class="nav-link" href="std_ui_navigation.html"><span class="nav-link-name">ui.navigation</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_ui_panel.html"><span class="nav-link-name">ui.panel</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform.html"><span class="nav-link-name">ui.platform</span><span class="nav-link-count">5</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_apple_a11y.html"><span class="nav-link-name">ui.platform.apple.a11y</span><span class="nav-link-count">4</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_apple_clipboard.html"><span class="nav-link-name">ui.platform.apple.clipboard</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_ios_clipboard.html"><span class="nav-link-name">ui.platform.ios.clipboard</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_windows_clipboard.html"><span class="nav-link-name">ui.platform.windows.clipboard</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_ui_preview.html"><span class="nav-link-name">ui.preview</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_ui_responsive.html"><span class="nav-link-name">ui.responsive</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.html"><span class="nav-link-name">ui.runtime</span><span class="nav-link-count">44</span></a></li>
+    <li><a class="nav-link" href="std_ui_shell.html"><span class="nav-link-name">ui.shell</span><span class="nav-link-count">33</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html"><span class="nav-link-name">ui.state</span><span class="nav-link-count">90</span></a></li>
+    <li><a class="nav-link" href="std_ui_storage.html"><span class="nav-link-name">ui.storage</span><span class="nav-link-count">3</span></a></li>
+    <li><a class="nav-link" href="std_ui_style.html"><span class="nav-link-name">ui.style</span><span class="nav-link-count">3</span></a></li>
+    <li><a class="nav-link" href="std_ui_task.html"><span class="nav-link-name">ui.task</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_ui_theme.html"><span class="nav-link-name">ui.theme</span><span class="nav-link-count">27</span></a></li>
+    <li><a class="nav-link" href="std_ui_virtual_list.html"><span class="nav-link-name">ui.virtual_list</span><span class="nav-link-count">28</span></a></li>
+    <li><a class="nav-link" href="std_ui_widgets.html"><span class="nav-link-name">ui.widgets</span><span class="nav-link-count">43</span></a></li>
+    <li><a class="nav-link" href="std_uuid.html"><span class="nav-link-name">uuid</span><span class="nav-link-count">41</span></a></li>
+    <li><a class="nav-link" href="std_window.html"><span class="nav-link-name">window</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_window_platform.html"><span class="nav-link-name">window.platform</span><span class="nav-link-count">1</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_android.html"><span class="nav-link-name">window.platform.android</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_apple.html"><span class="nav-link-name">window.platform.apple</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_ios.html"><span class="nav-link-name">window.platform.ios</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_linux.html"><span class="nav-link-name">window.platform.linux</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_web.html"><span class="nav-link-name">window.platform.web</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_windows.html"><span class="nav-link-name">window.platform.windows</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_types.html"><span class="nav-link-name">window.types</span><span class="nav-link-count">18</span></a></li>
+    <li><a class="nav-link" href="std_xml.html"><span class="nav-link-name">xml</span><span class="nav-link-count">62</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Package std</div>
+<div class="module-head-row"><h1><code>std.os.raw.wasi</code></h1><a class="src-link" href="src/std_os_raw_wasi.html" title="View full source file">source</a></div>
+<div class="lead">
+<p>Raw WASI Preview 1 (<code>wasi_snapshot_preview1</code>) ABI bindings for WebAssembly targets (<code>wasm32-unknown-wasi</code>).</p>
+<p>Every WASI function returns a <code>u16</code> errno value directly (<code>ERRNO_SUCCESS == 0</code>), avoiding thread-local <code>errno</code> globals.</p>
+</div>
+<section class="dir-section" id="sec-structs">
+  <div class="section-divider">Structs</div>
+  <div class="item-dir">
+    <div class="item-dir-row">
+      <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_os_raw_wasi.struct.Iovec.html">Iovec</a></span><span class="item-dir-meta">2 fields</span></div>
+      <div class="item-dir-summary">WASI scatter/gather I/O vector (<code>ciovec</code> / <code>iovec</code>).</div>
+    </div>
+    <div class="item-dir-row">
+      <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_os_raw_wasi.struct.Filestat.html">Filestat</a></span><span class="item-dir-meta">8 fields</span></div>
+      <div class="item-dir-summary">WASI file metadata (<code>filestat</code>, 64 bytes).</div>
+    </div>
+    <div class="item-dir-row">
+      <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_os_raw_wasi.struct.Prestat.html">Prestat</a></span><span class="item-dir-meta">2 fields</span></div>
+      <div class="item-dir-summary">WASI preopened descriptor info (<code>prestat</code>).</div>
+    </div>
+    <div class="item-dir-row">
+      <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_os_raw_wasi.struct.SubscriptionClock.html">SubscriptionClock</a></span><span class="item-dir-meta">6 fields</span></div>
+      <div class="item-dir-summary">WASI <code>poll_oneoff</code> clock subscription (<code>subscription</code>, 48 bytes).</div>
+    </div>
+    <div class="item-dir-row">
+      <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_os_raw_wasi.struct.Subscription.html">Subscription</a></span><span class="item-dir-meta">9 fields</span></div>
+      <div class="item-dir-summary">WASI <code>poll_oneoff</code> unified 48-byte subscription (<code>subscription</code>), supporting both clock (<code>EVENTTYPE_CLOCK</code>) and FD readiness (<code>EVENTTYPE_FD_READ</code> / <code>EVENTTYPE_FD_WRITE</code>).</div>
+    </div>
+    <div class="item-dir-row">
+      <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_os_raw_wasi.struct.Event.html">Event</a></span><span class="item-dir-meta">5 fields</span></div>
+      <div class="item-dir-summary">WASI <code>poll_oneoff</code> output event (<code>event</code>, 32 bytes).</div>
+    </div>
+  </div>
+</section>
+<div class="section-divider" id="sec-functions">Functions</div>
+<section class="item" id="fn-fdRead-7832">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>fdRead</code> <span class="badge" data-badge="unsafe">@unsafe</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-fdRead-7832" aria-label="Link to fdRead">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L234-L236" title="Jump to source (L234)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@noexit</span>
+<span class="tok-fn">fdRead</span> :: <span class="tok-kw">fn</span>(
+    fd: <span class="tok-type">i32</span>,
+    iovs: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_os_raw_wasi.struct.Iovec.html">Iovec</a>),
+    iovsLen: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    nread: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>),
+) -&gt; <span class="tok-type">u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reads from <code>fd</code> into scatter/gather <code>iovs</code>, writing bytes read to <code>nread</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>iovs</code> must point to <code>iovsLen</code> valid writable <a href="std_os_raw_wasi.struct.Iovec.html"><code>Iovec</code></a> descriptors and <code>nread</code> must be valid.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-fdWrite-7833">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>fdWrite</code> <span class="badge" data-badge="unsafe">@unsafe</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-fdWrite-7833" aria-label="Link to fdWrite">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L242-L244" title="Jump to source (L242)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@noexit</span>
+<span class="tok-fn">fdWrite</span> :: <span class="tok-kw">fn</span>(
+    fd: <span class="tok-type">i32</span>,
+    iovs: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_os_raw_wasi.struct.Iovec.html">Iovec</a>),
+    iovsLen: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    nwritten: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>),
+) -&gt; <span class="tok-type">u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Writes to <code>fd</code> from scatter/gather <code>iovs</code>, writing bytes written to <code>nwritten</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>iovs</code> must point to <code>iovsLen</code> valid readable <a href="std_os_raw_wasi.struct.Iovec.html"><code>Iovec</code></a> descriptors and <code>nwritten</code> must be valid.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-fdPread-7834">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>fdPread</code> <span class="badge" data-badge="unsafe">@unsafe</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-fdPread-7834" aria-label="Link to fdPread">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L250-L252" title="Jump to source (L250)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@noexit</span>
+<span class="tok-fn">fdPread</span> :: <span class="tok-kw">fn</span>(
+    fd: <span class="tok-type">i32</span>,
+    iovs: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_os_raw_wasi.struct.Iovec.html">Iovec</a>),
+    iovsLen: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    offset: <span class="tok-type">u64</span>,
+    nread: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>),
+) -&gt; <span class="tok-type">u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reads from <code>fd</code> at <code>offset</code> without updating the cursor.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>iovs</code> must point to <code>iovsLen</code> valid writable <a href="std_os_raw_wasi.struct.Iovec.html"><code>Iovec</code></a> descriptors and <code>nread</code> must be valid.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-fdPwrite-7835">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>fdPwrite</code> <span class="badge" data-badge="unsafe">@unsafe</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-fdPwrite-7835" aria-label="Link to fdPwrite">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L258-L266" title="Jump to source (L258)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@noexit</span>
+<span class="tok-fn">fdPwrite</span> :: <span class="tok-kw">fn</span>(
+    fd: <span class="tok-type">i32</span>,
+    iovs: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_os_raw_wasi.struct.Iovec.html">Iovec</a>),
+    iovsLen: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    offset: <span class="tok-type">u64</span>,
+    nwritten: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>),
+) -&gt; <span class="tok-type">u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Writes to <code>fd</code> at <code>offset</code> without updating the cursor.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>iovs</code> must point to <code>iovsLen</code> valid readable <a href="std_os_raw_wasi.struct.Iovec.html"><code>Iovec</code></a> descriptors and <code>nwritten</code> must be valid.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-fdSeek-7836">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>fdSeek</code> <span class="badge" data-badge="unsafe">@unsafe</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-fdSeek-7836" aria-label="Link to fdSeek">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L272-L274" title="Jump to source (L272)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@noexit</span>
+<span class="tok-fn">fdSeek</span> :: <span class="tok-kw">fn</span>(fd: <span class="tok-type">i32</span>, offset: <span class="tok-type">i64</span>, whence: <span class="tok-type">u8</span>, newoffset: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u64</span>)) -&gt; <span class="tok-type">u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Seeks <code>fd</code> by <code>offset</code> from <code>whence</code>, writing the new offset to <code>newoffset</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>newoffset</code> must point to valid writable <code>u64</code> storage.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-fdClose-7837">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>fdClose</code> <span class="badge" data-badge="unsafe">@unsafe</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-fdClose-7837" aria-label="Link to fdClose">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L280-L282" title="Jump to source (L280)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@noexit</span>
+<span class="tok-fn">fdClose</span> :: <span class="tok-kw">fn</span>(fd: <span class="tok-type">i32</span>) -&gt; <span class="tok-type">u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Closes <code>fd</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>fd</code> must be a valid open WASI descriptor not closed twice.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-fdSync-7838">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>fdSync</code> <span class="badge" data-badge="unsafe">@unsafe</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-fdSync-7838" aria-label="Link to fdSync">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L288-L290" title="Jump to source (L288)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@noexit</span>
+<span class="tok-fn">fdSync</span> :: <span class="tok-kw">fn</span>(fd: <span class="tok-type">i32</span>) -&gt; <span class="tok-type">u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Synchronizes data and metadata of <code>fd</code> to stable storage.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>fd</code> must be a valid open WASI descriptor.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-fdFilestatSetSize-7839">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>fdFilestatSetSize</code> <span class="badge" data-badge="unsafe">@unsafe</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-fdFilestatSetSize-7839" aria-label="Link to fdFilestatSetSize">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L296-L298" title="Jump to source (L296)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@noexit</span>
+<span class="tok-fn">fdFilestatSetSize</span> :: <span class="tok-kw">fn</span>(fd: <span class="tok-type">i32</span>, size: <span class="tok-type">u64</span>) -&gt; <span class="tok-type">u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Truncates or extends <code>fd</code> to <code>size</code> bytes.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>fd</code> must be a valid open writable WASI descriptor.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-fdFilestatGet-7840">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>fdFilestatGet</code> <span class="badge" data-badge="unsafe">@unsafe</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-fdFilestatGet-7840" aria-label="Link to fdFilestatGet">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L304-L306" title="Jump to source (L304)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@noexit</span>
+<span class="tok-fn">fdFilestatGet</span> :: <span class="tok-kw">fn</span>(fd: <span class="tok-type">i32</span>, buf: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_os_raw_wasi.struct.Filestat.html">Filestat</a>)) -&gt; <span class="tok-type">u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Queries <a href="std_os_raw_wasi.struct.Filestat.html"><code>Filestat</code></a> metadata for open descriptor <code>fd</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>buf</code> must point to writable <a href="std_os_raw_wasi.struct.Filestat.html"><code>Filestat</code></a> storage.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-fdPrestatGet-7841">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>fdPrestatGet</code> <span class="badge" data-badge="unsafe">@unsafe</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-fdPrestatGet-7841" aria-label="Link to fdPrestatGet">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L312-L314" title="Jump to source (L312)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@noexit</span>
+<span class="tok-fn">fdPrestatGet</span> :: <span class="tok-kw">fn</span>(fd: <span class="tok-type">i32</span>, buf: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_os_raw_wasi.struct.Prestat.html">Prestat</a>)) -&gt; <span class="tok-type">u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Queries preopened directory metadata for <code>fd</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>buf</code> must point to writable <a href="std_os_raw_wasi.struct.Prestat.html"><code>Prestat</code></a> storage.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-fdPrestatDirName-7842">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>fdPrestatDirName</code> <span class="badge" data-badge="unsafe">@unsafe</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-fdPrestatDirName-7842" aria-label="Link to fdPrestatDirName">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L320-L322" title="Jump to source (L320)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@noexit</span>
+<span class="tok-fn">fdPrestatDirName</span> :: <span class="tok-kw">fn</span>(fd: <span class="tok-type">i32</span>, path: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>), pathLen: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <span class="tok-type">u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Writes the preopened directory name of <code>fd</code> into <code>path</code> of length <code>pathLen</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>path</code> must be valid for writes of at least <code>pathLen</code> bytes.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-pathOpen-7843">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>pathOpen</code> <span class="badge" data-badge="unsafe">@unsafe</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-pathOpen-7843" aria-label="Link to pathOpen">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L328-L340" title="Jump to source (L328)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@noexit</span>
+<span class="tok-fn">pathOpen</span> :: <span class="tok-kw">fn</span>(
+    dirfd: <span class="tok-type">i32</span>,
+    dirflags: <span class="tok-type">u32</span>,
+    path: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>),
+    pathLen: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    oflags: <span class="tok-type">u16</span>,
+    fsRightsBase: <span class="tok-type">u64</span>,
+    fsRightsInheriting: <span class="tok-type">u64</span>,
+    fdflags: <span class="tok-type">u16</span>,
+    openedFd: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">i32</span>),
+) -&gt; <span class="tok-type">u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Opens a file or directory relative to directory descriptor <code>dirfd</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>path</code> must be readable for <code>pathLen</code> bytes and <code>openedFd</code> must be writable.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-pathFilestatGet-7844">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>pathFilestatGet</code> <span class="badge" data-badge="unsafe">@unsafe</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-pathFilestatGet-7844" aria-label="Link to pathFilestatGet">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L346-L354" title="Jump to source (L346)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@noexit</span>
+<span class="tok-fn">pathFilestatGet</span> :: <span class="tok-kw">fn</span>(
+    dirfd: <span class="tok-type">i32</span>,
+    flags: <span class="tok-type">u32</span>,
+    path: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>),
+    pathLen: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    buf: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_os_raw_wasi.struct.Filestat.html">Filestat</a>),
+) -&gt; <span class="tok-type">u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Queries <a href="std_os_raw_wasi.struct.Filestat.html"><code>Filestat</code></a> metadata of <code>path</code> relative to <code>dirfd</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>path</code> must be readable for <code>pathLen</code> bytes and <code>buf</code> must be writable.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-pathCreateDirectory-7845">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>pathCreateDirectory</code> <span class="badge" data-badge="unsafe">@unsafe</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-pathCreateDirectory-7845" aria-label="Link to pathCreateDirectory">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L360-L362" title="Jump to source (L360)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@noexit</span>
+<span class="tok-fn">pathCreateDirectory</span> :: <span class="tok-kw">fn</span>(dirfd: <span class="tok-type">i32</span>, path: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>), pathLen: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <span class="tok-type">u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates a directory at <code>path</code> relative to <code>dirfd</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>path</code> must be readable for <code>pathLen</code> bytes.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-pathRemoveDirectory-7846">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>pathRemoveDirectory</code> <span class="badge" data-badge="unsafe">@unsafe</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-pathRemoveDirectory-7846" aria-label="Link to pathRemoveDirectory">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L368-L370" title="Jump to source (L368)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@noexit</span>
+<span class="tok-fn">pathRemoveDirectory</span> :: <span class="tok-kw">fn</span>(dirfd: <span class="tok-type">i32</span>, path: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>), pathLen: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <span class="tok-type">u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Removes an empty directory at <code>path</code> relative to <code>dirfd</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>path</code> must be readable for <code>pathLen</code> bytes.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-pathUnlinkFile-7847">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>pathUnlinkFile</code> <span class="badge" data-badge="unsafe">@unsafe</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-pathUnlinkFile-7847" aria-label="Link to pathUnlinkFile">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L376-L378" title="Jump to source (L376)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@noexit</span>
+<span class="tok-fn">pathUnlinkFile</span> :: <span class="tok-kw">fn</span>(dirfd: <span class="tok-type">i32</span>, path: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>), pathLen: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <span class="tok-type">u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Unlinks a file or symlink at <code>path</code> relative to <code>dirfd</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>path</code> must be readable for <code>pathLen</code> bytes.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-pathRename-7848">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>pathRename</code> <span class="badge" data-badge="unsafe">@unsafe</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-pathRename-7848" aria-label="Link to pathRename">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L384-L393" title="Jump to source (L384)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@noexit</span>
+<span class="tok-fn">pathRename</span> :: <span class="tok-kw">fn</span>(
+    oldFd: <span class="tok-type">i32</span>,
+    oldPath: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>),
+    oldPathLen: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    newFd: <span class="tok-type">i32</span>,
+    newPath: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>),
+    newPathLen: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+) -&gt; <span class="tok-type">u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Renames a path relative to <code>oldFd</code> to a path relative to <code>newFd</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>oldPath</code> and <code>newPath</code> must be readable for their respective lengths.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-clockTimeGet-7849">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>clockTimeGet</code> <span class="badge" data-badge="unsafe">@unsafe</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-clockTimeGet-7849" aria-label="Link to clockTimeGet">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L399-L401" title="Jump to source (L399)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@noexit</span>
+<span class="tok-fn">clockTimeGet</span> :: <span class="tok-kw">fn</span>(clockId: <span class="tok-type">u32</span>, precision: <span class="tok-type">u64</span>, time: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u64</span>)) -&gt; <span class="tok-type">u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Queries the current time in nanoseconds of clock <code>clockId</code> into <code>time</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>time</code> must point to writable <code>u64</code> storage.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-pollOneoff-7850">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>pollOneoff</code> <span class="badge" data-badge="unsafe">@unsafe</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-pollOneoff-7850" aria-label="Link to pollOneoff">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L407-L414" title="Jump to source (L407)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@noexit</span>
+<span class="tok-fn">pollOneoff</span> :: <span class="tok-kw">fn</span>(
+    inSub: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_os_raw_wasi.struct.SubscriptionClock.html">SubscriptionClock</a>),
+    outEv: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_os_raw_wasi.struct.Event.html">Event</a>),
+    nsubscriptions: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    nevents: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>),
+) -&gt; <span class="tok-type">u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Waits for one or more WASI subscriptions (used for monotonic sleep).</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>inSub</code>, <code>outEv</code>, and <code>nevents</code> must point to valid memory for <code>nsubscriptions</code> items.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-pollOneoffMany-7851">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>pollOneoffMany</code> <span class="badge" data-badge="unsafe">@unsafe</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-pollOneoffMany-7851" aria-label="Link to pollOneoffMany">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L420-L428" title="Jump to source (L420)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@noexit</span>
+<span class="tok-attr">@import</span>(name = <span class="tok-str">&quot;poll_oneoff&quot;</span>)
+<span class="tok-fn">pollOneoffMany</span> :: <span class="tok-kw">fn</span>(
+    inSubs: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_os_raw_wasi.struct.Subscription.html">Subscription</a>),
+    outEvs: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_os_raw_wasi.struct.Event.html">Event</a>),
+    nsubscriptions: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    nevents: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>),
+) -&gt; <span class="tok-type">u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Waits for one or more WASI clock and/or FD readiness subscriptions (<code>poll_oneoff</code>).</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>inSubs</code>, <code>outEvs</code>, and <code>nevents</code> must point to valid memory for <code>nsubscriptions</code> items.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-environSizesGet-7852">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>environSizesGet</code> <span class="badge" data-badge="unsafe">@unsafe</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-environSizesGet-7852" aria-label="Link to environSizesGet">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L434-L436" title="Jump to source (L434)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@noexit</span>
+<span class="tok-fn">environSizesGet</span> :: <span class="tok-kw">fn</span>(count: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>), bufSize: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)) -&gt; <span class="tok-type">u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Queries the count and total byte size of WASI environment variables.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>count</code> and <code>bufSize</code> must point to writable <code>usize</code> storage.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-environGet-7853">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>environGet</code> <span class="badge" data-badge="unsafe">@unsafe</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-environGet-7853" aria-label="Link to environGet">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L442-L444" title="Jump to source (L442)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@noexit</span>
+<span class="tok-fn">environGet</span> :: <span class="tok-kw">fn</span>(environ: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>)), environBuf: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>)) -&gt; <span class="tok-type">u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Copies WASI environment variable pointers into <code>environ</code> and NUL-terminated bytes into <code>environBuf</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>environ</code> and <code>environBuf</code> must be large enough for the sizes returned by <a href="#fn-environSizesGet-7852"><code>environSizesGet</code></a>.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-procExit-7854">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>procExit</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-procExit-7854" aria-label="Link to procExit">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L450-L451" title="Jump to source (L450)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-fn">procExit</span> :: <span class="tok-kw">fn</span>(rval: <span class="tok-type">u32</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-never-2211">never</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Terminates the WASI process with exit code <code>rval</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>Never returns; skips destructors.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-randomGet-7855">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>randomGet</code> <span class="badge" data-badge="unsafe">@unsafe</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-randomGet-7855" aria-label="Link to randomGet">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L457-L459" title="Jump to source (L457)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@noexit</span>
+<span class="tok-fn">randomGet</span> :: <span class="tok-kw">fn</span>(buf: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>), bufLen: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <span class="tok-type">u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Fills <code>buf</code> with <code>bufLen</code> cryptographically secure random bytes.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>buf</code> must be valid for writes of <code>bufLen</code> bytes.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-schedYield-7856">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>schedYield</code> <span class="badge" data-badge="unsafe">@unsafe</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-schedYield-7856" aria-label="Link to schedYield">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L465-L467" title="Jump to source (L465)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@noexit</span>
+<span class="tok-fn">schedYield</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Temporarily yields execution of the calling thread (<code>sched_yield</code>).</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>Always safe to invoke on WASI targets.</p></div>
+  </div>
+</section>
+<div class="section-divider" id="sec-constants">Constants &amp; Types</div>
+<section class="item" id="const-STDIN_FILENO-7774">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>STDIN_FILENO</code><a class="anchor-link" href="#const-STDIN_FILENO-7774" aria-label="Link to STDIN_FILENO">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L17" title="Jump to source (L17)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">STDIN_FILENO</span> :: <span class="tok-num">0i32</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Standard input file descriptor (<code>0</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-STDOUT_FILENO-7775">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>STDOUT_FILENO</code><a class="anchor-link" href="#const-STDOUT_FILENO-7775" aria-label="Link to STDOUT_FILENO">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L19" title="Jump to source (L19)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">STDOUT_FILENO</span> :: <span class="tok-num">1i32</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Standard output file descriptor (<code>1</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-STDERR_FILENO-7776">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>STDERR_FILENO</code><a class="anchor-link" href="#const-STDERR_FILENO-7776" aria-label="Link to STDERR_FILENO">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L21" title="Jump to source (L21)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">STDERR_FILENO</span> :: <span class="tok-num">2i32</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Standard error file descriptor (<code>2</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-ERRNO_SUCCESS-7777">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>ERRNO_SUCCESS</code><a class="anchor-link" href="#const-ERRNO_SUCCESS-7777" aria-label="Link to ERRNO_SUCCESS">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L26" title="Jump to source (L26)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">ERRNO_SUCCESS</span> :: <span class="tok-num">0u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>No error occurred (<code>ESUCCESS</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-ERRNO_ACCES-7778">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>ERRNO_ACCES</code><a class="anchor-link" href="#const-ERRNO_ACCES-7778" aria-label="Link to ERRNO_ACCES">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L28" title="Jump to source (L28)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">ERRNO_ACCES</span> :: <span class="tok-num">2u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Permission denied (<code>EACCES</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-ERRNO_AGAIN-7779">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>ERRNO_AGAIN</code><a class="anchor-link" href="#const-ERRNO_AGAIN-7779" aria-label="Link to ERRNO_AGAIN">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L30" title="Jump to source (L30)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">ERRNO_AGAIN</span> :: <span class="tok-num">6u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Resource unavailable, or operation would block (<code>EAGAIN</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-ERRNO_BADF-7780">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>ERRNO_BADF</code><a class="anchor-link" href="#const-ERRNO_BADF-7780" aria-label="Link to ERRNO_BADF">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L32" title="Jump to source (L32)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">ERRNO_BADF</span> :: <span class="tok-num">8u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Bad file descriptor (<code>EBADF</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-ERRNO_BUSY-7781">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>ERRNO_BUSY</code><a class="anchor-link" href="#const-ERRNO_BUSY-7781" aria-label="Link to ERRNO_BUSY">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L34" title="Jump to source (L34)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">ERRNO_BUSY</span> :: <span class="tok-num">10u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Device or resource busy (<code>EBUSY</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-ERRNO_EXIST-7782">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>ERRNO_EXIST</code><a class="anchor-link" href="#const-ERRNO_EXIST-7782" aria-label="Link to ERRNO_EXIST">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L36" title="Jump to source (L36)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">ERRNO_EXIST</span> :: <span class="tok-num">20u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>File exists (<code>EEXIST</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-ERRNO_INTR-7783">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>ERRNO_INTR</code><a class="anchor-link" href="#const-ERRNO_INTR-7783" aria-label="Link to ERRNO_INTR">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L38" title="Jump to source (L38)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">ERRNO_INTR</span> :: <span class="tok-num">27u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Interrupted function (<code>EINTR</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-ERRNO_INVAL-7784">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>ERRNO_INVAL</code><a class="anchor-link" href="#const-ERRNO_INVAL-7784" aria-label="Link to ERRNO_INVAL">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L40" title="Jump to source (L40)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">ERRNO_INVAL</span> :: <span class="tok-num">28u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Invalid argument (<code>EINVAL</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-ERRNO_IO-7785">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>ERRNO_IO</code><a class="anchor-link" href="#const-ERRNO_IO-7785" aria-label="Link to ERRNO_IO">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L42" title="Jump to source (L42)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">ERRNO_IO</span> :: <span class="tok-num">29u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>I/O error (<code>EIO</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-ERRNO_ISDIR-7786">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>ERRNO_ISDIR</code><a class="anchor-link" href="#const-ERRNO_ISDIR-7786" aria-label="Link to ERRNO_ISDIR">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L44" title="Jump to source (L44)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">ERRNO_ISDIR</span> :: <span class="tok-num">31u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Is a directory (<code>EISDIR</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-ERRNO_NAMETOOLONG-7787">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>ERRNO_NAMETOOLONG</code><a class="anchor-link" href="#const-ERRNO_NAMETOOLONG-7787" aria-label="Link to ERRNO_NAMETOOLONG">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L46" title="Jump to source (L46)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">ERRNO_NAMETOOLONG</span> :: <span class="tok-num">37u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Filename too long (<code>ENAMETOOLONG</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-ERRNO_NOENT-7788">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>ERRNO_NOENT</code><a class="anchor-link" href="#const-ERRNO_NOENT-7788" aria-label="Link to ERRNO_NOENT">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L48" title="Jump to source (L48)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">ERRNO_NOENT</span> :: <span class="tok-num">44u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>No such file or directory (<code>ENOENT</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-ERRNO_NOMEM-7789">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>ERRNO_NOMEM</code><a class="anchor-link" href="#const-ERRNO_NOMEM-7789" aria-label="Link to ERRNO_NOMEM">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L50" title="Jump to source (L50)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">ERRNO_NOMEM</span> :: <span class="tok-num">48u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Not enough space (<code>ENOMEM</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-ERRNO_NOSPC-7790">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>ERRNO_NOSPC</code><a class="anchor-link" href="#const-ERRNO_NOSPC-7790" aria-label="Link to ERRNO_NOSPC">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L52" title="Jump to source (L52)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">ERRNO_NOSPC</span> :: <span class="tok-num">51u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>No space left on device (<code>ENOSPC</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-ERRNO_NOSYS-7791">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>ERRNO_NOSYS</code><a class="anchor-link" href="#const-ERRNO_NOSYS-7791" aria-label="Link to ERRNO_NOSYS">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L54" title="Jump to source (L54)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">ERRNO_NOSYS</span> :: <span class="tok-num">52u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Function not supported (<code>ENOSYS</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-ERRNO_NOTDIR-7792">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>ERRNO_NOTDIR</code><a class="anchor-link" href="#const-ERRNO_NOTDIR-7792" aria-label="Link to ERRNO_NOTDIR">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L56" title="Jump to source (L56)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">ERRNO_NOTDIR</span> :: <span class="tok-num">54u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Not a directory (<code>ENOTDIR</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-ERRNO_NOTEMPTY-7793">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>ERRNO_NOTEMPTY</code><a class="anchor-link" href="#const-ERRNO_NOTEMPTY-7793" aria-label="Link to ERRNO_NOTEMPTY">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L58" title="Jump to source (L58)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">ERRNO_NOTEMPTY</span> :: <span class="tok-num">55u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Directory not empty (<code>ENOTEMPTY</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-ERRNO_NOTSUP-7794">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>ERRNO_NOTSUP</code><a class="anchor-link" href="#const-ERRNO_NOTSUP-7794" aria-label="Link to ERRNO_NOTSUP">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L60" title="Jump to source (L60)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">ERRNO_NOTSUP</span> :: <span class="tok-num">58u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Not supported (<code>ENOTSUP</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-ERRNO_PERM-7795">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>ERRNO_PERM</code><a class="anchor-link" href="#const-ERRNO_PERM-7795" aria-label="Link to ERRNO_PERM">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L62" title="Jump to source (L62)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">ERRNO_PERM</span> :: <span class="tok-num">63u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Operation not permitted (<code>EPERM</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-ERRNO_PIPE-7796">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>ERRNO_PIPE</code><a class="anchor-link" href="#const-ERRNO_PIPE-7796" aria-label="Link to ERRNO_PIPE">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L64" title="Jump to source (L64)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">ERRNO_PIPE</span> :: <span class="tok-num">64u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Broken pipe (<code>EPIPE</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-ERRNO_ROFS-7797">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>ERRNO_ROFS</code><a class="anchor-link" href="#const-ERRNO_ROFS-7797" aria-label="Link to ERRNO_ROFS">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L66" title="Jump to source (L66)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">ERRNO_ROFS</span> :: <span class="tok-num">69u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Read-only file system (<code>EROFS</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-ERRNO_TIMEDOUT-7798">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>ERRNO_TIMEDOUT</code><a class="anchor-link" href="#const-ERRNO_TIMEDOUT-7798" aria-label="Link to ERRNO_TIMEDOUT">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L68" title="Jump to source (L68)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">ERRNO_TIMEDOUT</span> :: <span class="tok-num">73u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Connection timed out (<code>ETIMEDOUT</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-ERRNO_XDEV-7799">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>ERRNO_XDEV</code><a class="anchor-link" href="#const-ERRNO_XDEV-7799" aria-label="Link to ERRNO_XDEV">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L70" title="Jump to source (L70)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">ERRNO_XDEV</span> :: <span class="tok-num">75u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Cross-device link (<code>EXDEV</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-ERRNO_NOTCAPABLE-7800">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>ERRNO_NOTCAPABLE</code><a class="anchor-link" href="#const-ERRNO_NOTCAPABLE-7800" aria-label="Link to ERRNO_NOTCAPABLE">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L72" title="Jump to source (L72)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">ERRNO_NOTCAPABLE</span> :: <span class="tok-num">76u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Capabilities insufficient (<code>ENOTCAPABLE</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-CLOCKID_REALTIME-7801">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>CLOCKID_REALTIME</code><a class="anchor-link" href="#const-CLOCKID_REALTIME-7801" aria-label="Link to CLOCKID_REALTIME">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L77" title="Jump to source (L77)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">CLOCKID_REALTIME</span> :: <span class="tok-num">0u32</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Realtime wall-clock (<code>CLOCKID_REALTIME</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-CLOCKID_MONOTONIC-7802">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>CLOCKID_MONOTONIC</code><a class="anchor-link" href="#const-CLOCKID_MONOTONIC-7802" aria-label="Link to CLOCKID_MONOTONIC">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L79" title="Jump to source (L79)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">CLOCKID_MONOTONIC</span> :: <span class="tok-num">1u32</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Monotonic steady clock (<code>CLOCKID_MONOTONIC</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-WHENCE_SET-7803">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>WHENCE_SET</code><a class="anchor-link" href="#const-WHENCE_SET-7803" aria-label="Link to WHENCE_SET">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L82" title="Jump to source (L82)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">WHENCE_SET</span> :: <span class="tok-num">0u8</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Seek relative to start of file (<code>WHENCE_SET</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-WHENCE_CUR-7804">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>WHENCE_CUR</code><a class="anchor-link" href="#const-WHENCE_CUR-7804" aria-label="Link to WHENCE_CUR">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L84" title="Jump to source (L84)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">WHENCE_CUR</span> :: <span class="tok-num">1u8</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Seek relative to current position (<code>WHENCE_CUR</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-WHENCE_END-7805">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>WHENCE_END</code><a class="anchor-link" href="#const-WHENCE_END-7805" aria-label="Link to WHENCE_END">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L86" title="Jump to source (L86)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">WHENCE_END</span> :: <span class="tok-num">2u8</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Seek relative to end of file (<code>WHENCE_END</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-FILETYPE_UNKNOWN-7806">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>FILETYPE_UNKNOWN</code><a class="anchor-link" href="#const-FILETYPE_UNKNOWN-7806" aria-label="Link to FILETYPE_UNKNOWN">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L89" title="Jump to source (L89)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">FILETYPE_UNKNOWN</span> :: <span class="tok-num">0u8</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>WASI file type: unknown.</p>
+  </div>
+</section>
+<section class="item" id="const-FILETYPE_BLOCK_DEVICE-7807">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>FILETYPE_BLOCK_DEVICE</code><a class="anchor-link" href="#const-FILETYPE_BLOCK_DEVICE-7807" aria-label="Link to FILETYPE_BLOCK_DEVICE">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L91" title="Jump to source (L91)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">FILETYPE_BLOCK_DEVICE</span> :: <span class="tok-num">1u8</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>WASI file type: block device.</p>
+  </div>
+</section>
+<section class="item" id="const-FILETYPE_CHARACTER_DEVICE-7808">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>FILETYPE_CHARACTER_DEVICE</code><a class="anchor-link" href="#const-FILETYPE_CHARACTER_DEVICE-7808" aria-label="Link to FILETYPE_CHARACTER_DEVICE">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L93" title="Jump to source (L93)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">FILETYPE_CHARACTER_DEVICE</span> :: <span class="tok-num">2u8</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>WASI file type: character device.</p>
+  </div>
+</section>
+<section class="item" id="const-FILETYPE_DIRECTORY-7809">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>FILETYPE_DIRECTORY</code><a class="anchor-link" href="#const-FILETYPE_DIRECTORY-7809" aria-label="Link to FILETYPE_DIRECTORY">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L95" title="Jump to source (L95)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">FILETYPE_DIRECTORY</span> :: <span class="tok-num">3u8</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>WASI file type: directory.</p>
+  </div>
+</section>
+<section class="item" id="const-FILETYPE_REGULAR_FILE-7810">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>FILETYPE_REGULAR_FILE</code><a class="anchor-link" href="#const-FILETYPE_REGULAR_FILE-7810" aria-label="Link to FILETYPE_REGULAR_FILE">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L97" title="Jump to source (L97)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">FILETYPE_REGULAR_FILE</span> :: <span class="tok-num">4u8</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>WASI file type: regular file.</p>
+  </div>
+</section>
+<section class="item" id="const-FILETYPE_SOCKET_DGRAM-7811">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>FILETYPE_SOCKET_DGRAM</code><a class="anchor-link" href="#const-FILETYPE_SOCKET_DGRAM-7811" aria-label="Link to FILETYPE_SOCKET_DGRAM">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L99" title="Jump to source (L99)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">FILETYPE_SOCKET_DGRAM</span> :: <span class="tok-num">5u8</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>WASI file type: datagram socket.</p>
+  </div>
+</section>
+<section class="item" id="const-FILETYPE_SOCKET_STREAM-7812">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>FILETYPE_SOCKET_STREAM</code><a class="anchor-link" href="#const-FILETYPE_SOCKET_STREAM-7812" aria-label="Link to FILETYPE_SOCKET_STREAM">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L101" title="Jump to source (L101)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">FILETYPE_SOCKET_STREAM</span> :: <span class="tok-num">6u8</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>WASI file type: stream socket.</p>
+  </div>
+</section>
+<section class="item" id="const-FILETYPE_SYMBOLIC_LINK-7813">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>FILETYPE_SYMBOLIC_LINK</code><a class="anchor-link" href="#const-FILETYPE_SYMBOLIC_LINK-7813" aria-label="Link to FILETYPE_SYMBOLIC_LINK">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L103" title="Jump to source (L103)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">FILETYPE_SYMBOLIC_LINK</span> :: <span class="tok-num">7u8</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>WASI file type: symbolic link.</p>
+  </div>
+</section>
+<section class="item" id="const-LOOKUPFLAGS_SYMLINK_FOLLOW-7814">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>LOOKUPFLAGS_SYMLINK_FOLLOW</code><a class="anchor-link" href="#const-LOOKUPFLAGS_SYMLINK_FOLLOW-7814" aria-label="Link to LOOKUPFLAGS_SYMLINK_FOLLOW">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L106" title="Jump to source (L106)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">LOOKUPFLAGS_SYMLINK_FOLLOW</span> :: <span class="tok-num">1u32</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Follow symbolic links during path lookup (<code>LOOKUPFLAGS_SYMLINK_FOLLOW</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-OFLAGS_CREAT-7815">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>OFLAGS_CREAT</code><a class="anchor-link" href="#const-OFLAGS_CREAT-7815" aria-label="Link to OFLAGS_CREAT">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L109" title="Jump to source (L109)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">OFLAGS_CREAT</span> :: <span class="tok-num">1u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Create file if it does not exist (<code>OFLAGS_CREAT</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-OFLAGS_DIRECTORY-7816">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>OFLAGS_DIRECTORY</code><a class="anchor-link" href="#const-OFLAGS_DIRECTORY-7816" aria-label="Link to OFLAGS_DIRECTORY">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L111" title="Jump to source (L111)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">OFLAGS_DIRECTORY</span> :: <span class="tok-num">2u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Fail if not a directory (<code>OFLAGS_DIRECTORY</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-OFLAGS_EXCL-7817">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>OFLAGS_EXCL</code><a class="anchor-link" href="#const-OFLAGS_EXCL-7817" aria-label="Link to OFLAGS_EXCL">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L113" title="Jump to source (L113)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">OFLAGS_EXCL</span> :: <span class="tok-num">4u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Fail if file already exists (<code>OFLAGS_EXCL</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-OFLAGS_TRUNC-7818">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>OFLAGS_TRUNC</code><a class="anchor-link" href="#const-OFLAGS_TRUNC-7818" aria-label="Link to OFLAGS_TRUNC">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L115" title="Jump to source (L115)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">OFLAGS_TRUNC</span> :: <span class="tok-num">8u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Truncate file to size 0 (<code>OFLAGS_TRUNC</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-FDFLAGS_APPEND-7819">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>FDFLAGS_APPEND</code><a class="anchor-link" href="#const-FDFLAGS_APPEND-7819" aria-label="Link to FDFLAGS_APPEND">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L118" title="Jump to source (L118)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">FDFLAGS_APPEND</span> :: <span class="tok-num">1u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Append mode (<code>FDFLAGS_APPEND</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-FDFLAGS_NONBLOCK-7820">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>FDFLAGS_NONBLOCK</code><a class="anchor-link" href="#const-FDFLAGS_NONBLOCK-7820" aria-label="Link to FDFLAGS_NONBLOCK">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L120" title="Jump to source (L120)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">FDFLAGS_NONBLOCK</span> :: <span class="tok-num">4u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Non-blocking mode (<code>FDFLAGS_NONBLOCK</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-FDFLAGS_SYNC-7821">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>FDFLAGS_SYNC</code><a class="anchor-link" href="#const-FDFLAGS_SYNC-7821" aria-label="Link to FDFLAGS_SYNC">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L122" title="Jump to source (L122)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">FDFLAGS_SYNC</span> :: <span class="tok-num">16u16</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Synchronized I/O (<code>FDFLAGS_SYNC</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-RIGHTS_ALL_FILE-7822">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>RIGHTS_ALL_FILE</code><a class="anchor-link" href="#const-RIGHTS_ALL_FILE-7822" aria-label="Link to RIGHTS_ALL_FILE">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L125" title="Jump to source (L125)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">RIGHTS_ALL_FILE</span> :: <span class="tok-num">0x0fffffffu64</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Broad file read/write/seek/metadata rights bitmask for <code>path_open</code>.</p>
+  </div>
+</section>
+<section class="item" id="const-EVENTTYPE_CLOCK-7827">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>EVENTTYPE_CLOCK</code><a class="anchor-link" href="#const-EVENTTYPE_CLOCK-7827" aria-label="Link to EVENTTYPE_CLOCK">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L182" title="Jump to source (L182)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">EVENTTYPE_CLOCK</span> :: <span class="tok-num">0u8</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>WASI <code>poll_oneoff</code> event type: monotonic/realtime clock expiration (<code>EVENTTYPE_CLOCK</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-EVENTTYPE_FD_READ-7828">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>EVENTTYPE_FD_READ</code><a class="anchor-link" href="#const-EVENTTYPE_FD_READ-7828" aria-label="Link to EVENTTYPE_FD_READ">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L185" title="Jump to source (L185)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">EVENTTYPE_FD_READ</span> :: <span class="tok-num">1u8</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>WASI <code>poll_oneoff</code> event type: descriptor readable (<code>EVENTTYPE_FD_READ</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-EVENTTYPE_FD_WRITE-7829">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>EVENTTYPE_FD_WRITE</code><a class="anchor-link" href="#const-EVENTTYPE_FD_WRITE-7829" aria-label="Link to EVENTTYPE_FD_WRITE">#</a></h2><a class="src-link" href="src/std_os_raw_wasi.html#L188" title="Jump to source (L188)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">EVENTTYPE_FD_WRITE</span> :: <span class="tok-num">2u8</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>WASI <code>poll_oneoff</code> event type: descriptor writable (<code>EVENTTYPE_FD_WRITE</code>).</p>
+  </div>
+</section>
+
+      </article>
+      <nav class="prev-next" aria-label="Module pagination">
+  <a class="pager-card" href="std_os_raw_posix.html"><span class="pager-dir">← Previous</span><span class="pager-label">std.os.raw.posix</span></a>
+  <a class="pager-card is-next" href="std_os_raw_windows.html"><span class="pager-dir">Next →</span><span class="pager-label">std.os.raw.windows</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#sec-structs">Structs</a></li>
+    <li><a class="toc-link" href="#sec-functions">Functions</a></li>
+    <li><a class="toc-link is-sub" href="#fn-fdRead-7832">fdRead</a></li>
+    <li><a class="toc-link is-sub" href="#fn-fdWrite-7833">fdWrite</a></li>
+    <li><a class="toc-link is-sub" href="#fn-fdPread-7834">fdPread</a></li>
+    <li><a class="toc-link is-sub" href="#fn-fdPwrite-7835">fdPwrite</a></li>
+    <li><a class="toc-link is-sub" href="#fn-fdSeek-7836">fdSeek</a></li>
+    <li><a class="toc-link is-sub" href="#fn-fdClose-7837">fdClose</a></li>
+    <li><a class="toc-link is-sub" href="#fn-fdSync-7838">fdSync</a></li>
+    <li><a class="toc-link is-sub" href="#fn-fdFilestatSetSize-7839">fdFilestatSetSize</a></li>
+    <li><a class="toc-link is-sub" href="#fn-fdFilestatGet-7840">fdFilestatGet</a></li>
+    <li><a class="toc-link is-sub" href="#fn-fdPrestatGet-7841">fdPrestatGet</a></li>
+    <li><a class="toc-link is-sub" href="#fn-fdPrestatDirName-7842">fdPrestatDirName</a></li>
+    <li><a class="toc-link is-sub" href="#fn-pathOpen-7843">pathOpen</a></li>
+    <li><a class="toc-link is-sub" href="#fn-pathFilestatGet-7844">pathFilestatGet</a></li>
+    <li><a class="toc-link is-sub" href="#fn-pathCreateDirectory-7845">pathCreateDirectory</a></li>
+    <li><a class="toc-link is-sub" href="#fn-pathRemoveDirectory-7846">pathRemoveDirectory</a></li>
+    <li><a class="toc-link is-sub" href="#fn-pathUnlinkFile-7847">pathUnlinkFile</a></li>
+    <li><a class="toc-link is-sub" href="#fn-pathRename-7848">pathRename</a></li>
+    <li><a class="toc-link is-sub" href="#fn-clockTimeGet-7849">clockTimeGet</a></li>
+    <li><a class="toc-link is-sub" href="#fn-pollOneoff-7850">pollOneoff</a></li>
+    <li><a class="toc-link is-sub" href="#fn-pollOneoffMany-7851">pollOneoffMany</a></li>
+    <li><a class="toc-link is-sub" href="#fn-environSizesGet-7852">environSizesGet</a></li>
+    <li><a class="toc-link is-sub" href="#fn-environGet-7853">environGet</a></li>
+    <li><a class="toc-link is-sub" href="#fn-procExit-7854">procExit</a></li>
+    <li><a class="toc-link is-sub" href="#fn-randomGet-7855">randomGet</a></li>
+    <li><a class="toc-link is-sub" href="#fn-schedYield-7856">schedYield</a></li>
+    <li><a class="toc-link" href="#sec-constants">Constants &amp; Types</a></li>
+    <li><a class="toc-link is-sub" href="#const-STDIN_FILENO-7774">STDIN_FILENO</a></li>
+    <li><a class="toc-link is-sub" href="#const-STDOUT_FILENO-7775">STDOUT_FILENO</a></li>
+    <li><a class="toc-link is-sub" href="#const-STDERR_FILENO-7776">STDERR_FILENO</a></li>
+    <li><a class="toc-link is-sub" href="#const-ERRNO_SUCCESS-7777">ERRNO_SUCCESS</a></li>
+    <li><a class="toc-link is-sub" href="#const-ERRNO_ACCES-7778">ERRNO_ACCES</a></li>
+    <li><a class="toc-link is-sub" href="#const-ERRNO_AGAIN-7779">ERRNO_AGAIN</a></li>
+    <li><a class="toc-link is-sub" href="#const-ERRNO_BADF-7780">ERRNO_BADF</a></li>
+    <li><a class="toc-link is-sub" href="#const-ERRNO_BUSY-7781">ERRNO_BUSY</a></li>
+    <li><a class="toc-link is-sub" href="#const-ERRNO_EXIST-7782">ERRNO_EXIST</a></li>
+    <li><a class="toc-link is-sub" href="#const-ERRNO_INTR-7783">ERRNO_INTR</a></li>
+    <li><a class="toc-link is-sub" href="#const-ERRNO_INVAL-7784">ERRNO_INVAL</a></li>
+    <li><a class="toc-link is-sub" href="#const-ERRNO_IO-7785">ERRNO_IO</a></li>
+    <li><a class="toc-link is-sub" href="#const-ERRNO_ISDIR-7786">ERRNO_ISDIR</a></li>
+    <li><a class="toc-link is-sub" href="#const-ERRNO_NAMETOOLONG-7787">ERRNO_NAMETOOLONG</a></li>
+    <li><a class="toc-link is-sub" href="#const-ERRNO_NOENT-7788">ERRNO_NOENT</a></li>
+    <li><a class="toc-link is-sub" href="#const-ERRNO_NOMEM-7789">ERRNO_NOMEM</a></li>
+    <li><a class="toc-link is-sub" href="#const-ERRNO_NOSPC-7790">ERRNO_NOSPC</a></li>
+    <li><a class="toc-link is-sub" href="#const-ERRNO_NOSYS-7791">ERRNO_NOSYS</a></li>
+    <li><a class="toc-link is-sub" href="#const-ERRNO_NOTDIR-7792">ERRNO_NOTDIR</a></li>
+    <li><a class="toc-link is-sub" href="#const-ERRNO_NOTEMPTY-7793">ERRNO_NOTEMPTY</a></li>
+    <li><a class="toc-link is-sub" href="#const-ERRNO_NOTSUP-7794">ERRNO_NOTSUP</a></li>
+    <li><a class="toc-link is-sub" href="#const-ERRNO_PERM-7795">ERRNO_PERM</a></li>
+    <li><a class="toc-link is-sub" href="#const-ERRNO_PIPE-7796">ERRNO_PIPE</a></li>
+    <li><a class="toc-link is-sub" href="#const-ERRNO_ROFS-7797">ERRNO_ROFS</a></li>
+    <li><a class="toc-link is-sub" href="#const-ERRNO_TIMEDOUT-7798">ERRNO_TIMEDOUT</a></li>
+    <li><a class="toc-link is-sub" href="#const-ERRNO_XDEV-7799">ERRNO_XDEV</a></li>
+    <li><a class="toc-link is-sub" href="#const-ERRNO_NOTCAPABLE-7800">ERRNO_NOTCAPABLE</a></li>
+    <li><a class="toc-link is-sub" href="#const-CLOCKID_REALTIME-7801">CLOCKID_REALTIME</a></li>
+    <li><a class="toc-link is-sub" href="#const-CLOCKID_MONOTONIC-7802">CLOCKID_MONOTONIC</a></li>
+    <li><a class="toc-link is-sub" href="#const-WHENCE_SET-7803">WHENCE_SET</a></li>
+    <li><a class="toc-link is-sub" href="#const-WHENCE_CUR-7804">WHENCE_CUR</a></li>
+    <li><a class="toc-link is-sub" href="#const-WHENCE_END-7805">WHENCE_END</a></li>
+    <li><a class="toc-link is-sub" href="#const-FILETYPE_UNKNOWN-7806">FILETYPE_UNKNOWN</a></li>
+    <li><a class="toc-link is-sub" href="#const-FILETYPE_BLOCK_DEVICE-7807">FILETYPE_BLOCK_DEVICE</a></li>
+    <li><a class="toc-link is-sub" href="#const-FILETYPE_CHARACTER_DEVICE-7808">FILETYPE_CHARACTER_DEVICE</a></li>
+    <li><a class="toc-link is-sub" href="#const-FILETYPE_DIRECTORY-7809">FILETYPE_DIRECTORY</a></li>
+    <li><a class="toc-link is-sub" href="#const-FILETYPE_REGULAR_FILE-7810">FILETYPE_REGULAR_FILE</a></li>
+    <li><a class="toc-link is-sub" href="#const-FILETYPE_SOCKET_DGRAM-7811">FILETYPE_SOCKET_DGRAM</a></li>
+    <li><a class="toc-link is-sub" href="#const-FILETYPE_SOCKET_STREAM-7812">FILETYPE_SOCKET_STREAM</a></li>
+    <li><a class="toc-link is-sub" href="#const-FILETYPE_SYMBOLIC_LINK-7813">FILETYPE_SYMBOLIC_LINK</a></li>
+    <li><a class="toc-link is-sub" href="#const-LOOKUPFLAGS_SYMLINK_FOLLOW-7814">LOOKUPFLAGS_SYMLINK_FOLLOW</a></li>
+    <li><a class="toc-link is-sub" href="#const-OFLAGS_CREAT-7815">OFLAGS_CREAT</a></li>
+    <li><a class="toc-link is-sub" href="#const-OFLAGS_DIRECTORY-7816">OFLAGS_DIRECTORY</a></li>
+    <li><a class="toc-link is-sub" href="#const-OFLAGS_EXCL-7817">OFLAGS_EXCL</a></li>
+    <li><a class="toc-link is-sub" href="#const-OFLAGS_TRUNC-7818">OFLAGS_TRUNC</a></li>
+    <li><a class="toc-link is-sub" href="#const-FDFLAGS_APPEND-7819">FDFLAGS_APPEND</a></li>
+    <li><a class="toc-link is-sub" href="#const-FDFLAGS_NONBLOCK-7820">FDFLAGS_NONBLOCK</a></li>
+    <li><a class="toc-link is-sub" href="#const-FDFLAGS_SYNC-7821">FDFLAGS_SYNC</a></li>
+    <li><a class="toc-link is-sub" href="#const-RIGHTS_ALL_FILE-7822">RIGHTS_ALL_FILE</a></li>
+    <li><a class="toc-link is-sub" href="#const-EVENTTYPE_CLOCK-7827">EVENTTYPE_CLOCK</a></li>
+    <li><a class="toc-link is-sub" href="#const-EVENTTYPE_FD_READ-7828">EVENTTYPE_FD_READ</a></li>
+    <li><a class="toc-link is-sub" href="#const-EVENTTYPE_FD_WRITE-7829">EVENTTYPE_FD_WRITE</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

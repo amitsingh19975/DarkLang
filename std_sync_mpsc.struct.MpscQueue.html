@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.sync.mpsc.MpscQueue — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_sync_mpsc.html">sync.mpsc</a><span class="crumb-sep">/</span><span class="crumb-current">MpscQueue</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_sync_mpsc.html">← std.sync.mpsc</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>MpscQueue</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">9</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-8588"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-len-8589"><span class="nav-link-name">len</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isEmpty-8590"><span class="nav-link-name">isEmpty</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-push-8591"><span class="nav-link-name">push</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-tryPop-8592"><span class="nav-link-name">tryPop</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-clear-8593"><span class="nav-link-name">clear</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-drop-8596"><span class="nav-link-name">drop</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pushBatch-8598"><span class="nav-link-name">pushBatch</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-popBatch-8599"><span class="nav-link-name">popBatch</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_sync_mpsc.html">std.sync.mpsc</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>MpscQueue</code> <span class="badge" data-badge="info">@drop</span></h1><a class="src-link" href="src/std_sync_mpsc.html#L58-L74" title="Jump to source (L58)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">MpscQueue</span> :: <span class="tok-kw">struct</span>(
+    <span class="tok-type">$T</span>: <span class="tok-kw">type</span>,
+    <span class="tok-type">$Padded</span>: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">true</span>,
+): ~<a class="tok-type tok-link" href="std_core_marker.html#fn-Move-131">Move</a> { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Unbounded lock-free multi-producer, single-consumer queue (Vyukov algorithm).</p>
+<p>Address-stable (<code>: ~Move</code>) so any number of producer threads and one consumer thread can safely share references (<code>in self</code> or via <a href="std_sync_arc.struct.Arc.html"><code>std.sync.Arc</code></a>).</p>
+<div class="callout callout-important"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg><strong>IMPORTANT</strong><p>Any number of threads may call <a href="#fn-push-8591"><code>MpscQueue.push</code></a> / <a href="#fn-pushBatch-8598"><code>MpscQueue.pushBatch</code></a> concurrently,
+but at most one thread may call <a href="#fn-tryPop-8592"><code>MpscQueue.tryPop</code></a> / <a href="#fn-popBatch-8599"><code>MpscQueue.popBatch</code></a> concurrently.</p></div>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-8587">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">MpscQueue</span>(<span class="tok-type">$T</span>, <span class="tok-type">$Padded</span>)</code><a class="anchor-link" href="#extend-8587" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-new-8588">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-8588" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_sync_mpsc.html#L81-L95" title="Jump to source (L81)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>(
+    at: <a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a> = <span class="tok-attr">#loc</span>,
+)
+-&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates a new empty unbounded <a href="#main-content"><code>MpscQueue</code></a> using <code>context.allocator</code>.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>at</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a></code></td><td class="col-desc">Caller source location for allocation diagnostics.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>An empty <a href="#main-content"><code>MpscQueue</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-len-8589">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>len</code><a class="anchor-link" href="#fn-len-8589" aria-label="Link to len">#</a></h4><a class="src-link" href="src/std_sync_mpsc.html#L98-L104" title="Jump to source (L98)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">len</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the approximate number of elements currently queued.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the queue.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Approximate queued element count.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isEmpty-8590">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isEmpty</code><a class="anchor-link" href="#fn-isEmpty-8590" aria-label="Link to isEmpty">#</a></h4><a class="src-link" href="src/std_sync_mpsc.html#L107-L117" title="Jump to source (L107)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isEmpty</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if the queue currently appears empty.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the queue.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p><code>true</code> when no elements are queued.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-push-8591">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>push</code><a class="anchor-link" href="#fn-push-8591" aria-label="Link to push">#</a></h4><a class="src-link" href="src/std_sync_mpsc.html#L120-L133" title="Jump to source (L120)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">push</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    value: <span class="tok-kw">move</span> <span class="tok-type">T</span>,
+    at: <a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a> = <span class="tok-attr">#loc</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Pushes <code>value</code> onto the back of the queue (wait-free, safe from any producer thread).</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc">Shared reference to the queue.</td></tr>
+    <tr><td class="col-name"><code>value</code></td><td class="col-type"><code><span class="tok-kw">move</span> <span class="tok-type">T</span></code></td><td class="col-desc">Element to enqueue.</td></tr>
+    <tr><td class="col-name"><code>at</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a></code></td><td class="col-desc">Caller source location for allocation diagnostics.</td></tr>
+  </tbody></table></div>
+</section>
+<section class="item method-item" id="fn-tryPop-8592">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tryPop</code><a class="anchor-link" href="#fn-tryPop-8592" aria-label="Link to tryPop">#</a></h4><a class="src-link" href="src/std_sync_mpsc.html#L139-L166" title="Jump to source (L139)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tryPop</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Attempts to pop the oldest element from the front of the queue (consumer-only).</p>
+<p>If a producer has swapped <code>tail</code> and is mid-link on <code>prev.next</code>, this spins briefly until the link becomes visible so non-empty queues never spuriously return <code>.none</code>.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the queue.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p><code>.some(value)</code> if an element was available, or <code>.none</code> if the queue is empty.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-clear-8593">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>clear</code><a class="anchor-link" href="#fn-clear-8593" aria-label="Link to clear">#</a></h4><a class="src-link" href="src/std_sync_mpsc.html#L169-L174" title="Jump to source (L169)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">clear</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Drains and drops all elements currently in the queue (consumer-only).</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the queue.</td></tr>
+  </tbody></table></div>
+</section>
+<section class="item method-item" id="fn-drop-8596">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>drop</code> <span class="badge" data-badge="info">@drop</span><a class="anchor-link" href="#fn-drop-8596" aria-label="Link to drop">#</a></h4><a class="src-link" href="src/std_sync_mpsc.html#L200-L213" title="Jump to source (L200)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@drop</span>
+<span class="tok-fn">drop</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-8597">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">MpscQueue</span>(<span class="tok-type">$T</span>, <span class="tok-type">$Padded</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code><a class="anchor-link" href="#extend-8597" aria-label="Link to implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Batch transfer operations for <code>Copy</code> elements.</p>
+</div>
+<section class="item method-item" id="fn-pushBatch-8598">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pushBatch</code><a class="anchor-link" href="#fn-pushBatch-8598" aria-label="Link to pushBatch">#</a></h4><a class="src-link" href="src/std_sync_mpsc.html#L219-L247" title="Jump to source (L219)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pushBatch</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    items: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>),
+    at: <a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a> = <span class="tok-attr">#loc</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Pushes all elements in <code>items</code> as a single atomic splice onto the queue (wait-free).</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc">Shared reference to the queue.</td></tr>
+    <tr><td class="col-name"><code>items</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>)</code></td><td class="col-desc">Slice of elements to enqueue in order.</td></tr>
+    <tr><td class="col-name"><code>at</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a></code></td><td class="col-desc">Caller source location for allocation diagnostics.</td></tr>
+  </tbody></table></div>
+</section>
+<section class="item method-item" id="fn-popBatch-8599">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>popBatch</code><a class="anchor-link" href="#fn-popBatch-8599" aria-label="Link to popBatch">#</a></h4><a class="src-link" href="src/std_sync_mpsc.html#L250-L269" title="Jump to source (L250)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">popBatch</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    dst: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>),
+)
+-&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Pops up to <code>dst.len()</code> elements into <code>dst</code> (consumer-only).</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc">Shared reference to the queue.</td></tr>
+    <tr><td class="col-name"><code>dst</code></td><td class="col-type"><code><span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>)</code></td><td class="col-desc">Destination slice to fill with dequeued elements.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Number of elements actually dequeued (<code>0..=dst.len()</code>).</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

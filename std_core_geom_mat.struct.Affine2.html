@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.geom.mat.Affine2 — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_core_geom_mat.html">core.geom.mat</a><span class="crumb-sep">/</span><span class="crumb-current">Affine2</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_core_geom_mat.html">← std.core.geom.mat</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Affine2</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">6</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-a"><span class="nav-link-name">a</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-b"><span class="nav-link-name">b</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-c"><span class="nav-link-name">c</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-d"><span class="nav-link-name">d</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-tx"><span class="nav-link-name">tx</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-ty"><span class="nav-link-name">ty</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">15</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-identity-2946"><span class="nav-link-name">identity</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-translate-2947"><span class="nav-link-name">translate</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-scale-2948"><span class="nav-link-name">scale</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-rotate-2949"><span class="nav-link-name">rotate</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-skew-2950"><span class="nav-link-name">skew</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-then-2951"><span class="nav-link-name">then</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-thenTranslate-2952"><span class="nav-link-name">thenTranslate</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-thenScale-2953"><span class="nav-link-name">thenScale</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-thenRotate-2954"><span class="nav-link-name">thenRotate</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-determinant-2955"><span class="nav-link-name">determinant</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-invert-2956"><span class="nav-link-name">invert</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isIdentity-2957"><span class="nav-link-name">isIdentity</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-apply-2958"><span class="nav-link-name">apply</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-applyVector-2959"><span class="nav-link-name">applyVector</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-applyRect-2960"><span class="nav-link-name">applyRect</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-2961"><span class="nav-link-name">PartialEq</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.core.geom.mat</span><span class="nav-group-count">5</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link is-current" href="std_core_geom_mat.struct.Affine2.html"><span class="nav-link-name">Affine2</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_mat.struct.Mat.html"><span class="nav-link-name">Mat</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_mat.html#const-Mat2-2964"><span class="nav-link-name">Mat2</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_mat.html#const-Mat3-2965"><span class="nav-link-name">Mat3</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_mat.html#const-Mat4-2966"><span class="nav-link-name">Mat4</span><span class="nav-link-count">const</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_core_geom_mat.html">std.core.geom.mat</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Affine2</code></h1><a class="src-link" href="src/std_core_geom_mat.html#L37-L50" title="Jump to source (L37)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Affine2</span> :: <span class="tok-kw">struct</span> {
+    a: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    b: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    c: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    d: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    tx: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    ty: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>A 2D affine transform: <code>x' = a·x + c·y + tx</code>, <code>y' = b·x + d·y + ty</code>.</p>
+<p><code>p.then(q)</code> applies <code>p</code> first and <code>q</code> after, so transforms read in the order they happen.</p>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-kw">use</span> std.core.geom.{ <span class="tok-type">Affine2</span>, <a class="tok-type tok-link" href="std_core_geom_angle.struct.Angle.html">Angle</a> }
+
+t := <span class="tok-type">Affine2</span>.scale(<span class="tok-num">2</span>, <span class="tok-num">2</span>).then(<span class="tok-type">Affine2</span>.translate(<span class="tok-num">10</span>, <span class="tok-num">0</span>))
+assert(t.apply([<span class="tok-num">1</span>, <span class="tok-num">1</span>]) == [<span class="tok-num">12</span>, <span class="tok-num">2</span>])
+assert((t.invert() ?? <span class="tok-type">Affine2</span>.identity()).apply([<span class="tok-num">12</span>, <span class="tok-num">2</span>]) == [<span class="tok-num">1</span>, <span class="tok-num">1</span>])</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="field-a"><td class="col-name"><code>a</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">How much <code>x</code> adds to <code>x'</code>.</td></tr>
+    <tr id="field-b"><td class="col-name"><code>b</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">How much <code>x</code> adds to <code>y'</code>.</td></tr>
+    <tr id="field-c"><td class="col-name"><code>c</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">How much <code>y</code> adds to <code>x'</code>.</td></tr>
+    <tr id="field-d"><td class="col-name"><code>d</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">How much <code>y</code> adds to <code>y'</code>.</td></tr>
+    <tr id="field-tx"><td class="col-name"><code>tx</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">What is added to <code>x'</code>.</td></tr>
+    <tr id="field-ty"><td class="col-name"><code>ty</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">What is added to <code>y'</code>.</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-2945">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Affine2</span></code><a class="anchor-link" href="#extend-2945" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-identity-2946">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>identity</code><a class="anchor-link" href="#fn-identity-2946" aria-label="Link to identity">#</a></h4><a class="src-link" href="src/std_core_geom_mat.html#L54" title="Jump to source (L54)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">identity</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The transform that changes nothing.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-translate-2947">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>translate</code><a class="anchor-link" href="#fn-translate-2947" aria-label="Link to translate">#</a></h4><a class="src-link" href="src/std_core_geom_mat.html#L56-L63" title="Jump to source (L56)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">translate</span> :: <span class="tok-kw">fn</span>(x: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, y: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>A move by (<code>x</code>, <code>y</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-scale-2948">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>scale</code><a class="anchor-link" href="#fn-scale-2948" aria-label="Link to scale">#</a></h4><a class="src-link" href="src/std_core_geom_mat.html#L65-L72" title="Jump to source (L65)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">scale</span> :: <span class="tok-kw">fn</span>(sx: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, sy: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>A scale by <code>sx</code> along x and <code>sy</code> along y, about the origin.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-rotate-2949">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>rotate</code><a class="anchor-link" href="#fn-rotate-2949" aria-label="Link to rotate">#</a></h4><a class="src-link" href="src/std_core_geom_mat.html#L74-L78" title="Jump to source (L74)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">rotate</span> :: <span class="tok-kw">fn</span>(angle: <a class="tok-type tok-link" href="std_core_geom_angle.struct.Angle.html">Angle</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>A turn by <code>angle</code> about the origin (clockwise on a y-down screen).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-skew-2950">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>skew</code><a class="anchor-link" href="#fn-skew-2950" aria-label="Link to skew">#</a></h4><a class="src-link" href="src/std_core_geom_mat.html#L80-L87" title="Jump to source (L80)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">skew</span> :: <span class="tok-kw">fn</span>(x: <a class="tok-type tok-link" href="std_core_geom_angle.struct.Angle.html">Angle</a>, y: <a class="tok-type tok-link" href="std_core_geom_angle.struct.Angle.html">Angle</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>A skew: x leans by <code>x</code> and y by <code>y</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-then-2951">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>then</code><a class="anchor-link" href="#fn-then-2951" aria-label="Link to then">#</a></h4><a class="src-link" href="src/std_core_geom_mat.html#L90-L97" title="Jump to source (L90)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">then</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, next: <span class="tok-kw">Self</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>self</code>, then <code>next</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-thenTranslate-2952">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>thenTranslate</code><a class="anchor-link" href="#fn-thenTranslate-2952" aria-label="Link to thenTranslate">#</a></h4><a class="src-link" href="src/std_core_geom_mat.html#L99" title="Jump to source (L99)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">thenTranslate</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, x: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, y: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>self</code>, then a move by (<code>x</code>, <code>y</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-thenScale-2953">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>thenScale</code><a class="anchor-link" href="#fn-thenScale-2953" aria-label="Link to thenScale">#</a></h4><a class="src-link" href="src/std_core_geom_mat.html#L101" title="Jump to source (L101)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">thenScale</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, sx: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, sy: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>self</code>, then a scale.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-thenRotate-2954">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>thenRotate</code><a class="anchor-link" href="#fn-thenRotate-2954" aria-label="Link to thenRotate">#</a></h4><a class="src-link" href="src/std_core_geom_mat.html#L103" title="Jump to source (L103)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">thenRotate</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, angle: <a class="tok-type tok-link" href="std_core_geom_angle.struct.Angle.html">Angle</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>self</code>, then a turn.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-determinant-2955">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>determinant</code><a class="anchor-link" href="#fn-determinant-2955" aria-label="Link to determinant">#</a></h4><a class="src-link" href="src/std_core_geom_mat.html#L106" title="Jump to source (L106)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">determinant</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The determinant: the factor areas are scaled by (negative when the transform mirrors).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-invert-2956">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>invert</code><a class="anchor-link" href="#fn-invert-2956" aria-label="Link to invert">#</a></h4><a class="src-link" href="src/std_core_geom_mat.html#L108-L122" title="Jump to source (L108)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">invert</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-kw">Self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The transform that undoes <code>self</code>, or <code>.none</code> when it flattens the plane (determinant <code>0</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isIdentity-2957">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isIdentity</code><a class="anchor-link" href="#fn-isIdentity-2957" aria-label="Link to isIdentity">#</a></h4><a class="src-link" href="src/std_core_geom_mat.html#L124" title="Jump to source (L124)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isIdentity</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Whether it changes nothing.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-apply-2958">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>apply</code><a class="anchor-link" href="#fn-apply-2958" aria-label="Link to apply">#</a></h4><a class="src-link" href="src/std_core_geom_mat.html#L127-L130" title="Jump to source (L127)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">apply</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, p: <span class="tok-type">f32x2</span>) -&gt; <span class="tok-type">f32x2</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>p</code> transformed (a point: the move applies).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-applyVector-2959">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>applyVector</code><a class="anchor-link" href="#fn-applyVector-2959" aria-label="Link to applyVector">#</a></h4><a class="src-link" href="src/std_core_geom_mat.html#L132-L135" title="Jump to source (L132)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">applyVector</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, v: <span class="tok-type">f32x2</span>) -&gt; <span class="tok-type">f32x2</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>v</code> transformed as a direction (the move doesn't apply).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-applyRect-2960">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>applyRect</code><a class="anchor-link" href="#fn-applyRect-2960" aria-label="Link to applyRect">#</a></h4><a class="src-link" href="src/std_core_geom_mat.html#L137-L145" title="Jump to source (L137)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">applyRect</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, r: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>) -&gt; <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The smallest axis-aligned rectangle holding <code>r</code> transformed.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-2961">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Affine2</span>: <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a></code> <a class="origin-pill is-trait" href="std_core_cmp.trait.PartialEq.html">trait PartialEq</a><a class="anchor-link" href="#extend-2961" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-eq-2962">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>eq</code><a class="anchor-link" href="#fn-eq-2962" aria-label="Link to eq">#</a></h4><a class="src-link" href="src/std_core_geom_mat.html#L149-L151" title="Jump to source (L149)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">eq</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, o: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.build.workspace.Plugin — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_build_workspace.html">build.workspace</a><span class="crumb-sep">/</span><span class="crumb-current">Plugin</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_build_workspace.html">← std.build.workspace</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="trait">trait</span><code>Plugin</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Members</span><span class="nav-group-count">7</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#member-mutatesAst"><span class="nav-link-name">mutatesAst</span><span class="nav-link-count">provided</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#member-command"><span class="nav-link-name">command</span><span class="nav-link-count">provided</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#member-about"><span class="nav-link-name">about</span><span class="nav-link-count">provided</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#member-events"><span class="nav-link-name">events</span><span class="nav-link-count">provided</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#member-setup"><span class="nav-link-name">setup</span><span class="nav-link-count">provided</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#member-run"><span class="nav-link-name">run</span><span class="nav-link-count">provided</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#member-onEvent"><span class="nav-link-name">onEvent</span><span class="nav-link-count">provided</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Implementors</span><span class="nav-group-count">7</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_build_plugin.struct.BuildPlugin.html"><span class="nav-link-name">BuildPlugin</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.struct.RunPlugin.html"><span class="nav-link-name">RunPlugin</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.struct.CheckPlugin.html"><span class="nav-link-name">CheckPlugin</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.struct.TestPlugin.html"><span class="nav-link-name">TestPlugin</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.struct.DocPlugin.html"><span class="nav-link-name">DocPlugin</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.struct.FmtPlugin.html"><span class="nav-link-name">FmtPlugin</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.struct.DebugPlugin.html"><span class="nav-link-name">DebugPlugin</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.build.workspace</span><span class="nav-group-count">29</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_build_workspace.enum.DefineValue.html"><span class="nav-link-name">DefineValue</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.Constant.html"><span class="nav-link-name">Constant</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.TargetQuery.html"><span class="nav-link-name">TargetQuery</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.CompileOptions.html"><span class="nav-link-name">CompileOptions</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.ArtifactSpec.html"><span class="nav-link-name">ArtifactSpec</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.Artifact.html"><span class="nav-link-name">Artifact</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.ArtifactId.html"><span class="nav-link-name">ArtifactId</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.RawFlag.html"><span class="nav-link-name">RawFlag</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_build_workspace.trait.Plugin.html"><span class="nav-link-name">Plugin</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.CommandContext.html"><span class="nav-link-name">CommandContext</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.CommandEntry.html"><span class="nav-link-name">CommandEntry</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.EventHook.html"><span class="nav-link-name">EventHook</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.BuildFlags.html"><span class="nav-link-name">BuildFlags</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.SourceMount.html"><span class="nav-link-name">SourceMount</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-opt-1100"><span class="nav-link-name">opt</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-opt-1101"><span class="nav-link-name">opt</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-opt-1102"><span class="nav-link-name">opt</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.PackageSpec.html"><span class="nav-link-name">PackageSpec</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.Workspace.html"><span class="nav-link-name">Workspace</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-compileArtifact-1199"><span class="nav-link-name">compileArtifact</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-compileArtifactWithPkg-1208"><span class="nav-link-name">compileArtifactWithPkg</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-runTestSuite-1209"><span class="nav-link-name">runTestSuite</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-startCompile-1210"><span class="nav-link-name">startCompile</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-runBinary-1211"><span class="nav-link-name">runBinary</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-defaultPackages-1212"><span class="nav-link-name">defaultPackages</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-findArtifact-1213"><span class="nav-link-name">findArtifact</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-resolveOutPath-1214"><span class="nav-link-name">resolveOutPath</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-unknownArtifactMessage-1215"><span class="nav-link-name">unknownArtifactMessage</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-fileStem-1216"><span class="nav-link-name">fileStem</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Trait <a href="std_build_workspace.html">std.build.workspace</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="trait">trait</span><code>Plugin</code></h1><a class="src-link" href="src/std_build_workspace.html#L303-L318" title="Jump to source (L303)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Plugin</span> :: <span class="tok-kw">trait</span> {
+    <span class="tok-fn">mutatesAst</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> { <span class="tok-kw">return</span> <span class="tok-kw">false</span> }
+    <span class="tok-fn">command</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) { <span class="tok-kw">return</span> .none }
+    <span class="tok-fn">about</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> { <span class="tok-kw">return</span> <span class="tok-str">&quot;&quot;</span> }
+    <span class="tok-fn">events</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; []<a class="tok-type tok-link" href="std_core_compiler.enum.EventKind.html">EventKind</a> { <span class="tok-kw">return</span> [] }
+    <span class="tok-fn">setup</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, w: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_build_workspace.struct.Workspace.html">Workspace</a>) {}
+    <span class="tok-fn">run</span> :: <span class="tok-kw">fn</span>(
+        <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+        w: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_build_workspace.struct.Workspace.html">Workspace</a>,
+        ctx: <a class="tok-type tok-link" href="std_build_workspace.struct.CommandContext.html">CommandContext</a>,
+    ) -&gt; <span class="tok-type">i32</span> { <span class="tok-kw">return</span> <span class="tok-num">0</span> }
+    <span class="tok-fn">onEvent</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, job: <a class="tok-type tok-link" href="std_core_compiler.struct.Job.html">Job</a>, ev: <span class="tok-type">Event</span>) -&gt; <span class="tok-type">Change</span> { <span class="tok-kw">return</span> .keep }
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Structural plugin trait for extending a <a href="std_build_workspace.struct.Workspace.html"><code>Workspace</code></a> with CLI commands, build configuration, or compiler event hooks, stored polymorphically in <a href="std_build_workspace.struct.Workspace.html#field-plugins"><code>Workspace.plugins</code></a> as <code>Dyn(Plugin)</code>.</p>
+<p>Any struct implementing one or more of these methods satisfies <code>Plugin</code> automatically (no explicit <code>extend MyPlugin: Plugin</code> required). Override <code>mutatesAst</code> to return <code>true</code> when the plugin mutates compiler AST / declarations so read-only plugins can be scheduled in parallel.</p>
+</div>
+<section id="trait-members">
+  <h3 class="sub-heading">Trait Members</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Signature</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="member-mutatesAst"><td class="col-name"><code>mutatesAst</code><span class="trait-tag is-provided">provided</span></td><td class="col-type"><code><span class="tok-fn">mutatesAst</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">Whether this plugin mutates compiler AST / declarations via event hooks (defaults to <code>false</code>).</td></tr>
+    <tr id="member-command"><td class="col-name"><code>command</code><span class="trait-tag is-provided">provided</span></td><td class="col-type"><code><span class="tok-fn">command</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></td><td class="col-desc">Optional CLI subcommand name handled by this plugin (e.g. <code>&quot;build&quot;</code>, <code>&quot;doc&quot;</code>, <code>&quot;greet&quot;</code>).</td></tr>
+    <tr id="member-about"><td class="col-name"><code>about</code><span class="trait-tag is-provided">provided</span></td><td class="col-type"><code><span class="tok-fn">about</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></td><td class="col-desc">Short help description shown in <code>dark --help</code>.</td></tr>
+    <tr id="member-events"><td class="col-name"><code>events</code><span class="trait-tag is-provided">provided</span></td><td class="col-type"><code><span class="tok-fn">events</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; []<a class="tok-type tok-link" href="std_core_compiler.enum.EventKind.html">EventKind</a></code></td><td class="col-desc">Subscribed compiler events (empty by default).</td></tr>
+    <tr id="member-setup"><td class="col-name"><code>setup</code><span class="trait-tag is-provided">provided</span></td><td class="col-type"><code><span class="tok-fn">setup</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, w: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_build_workspace.struct.Workspace.html">Workspace</a>)</code></td><td class="col-desc">Optional workspace setup hook invoked when <code>w.plugin(p)</code> is called.</td></tr>
+    <tr id="member-run"><td class="col-name"><code>run</code><span class="trait-tag is-provided">provided</span></td><td class="col-type"><code><span class="tok-fn">run</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, w: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_build_workspace.struct.Workspace.html">Workspace</a>, ctx: <a class="tok-type tok-link" href="std_build_workspace.struct.CommandContext.html">CommandContext</a>) -&gt; <span class="tok-type">i32</span></code></td><td class="col-desc">Handles this plugin's CLI subcommand when invoked.</td></tr>
+    <tr id="member-onEvent"><td class="col-name"><code>onEvent</code><span class="trait-tag is-provided">provided</span></td><td class="col-type"><code><span class="tok-fn">onEvent</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, job: <a class="tok-type tok-link" href="std_core_compiler.struct.Job.html">Job</a>, ev: <span class="tok-type">Event</span>) -&gt; <span class="tok-type">Change</span></code></td><td class="col-desc">Handles a subscribed compiler event during artifact compilation.</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="implementors">Implementors</div>
+<div class="item-dir">
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_build_plugin.struct.BuildPlugin.html">std.build.plugin.BuildPlugin</a></span><span class="item-dir-meta">extend BuildPlugin: Plugin</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_build_plugin.struct.RunPlugin.html">std.build.plugin.RunPlugin</a></span><span class="item-dir-meta">extend RunPlugin: Plugin</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_build_plugin.struct.CheckPlugin.html">std.build.plugin.CheckPlugin</a></span><span class="item-dir-meta">extend CheckPlugin: Plugin</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_build_plugin.struct.TestPlugin.html">std.build.plugin.TestPlugin</a></span><span class="item-dir-meta">extend TestPlugin: Plugin</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_build_plugin.struct.DocPlugin.html">std.build.plugin.DocPlugin</a></span><span class="item-dir-meta">extend DocPlugin: Plugin</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_build_plugin.struct.FmtPlugin.html">std.build.plugin.FmtPlugin</a></span><span class="item-dir-meta">extend FmtPlugin: Plugin</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_build_plugin.struct.DebugPlugin.html">std.build.plugin.DebugPlugin</a></span><span class="item-dir-meta">extend DebugPlugin: Plugin</span></div>
+  </div>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

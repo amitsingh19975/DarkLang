@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IR reference — IR reference</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-index">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><span class="crumb-current">IR reference</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><a href="ir.html">The IR guide</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="ir-getting-started.html"><span class="nav-link-name">Getting started with DIL</span></a></li>
+    <li><a class="nav-link" href="ir-syntax.html"><span class="nav-link-name">The two syntaxes</span></a></li>
+    <li><a class="nav-link" href="ir-values-and-types.html"><span class="nav-link-name">Values and types</span></a></li>
+    <li><a class="nav-link" href="ir-control-flow.html"><span class="nav-link-name">Control flow</span></a></li>
+    <li><a class="nav-link" href="ir-memory.html"><span class="nav-link-name">Memory</span></a></li>
+    <li><a class="nav-link" href="ir-attributes.html"><span class="nav-link-name">Attributes with a meaning</span></a></li>
+    <li><a class="nav-link" href="ir-passes.html"><span class="nav-link-name">Passes and pipelines</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="irref.html">IR reference</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="irref-overview.html"><span class="nav-link-name">DIL language reference</span></a></li>
+    <li><a class="nav-link" href="irref-lexical.html"><span class="nav-link-name">Lexical structure</span></a></li>
+    <li><a class="nav-link" href="irref-types.html"><span class="nav-link-name">Types</span></a></li>
+    <li><a class="nav-link" href="irref-attributes.html"><span class="nav-link-name">Attributes</span></a></li>
+    <li><a class="nav-link" href="irref-aliases.html"><span class="nav-link-name">Aliases</span></a></li>
+    <li><a class="nav-link" href="irref-operations.html"><span class="nav-link-name">Operations</span></a></li>
+    <li><a class="nav-link" href="irref-grammar.html"><span class="nav-link-name">Grammar</span></a></li>
+    <li><a class="nav-link" href="irref-affine.html"><span class="nav-link-name">Affine maps and sets</span></a></li>
+    <li><a class="nav-link" href="irref-panics.html"><span class="nav-link-name">Panics, format strings and capture tables</span></a></li>
+    <li><a class="nav-link" href="irref-generics.html"><span class="nav-link-name">Generics (rewrite)</span></a></li>
+    <li><a class="nav-link" href="irref-asm.html"><span class="nav-link-name">Inline assembly</span></a></li>
+    <li><a class="nav-link" href="irref-gpu.html"><span class="nav-link-name">GPU kernels</span></a></li>
+    <li><a class="nav-link" href="irref-stdlib.html"><span class="nav-link-name">The first dialects: <code>arith</code> and <code>func</code></span></a></li>
+    <li><a class="nav-link" href="irref-verify.html"><span class="nav-link-name">Checking and the standard pipeline</span></a></li>
+    <li><a class="nav-link" href="irref-verification.html"><span class="nav-link-name">Verification (design; phases 0 to 2 built, phase 3 started)</span></a></li>
+    <li><a class="nav-link" href="irref-declarative.html"><span class="nav-link-name">Declarative op descriptions</span></a></li>
+    <li><a class="nav-link" href="irref-dialects.html"><span class="nav-link-name">Writing a dialect</span></a></li>
+    <li><a class="nav-link" href="irref-builder.html"><span class="nav-link-name">The builder</span></a></li>
+    <li><a class="nav-link" href="irref-converter.html"><span class="nav-link-name">From text to IR: the converter</span></a></li>
+    <li><a class="nav-link" href="irref-recovery.html"><span class="nav-link-name">Error recovery</span></a></li>
+    <li><a class="nav-link" href="irref-testing.html"><span class="nav-link-name">Testing</span></a></li>
+    <li><a class="nav-link" href="irref-vm.html"><span class="nav-link-name">The VM</span></a></li>
+    <li><a class="nav-link" href="irref-jit.html"><span class="nav-link-name">The JIT</span></a></li>
+    <li><a class="nav-link" href="irref-differences.html"><span class="nav-link-name">Differences from MLIR, planned work, limits</span></a></li>
+    <li><a class="nav-link" href="irref-leftovers.html"><span class="nav-link-name">Leftovers: known limitations and caveats</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="ops.html">IR operations</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="op-acc.html"><span class="nav-link-name">acc</span></a></li>
+    <li><a class="nav-link" href="op-affine.html"><span class="nav-link-name">affine</span></a></li>
+    <li><a class="nav-link" href="op-amdgpu.html"><span class="nav-link-name">amdgpu</span></a></li>
+    <li><a class="nav-link" href="op-arith.html"><span class="nav-link-name">arith</span></a></li>
+    <li><a class="nav-link" href="op-arm_neon.html"><span class="nav-link-name">arm_neon</span></a></li>
+    <li><a class="nav-link" href="op-arm_sme.html"><span class="nav-link-name">arm_sme</span></a></li>
+    <li><a class="nav-link" href="op-arm_sve.html"><span class="nav-link-name">arm_sve</span></a></li>
+    <li><a class="nav-link" href="op-array.html"><span class="nav-link-name">array</span></a></li>
+    <li><a class="nav-link" href="op-asm.html"><span class="nav-link-name">asm</span></a></li>
+    <li><a class="nav-link" href="op-async.html"><span class="nav-link-name">async</span></a></li>
+    <li><a class="nav-link" href="op-bufferization.html"><span class="nav-link-name">bufferization</span></a></li>
+    <li><a class="nav-link" href="op-builtin.html"><span class="nav-link-name">builtin</span></a></li>
+    <li><a class="nav-link" href="op-cf.html"><span class="nav-link-name">cf</span></a></li>
+    <li><a class="nav-link" href="op-complex.html"><span class="nav-link-name">complex</span></a></li>
+    <li><a class="nav-link" href="op-contract.html"><span class="nav-link-name">contract</span></a></li>
+    <li><a class="nav-link" href="op-coro.html"><span class="nav-link-name">coro</span></a></li>
+    <li><a class="nav-link" href="op-dyn.html"><span class="nav-link-name">dyn</span></a></li>
+    <li><a class="nav-link" href="op-emitc.html"><span class="nav-link-name">emitc</span></a></li>
+    <li><a class="nav-link" href="op-func.html"><span class="nav-link-name">func</span></a></li>
+    <li><a class="nav-link" href="op-gen.html"><span class="nav-link-name">gen</span></a></li>
+    <li><a class="nav-link" href="op-gpu.html"><span class="nav-link-name">gpu</span></a></li>
+    <li><a class="nav-link" href="op-index.html"><span class="nav-link-name">index</span></a></li>
+    <li><a class="nav-link" href="op-irdl.html"><span class="nav-link-name">irdl</span></a></li>
+    <li><a class="nav-link" href="op-layout.html"><span class="nav-link-name">layout</span></a></li>
+    <li><a class="nav-link" href="op-linalg.html"><span class="nav-link-name">linalg</span></a></li>
+    <li><a class="nav-link" href="op-llvm.html"><span class="nav-link-name">llvm</span></a></li>
+    <li><a class="nav-link" href="op-math.html"><span class="nav-link-name">math</span></a></li>
+    <li><a class="nav-link" href="op-memref.html"><span class="nav-link-name">memref</span></a></li>
+    <li><a class="nav-link" href="op-mpi.html"><span class="nav-link-name">mpi</span></a></li>
+    <li><a class="nav-link" href="op-nvgpu.html"><span class="nav-link-name">nvgpu</span></a></li>
+    <li><a class="nav-link" href="op-nvvm.html"><span class="nav-link-name">nvvm</span></a></li>
+    <li><a class="nav-link" href="op-omp.html"><span class="nav-link-name">omp</span></a></li>
+    <li><a class="nav-link" href="op-pdl.html"><span class="nav-link-name">pdl</span></a></li>
+    <li><a class="nav-link" href="op-pdl_interp.html"><span class="nav-link-name">pdl_interp</span></a></li>
+    <li><a class="nav-link" href="op-quant.html"><span class="nav-link-name">quant</span></a></li>
+    <li><a class="nav-link" href="op-rewrite.html"><span class="nav-link-name">rewrite</span></a></li>
+    <li><a class="nav-link" href="op-rocdl.html"><span class="nav-link-name">rocdl</span></a></li>
+    <li><a class="nav-link" href="op-scf.html"><span class="nav-link-name">scf</span></a></li>
+    <li><a class="nav-link" href="op-shape.html"><span class="nav-link-name">shape</span></a></li>
+    <li><a class="nav-link" href="op-shard.html"><span class="nav-link-name">shard</span></a></li>
+    <li><a class="nav-link" href="op-smt.html"><span class="nav-link-name">smt</span></a></li>
+    <li><a class="nav-link" href="op-sparse_tensor.html"><span class="nav-link-name">sparse_tensor</span></a></li>
+    <li><a class="nav-link" href="op-spirv.html"><span class="nav-link-name">spirv</span></a></li>
+    <li><a class="nav-link" href="op-struct.html"><span class="nav-link-name">struct</span></a></li>
+    <li><a class="nav-link" href="op-target.html"><span class="nav-link-name">target</span></a></li>
+    <li><a class="nav-link" href="op-tensor.html"><span class="nav-link-name">tensor</span></a></li>
+    <li><a class="nav-link" href="op-tosa.html"><span class="nav-link-name">tosa</span></a></li>
+    <li><a class="nav-link" href="op-transform.html"><span class="nav-link-name">transform</span></a></li>
+    <li><a class="nav-link" href="op-type.html"><span class="nav-link-name">type</span></a></li>
+    <li><a class="nav-link" href="op-ub.html"><span class="nav-link-name">ub</span></a></li>
+    <li><a class="nav-link" href="op-vcix.html"><span class="nav-link-name">vcix</span></a></li>
+    <li><a class="nav-link" href="op-vector.html"><span class="nav-link-name">vector</span></a></li>
+    <li><a class="nav-link" href="op-wasmssa.html"><span class="nav-link-name">wasmssa</span></a></li>
+    <li><a class="nav-link" href="op-x86.html"><span class="nav-link-name">x86</span></a></li>
+    <li><a class="nav-link" href="op-xegpu.html"><span class="nav-link-name">xegpu</span></a></li>
+    <li><a class="nav-link" href="op-xevm.html"><span class="nav-link-name">xevm</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="book.html">The language →</a></div>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Learn Dark</div>
+<h1>IR reference</h1>
+<div class="lead"><p>The syntax, the verifier, the passes, the VM and the JIT, and how to write a dialect.</p></div>
+<div class="module-grid">
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="irref-overview.html">DIL language reference</a></div>
+      <p class="module-card-summary">DIL is a compiler IR with <strong>MLIR's syntax and data model, and MLIR's shortcomings fixed</strong>. Anything not listed in <a href="irref-differences.html"><code>differences</code></a> is spelled exactly as in MLIR. The one deliberate exception: <strong>a dialect parses its own bodies</strong> (the contents of <code>&lt;...&gt;</code> on its attributes and types, its custom op syntax, its expressions).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="irref-lexical.html">Lexical structure</a></div>
+      <p class="module-card-summary"></p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="irref-types.html">Types</a></div>
+      <p class="module-card-summary"></p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="irref-attributes.html">Attributes</a></div>
+      <p class="module-card-summary">An attribute value is one of the forms below. They nest freely (a list of dictionaries of types).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="irref-aliases.html">Aliases</a></div>
+      <p class="module-card-summary">Two kinds, written at file level:</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="irref-operations.html">Operations</a></div>
+      <p class="module-card-summary">An operation is <code>[results =] name body [loc(...)]</code>. There are two syntaxes for the part between.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="irref-grammar.html">Grammar</a></div>
+      <p class="module-card-summary">One grammar for the whole language. <code>X*</code> zero or more, <code>X+</code> one or more, <code>X?</code> optional, <code>A | B</code> alternatives, <code>'x'</code> a token. Names in <code>&lt;angle&gt;</code> are owned by a dialect, which parses them itself.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="irref-affine.html">Affine maps and sets</a></div>
+      <p class="module-card-summary">Affine attributes belong to the <code>affine</code> dialect, which parses its own syntax.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="irref-panics.html">Panics, format strings and capture tables</a></div>
+      <p class="module-card-summary">A program can end its call with a message that points at the source it came from. Three pieces make that up: a <strong>format string</strong> for the message, a <strong>capture table</strong> that names the parts of the source the message is about, and the ops <strong><code>cf.panic</code></strong> and <strong><code>cf.assert</code></strong> that use both. The memory checks use the same capture tables for their own reports.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="irref-generics.html">Generics (rewrite)</a></div>
+      <p class="module-card-summary">Status: <strong>stages 1 to 5 built</strong> (2026-11-28): positional parameters, the <code>gen</code> dialect with its meaning table and bound checks, specialization in DIL that lowers <code>gen</code> ops per instance, the MLIR <code>gen</code> dialect that a generic DIL function is built into, <code>gen-specialize</code> in MLIR, run by the JIT, and the old forms removed (<code>type.if</code>, universal parameters, concrete ops on a parameter, the instantiation checks), and the header replaced by parameters written where they are used (<code>!gen.t&lt;0: number&gt;</code>, <code>#gen.v&lt;1&gt;</code>). The native path specializes in MLIR: DIL makes instances only of the generic functions MLIR cannot hold generically (see &quot;The native path&quot; below). A <code>.dilm</code> keeps a generic function as DIL and, when MLIR can hold it, as MLIR <code>gen</code> bytecode too.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="irref-asm.html">Inline assembly</a></div>
+      <p class="module-card-summary"><code>asm.block</code> embeds machine instructions in IR with an <strong>explicit register interface</strong>. The companion fixture is <code>examples/dil/asm_reference.dil</code>, which uses every feature below; keep the two in step. <code>crates/cli/src/asm.dil</code> has one verified block for each architecture.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="irref-gpu.html">GPU kernels</a></div>
+      <p class="module-card-summary"><code>gpu.launch</code> runs its body once for each thread of a grid of blocks. Which device runs it is decided when the kernel is launched, not when the module is compiled. This document is the design; the first part is built.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="irref-stdlib.html">The first dialects: `arith` and `func`</a></div>
+      <p class="module-card-summary">Both have a parser, a converter and a printer, so <code>dump(convert(src))</code> is written in the same custom syntax it was read from (and parses back to the same IR).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="irref-verify.html">Checking and the standard pipeline</a></div>
+      <p class="module-card-summary"><code>dark file.dil --check</code> runs the standard pipeline over the converted IR (<code>parser::passes</code>):</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="irref-verification.html">Verification (design; phases 0 to 2 built, phase 3 started)</a></div>
+      <p class="module-card-summary">The compiler proves that a function with a contract meets its contract and cannot fail a run-time check. If it cannot prove it, the program does not compile. The model is Floyd-Hoare logic with weakest preconditions, one function at a time, discharged by an SMT solver (as in Dafny, Verus and SPARK). It is not a proof assistant: there are no tactics and no proof terms.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="irref-declarative.html">Declarative op descriptions</a></div>
+      <p class="module-card-summary">An op can be described once, as data, instead of by a parser, a converter and a printer written by hand. <code>parser::declarative</code> interprets the description for all three, so they agree by construction. <code>arith</code>'s binary ops and <code>negf</code>, and the memory ops of <code>llvm</code> (<code>load</code>, <code>store</code>, <code>ptrtoint</code>, <code>inttoptr</code>, <code>mlir.zero</code>), are described this way (<code>dialects/*/specs.rs</code>); <code>testing/declarative.rs</code> has a small dialect that uses every feature.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="irref-dialects.html">Writing a dialect</a></div>
+      <p class="module-card-summary">A dialect is registered with the context and gives the CST parser two things: <strong>names it owns</strong> and <strong>parsers for the syntax of those names</strong>. The parser core handles everything else.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="irref-builder.html">The builder</a></div>
+      <p class="module-card-summary"><code>dark_lang_dil::builder</code> makes IR from Rust code instead of from text. It builds the same <code>Module</code> the converter builds, so every pass that reads parsed IR reads built IR, and what is built prints as source that parses back to the same text (<code>testing/builder_api.rs</code> checks every dialect against the parser's output).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="irref-converter.html">From text to IR: the converter</a></div>
+      <p class="module-card-summary"><code>parser::convert::convert</code> turns the lossless CST into a <code>Module</code> (ops, regions, blocks, values) plus interned types and attributes in the <code>Context</code>. <code>dark --dump-ir file.dil</code> runs it and prints the result in the generic form.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="irref-recovery.html">Error recovery</a></div>
+      <p class="module-card-summary">The CST parser <strong>always produces a complete tree and always terminates</strong>. A test fuzzes this by parsing every prefix, every single-character deletion and every single-character insertion of a corpus of valid programs, and checks that no token is lost, duplicated or reordered.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="irref-testing.html">Testing</a></div>
+      <p class="module-card-summary"><code>crates/dil/src/testing/</code> holds the harness and every suite for the parser.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="irref-vm.html">The VM</a></div>
+      <p class="module-card-summary">The VM runs a module without compiling it to machine code: it is the fast start. <code>Vm::add_source</code> (text) and <code>Vm::add_built</code> (a module made with the builder (see its page)) run the checks (<code>VM_CHECKS</code>: structure, types, ownership, purity, target and generics), lower the module (<code>VM_LOWER</code>) and make each function callable by name. The calls of the allocator, the memory checks and the functions of the host need no declaration: the VM exports them to the checks (<code>Module::externs</code>), so <code>func.call @malloc</code> resolves in a module that does not declare it.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="irref-jit.html">The JIT</a></div>
+      <p class="module-card-summary">The JIT (crate <code>dark-lang-mlir</code>) turns the functions of a program that the VM finds hot into machine code, through MLIR and LLVM's ORC. A program starts on the VM; <code>Tiering</code> watches it.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="irref-differences.html">Differences from MLIR, planned work, limits</a></div>
+      <p class="module-card-summary"></p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="irref-leftovers.html">Leftovers: known limitations and caveats</a></div>
+      <p class="module-card-summary">Everything below is known and deliberate; nothing here is a silent miscompile unless it says so.</p>
+    </div>
+</div>
+
+      </article>
+      <nav class="prev-next" aria-label="Chapter pagination">
+  <a class="pager-card is-next" href="irref-overview.html"><span class="pager-dir">Next →</span><span class="pager-label">DIL language reference</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

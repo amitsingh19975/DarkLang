@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.gfx.color.GlassStyle — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_gfx_color.html">gfx.color</a><span class="crumb-sep">/</span><span class="crumb-current">GlassStyle</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_gfx_color.html">← std.gfx.color</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>GlassStyle</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">12</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-variant"><span class="nav-link-name">variant</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-blurRadius"><span class="nav-link-name">blurRadius</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-ior"><span class="nav-link-name">ior</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-thickness"><span class="nav-link-name">thickness</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-dispersion"><span class="nav-link-name">dispersion</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-rimWidth"><span class="nav-link-name">rimWidth</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-saturation"><span class="nav-link-name">saturation</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-specularIntensity"><span class="nav-link-name">specularIntensity</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-tint"><span class="nav-link-name">tint</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-tintOpacity"><span class="nav-link-name">tintOpacity</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-adaptiveLuminance"><span class="nav-link-name">adaptiveLuminance</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-hoverAmount"><span class="nav-link-name">hoverAmount</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">14</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-regular-5946"><span class="nav-link-name">regular</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-clear-5947"><span class="nav-link-name">clear</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-tinted-5948"><span class="nav-link-name">tinted</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-material-5949"><span class="nav-link-name">material</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-opaque-5950"><span class="nav-link-name">opaque</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withBlur-5951"><span class="nav-link-name">withBlur</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withIor-5952"><span class="nav-link-name">withIor</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withThickness-5953"><span class="nav-link-name">withThickness</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withDispersion-5954"><span class="nav-link-name">withDispersion</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withRimWidth-5955"><span class="nav-link-name">withRimWidth</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withSaturation-5956"><span class="nav-link-name">withSaturation</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withSpecular-5957"><span class="nav-link-name">withSpecular</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withTint-5958"><span class="nav-link-name">withTint</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withHover-5959"><span class="nav-link-name">withHover</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.gfx.color</span><span class="nav-group-count">30</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_gfx_color.enum.ColorSpace.html"><span class="nav-link-name">ColorSpace</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.PixelFormat.html"><span class="nav-link-name">PixelFormat</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.SurfaceFormat.html"><span class="nav-link-name">SurfaceFormat</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.html#fn-srgbToLinear4-5788"><span class="nav-link-name">srgbToLinear4</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.html#fn-linearToSrgb4-5789"><span class="nav-link-name">linearToSrgb4</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Rgba8.html"><span class="nav-link-name">Rgba8</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Bgra8.html"><span class="nav-link-name">Bgra8</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Rgba16F.html"><span class="nav-link-name">Rgba16F</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.PremulRgba.html"><span class="nav-link-name">PremulRgba</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Srgb.html"><span class="nav-link-name">Srgb</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.DisplayP3.html"><span class="nav-link-name">DisplayP3</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.LinearP3.html"><span class="nav-link-name">LinearP3</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Oklab.html"><span class="nav-link-name">Oklab</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Oklch.html"><span class="nav-link-name">Oklch</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Hsl.html"><span class="nav-link-name">Hsl</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Hsv.html"><span class="nav-link-name">Hsv</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.LinearSrgb.html"><span class="nav-link-name">LinearSrgb</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.html#const-Color-5882"><span class="nav-link-name">Color</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.LinearGradient.html"><span class="nav-link-name">LinearGradient</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.Paint.html"><span class="nav-link-name">Paint</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.CornerRadius.html"><span class="nav-link-name">CornerRadius</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.LineCap.html"><span class="nav-link-name">LineCap</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.LineJoin.html"><span class="nav-link-name">LineJoin</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Stroke.html"><span class="nav-link-name">Stroke</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Shadow.html"><span class="nav-link-name">Shadow</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.BlendMode.html"><span class="nav-link-name">BlendMode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.BlurMaterial.html"><span class="nav-link-name">BlurMaterial</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.BlurDirection.html"><span class="nav-link-name">BlurDirection</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.GlassVariant.html"><span class="nav-link-name">GlassVariant</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link is-current" href="std_gfx_color.struct.GlassStyle.html"><span class="nav-link-name">GlassStyle</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_gfx_color.html">std.gfx.color</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>GlassStyle</code></h1><a class="src-link" href="src/std_gfx_color.html#L908-L933" title="Jump to source (L908)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">GlassStyle</span> :: <span class="tok-kw">struct</span> {
+    variant: <a class="tok-type tok-link" href="std_gfx_color.enum.GlassVariant.html">GlassVariant</a> = .regular,
+    blurRadius: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">14</span>.<span class="tok-num">0</span>,
+    ior: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">48</span>,
+    thickness: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">16</span>.<span class="tok-num">0</span>,
+    dispersion: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">20</span>,
+    rimWidth: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">9</span>.<span class="tok-num">0</span>,
+    saturation: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">24</span>,
+    specularIntensity: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">72</span>,
+    tint: <a class="tok-type tok-link" href="std_gfx_color.html#const-Color-5882">Color</a> = <a class="tok-type tok-link" href="std_gfx_color.html#const-Color-5882">Color</a>.linear(<span class="tok-num">0</span>.<span class="tok-num">03</span>, <span class="tok-num">0</span>.<span class="tok-num">04</span>, <span class="tok-num">0</span>.<span class="tok-num">07</span>, <span class="tok-num">1</span>.<span class="tok-num">0</span>),
+    tintOpacity: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">48</span>,
+    adaptiveLuminance: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">true</span>,
+    hoverAmount: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Configurable physical optical parameters for Adaptive Liquid Glass rendering (Convex Squircle heightfield + 3D Snell's Law refraction + Schlick Fresnel + dynamic luminance adaptation).</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="field-variant"><td class="col-name"><code>variant</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_gfx_color.enum.GlassVariant.html">GlassVariant</a></code></td><td class="col-desc">Material preset (<code>.regular</code>, <code>.clear</code>, <code>.tinted</code>, <code>.opaque</code>).</td></tr>
+    <tr id="field-blurRadius"><td class="col-name"><code>blurRadius</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Frosted backdrop blur radius in logical pixels (<code>0.0..=32.0</code>).</td></tr>
+    <tr id="field-ior"><td class="col-name"><code>ior</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Index of Refraction (<code>1.0</code> = air / no bend, <code>1.48–1.52</code> = optical crown glass, up to <code>2.0</code>).</td></tr>
+    <tr id="field-thickness"><td class="col-name"><code>thickness</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Optical glass thickness in logical pixels controlling Snell's Law ray displacement (<code>0.0..=36.0</code>).</td></tr>
+    <tr id="field-dispersion"><td class="col-name"><code>dispersion</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Chromatic dispersion (spectral IOR spread between R/G/B along the curved bevel, <code>0.0..=1.0</code>).</td></tr>
+    <tr id="field-rimWidth"><td class="col-name"><code>rimWidth</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Convex squircle bevel width from the edge in logical pixels (<code>4.0..=20.0</code>).</td></tr>
+    <tr id="field-saturation"><td class="col-name"><code>saturation</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Backdrop color vibrance multiplier (<code>0.8..=1.8</code>, <code>1.0</code> = neutral).</td></tr>
+    <tr id="field-specularIntensity"><td class="col-name"><code>specularIntensity</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Directional Schlick Fresnel specular rim intensity (<code>0.0..=1.5</code>).</td></tr>
+    <tr id="field-tint"><td class="col-name"><code>tint</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_gfx_color.html#const-Color-5882">Color</a></code></td><td class="col-desc">Surface tint color blended over the refracted backdrop.</td></tr>
+    <tr id="field-tintOpacity"><td class="col-name"><code>tintOpacity</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Base opacity of <code>tint</code> (<code>0.0..=1.0</code>).</td></tr>
+    <tr id="field-adaptiveLuminance"><td class="col-name"><code>adaptiveLuminance</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">Automatically adapts tint &amp; specular rim to the average luminance of content behind the glass.</td></tr>
+    <tr id="field-hoverAmount"><td class="col-name"><code>hoverAmount</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Smooth interactive hover lift (<code>0.0..=1.0</code>, driven by <code>effectsFast</code> spring).</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-5945">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">GlassStyle</span></code><a class="anchor-link" href="#extend-5945" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-regular-5946">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>regular</code><a class="anchor-link" href="#fn-regular-5946" aria-label="Link to regular">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L937-L949" title="Jump to source (L937)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">regular</span> :: <span class="tok-kw">fn</span>(dark: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">true</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Balanced Liquid Glass preset (<code>.regular</code>), modeled after macOS/iOS 26 SwiftUI <code>.glassEffect(.regular)</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-clear-5947">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>clear</code><a class="anchor-link" href="#fn-clear-5947" aria-label="Link to clear">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L952-L964" title="Jump to source (L952)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">clear</span> :: <span class="tok-kw">fn</span>(dark: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">true</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Ultra-clear crystal Liquid Glass preset (<code>.clear</code>) with crisp Snell meniscus lensing and minimal frost.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-tinted-5948">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tinted</code><a class="anchor-link" href="#fn-tinted-5948" aria-label="Link to tinted">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L967-L979" title="Jump to source (L967)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tinted</span> :: <span class="tok-kw">fn</span>(tint: <a class="tok-type tok-link" href="std_gfx_color.html#const-Color-5882">Color</a>, dark: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">true</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Richly tinted Liquid Glass preset (<code>.tinted</code>) colored by <code>tint</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-material-5949">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>material</code><a class="anchor-link" href="#fn-material-5949" aria-label="Link to material">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L982-L1064" title="Jump to source (L982)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">material</span> :: <span class="tok-kw">fn</span>(mat: <a class="tok-type tok-link" href="std_gfx_color.enum.BlurMaterial.html">BlurMaterial</a>, dark: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">true</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>iOS / macOS vibrancy blur material preset (<code>ultraThin</code>, <code>thin</code>, <code>regular</code>, <code>thick</code>, <code>ultraThick</code>, <code>chrome</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-opaque-5950">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>opaque</code><a class="anchor-link" href="#fn-opaque-5950" aria-label="Link to opaque">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L1067-L1079" title="Jump to source (L1067)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-kw">opaque</span> :: <span class="tok-kw">fn</span>(surface: <a class="tok-type tok-link" href="std_gfx_color.html#const-Color-5882">Color</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Opaque accessibility fallback (<code>.opaque</code>) used in High-Contrast / Reduce Transparency modes.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-withBlur-5951">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withBlur</code><a class="anchor-link" href="#fn-withBlur-5951" aria-label="Link to withBlur">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L1081-L1085" title="Jump to source (L1081)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withBlur</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, blurRadius: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-withIor-5952">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withIor</code><a class="anchor-link" href="#fn-withIor-5952" aria-label="Link to withIor">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L1087-L1091" title="Jump to source (L1087)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withIor</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, ior: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-withThickness-5953">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withThickness</code><a class="anchor-link" href="#fn-withThickness-5953" aria-label="Link to withThickness">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L1093-L1097" title="Jump to source (L1093)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withThickness</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, thickness: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-withDispersion-5954">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withDispersion</code><a class="anchor-link" href="#fn-withDispersion-5954" aria-label="Link to withDispersion">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L1099-L1103" title="Jump to source (L1099)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withDispersion</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, dispersion: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-withRimWidth-5955">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withRimWidth</code><a class="anchor-link" href="#fn-withRimWidth-5955" aria-label="Link to withRimWidth">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L1105-L1109" title="Jump to source (L1105)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withRimWidth</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, rimWidth: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-withSaturation-5956">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withSaturation</code><a class="anchor-link" href="#fn-withSaturation-5956" aria-label="Link to withSaturation">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L1111-L1115" title="Jump to source (L1111)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withSaturation</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, saturation: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-withSpecular-5957">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withSpecular</code><a class="anchor-link" href="#fn-withSpecular-5957" aria-label="Link to withSpecular">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L1117-L1121" title="Jump to source (L1117)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withSpecular</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, specularIntensity: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-withTint-5958">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withTint</code><a class="anchor-link" href="#fn-withTint-5958" aria-label="Link to withTint">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L1123-L1128" title="Jump to source (L1123)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withTint</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, tint: <a class="tok-type tok-link" href="std_gfx_color.html#const-Color-5882">Color</a>, opacity: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-withHover-5959">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withHover</code><a class="anchor-link" href="#fn-withHover-5959" aria-label="Link to withHover">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L1130-L1134" title="Jump to source (L1130)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withHover</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, hoverAmount: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

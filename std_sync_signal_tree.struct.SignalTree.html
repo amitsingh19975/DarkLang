@@ -1,0 +1,733 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.sync.signal_tree.SignalTree — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_sync_signal_tree.html">sync.signal_tree</a><span class="crumb-sep">/</span><span class="crumb-current">SignalTree</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_sync_signal_tree.html">← std.sync.signal_tree</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>SignalTree</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">33</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#const-NODES-8824"><span class="nav-link-name">NODES</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#const-LEVELS-8825"><span class="nav-link-name">LEVELS</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#const-WORD_BITS-8826"><span class="nav-link-name">WORD_BITS</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#const-WORD_COUNT-8827"><span class="nav-link-name">WORD_COUNT</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#const-IS_128_BIT-8828"><span class="nav-link-name">IS_128_BIT</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-new-8830"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-acquire-8831"><span class="nav-link-name">acquire</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-tryAcquire-8832"><span class="nav-link-name">tryAcquire</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-acquireTimeout-8833"><span class="nav-link-name">acquireTimeout</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withSlot-8834"><span class="nav-link-name">withSlot</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-acquirePermit-8835"><span class="nav-link-name">acquirePermit</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-tryAcquirePermit-8836"><span class="nav-link-name">tryAcquirePermit</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-acquirePermitTimeout-8837"><span class="nav-link-name">acquirePermitTimeout</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-release-8838"><span class="nav-link-name">release</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-signalNext-8839"><span class="nav-link-name">signalNext</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-trySignalNext-8840"><span class="nav-link-name">trySignalNext</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-signalNextTimeout-8841"><span class="nav-link-name">signalNextTimeout</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-signalAll-8842"><span class="nav-link-name">signalAll</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-clearAll-8843"><span class="nav-link-name">clearAll</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-capacity-8844"><span class="nav-link-name">capacity</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-maxCapacityAtLevel-8845"><span class="nav-link-name">maxCapacityAtLevel</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-getCount-8846"><span class="nav-link-name">getCount</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-count-8847"><span class="nav-link-name">count</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isEmpty-8848"><span class="nav-link-name">isEmpty</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isFull-8849"><span class="nav-link-name">isFull</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-get-8850"><span class="nav-link-name">get</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-set-8851"><span class="nav-link-name">set</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-reset-8852"><span class="nav-link-name">reset</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-waitUntilNotEmpty-8853"><span class="nav-link-name">waitUntilNotEmpty</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-waitUntilNotFull-8854"><span class="nav-link-name">waitUntilNotFull</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-waitUntilNotEmptyTimeout-8855"><span class="nav-link-name">waitUntilNotEmptyTimeout</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-waitUntilNotFullTimeout-8856"><span class="nav-link-name">waitUntilNotFullTimeout</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-notifyRoot-8857"><span class="nav-link-name">notifyRoot</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-8861"><span class="nav-link-name">Display</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.sync.signal_tree</span><span class="nav-group-count">4</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_sync_signal_tree.html#const-SignalWord-8805"><span class="nav-link-name">SignalWord</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_sync_signal_tree.html#fn-SignalTreeValid-8811"><span class="nav-link-name">SignalTreeValid</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link is-current" href="std_sync_signal_tree.struct.SignalTree.html"><span class="nav-link-name">SignalTree</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_sync_signal_tree.struct.SignalPermit.html"><span class="nav-link-name">SignalPermit</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_sync_signal_tree.html">std.sync.signal_tree</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>SignalTree</code></h1><a class="src-link" href="src/std_sync_signal_tree.html#L172-L184" title="Jump to source (L172)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">SignalTree</span> :: <span class="tok-kw">struct</span>(
+    <span class="tok-type">$Nodes</span>: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> = <span class="tok-num">64usize</span>,
+    <span class="tok-type">$Word</span>: <span class="tok-kw">type</span> = <a class="tok-type tok-link" href="std_sync_signal_tree.html#const-SignalWord-8805">SignalWord</a>,
+): ~<a class="tok-type tok-link" href="std_core_marker.html#fn-Move-131">Move</a> { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Lock-free bit-packed hierarchical counter tree with <code>Nodes</code> leaf slots.</p>
+<p>Address-stable (<code>: ~Move</code>) so its internal atomic words and futex state can be shared safely across threads via <code>in self</code> or <a href="std_sync_arc.struct.Arc.html"><code>std.sync.Arc</code></a>.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-8823">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">SignalTree</span>(<span class="tok-type">$Nodes</span>, <span class="tok-type">$Word</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_sync_signal_tree.html#fn-SignalTreeValid-8811">SignalTreeValid</a>(<span class="tok-type">Nodes</span>, <span class="tok-type">Word</span>)</code><a class="anchor-link" href="#extend-8823" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="const-NODES-8824">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>NODES</code><a class="anchor-link" href="#const-NODES-8824" aria-label="Link to NODES">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L252" title="Jump to source (L252)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">NODES</span> :: <span class="tok-type">Nodes</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Total number of leaf slots in this tree.</p>
+  </div>
+</section>
+<section class="item method-item" id="const-LEVELS-8825">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>LEVELS</code><a class="anchor-link" href="#const-LEVELS-8825" aria-label="Link to LEVELS">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L255" title="Jump to source (L255)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">LEVELS</span> :: treeLevels(<span class="tok-type">Nodes</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Number of tree levels from root (<code>0</code>) down to leaves (<code>LEVELS - 1</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="const-WORD_BITS-8826">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>WORD_BITS</code><a class="anchor-link" href="#const-WORD_BITS-8826" aria-label="Link to WORD_BITS">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L258" title="Jump to source (L258)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">WORD_BITS</span> :: <span class="tok-type">Word</span>.<span class="tok-type">Info</span>.bits.to(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Bit width of each backing atomic word (<code>128</code> or <code>64</code> by default).</p>
+  </div>
+</section>
+<section class="item method-item" id="const-WORD_COUNT-8827">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>WORD_COUNT</code><a class="anchor-link" href="#const-WORD_COUNT-8827" aria-label="Link to WORD_COUNT">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L261" title="Jump to source (L261)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">WORD_COUNT</span> :: computeWordCount(<span class="tok-type">Nodes</span>, <span class="tok-type">Word</span>.<span class="tok-type">Info</span>.bits.to(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Number of backing <code>Atomic(Word)</code> elements in this tree.</p>
+  </div>
+</section>
+<section class="item method-item" id="const-IS_128_BIT-8828">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>IS_128_BIT</code><a class="anchor-link" href="#const-IS_128_BIT-8828" aria-label="Link to IS_128_BIT">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L264" title="Jump to source (L264)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">IS_128_BIT</span> :: <span class="tok-type">Word</span>.<span class="tok-type">Info</span>.bits == <span class="tok-num">128</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>true</code> when this tree uses native 128-bit atomic words.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-new-8830">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-8830" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L273-L276" title="Jump to source (L273)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>()
+-&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates a new empty <a href="#main-content"><code>SignalTree</code></a> with all leaf bits cleared (<code>0</code>).</p>
+<p>Call <a href="#fn-signalAll-8842"><code>SignalTree.signalAll</code></a> afterward if you want every slot to start available for <a href="#fn-acquire-8831"><code>SignalTree.acquire</code></a> / <a href="#fn-acquirePermit-8835"><code>SignalTree.acquirePermit</code></a>.</p>
+  </div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>A zero-initialized <a href="#main-content"><code>SignalTree</code></a> with <code>count() == 0</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-acquire-8831">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>acquire</code><a class="anchor-link" href="#fn-acquire-8831" aria-label="Link to acquire">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L283-L296" title="Jump to source (L283)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">acquire</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Blocks until a signaled leaf slot is available, claims it (<code>1 -&gt; 0</code>), and returns its index.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Claimed zero-based leaf index in <code>0..Nodes</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-tryAcquire-8832">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tryAcquire</code><a class="anchor-link" href="#fn-tryAcquire-8832" aria-label="Link to tryAcquire">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L299-L328" title="Jump to source (L299)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tryAcquire</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Attempts to claim a signaled leaf slot (<code>1 -&gt; 0</code>) in <code>O(log2(Nodes))</code> without blocking.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p><code>.some(leafIndex)</code> if a signaled leaf was claimed, or <code>.none</code> if the tree is empty.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-acquireTimeout-8833">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>acquireTimeout</code><a class="anchor-link" href="#fn-acquireTimeout-8833" aria-label="Link to acquireTimeout">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L331-L346" title="Jump to source (L331)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">acquireTimeout</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    timeout: <a class="tok-type tok-link" href="std_core_time.struct.Duration.html">Duration</a>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Blocks up to <code>timeout</code> waiting to claim a signaled leaf slot (<code>1 -&gt; 0</code>).</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+    <tr><td class="col-name"><code>timeout</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_time.struct.Duration.html">Duration</a></code></td><td class="col-desc">Maximum duration to wait before timing out.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p><code>.some(leafIndex)</code> if a slot was claimed, or <code>.none</code> if <code>timeout</code> elapsed while empty.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-withSlot-8834">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withSlot</code><a class="anchor-link" href="#fn-withSlot-8834" aria-label="Link to withSlot">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L354-L366" title="Jump to source (L354)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withSlot</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    f: <span class="tok-kw">fn</span>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <span class="tok-type">$R</span>,
+)
+-&gt; <span class="tok-type">R</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Blocks until a signaled leaf slot is available, runs <code>f</code> with its zero-based index, and unconditionally releases the slot back to the tree when <code>f</code> returns.</p>
+<p>Preferred over manual <a href="#fn-acquire-8831"><code>SignalTree.acquire</code></a> / <a href="#fn-release-8838"><code>SignalTree.release</code></a> pairs because the slot is guaranteed to be released on every return path and remains held for the entire duration of <code>f</code>.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+    <tr><td class="col-name"><code>f</code></td><td class="col-type"><code><span class="tok-kw">fn</span>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <span class="tok-type">$R</span></code></td><td class="col-desc">Callback invoked with the acquired leaf index (<code>0..Nodes</code>).</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>The value returned by <code>f</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-acquirePermit-8835">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>acquirePermit</code><a class="anchor-link" href="#fn-acquirePermit-8835" aria-label="Link to acquirePermit">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L370-L379" title="Jump to source (L370)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">acquirePermit</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)
+-&gt; <a class="tok-type tok-link" href="std_sync_signal_tree.struct.SignalPermit.html">SignalPermit</a>(<span class="tok-type">Nodes</span>, <span class="tok-type">Word</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Blocks until a signaled leaf slot is available and returns an RAII <a href="std_sync_signal_tree.struct.SignalPermit.html"><code>SignalPermit</code></a> that automatically releases the slot back to the tree on drop.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>An RAII <a href="std_sync_signal_tree.struct.SignalPermit.html"><code>SignalPermit</code></a> owning the claimed slot.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-tryAcquirePermit-8836">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tryAcquirePermit</code><a class="anchor-link" href="#fn-tryAcquirePermit-8836" aria-label="Link to tryAcquirePermit">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L383-L394" title="Jump to source (L383)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tryAcquirePermit</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_sync_signal_tree.struct.SignalPermit.html">SignalPermit</a>(<span class="tok-type">Nodes</span>, <span class="tok-type">Word</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Attempts to claim a signaled leaf slot without blocking, returning an RAII <a href="std_sync_signal_tree.struct.SignalPermit.html"><code>SignalPermit</code></a> on success.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p><code>.some(permit)</code> on success, or <code>.none</code> if the tree is empty.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-acquirePermitTimeout-8837">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>acquirePermitTimeout</code><a class="anchor-link" href="#fn-acquirePermitTimeout-8837" aria-label="Link to acquirePermitTimeout">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L397-L410" title="Jump to source (L397)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">acquirePermitTimeout</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    timeout: <a class="tok-type tok-link" href="std_core_time.struct.Duration.html">Duration</a>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_sync_signal_tree.struct.SignalPermit.html">SignalPermit</a>(<span class="tok-type">Nodes</span>, <span class="tok-type">Word</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Blocks up to <code>timeout</code> waiting to claim a signaled leaf slot as an RAII <a href="std_sync_signal_tree.struct.SignalPermit.html"><code>SignalPermit</code></a>.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+    <tr><td class="col-name"><code>timeout</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_time.struct.Duration.html">Duration</a></code></td><td class="col-desc">Maximum duration to wait before timing out.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p><code>.some(permit)</code> on success, or <code>.none</code> if <code>timeout</code> elapsed while empty.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-release-8838">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>release</code><a class="anchor-link" href="#fn-release-8838" aria-label="Link to release">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L415-L423" title="Jump to source (L415)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">release</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    leafIndex: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Releases <code>leafIndex</code> back to the tree by signaling its bit (<code>0 -&gt; 1</code>) and waking waiters.</p>
+<p>Semantic counterpart to <a href="#fn-acquire-8831"><code>SignalTree.acquire</code></a> / <a href="#fn-tryAcquire-8832"><code>SignalTree.tryAcquire</code></a>.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+    <tr><td class="col-name"><code>leafIndex</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></td><td class="col-desc">Zero-based leaf index in <code>0..Nodes</code> to mark available.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p><code>true</code> if <code>leafIndex</code> transitioned from <code>0</code> to <code>1</code>, or <code>false</code> if already set or out of bounds.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-signalNext-8839">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>signalNext</code><a class="anchor-link" href="#fn-signalNext-8839" aria-label="Link to signalNext">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L426-L439" title="Jump to source (L426)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">signalNext</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Blocks until an unsignaled leaf slot is free, signals it (<code>0 -&gt; 1</code>), and returns its index.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Signaled zero-based leaf index in <code>0..Nodes</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-trySignalNext-8840">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>trySignalNext</code><a class="anchor-link" href="#fn-trySignalNext-8840" aria-label="Link to trySignalNext">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L442-L472" title="Jump to source (L442)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">trySignalNext</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Attempts to find and signal the next unsignaled leaf (<code>0 -&gt; 1</code>) in <code>O(log2(Nodes))</code> without blocking.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p><code>.some(leafIndex)</code> if a free leaf was signaled, or <code>.none</code> if all <code>Nodes</code> leaves are set.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-signalNextTimeout-8841">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>signalNextTimeout</code><a class="anchor-link" href="#fn-signalNextTimeout-8841" aria-label="Link to signalNextTimeout">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L475-L490" title="Jump to source (L475)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">signalNextTimeout</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    timeout: <a class="tok-type tok-link" href="std_core_time.struct.Duration.html">Duration</a>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Blocks up to <code>timeout</code> waiting to signal the next free leaf (<code>0 -&gt; 1</code>).</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+    <tr><td class="col-name"><code>timeout</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_time.struct.Duration.html">Duration</a></code></td><td class="col-desc">Maximum duration to wait before timing out.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p><code>.some(leafIndex)</code> if a free leaf was signaled, or <code>.none</code> if <code>timeout</code> elapsed while full.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-signalAll-8842">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>signalAll</code><a class="anchor-link" href="#fn-signalAll-8842" aria-label="Link to signalAll">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L494-L503" title="Jump to source (L494)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">signalAll</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Atomically signals all <code>Nodes</code> leaf bits (<code>0 -&gt; 1</code>) so every slot is available for <a href="#fn-acquire-8831"><code>SignalTree.acquire</code></a> / <a href="#fn-acquirePermit-8835"><code>SignalTree.acquirePermit</code></a>.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+  </tbody></table></div>
+</section>
+<section class="item method-item" id="fn-clearAll-8843">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>clearAll</code><a class="anchor-link" href="#fn-clearAll-8843" aria-label="Link to clearAll">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L506-L515" title="Jump to source (L506)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">clearAll</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Atomically clears all <code>Nodes</code> leaf bits (<code>1 -&gt; 0</code>) so the tree becomes empty.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+  </tbody></table></div>
+</section>
+<section class="item method-item" id="fn-capacity-8844">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>capacity</code><a class="anchor-link" href="#fn-capacity-8844" aria-label="Link to capacity">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L522-L528" title="Jump to source (L522)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">capacity</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the fixed leaf capacity (<code>Nodes</code>) of this tree.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Total number of leaf slots (<code>Nodes</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-maxCapacityAtLevel-8845">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>maxCapacityAtLevel</code><a class="anchor-link" href="#fn-maxCapacityAtLevel-8845" aria-label="Link to maxCapacityAtLevel">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L531-L542" title="Jump to source (L531)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">maxCapacityAtLevel</span> :: <span class="tok-kw">fn</span>(
+    level: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the maximum number of active leaves that a single node at <code>level</code> can represent.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>level</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></td><td class="col-desc">Zero-based tree level (<code>0</code> is the root, <code>LEVELS - 1</code> is the leaf level).</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Maximum subtree count <code>1 &lt;&lt; (LEVELS - 1 - level)</code>, or <code>0</code> if <code>level &gt;= LEVELS</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-getCount-8846">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>getCount</code><a class="anchor-link" href="#fn-getCount-8846" aria-label="Link to getCount">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L545-L577" title="Jump to source (L545)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">getCount</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    level: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    nodeIndex: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the current counter value of the node at <code>(</code><code>level</code><code>, </code><code>nodeIndex</code><code>)</code>.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+    <tr><td class="col-name"><code>level</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></td><td class="col-desc">Zero-based tree level (<code>0</code> is the root, <code>LEVELS - 1</code> is the leaf level).</td></tr>
+    <tr><td class="col-name"><code>nodeIndex</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></td><td class="col-desc">Zero-based node index within <code>level</code> (<code>0 .. (1 &lt;&lt; level)</code>).</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Current counter value for the requested node, or <code>0</code> if out of bounds.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-count-8847">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>count</code><a class="anchor-link" href="#fn-count-8847" aria-label="Link to count">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L580-L586" title="Jump to source (L580)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">count</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the total number of currently signaled leaves (snapshot of the root counter).</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Approximate count of set leaf bits in <code>0..=Nodes</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isEmpty-8848">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isEmpty</code><a class="anchor-link" href="#fn-isEmpty-8848" aria-label="Link to isEmpty">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L589-L595" title="Jump to source (L589)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isEmpty</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if no leaf bits are currently set.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p><code>true</code> when the root counter is <code>0</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isFull-8849">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isFull</code><a class="anchor-link" href="#fn-isFull-8849" aria-label="Link to isFull">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L598-L604" title="Jump to source (L598)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isFull</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if all <code>Nodes</code> leaf bits are currently set.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p><code>true</code> when the root counter equals <code>Nodes</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-get-8850">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>get</code><a class="anchor-link" href="#fn-get-8850" aria-label="Link to get">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L607-L632" title="Jump to source (L607)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">get</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    index: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reads whether the leaf bit at <code>index</code> is currently set (<code>1</code>).</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+    <tr><td class="col-name"><code>index</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></td><td class="col-desc">Zero-based leaf index in <code>0..Nodes</code>.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p><code>true</code> if leaf <code>index</code> is set, or <code>false</code> if unset or out of bounds.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-set-8851">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>set</code><a class="anchor-link" href="#fn-set-8851" aria-label="Link to set">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L636-L677" title="Jump to source (L636)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">set</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    index: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Atomically sets leaf bit <code>index</code> (<code>0 -&gt; 1</code>), increments ancestor counters up to the root, and wakes any threads waiting on root state transitions.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+    <tr><td class="col-name"><code>index</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></td><td class="col-desc">Zero-based leaf index in <code>0..Nodes</code>.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p><code>true</code> if this call transitioned leaf <code>index</code> from <code>0</code> to <code>1</code>, or <code>false</code> if it was already set or out of bounds.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-reset-8852">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>reset</code><a class="anchor-link" href="#fn-reset-8852" aria-label="Link to reset">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L681-L722" title="Jump to source (L681)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">reset</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    index: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Atomically clears leaf bit <code>index</code> (<code>1 -&gt; 0</code>), decrements ancestor counters up to the root, and wakes any threads waiting on root state transitions.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+    <tr><td class="col-name"><code>index</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></td><td class="col-desc">Zero-based leaf index in <code>0..Nodes</code>.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p><code>true</code> if this call transitioned leaf <code>index</code> from <code>1</code> to <code>0</code>, or <code>false</code> if it was already clear or out of bounds.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-waitUntilNotEmpty-8853">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>waitUntilNotEmpty</code><a class="anchor-link" href="#fn-waitUntilNotEmpty-8853" aria-label="Link to waitUntilNotEmpty">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L725-L746" title="Jump to source (L725)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">waitUntilNotEmpty</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Blocks the calling thread until at least one leaf bit is set (<code>count() &gt; 0</code>).</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+  </tbody></table></div>
+</section>
+<section class="item method-item" id="fn-waitUntilNotFull-8854">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>waitUntilNotFull</code><a class="anchor-link" href="#fn-waitUntilNotFull-8854" aria-label="Link to waitUntilNotFull">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L749-L770" title="Jump to source (L749)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">waitUntilNotFull</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Blocks the calling thread until at least one leaf bit is free (<code>count() &lt; Nodes</code>).</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+  </tbody></table></div>
+</section>
+<section class="item method-item" id="fn-waitUntilNotEmptyTimeout-8855">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>waitUntilNotEmptyTimeout</code><a class="anchor-link" href="#fn-waitUntilNotEmptyTimeout-8855" aria-label="Link to waitUntilNotEmptyTimeout">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L773-L795" title="Jump to source (L773)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">waitUntilNotEmptyTimeout</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    timeout: <a class="tok-type tok-link" href="std_core_time.struct.Duration.html">Duration</a>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Blocks up to <code>timeout</code> waiting until at least one leaf bit is set (<code>count() &gt; 0</code>).</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+    <tr><td class="col-name"><code>timeout</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_time.struct.Duration.html">Duration</a></code></td><td class="col-desc">Maximum duration to wait before timing out.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p><code>true</code> if the tree became non-empty, or <code>false</code> if <code>timeout</code> elapsed while still empty.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-waitUntilNotFullTimeout-8856">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>waitUntilNotFullTimeout</code><a class="anchor-link" href="#fn-waitUntilNotFullTimeout-8856" aria-label="Link to waitUntilNotFullTimeout">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L798-L820" title="Jump to source (L798)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">waitUntilNotFullTimeout</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    timeout: <a class="tok-type tok-link" href="std_core_time.struct.Duration.html">Duration</a>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Blocks up to <code>timeout</code> waiting until at least one leaf bit is free (<code>count() &lt; Nodes</code>).</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+    <tr><td class="col-name"><code>timeout</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_time.struct.Duration.html">Duration</a></code></td><td class="col-desc">Maximum duration to wait before timing out.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p><code>true</code> if the tree became non-full, or <code>false</code> if <code>timeout</code> elapsed while still full.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-notifyRoot-8857">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>notifyRoot</code><a class="anchor-link" href="#fn-notifyRoot-8857" aria-label="Link to notifyRoot">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L824-L831" title="Jump to source (L824)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">notifyRoot</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Explicitly wakes all threads parked in <a href="#fn-waitUntilNotEmpty-8853"><code>SignalTree.waitUntilNotEmpty</code></a> or <a href="#fn-waitUntilNotFull-8854"><code>SignalTree.waitUntilNotFull</code></a>.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+  </tbody></table></div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-8861">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">SignalTree</span>(<span class="tok-type">$Nodes</span>, <span class="tok-type">$Word</span>): <a class="tok-type tok-link" href="std_core_fmt.trait.Display.html">Display</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_sync_signal_tree.html#fn-SignalTreeValid-8811">SignalTreeValid</a>(<span class="tok-type">Nodes</span>, <span class="tok-type">Word</span>)</code> <a class="origin-pill is-trait" href="std_core_fmt.trait.Display.html">trait Display</a><a class="anchor-link" href="#extend-8861" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-show-8862">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>show</code><a class="anchor-link" href="#fn-show-8862" aria-label="Link to show">#</a></h4><a class="src-link" href="src/std_sync_signal_tree.html#L891-L918" title="Jump to source (L891)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">show</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    w: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_dyn.struct.Dyn.html">Dyn</a>(<span class="tok-type">Writer</span>),
+    f: <a class="tok-type tok-link" href="std_core_fmt.struct.Format.html">Format</a>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Formats every level of the <a href="#main-content"><code>SignalTree</code></a> showing its counter width, per-node capacity, and current counter values.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc">Shared reference to the signal tree.</td></tr>
+    <tr><td class="col-name"><code>w</code></td><td class="col-type"><code><span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_dyn.struct.Dyn.html">Dyn</a>(<span class="tok-type">Writer</span>)</code></td><td class="col-desc">Destination formatted output writer.</td></tr>
+    <tr><td class="col-name"><code>f</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_fmt.struct.Format.html">Format</a></code></td><td class="col-desc">Format options (currently unused).</td></tr>
+  </tbody></table></div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

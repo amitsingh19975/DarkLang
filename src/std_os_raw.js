@@ -1,0 +1,33 @@
+window.DARK_SRC_FILE = {
+  "module": "std.os.raw",
+  "file": "std/os/raw.dk",
+  "docHref": "std_os_raw.html",
+  "lines": [
+    "<span class=\"tok-cmt\">//! Low-level, platform-specific operating system ABI bindings (`libc` on Unix, `kernel32` on Windows, `wasi_snapshot_preview1` on WASI).</span>",
+    "<span class=\"tok-cmt\">//!</span>",
+    "<span class=\"tok-cmt\">//! This module is the thin FFI boundary beneath Dark's safe `std.os` layer, re-exporting the</span>",
+    "<span class=\"tok-cmt\">//! active target's implementation from `std.os.raw.posix`, `std.os.raw.apple`, `std.os.raw.linux`,</span>",
+    "<span class=\"tok-cmt\">//! `std.os.raw.bsd`, `std.os.raw.windows`, or `std.os.raw.wasi`.</span>",
+    "<span class=\"tok-cmt\">//!</span>",
+    "<span class=\"tok-cmt\">//! All foreign declarations are `@unsafe` and follow the host C ABI directly; prefer the safe</span>",
+    "<span class=\"tok-cmt\">//! wrappers in `std.os` unless you need direct access to raw OS calls.</span>",
+    "",
+    "<span class=\"tok-kw\">use</span> std.core.compiler.{ target, info }",
+    "",
+    "<span class=\"tok-kw\">using</span> <span class=\"tok-attr\">#if</span> target().isUnix() &amp;&amp; info().linkLibc {",
+    "    <span class=\"tok-kw\">use</span>.export std.os.raw.posix",
+    "",
+    "    <span class=\"tok-kw\">using</span> <span class=\"tok-attr\">#if</span> target().isApple() {",
+    "        <span class=\"tok-kw\">use</span>.export std.os.raw.apple",
+    "    } <span class=\"tok-kw\">else</span> <span class=\"tok-attr\">#if</span> target().os == .linux || target().os == .android {",
+    "        <span class=\"tok-kw\">use</span>.export std.os.raw.linux",
+    "    } <span class=\"tok-kw\">else</span> <span class=\"tok-attr\">#if</span> target().isBsd() {",
+    "        <span class=\"tok-kw\">use</span>.export std.os.raw.bsd",
+    "    }",
+    "} <span class=\"tok-kw\">else</span> <span class=\"tok-attr\">#if</span> target().isWindows() {",
+    "    <span class=\"tok-kw\">use</span>.export std.os.raw.windows",
+    "} <span class=\"tok-kw\">else</span> <span class=\"tok-attr\">#if</span> target().os == .wasi {",
+    "    <span class=\"tok-kw\">use</span>.export std.os.raw.wasi",
+    "}"
+  ]
+};

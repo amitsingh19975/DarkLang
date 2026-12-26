@@ -1,0 +1,1488 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.algo — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-module">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><span class="crumb-current">core.algo</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><span>std</span><span class="nav-group-count">189</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_allocator.html"><span class="nav-link-name">allocator</span><span class="nav-link-count">56</span></a></li>
+    <li><a class="nav-link" href="std_any.html"><span class="nav-link-name">any</span><span class="nav-link-count">35</span></a></li>
+    <li><a class="nav-link" href="std_arena.html"><span class="nav-link-name">arena</span><span class="nav-link-count">25</span></a></li>
+    <li><a class="nav-link" href="std_async.html"><span class="nav-link-name">async</span><span class="nav-link-count">47</span></a></li>
+    <li><a class="nav-link" href="std_box.html"><span class="nav-link-name">box</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_build.html"><span class="nav-link-name">build</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.html"><span class="nav-link-name">build.plugin</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html"><span class="nav-link-name">build.workspace</span><span class="nav-link-count">134</span></a></li>
+    <li><a class="nav-link" href="std_cli.html"><span class="nav-link-name">cli</span><span class="nav-link-count">115</span></a></li>
+    <li><a class="nav-link" href="std_collections.html"><span class="nav-link-name">collections</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_collections_binary_heap.html"><span class="nav-link-name">collections.binary_heap</span><span class="nav-link-count">19</span></a></li>
+    <li><a class="nav-link" href="std_collections_deque.html"><span class="nav-link-name">collections.deque</span><span class="nav-link-count">39</span></a></li>
+    <li><a class="nav-link" href="std_collections_dict.html"><span class="nav-link-name">collections.dict</span><span class="nav-link-count">30</span></a></li>
+    <li><a class="nav-link" href="std_collections_set.html"><span class="nav-link-name">collections.set</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_collections_vec.html"><span class="nav-link-name">collections.vec</span><span class="nav-link-count">64</span></a></li>
+    <li><a class="nav-link" href="std_context.html"><span class="nav-link-name">context</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link is-active" href="std_core_algo.html"><span class="nav-link-name">core.algo</span><span class="nav-link-count">107</span></a></li>
+    <li><a class="nav-link" href="std_core_arith.html"><span class="nav-link-name">core.arith</span><span class="nav-link-count">36</span></a></li>
+    <li><a class="nav-link" href="std_core_array.html"><span class="nav-link-name">core.array</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_core_ascii.html"><span class="nav-link-name">core.ascii</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_core_assert.html"><span class="nav-link-name">core.assert</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_core_atomic.html"><span class="nav-link-name">core.atomic</span><span class="nav-link-count">31</span></a></li>
+    <li><a class="nav-link" href="std_core_base.html"><span class="nav-link-name">core.base</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_core_char.html"><span class="nav-link-name">core.char</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_cmp.html"><span class="nav-link-name">core.cmp</span><span class="nav-link-count">27</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.html"><span class="nav-link-name">core.compiler</span><span class="nav-link-count">168</span></a></li>
+    <li><a class="nav-link" href="std_core_convert.html"><span class="nav-link-name">core.convert</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_core_cstr.html"><span class="nav-link-name">core.cstr</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_core_default.html"><span class="nav-link-name">core.default</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_core_deref.html"><span class="nav-link-name">core.deref</span><span class="nav-link-count">1</span></a></li>
+    <li><a class="nav-link" href="std_core_diag.html"><span class="nav-link-name">core.diag</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_core_dyn.html"><span class="nav-link-name">core.dyn</span><span class="nav-link-count">21</span></a></li>
+    <li><a class="nav-link" href="std_core_enum.html"><span class="nav-link-name">core.enum</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_core_error.html"><span class="nav-link-name">core.error</span><span class="nav-link-count">4</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html"><span class="nav-link-name">core.float</span><span class="nav-link-count">52</span></a></li>
+    <li><a class="nav-link" href="std_core_fmt.html"><span class="nav-link-name">core.fmt</span><span class="nav-link-count">44</span></a></li>
+    <li><a class="nav-link" href="std_core_geom.html"><span class="nav-link-name">core.geom</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_angle.html"><span class="nav-link-name">core.geom.angle</span><span class="nav-link-count">30</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_mat.html"><span class="nav-link-name">core.geom.mat</span><span class="nav-link-count">74</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_rect.html"><span class="nav-link-name">core.geom.rect</span><span class="nav-link-count">65</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_vec.html"><span class="nav-link-name">core.geom.vec</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_index.html"><span class="nav-link-name">core.index</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_core_int.html"><span class="nav-link-name">core.int</span><span class="nav-link-count">194</span></a></li>
+    <li><a class="nav-link" href="std_core_io.html"><span class="nav-link-name">core.io</span><span class="nav-link-count">45</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.html"><span class="nav-link-name">core.iter</span><span class="nav-link-count">198</span></a></li>
+    <li><a class="nav-link" href="std_core_keypath.html"><span class="nav-link-name">core.keypath</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_core_literal.html"><span class="nav-link-name">core.literal</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_core_loc.html"><span class="nav-link-name">core.loc</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_core_loop.html"><span class="nav-link-name">core.loop</span><span class="nav-link-count">3</span></a></li>
+    <li><a class="nav-link" href="std_core_marker.html"><span class="nav-link-name">core.marker</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_core_math.html"><span class="nav-link-name">core.math</span><span class="nav-link-count">68</span></a></li>
+    <li><a class="nav-link" href="std_core_mem.html"><span class="nav-link-name">core.mem</span><span class="nav-link-count">83</span></a></li>
+    <li><a class="nav-link" href="std_core_meta.html"><span class="nav-link-name">core.meta</span><span class="nav-link-count">154</span></a></li>
+    <li><a class="nav-link" href="std_core_num.html"><span class="nav-link-name">core.num</span><span class="nav-link-count">31</span></a></li>
+    <li><a class="nav-link" href="std_core_ops.html"><span class="nav-link-name">core.ops</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_option.html"><span class="nav-link-name">core.option</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_core_prelude.html"><span class="nav-link-name">core.prelude</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_core_ptr.html"><span class="nav-link-name">core.ptr</span><span class="nav-link-count">21</span></a></li>
+    <li><a class="nav-link" href="std_core_range.html"><span class="nav-link-name">core.range</span><span class="nav-link-count">40</span></a></li>
+    <li><a class="nav-link" href="std_core_reflection.html"><span class="nav-link-name">core.reflection</span><span class="nav-link-count">37</span></a></li>
+    <li><a class="nav-link" href="std_core_result.html"><span class="nav-link-name">core.result</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_core_schema.html"><span class="nav-link-name">core.schema</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_simd.html"><span class="nav-link-name">core.simd</span><span class="nav-link-count">91</span></a></li>
+    <li><a class="nav-link" href="std_core_slice.html"><span class="nav-link-name">core.slice</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_core_softfloat.html"><span class="nav-link-name">core.softfloat</span><span class="nav-link-count">60</span></a></li>
+    <li><a class="nav-link" href="std_core_str.html"><span class="nav-link-name">core.str</span><span class="nav-link-count">83</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.html"><span class="nav-link-name">core.syntax</span><span class="nav-link-count">103</span></a></li>
+    <li><a class="nav-link" href="std_core_tensor.html"><span class="nav-link-name">core.tensor</span><span class="nav-link-count">75</span></a></li>
+    <li><a class="nav-link" href="std_core_test.html"><span class="nav-link-name">core.test</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_core_time.html"><span class="nav-link-name">core.time</span><span class="nav-link-count">80</span></a></li>
+    <li><a class="nav-link" href="std_core_trait.html"><span class="nav-link-name">core.trait</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_core_unicode.html"><span class="nav-link-name">core.unicode</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_core_view.html"><span class="nav-link-name">core.view</span><span class="nav-link-count">1</span></a></li>
+    <li><a class="nav-link" href="std_coro.html"><span class="nav-link-name">coro</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_crypto.html"><span class="nav-link-name">crypto</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_crypto_cipher.html"><span class="nav-link-name">crypto.cipher</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_crypto_digest.html"><span class="nav-link-name">crypto.digest</span><span class="nav-link-count">36</span></a></li>
+    <li><a class="nav-link" href="std_crypto_ec.html"><span class="nav-link-name">crypto.ec</span><span class="nav-link-count">6</span></a></li>
+    <li><a class="nav-link" href="std_crypto_encoding.html"><span class="nav-link-name">crypto.encoding</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_db.html"><span class="nav-link-name">db</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_db_orm.html"><span class="nav-link-name">db.orm</span><span class="nav-link-count">74</span></a></li>
+    <li><a class="nav-link" href="std_db_prefs.html"><span class="nav-link-name">db.prefs</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_db_secure.html"><span class="nav-link-name">db.secure</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_db_sqlite.html"><span class="nav-link-name">db.sqlite</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_env.html"><span class="nav-link-name">env</span><span class="nav-link-count">25</span></a></li>
+    <li><a class="nav-link" href="std_fs.html"><span class="nav-link-name">fs</span><span class="nav-link-count">52</span></a></li>
+    <li><a class="nav-link" href="std_fs_watch.html"><span class="nav-link-name">fs_watch</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_gfx.html"><span class="nav-link-name">gfx</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_gfx_backend.html"><span class="nav-link-name">gfx.backend</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.html"><span class="nav-link-name">gfx.color</span><span class="nav-link-count">156</span></a></li>
+    <li><a class="nav-link" href="std_gfx_display_list.html"><span class="nav-link-name">gfx.display_list</span><span class="nav-link-count">32</span></a></li>
+    <li><a class="nav-link" href="std_gfx_image.html"><span class="nav-link-name">gfx.image</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_gfx_layout.html"><span class="nav-link-name">gfx.layout</span><span class="nav-link-count">31</span></a></li>
+    <li><a class="nav-link" href="std_gfx_path.html"><span class="nav-link-name">gfx.path</span><span class="nav-link-count">23</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform.html"><span class="nav-link-name">gfx.platform</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform_apple_coretext.html"><span class="nav-link-name">gfx.platform.apple.coretext</span><span class="nav-link-count">4</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform_apple_metal.html"><span class="nav-link-name">gfx.platform.apple.metal</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform_apple_renderer.html"><span class="nav-link-name">gfx.platform.apple.renderer</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_gfx_software.html"><span class="nav-link-name">gfx.software</span><span class="nav-link-count">16</span></a></li>
+    <li><a class="nav-link" href="std_gfx_svg.html"><span class="nav-link-name">gfx.svg</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_gfx_text.html"><span class="nav-link-name">gfx.text</span><span class="nav-link-count">72</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html"><span class="nav-link-name">gpu</span><span class="nav-link-count">82</span></a></li>
+    <li><a class="nav-link" href="std_gpu_rt.html"><span class="nav-link-name">gpu.rt</span><span class="nav-link-count">24</span></a></li>
+    <li><a class="nav-link" href="std_hash.html"><span class="nav-link-name">hash</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_http.html"><span class="nav-link-name">http</span><span class="nav-link-count">93</span></a></li>
+    <li><a class="nav-link" href="std_io.html"><span class="nav-link-name">io</span><span class="nav-link-count">40</span></a></li>
+    <li><a class="nav-link" href="std_json.html"><span class="nav-link-name">json</span><span class="nav-link-count">53</span></a></li>
+    <li><a class="nav-link" href="std_logger.html"><span class="nav-link-name">logger</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_markdown.html"><span class="nav-link-name">markdown</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_net.html"><span class="nav-link-name">net</span><span class="nav-link-count">68</span></a></li>
+    <li><a class="nav-link" href="std_os.html"><span class="nav-link-name">os</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_os_error.html"><span class="nav-link-name">os.error</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_os_fd.html"><span class="nav-link-name">os.fd</span><span class="nav-link-count">45</span></a></li>
+    <li><a class="nav-link" href="std_os_fs.html"><span class="nav-link-name">os.fs</span><span class="nav-link-count">28</span></a></li>
+    <li><a class="nav-link" href="std_os_raw.html"><span class="nav-link-name">os.raw</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html"><span class="nav-link-name">os.raw.apple</span><span class="nav-link-count">93</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_bsd.html"><span class="nav-link-name">os.raw.bsd</span><span class="nav-link-count">87</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html"><span class="nav-link-name">os.raw.linux</span><span class="nav-link-count">93</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html"><span class="nav-link-name">os.raw.posix</span><span class="nav-link-count">139</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_wasi.html"><span class="nav-link-name">os.raw.wasi</span><span class="nav-link-count">83</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html"><span class="nav-link-name">os.raw.windows</span><span class="nav-link-count">47</span></a></li>
+    <li><a class="nav-link" href="std_path.html"><span class="nav-link-name">path</span><span class="nav-link-count">62</span></a></li>
+    <li><a class="nav-link" href="std_prelude.html"><span class="nav-link-name">prelude</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_process.html"><span class="nav-link-name">process</span><span class="nav-link-count">37</span></a></li>
+    <li><a class="nav-link" href="std_rand.html"><span class="nav-link-name">rand</span><span class="nav-link-count">34</span></a></li>
+    <li><a class="nav-link" href="std_semver.html"><span class="nav-link-name">semver</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_start.html"><span class="nav-link-name">start</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_string.html"><span class="nav-link-name">string</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_sync.html"><span class="nav-link-name">sync</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_sync_arc.html"><span class="nav-link-name">sync.arc</span><span class="nav-link-count">20</span></a></li>
+    <li><a class="nav-link" href="std_sync_barrier.html"><span class="nav-link-name">sync.barrier</span><span class="nav-link-count">5</span></a></li>
+    <li><a class="nav-link" href="std_sync_channel.html"><span class="nav-link-name">sync.channel</span><span class="nav-link-count">50</span></a></li>
+    <li><a class="nav-link" href="std_sync_condvar.html"><span class="nav-link-name">sync.condvar</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_sync_futex.html"><span class="nav-link-name">sync.futex</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_sync_latch.html"><span class="nav-link-name">sync.latch</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_sync_mpmc.html"><span class="nav-link-name">sync.mpmc</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_sync_mpsc.html"><span class="nav-link-name">sync.mpsc</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_sync_mutex.html"><span class="nav-link-name">sync.mutex</span><span class="nav-link-count">20</span></a></li>
+    <li><a class="nav-link" href="std_sync_once.html"><span class="nav-link-name">sync.once</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_sync_rc.html"><span class="nav-link-name">sync.rc</span><span class="nav-link-count">18</span></a></li>
+    <li><a class="nav-link" href="std_sync_rwlock.html"><span class="nav-link-name">sync.rwlock</span><span class="nav-link-count">25</span></a></li>
+    <li><a class="nav-link" href="std_sync_semaphore.html"><span class="nav-link-name">sync.semaphore</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_sync_signal_tree.html"><span class="nav-link-name">sync.signal_tree</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_sync_spsc.html"><span class="nav-link-name">sync.spsc</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_sync_stack.html"><span class="nav-link-name">sync.stack</span><span class="nav-link-count">16</span></a></li>
+    <li><a class="nav-link" href="std_sync_work_steal.html"><span class="nav-link-name">sync.work_steal</span><span class="nav-link-count">18</span></a></li>
+    <li><a class="nav-link" href="std_tensor.html"><span class="nav-link-name">tensor</span><span class="nav-link-count">57</span></a></li>
+    <li><a class="nav-link" href="std_term.html"><span class="nav-link-name">term</span><span class="nav-link-count">44</span></a></li>
+    <li><a class="nav-link" href="std_testing.html"><span class="nav-link-name">testing</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_thread.html"><span class="nav-link-name">thread</span><span class="nav-link-count">19</span></a></li>
+    <li><a class="nav-link" href="std_time.html"><span class="nav-link-name">time</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_ui.html"><span class="nav-link-name">ui</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_ui_a11y.html"><span class="nav-link-name">ui.a11y</span><span class="nav-link-count">24</span></a></li>
+    <li><a class="nav-link" href="std_ui_anim.html"><span class="nav-link-name">ui.anim</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_ui_annotated.html"><span class="nav-link-name">ui.annotated</span><span class="nav-link-count">43</span></a></li>
+    <li><a class="nav-link" href="std_ui_components.html"><span class="nav-link-name">ui.components</span><span class="nav-link-count">51</span></a></li>
+    <li><a class="nav-link" href="std_ui_doc.html"><span class="nav-link-name">ui.doc</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_ui_gesture.html"><span class="nav-link-name">ui.gesture</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_ui_inspector.html"><span class="nav-link-name">ui.inspector</span><span class="nav-link-count">23</span></a></li>
+    <li><a class="nav-link" href="std_ui_lifecycle.html"><span class="nav-link-name">ui.lifecycle</span><span class="nav-link-count">5</span></a></li>
+    <li><a class="nav-link" href="std_ui_navigation.html"><span class="nav-link-name">ui.navigation</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_ui_panel.html"><span class="nav-link-name">ui.panel</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform.html"><span class="nav-link-name">ui.platform</span><span class="nav-link-count">5</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_apple_a11y.html"><span class="nav-link-name">ui.platform.apple.a11y</span><span class="nav-link-count">4</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_apple_clipboard.html"><span class="nav-link-name">ui.platform.apple.clipboard</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_ios_clipboard.html"><span class="nav-link-name">ui.platform.ios.clipboard</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_windows_clipboard.html"><span class="nav-link-name">ui.platform.windows.clipboard</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_ui_preview.html"><span class="nav-link-name">ui.preview</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_ui_responsive.html"><span class="nav-link-name">ui.responsive</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.html"><span class="nav-link-name">ui.runtime</span><span class="nav-link-count">44</span></a></li>
+    <li><a class="nav-link" href="std_ui_shell.html"><span class="nav-link-name">ui.shell</span><span class="nav-link-count">33</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html"><span class="nav-link-name">ui.state</span><span class="nav-link-count">90</span></a></li>
+    <li><a class="nav-link" href="std_ui_storage.html"><span class="nav-link-name">ui.storage</span><span class="nav-link-count">3</span></a></li>
+    <li><a class="nav-link" href="std_ui_style.html"><span class="nav-link-name">ui.style</span><span class="nav-link-count">3</span></a></li>
+    <li><a class="nav-link" href="std_ui_task.html"><span class="nav-link-name">ui.task</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_ui_theme.html"><span class="nav-link-name">ui.theme</span><span class="nav-link-count">27</span></a></li>
+    <li><a class="nav-link" href="std_ui_virtual_list.html"><span class="nav-link-name">ui.virtual_list</span><span class="nav-link-count">28</span></a></li>
+    <li><a class="nav-link" href="std_ui_widgets.html"><span class="nav-link-name">ui.widgets</span><span class="nav-link-count">43</span></a></li>
+    <li><a class="nav-link" href="std_uuid.html"><span class="nav-link-name">uuid</span><span class="nav-link-count">41</span></a></li>
+    <li><a class="nav-link" href="std_window.html"><span class="nav-link-name">window</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_window_platform.html"><span class="nav-link-name">window.platform</span><span class="nav-link-count">1</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_android.html"><span class="nav-link-name">window.platform.android</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_apple.html"><span class="nav-link-name">window.platform.apple</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_ios.html"><span class="nav-link-name">window.platform.ios</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_linux.html"><span class="nav-link-name">window.platform.linux</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_web.html"><span class="nav-link-name">window.platform.web</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_windows.html"><span class="nav-link-name">window.platform.windows</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_types.html"><span class="nav-link-name">window.types</span><span class="nav-link-count">18</span></a></li>
+    <li><a class="nav-link" href="std_xml.html"><span class="nav-link-name">xml</span><span class="nav-link-count">62</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Package std</div>
+<div class="module-head-row"><h1><code>std.core.algo</code></h1><a class="src-link" href="src/std_core_algo.html" title="View full source file">source</a></div>
+<div class="lead">
+<p>Comprehensive, zero-allocation sequence algorithms inspired by C++ <code>&lt;algorithm&gt;</code> / <code>&lt;numeric&gt;</code> and Rust's slice algorithms, designed natively for Dark.</p>
+<p>Covers six algorithm families on <a href="std_core_slice.struct.Slice.html"><code>Slice</code></a> (with named-parameter overloads <code>by =</code> and <code>key =</code> that pair directly with trailing closure syntax, e.g. <code>sort(&amp;xs) by = { |a, b| a &gt; b }</code>):</p>
+<p>1. <strong>Queries &amp; searches</strong>: <code>count</code>, <code>find</code>, <code>findLast</code>, <code>contains</code>, <code>adjacentFind</code>, <a href="#fn-mismatch-1947"><code>mismatch</code></a>, <a href="#fn-lexicographicalCompare-1948"><code>lexicographicalCompare</code></a>, <a href="#fn-search-1949"><code>search</code></a>. 2. <strong>Sorting &amp; order statistics</strong>: <code>sort</code>, <code>stableSort</code>, <code>isSorted</code>, <code>isSortedUntil</code>, <code>nthElement</code>, <code>partialSort</code>. 3. <strong>Binary search &amp; sorted-range operations</strong>: <code>lowerBound</code>, <code>upperBound</code>, <code>equalRange</code>, <code>binarySearch</code>, <a href="#fn-partitionPoint-1977"><code>partitionPoint</code></a>, <a href="#fn-merge-1978"><code>merge</code></a>, <a href="#fn-includes-1979"><code>includes</code></a>, <a href="#fn-setUnion-1980"><code>setUnion</code></a>, <a href="#fn-setIntersection-1981"><code>setIntersection</code></a>, <a href="#fn-setDifference-1982"><code>setDifference</code></a>, <a href="#fn-setSymmetricDifference-1983"><code>setSymmetricDifference</code></a>. 4. <strong>Partitioning, mutating &amp; extrema</strong>: <a href="#fn-partition-1985"><code>partition</code></a>, <a href="#fn-stablePartition-1987"><code>stablePartition</code></a>, <a href="#fn-isPartitioned-1984"><code>isPartitioned</code></a>, <a href="#fn-reverse-1988"><code>reverse</code></a>, <code>rotate</code>, <code>dedup</code>, <code>remove</code>, <a href="#fn-generate-1995"><code>generate</code></a>, <a href="#fn-iota-1996"><code>iota</code></a>, <code>replace</code>, <a href="#fn-min-1999"><code>min</code></a>, <a href="#fn-max-2000"><code>max</code></a>, <a href="#fn-minMax-2001"><code>minMax</code></a>, <a href="#fn-minIndex-2002"><code>minIndex</code></a>, <a href="#fn-maxIndex-2003"><code>maxIndex</code></a>, <a href="#fn-minMaxIndex-2004"><code>minMaxIndex</code></a>. 5. <strong>Binary heap operations</strong>: <code>makeHeap</code>, <code>pushHeap</code>, <code>popHeap</code>, <code>sortHeap</code>, <a href="#fn-isHeap-2006"><code>isHeap</code></a>, <a href="#fn-isHeapUntil-2005"><code>isHeapUntil</code></a>. 6. <strong>Permutations &amp; numeric reductions/scans</strong>: <a href="#fn-nextPermutation-2015"><code>nextPermutation</code></a>, <a href="#fn-prevPermutation-2016"><code>prevPermutation</code></a>, <a href="#fn-reduce-2017"><code>reduce</code></a>, <a href="#fn-innerProduct-2018"><code>innerProduct</code></a>, <a href="#fn-adjacentDifference-2021"><code>adjacentDifference</code></a>, <a href="#fn-inclusiveScan-2019"><code>inclusiveScan</code></a>, <a href="#fn-exclusiveScan-2020"><code>exclusiveScan</code></a>.</p>
+<p>*(For <code>.all</code>, <code>.any</code>, <code>.fold</code>, <code>.map</code>, <code>.min</code>, <code>.max</code>, <code>.sum</code>, <code>.product</code>, see <a href="std_core_iter.html"><code>std.core.iter</code></a>; for <code>xs.fill</code> and <code>a == b</code>, see <a href="std_core_slice.html"><code>std.core.slice</code></a>; for <code>x.clamp</code>, see numeric types.)*</p>
+<p>Compiler optimization integration: <a href="#fn-Sorted-1933"><code>Sorted</code></a> (<code>@fact</code>), <code>@cost(work = ...)</code>, and <code>algoLaws</code> (<code>rewrite</code>) allow Stage 1 <code>hl-egraph</code> to automatically upgrade linear searches on proven-sorted slices to <code>O(log n)</code> binary search.</p>
+</div>
+<div class="section-divider" id="sec-functions">Functions</div>
+<section class="item" id="fn-Sorted-1933">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>Sorted</code><a class="anchor-link" href="#fn-Sorted-1933" aria-label="Link to Sorted">#</a></h2><a class="src-link" href="src/std_core_algo.html#L49" title="Jump to source (L49)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@fact</span> <span class="tok-type">Sorted</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>)) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Compile-time dataflow fact asserting that <code>xs</code> is sorted in non-decreasing order.</p>
+  </div>
+</section>
+<section class="item" id="fn-assumeSorted-1934">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>assumeSorted</code><a class="anchor-link" href="#fn-assumeSorted-1934" aria-label="Link to assumeSorted">#</a></h2><a class="src-link" href="src/std_core_algo.html#L64-L70" title="Jump to source (L64)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">assumeSorted</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>)) -&gt; <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>xs</code> unchanged after asserting it is sorted; establishes <code>Sorted(xs)</code> for <code>hl-egraph</code>.</p>
+<p>Subsequent <code>contains(s, k)</code> or <code>find(s, k)</code> calls on the returned slice are automatically upgraded by Stage 1 <code>hl-egraph</code> from <code>O(n)</code> linear scan to <code>O(log n)</code> binary search.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">algo</span> :: <span class="tok-kw">use</span> std.core.algo
+a := [<span class="tok-num">2i32</span>, <span class="tok-num">5</span>, <span class="tok-num">9</span>, <span class="tok-num">14</span>, <span class="tok-num">27</span>]
+s := algo.assumeSorted(a)
+assert(algo.contains(s, <span class="tok-num">14</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-containsSorted-1935">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>containsSorted</code><a class="anchor-link" href="#fn-containsSorted-1935" aria-label="Link to containsSorted">#</a></h2><a class="src-link" href="src/std_core_algo.html#L73-L76" title="Jump to source (L73)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .logN)
+<span class="tok-fn">containsSorted</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), needle: <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if <code>needle</code> is present in a sorted slice in <code>O(log n)</code> time.</p>
+  </div>
+</section>
+<section class="item" id="fn-findSorted-1936">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>findSorted</code><a class="anchor-link" href="#fn-findSorted-1936" aria-label="Link to findSorted">#</a></h2><a class="src-link" href="src/std_core_algo.html#L79-L85" title="Jump to source (L79)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .logN)
+<span class="tok-fn">findSorted</span> :: <span class="tok-kw">fn</span>(
+    xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>),
+    needle: <span class="tok-kw">in</span> <span class="tok-type">T</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the index of <code>needle</code> in a sorted slice in <code>O(log n)</code> time, or <code>.none</code> if absent.</p>
+  </div>
+</section>
+<section class="item" id="fn-count-1937">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>count</code><a class="anchor-link" href="#fn-count-1937" aria-label="Link to count">#</a></h2><a class="src-link" href="src/std_core_algo.html#L99-L108" title="Jump to source (L99)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">count</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), value: <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Counts elements equal to <code>value</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-count-1938">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>count</code><a class="anchor-link" href="#fn-count-1938" aria-label="Link to count">#</a></h2><a class="src-link" href="src/std_core_algo.html#L119-L128" title="Jump to source (L119)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">count</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Counts elements satisfying <code>by</code>.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">algo</span> :: <span class="tok-kw">use</span> std.core.algo
+a := [<span class="tok-num">1i32</span>, <span class="tok-num">5</span>, <span class="tok-num">8</span>, <span class="tok-num">2</span>, <span class="tok-num">9</span>]
+assert(algo.count(a) by = { |x| x &gt; <span class="tok-num">4</span> } == <span class="tok-num">3</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-find-1939">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>find</code><a class="anchor-link" href="#fn-find-1939" aria-label="Link to find">#</a></h2><a class="src-link" href="src/std_core_algo.html#L142-L153" title="Jump to source (L142)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">find</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), needle: <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the first index of <code>needle</code> in <code>xs</code>, or <code>.none</code> if absent.</p>
+<p>Uses SIMD <a href="std_core_mem.html#fn-findByte-4000"><code>mem.findByte</code></a> when <code>T == u8</code>.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">algo</span> :: <span class="tok-kw">use</span> std.core.algo
+a := [<span class="tok-num">10i32</span>, <span class="tok-num">20</span>, <span class="tok-num">30</span>, <span class="tok-num">20</span>]
+assert(algo.find(a, <span class="tok-num">20</span>) <span class="tok-kw">is</span> .some(<span class="tok-num">1</span>))
+assert(algo.find(a, <span class="tok-num">99</span>) <span class="tok-kw">is</span> .none)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-find-1940">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>find</code><a class="anchor-link" href="#fn-find-1940" aria-label="Link to find">#</a></h2><a class="src-link" href="src/std_core_algo.html#L164-L172" title="Jump to source (L164)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">find</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the first index where <code>by(xs[i])</code> is <code>true</code>, or <code>.none</code>.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">algo</span> :: <span class="tok-kw">use</span> std.core.algo
+a := [<span class="tok-num">1i32</span>, <span class="tok-num">3</span>, <span class="tok-num">6</span>, <span class="tok-num">8</span>]
+assert(algo.find(a) by = { |x| x % <span class="tok-num">2</span> == <span class="tok-num">0</span> } <span class="tok-kw">is</span> .some(<span class="tok-num">2</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-findLast-1941">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>findLast</code><a class="anchor-link" href="#fn-findLast-1941" aria-label="Link to findLast">#</a></h2><a class="src-link" href="src/std_core_algo.html#L183-L191" title="Jump to source (L183)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">findLast</span> :: <span class="tok-kw">fn</span>(
+    xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>),
+    needle: <span class="tok-kw">in</span> <span class="tok-type">T</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the last index of <code>needle</code> in <code>xs</code>, or <code>.none</code> if absent.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">algo</span> :: <span class="tok-kw">use</span> std.core.algo
+a := [<span class="tok-num">10i32</span>, <span class="tok-num">20</span>, <span class="tok-num">30</span>, <span class="tok-num">20</span>]
+assert(algo.findLast(a, <span class="tok-num">20</span>) <span class="tok-kw">is</span> .some(<span class="tok-num">3</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-findLast-1942">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>findLast</code><a class="anchor-link" href="#fn-findLast-1942" aria-label="Link to findLast">#</a></h2><a class="src-link" href="src/std_core_algo.html#L194-L202" title="Jump to source (L194)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">findLast</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the last index where <code>by(xs[i])</code> is <code>true</code>, or <code>.none</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-contains-1943">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>contains</code><a class="anchor-link" href="#fn-contains-1943" aria-label="Link to contains">#</a></h2><a class="src-link" href="src/std_core_algo.html#L205-L208" title="Jump to source (L205)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">contains</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), needle: <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if <code>xs</code> contains an element equal to <code>needle</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-contains-1944">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>contains</code><a class="anchor-link" href="#fn-contains-1944" aria-label="Link to contains">#</a></h2><a class="src-link" href="src/std_core_algo.html#L211-L212" title="Jump to source (L211)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">contains</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if any element of <code>xs</code> satisfies <code>by</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-adjacentFind-1945">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>adjacentFind</code><a class="anchor-link" href="#fn-adjacentFind-1945" aria-label="Link to adjacentFind">#</a></h2><a class="src-link" href="src/std_core_algo.html#L215-L227" title="Jump to source (L215)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">adjacentFind</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>)) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the first index <code>i</code> such that <code>xs[i] == xs[i + 1]</code>, or <code>.none</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-adjacentFind-1946">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>adjacentFind</code><a class="anchor-link" href="#fn-adjacentFind-1946" aria-label="Link to adjacentFind">#</a></h2><a class="src-link" href="src/std_core_algo.html#L230-L242" title="Jump to source (L230)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">adjacentFind</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>, <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the first index <code>i</code> such that <code>by(xs[i], xs[i + 1])</code> is <code>true</code>, or <code>.none</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-mismatch-1947">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>mismatch</code><a class="anchor-link" href="#fn-mismatch-1947" aria-label="Link to mismatch">#</a></h2><a class="src-link" href="src/std_core_algo.html#L245-L254" title="Jump to source (L245)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">mismatch</span> :: <span class="tok-kw">fn</span>(a: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), b: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>)) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the first index where <code>a</code> and <code>b</code> differ, or <code>min(a.len(), b.len())</code> if one is a prefix of the other.</p>
+  </div>
+</section>
+<section class="item" id="fn-lexicographicalCompare-1948">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>lexicographicalCompare</code><a class="anchor-link" href="#fn-lexicographicalCompare-1948" aria-label="Link to lexicographicalCompare">#</a></h2><a class="src-link" href="src/std_core_algo.html#L257-L271" title="Jump to source (L257)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">lexicographicalCompare</span> :: <span class="tok-kw">fn</span>(
+    a: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>),
+    b: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>),
+) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if <code>a</code> is lexicographically strictly less than <code>b</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-search-1949">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>search</code><a class="anchor-link" href="#fn-search-1949" aria-label="Link to search">#</a></h2><a class="src-link" href="src/std_core_algo.html#L283-L303" title="Jump to source (L283)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">search</span> :: <span class="tok-kw">fn</span>(
+    haystack: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>),
+    pattern: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>),
+) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Searches for the first occurrence of contiguous subsequence <code>pattern</code> in <code>haystack</code>.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">algo</span> :: <span class="tok-kw">use</span> std.core.algo
+a := [<span class="tok-num">1i32</span>, <span class="tok-num">2</span>, <span class="tok-num">3</span>, <span class="tok-num">4</span>, <span class="tok-num">5</span>]
+p := [<span class="tok-num">3i32</span>, <span class="tok-num">4</span>]
+assert(algo.search(a, p) <span class="tok-kw">is</span> .some(<span class="tok-num">2</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-isSorted-1950">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>isSorted</code><a class="anchor-link" href="#fn-isSorted-1950" aria-label="Link to isSorted">#</a></h2><a class="src-link" href="src/std_core_algo.html#L310-L318" title="Jump to source (L310)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">isSorted</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>)) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if <code>xs</code> is sorted in non-decreasing order.</p>
+  </div>
+</section>
+<section class="item" id="fn-isSorted-1951">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>isSorted</code><a class="anchor-link" href="#fn-isSorted-1951" aria-label="Link to isSorted">#</a></h2><a class="src-link" href="src/std_core_algo.html#L321-L329" title="Jump to source (L321)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">isSorted</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>, <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if <code>xs</code> is sorted according to strict-weak-order predicate <code>by(a, b)</code> (<code>a &lt; b</code>).</p>
+  </div>
+</section>
+<section class="item" id="fn-isSortedUntil-1952">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>isSortedUntil</code><a class="anchor-link" href="#fn-isSortedUntil-1952" aria-label="Link to isSortedUntil">#</a></h2><a class="src-link" href="src/std_core_algo.html#L332-L341" title="Jump to source (L332)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">isSortedUntil</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>)) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the length of the longest sorted prefix of <code>xs</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-isSortedUntil-1953">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>isSortedUntil</code><a class="anchor-link" href="#fn-isSortedUntil-1953" aria-label="Link to isSortedUntil">#</a></h2><a class="src-link" href="src/std_core_algo.html#L344-L353" title="Jump to source (L344)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">isSortedUntil</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>, <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the length of the longest prefix of <code>xs</code> sorted according to <code>by(a, b)</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-sort-1954">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>sort</code><a class="anchor-link" href="#fn-sort-1954" aria-label="Link to sort">#</a></h2><a class="src-link" href="src/std_core_algo.html#L356-L359" title="Jump to source (L356)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .nLogN)
+<span class="tok-fn">sort</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>)) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sorts <code>xs</code> in place in ascending order (<code>O(n log n)</code> worst-case introsort, zero allocations).</p>
+  </div>
+</section>
+<section class="item" id="fn-sort-1955">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>sort</code><a class="anchor-link" href="#fn-sort-1955" aria-label="Link to sort">#</a></h2><a class="src-link" href="src/std_core_algo.html#L372-L385" title="Jump to source (L372)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .nLogN)
+<span class="tok-fn">sort</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>, <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sorts <code>xs</code> in place using strict-weak-order comparator <code>by(a, b)</code> (<code>true</code> iff <code>a</code> comes before <code>b</code>).</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">algo</span> :: <span class="tok-kw">use</span> std.core.algo
+a := [<span class="tok-num">3i32</span>, <span class="tok-num">1</span>, <span class="tok-num">4</span>, <span class="tok-num">2</span>]
+s := a.asSlice()
+algo.sort(&amp;s) by = { |x, y| x &gt; y }
+assert(s[<span class="tok-num">0</span>] == <span class="tok-num">4</span> &amp;&amp; s[<span class="tok-num">3</span>] == <span class="tok-num">1</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-sort-1956">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>sort</code><a class="anchor-link" href="#fn-sort-1956" aria-label="Link to sort">#</a></h2><a class="src-link" href="src/std_core_algo.html#L398-L401" title="Jump to source (L398)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .nLogN)
+<span class="tok-fn">sort</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), key: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <span class="tok-type">$K</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">K</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sorts <code>xs</code> in place by key extracted with <code>key(x)</code>.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">algo</span> :: <span class="tok-kw">use</span> std.core.algo
+a := [(<span class="tok-num">2i32</span>, <span class="tok-num">10i32</span>), (<span class="tok-num">1i32</span>, <span class="tok-num">30i32</span>), (<span class="tok-num">3i32</span>, <span class="tok-num">20i32</span>)]
+s := a.asSlice()
+algo.sort(&amp;s) key = { |p| p.<span class="tok-num">1</span> }
+assert(s[<span class="tok-num">0</span>].<span class="tok-num">1</span> == <span class="tok-num">10</span> &amp;&amp; s[<span class="tok-num">2</span>].<span class="tok-num">1</span> == <span class="tok-num">30</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-stableSort-1963">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>stableSort</code><a class="anchor-link" href="#fn-stableSort-1963" aria-label="Link to stableSort">#</a></h2><a class="src-link" href="src/std_core_algo.html#L598-L601" title="Jump to source (L598)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .nLogN)
+<span class="tok-fn">stableSort</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>)) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sorts <code>xs</code> in place while preserving the relative order of equal elements (zero heap allocations).</p>
+  </div>
+</section>
+<section class="item" id="fn-stableSort-1964">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>stableSort</code><a class="anchor-link" href="#fn-stableSort-1964" aria-label="Link to stableSort">#</a></h2><a class="src-link" href="src/std_core_algo.html#L614-L621" title="Jump to source (L614)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .nLogN)
+<span class="tok-fn">stableSort</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>, <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sorts <code>xs</code> stably in place using comparator <code>by(a, b)</code> (zero heap allocations).</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">algo</span> :: <span class="tok-kw">use</span> std.core.algo
+a := [(<span class="tok-num">2i32</span>, <span class="tok-num">1i32</span>), (<span class="tok-num">1i32</span>, <span class="tok-num">2i32</span>), (<span class="tok-num">2i32</span>, <span class="tok-num">3i32</span>)]
+s := a.asSlice()
+algo.stableSort(&amp;s) by = { |x, y| x.<span class="tok-num">0</span> &lt; y.<span class="tok-num">0</span> }
+assert(s[<span class="tok-num">0</span>].<span class="tok-num">1</span> == <span class="tok-num">2</span> &amp;&amp; s[<span class="tok-num">1</span>].<span class="tok-num">1</span> == <span class="tok-num">1</span> &amp;&amp; s[<span class="tok-num">2</span>].<span class="tok-num">1</span> == <span class="tok-num">3</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-nthElement-1965">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>nthElement</code><a class="anchor-link" href="#fn-nthElement-1965" aria-label="Link to nthElement">#</a></h2><a class="src-link" href="src/std_core_algo.html#L635-L638" title="Jump to source (L635)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">nthElement</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), nth: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Rearranges <code>xs</code> so that <code>xs[nth]</code> holds the element that would be at <code>nth</code> in a sorted slice, with all elements before <code>nth</code> <code>&lt;= xs[nth]</code> and all elements after <code>nth</code> <code>&gt;= xs[nth]</code> (<code>O(n)</code> average).</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">algo</span> :: <span class="tok-kw">use</span> std.core.algo
+a := [<span class="tok-num">9i32</span>, <span class="tok-num">1</span>, <span class="tok-num">7</span>, <span class="tok-num">3</span>, <span class="tok-num">5</span>]
+s := a.asSlice()
+algo.nthElement(&amp;s, <span class="tok-num">2</span>)
+assert(s[<span class="tok-num">2</span>] == <span class="tok-num">5</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-nthElement-1966">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>nthElement</code><a class="anchor-link" href="#fn-nthElement-1966" aria-label="Link to nthElement">#</a></h2><a class="src-link" href="src/std_core_algo.html#L641-L682" title="Jump to source (L641)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">nthElement</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), nth: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>, <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Rearranges <code>xs</code> around <code>nth</code> using comparator <code>by(a, b)</code> (<code>O(n)</code> average).</p>
+  </div>
+</section>
+<section class="item" id="fn-partialSort-1967">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>partialSort</code><a class="anchor-link" href="#fn-partialSort-1967" aria-label="Link to partialSort">#</a></h2><a class="src-link" href="src/std_core_algo.html#L695-L698" title="Jump to source (L695)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .nLogN)
+<span class="tok-fn">partialSort</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), k: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sorts the smallest <code>k</code> elements into <code>xs[0..k]</code> in ascending order (<code>O(n log k)</code>).</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">algo</span> :: <span class="tok-kw">use</span> std.core.algo
+a := [<span class="tok-num">9i32</span>, <span class="tok-num">4</span>, <span class="tok-num">7</span>, <span class="tok-num">1</span>, <span class="tok-num">8</span>, <span class="tok-num">2</span>]
+s := a.asSlice()
+algo.partialSort(&amp;s, <span class="tok-num">3</span>)
+assert(s[<span class="tok-num">0</span>] == <span class="tok-num">1</span> &amp;&amp; s[<span class="tok-num">1</span>] == <span class="tok-num">2</span> &amp;&amp; s[<span class="tok-num">2</span>] == <span class="tok-num">4</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-partialSort-1968">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>partialSort</code><a class="anchor-link" href="#fn-partialSort-1968" aria-label="Link to partialSort">#</a></h2><a class="src-link" href="src/std_core_algo.html#L701-L727" title="Jump to source (L701)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .nLogN)
+<span class="tok-fn">partialSort</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), k: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>, <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sorts the first <code>k</code> elements into <code>xs[0..k]</code> according to <code>by(a, b)</code> (<code>O(n log k)</code>).</p>
+  </div>
+</section>
+<section class="item" id="fn-lowerBound-1969">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>lowerBound</code><a class="anchor-link" href="#fn-lowerBound-1969" aria-label="Link to lowerBound">#</a></h2><a class="src-link" href="src/std_core_algo.html#L734-L747" title="Jump to source (L734)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .logN)
+<span class="tok-fn">lowerBound</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), target: <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the first index <code>i</code> in <code>0..=xs.len()</code> where <code>xs[i] &gt;= target</code> (for sorted <code>xs</code>).</p>
+  </div>
+</section>
+<section class="item" id="fn-lowerBound-1970">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>lowerBound</code><a class="anchor-link" href="#fn-lowerBound-1970" aria-label="Link to lowerBound">#</a></h2><a class="src-link" href="src/std_core_algo.html#L750-L763" title="Jump to source (L750)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .logN)
+<span class="tok-fn">lowerBound</span> :: <span class="tok-kw">fn</span>(
+    xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>),
+    target: <span class="tok-kw">in</span> <span class="tok-type">T</span>,
+    by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>, <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>,
+) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the first index <code>i</code> in <code>0..=xs.len()</code> where <code>!by(xs[i], target)</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-upperBound-1971">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>upperBound</code><a class="anchor-link" href="#fn-upperBound-1971" aria-label="Link to upperBound">#</a></h2><a class="src-link" href="src/std_core_algo.html#L766-L779" title="Jump to source (L766)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .logN)
+<span class="tok-fn">upperBound</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), target: <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the first index <code>i</code> in <code>0..=xs.len()</code> where <code>target &lt; xs[i]</code> (for sorted <code>xs</code>).</p>
+  </div>
+</section>
+<section class="item" id="fn-upperBound-1972">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>upperBound</code><a class="anchor-link" href="#fn-upperBound-1972" aria-label="Link to upperBound">#</a></h2><a class="src-link" href="src/std_core_algo.html#L782-L795" title="Jump to source (L782)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .logN)
+<span class="tok-fn">upperBound</span> :: <span class="tok-kw">fn</span>(
+    xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>),
+    target: <span class="tok-kw">in</span> <span class="tok-type">T</span>,
+    by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>, <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>,
+) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the first index <code>i</code> in <code>0..=xs.len()</code> where <code>by(target, xs[i])</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-equalRange-1973">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>equalRange</code><a class="anchor-link" href="#fn-equalRange-1973" aria-label="Link to equalRange">#</a></h2><a class="src-link" href="src/std_core_algo.html#L798-L801" title="Jump to source (L798)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .logN)
+<span class="tok-fn">equalRange</span> :: <span class="tok-kw">fn</span>(
+    xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>),
+    target: <span class="tok-kw">in</span> <span class="tok-type">T</span>,
+) -&gt; (<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>(lowerBound, upperBound)</code> delimiting all elements equal to <code>target</code> in sorted <code>xs</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-equalRange-1974">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>equalRange</code><a class="anchor-link" href="#fn-equalRange-1974" aria-label="Link to equalRange">#</a></h2><a class="src-link" href="src/std_core_algo.html#L804-L807" title="Jump to source (L804)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .logN)
+<span class="tok-fn">equalRange</span> :: <span class="tok-kw">fn</span>(
+    xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>),
+    target: <span class="tok-kw">in</span> <span class="tok-type">T</span>,
+    by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>, <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>,
+) -&gt; (<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>(lowerBound, upperBound)</code> using comparator <code>by(a, b)</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-binarySearch-1975">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>binarySearch</code><a class="anchor-link" href="#fn-binarySearch-1975" aria-label="Link to binarySearch">#</a></h2><a class="src-link" href="src/std_core_algo.html#L819-L835" title="Jump to source (L819)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .logN)
+<span class="tok-fn">binarySearch</span> :: <span class="tok-kw">fn</span>(
+    xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>),
+    target: <span class="tok-kw">in</span> <span class="tok-type">T</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Binary searches sorted <code>xs</code> for <code>target</code>: returns <code>.ok(idx)</code> if found or <code>.err(insertPos)</code> if absent.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">algo</span> :: <span class="tok-kw">use</span> std.core.algo
+a := [<span class="tok-num">1i32</span>, <span class="tok-num">3</span>, <span class="tok-num">5</span>, <span class="tok-num">7</span>, <span class="tok-num">9</span>]
+assert(algo.binarySearch(a, <span class="tok-num">5</span>) <span class="tok-kw">is</span> .ok(<span class="tok-num">2</span>))
+assert(algo.binarySearch(a, <span class="tok-num">6</span>) <span class="tok-kw">is</span> .err(<span class="tok-num">3</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-binarySearch-1976">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>binarySearch</code><a class="anchor-link" href="#fn-binarySearch-1976" aria-label="Link to binarySearch">#</a></h2><a class="src-link" href="src/std_core_algo.html#L838-L845" title="Jump to source (L838)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .logN)
+<span class="tok-fn">binarySearch</span> :: <span class="tok-kw">fn</span>(
+    xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>),
+    target: <span class="tok-kw">in</span> <span class="tok-type">T</span>,
+    by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>, <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>,
+) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Binary searches <code>xs</code> using comparator <code>by(a, b)</code> (<code>a &lt; b</code>).</p>
+  </div>
+</section>
+<section class="item" id="fn-partitionPoint-1977">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>partitionPoint</code><a class="anchor-link" href="#fn-partitionPoint-1977" aria-label="Link to partitionPoint">#</a></h2><a class="src-link" href="src/std_core_algo.html#L857-L870" title="Jump to source (L857)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .logN)
+<span class="tok-fn">partitionPoint</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Generalized binary search: returns the first index where <code>pred(xs[i])</code> becomes <code>false</code> (requires <code>xs</code> to be partitioned by <code>pred</code>).</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">algo</span> :: <span class="tok-kw">use</span> std.core.algo
+a := [<span class="tok-num">1i32</span>, <span class="tok-num">2</span>, <span class="tok-num">3</span>, <span class="tok-num">10</span>, <span class="tok-num">20</span>]
+assert(algo.partitionPoint(a) by = { |x| x &lt; <span class="tok-num">5</span> } == <span class="tok-num">3</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-merge-1978">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>merge</code><a class="anchor-link" href="#fn-merge-1978" aria-label="Link to merge">#</a></h2><a class="src-link" href="src/std_core_algo.html#L874-L905" title="Jump to source (L874)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">merge</span> :: <span class="tok-kw">fn</span>(
+    a: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>),
+    b: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>),
+    <span class="tok-kw">inout</span> dst: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>),
+) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>) &amp;&amp; <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Merges sorted slices <code>a</code> and <code>b</code> into <code>dst</code> (must have <code>dst.len() &gt;= a.len() + b.len()</code>), returning the number of elements written.</p>
+  </div>
+</section>
+<section class="item" id="fn-includes-1979">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>includes</code><a class="anchor-link" href="#fn-includes-1979" aria-label="Link to includes">#</a></h2><a class="src-link" href="src/std_core_algo.html#L908-L924" title="Jump to source (L908)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">includes</span> :: <span class="tok-kw">fn</span>(sup: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), sub: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>)) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if every element of sorted <code>sub</code> occurs in sorted <code>sup</code> (multiset inclusion).</p>
+  </div>
+</section>
+<section class="item" id="fn-setUnion-1980">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>setUnion</code><a class="anchor-link" href="#fn-setUnion-1980" aria-label="Link to setUnion">#</a></h2><a class="src-link" href="src/std_core_algo.html#L927-L961" title="Jump to source (L927)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">setUnion</span> :: <span class="tok-kw">fn</span>(
+    a: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>),
+    b: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>),
+    <span class="tok-kw">inout</span> dst: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>),
+) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>) &amp;&amp; <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Writes the sorted set union of sorted <code>a</code> and <code>b</code> into <code>dst</code>, returning the number of elements written.</p>
+  </div>
+</section>
+<section class="item" id="fn-setIntersection-1981">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>setIntersection</code><a class="anchor-link" href="#fn-setIntersection-1981" aria-label="Link to setIntersection">#</a></h2><a class="src-link" href="src/std_core_algo.html#L964-L986" title="Jump to source (L964)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">setIntersection</span> :: <span class="tok-kw">fn</span>(
+    a: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>),
+    b: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>),
+    <span class="tok-kw">inout</span> dst: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>),
+) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>) &amp;&amp; <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Writes the sorted set intersection of sorted <code>a</code> and <code>b</code> into <code>dst</code>, returning the number of elements written.</p>
+  </div>
+</section>
+<section class="item" id="fn-setDifference-1982">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>setDifference</code><a class="anchor-link" href="#fn-setDifference-1982" aria-label="Link to setDifference">#</a></h2><a class="src-link" href="src/std_core_algo.html#L989-L1016" title="Jump to source (L989)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">setDifference</span> :: <span class="tok-kw">fn</span>(
+    a: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>),
+    b: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>),
+    <span class="tok-kw">inout</span> dst: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>),
+) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>) &amp;&amp; <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Writes elements in sorted <code>a</code> that are not in sorted <code>b</code> into <code>dst</code>, returning the count written.</p>
+  </div>
+</section>
+<section class="item" id="fn-setSymmetricDifference-1983">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>setSymmetricDifference</code><a class="anchor-link" href="#fn-setSymmetricDifference-1983" aria-label="Link to setSymmetricDifference">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1019-L1053" title="Jump to source (L1019)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">setSymmetricDifference</span> :: <span class="tok-kw">fn</span>(
+    a: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>),
+    b: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>),
+    <span class="tok-kw">inout</span> dst: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>),
+) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>) &amp;&amp; <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Writes elements in exactly one of sorted <code>a</code> or <code>b</code> into <code>dst</code>, returning the count written.</p>
+  </div>
+</section>
+<section class="item" id="fn-isPartitioned-1984">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>isPartitioned</code><a class="anchor-link" href="#fn-isPartitioned-1984" aria-label="Link to isPartitioned">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1060-L1074" title="Jump to source (L1060)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">isPartitioned</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if all elements satisfying <code>by</code> precede all elements that do not.</p>
+  </div>
+</section>
+<section class="item" id="fn-partition-1985">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>partition</code><a class="anchor-link" href="#fn-partition-1985" aria-label="Link to partition">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1077-L1089" title="Jump to source (L1077)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">partition</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Partitions <code>xs</code> in place so elements satisfying <code>by</code> come first; returns the partition point index.</p>
+  </div>
+</section>
+<section class="item" id="fn-stablePartition-1987">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>stablePartition</code><a class="anchor-link" href="#fn-stablePartition-1987" aria-label="Link to stablePartition">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1129-L1132" title="Jump to source (L1129)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .nLogN)
+<span class="tok-fn">stablePartition</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Partitions <code>xs</code> in place while preserving relative order in both groups (zero alloc); returns partition point.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">algo</span> :: <span class="tok-kw">use</span> std.core.algo
+a := [<span class="tok-num">1i32</span>, <span class="tok-num">2</span>, <span class="tok-num">3</span>, <span class="tok-num">4</span>, <span class="tok-num">5</span>, <span class="tok-num">6</span>]
+s := a.asSlice()
+mid := algo.stablePartition(&amp;s) by = { |x| x % <span class="tok-num">2</span> == <span class="tok-num">0</span> }
+assert(mid == <span class="tok-num">3</span> &amp;&amp; s[<span class="tok-num">0</span>] == <span class="tok-num">2</span> &amp;&amp; s[<span class="tok-num">1</span>] == <span class="tok-num">4</span> &amp;&amp; s[<span class="tok-num">2</span>] == <span class="tok-num">6</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-reverse-1988">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>reverse</code><a class="anchor-link" href="#fn-reverse-1988" aria-label="Link to reverse">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1135-L1155" title="Jump to source (L1135)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">reverse</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reverses <code>xs</code> in place.</p>
+  </div>
+</section>
+<section class="item" id="fn-rotate-1989">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>rotate</code><a class="anchor-link" href="#fn-rotate-1989" aria-label="Link to rotate">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1168-L1180" title="Jump to source (L1168)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">rotate</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), left: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Rotates <code>xs</code> left by <code>left</code> positions in place.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">algo</span> :: <span class="tok-kw">use</span> std.core.algo
+a := [<span class="tok-num">1i32</span>, <span class="tok-num">2</span>, <span class="tok-num">3</span>, <span class="tok-num">4</span>]
+s := a.asSlice()
+algo.rotate(&amp;s, left = <span class="tok-num">1</span>)
+assert(s[<span class="tok-num">0</span>] == <span class="tok-num">2</span> &amp;&amp; s[<span class="tok-num">3</span>] == <span class="tok-num">1</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-rotate-1990">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>rotate</code><a class="anchor-link" href="#fn-rotate-1990" aria-label="Link to rotate">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1183-L1188" title="Jump to source (L1183)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">rotate</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), right: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Rotates <code>xs</code> right by <code>right</code> positions in place.</p>
+  </div>
+</section>
+<section class="item" id="fn-dedup-1991">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>dedup</code><a class="anchor-link" href="#fn-dedup-1991" aria-label="Link to dedup">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1201-L1217" title="Jump to source (L1201)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">dedup</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>)) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<span class="tok-type">T</span>) &amp;&amp; <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Removes consecutive duplicate elements in place and returns the new logical length.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">algo</span> :: <span class="tok-kw">use</span> std.core.algo
+a := [<span class="tok-num">1i32</span>, <span class="tok-num">1</span>, <span class="tok-num">2</span>, <span class="tok-num">2</span>, <span class="tok-num">3</span>]
+s := a.asSlice()
+n := algo.dedup(&amp;s)
+assert(n == <span class="tok-num">3</span> &amp;&amp; s[<span class="tok-num">0</span>] == <span class="tok-num">1</span> &amp;&amp; s[<span class="tok-num">1</span>] == <span class="tok-num">2</span> &amp;&amp; s[<span class="tok-num">2</span>] == <span class="tok-num">3</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-dedup-1992">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>dedup</code><a class="anchor-link" href="#fn-dedup-1992" aria-label="Link to dedup">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1220-L1236" title="Jump to source (L1220)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">dedup</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>),
+    by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>, <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>,
+) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Removes consecutive elements for which <code>by(prev, cur)</code> is <code>true</code> and returns the new logical length.</p>
+  </div>
+</section>
+<section class="item" id="fn-remove-1993">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>remove</code><a class="anchor-link" href="#fn-remove-1993" aria-label="Link to remove">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1239-L1252" title="Jump to source (L1239)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">remove</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>),
+    value: <span class="tok-kw">in</span> <span class="tok-type">T</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<span class="tok-type">T</span>) &amp;&amp; <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Compacts <code>xs</code> in place by removing all elements equal to <code>value</code>, returning the new logical length.</p>
+  </div>
+</section>
+<section class="item" id="fn-remove-1994">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>remove</code><a class="anchor-link" href="#fn-remove-1994" aria-label="Link to remove">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1255-L1268" title="Jump to source (L1255)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">remove</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Compacts <code>xs</code> in place by removing all elements where <code>by(x)</code> is <code>true</code>, returning the new logical length.</p>
+  </div>
+</section>
+<section class="item" id="fn-generate-1995">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>generate</code><a class="anchor-link" href="#fn-generate-1995" aria-label="Link to generate">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1271-L1276" title="Jump to source (L1271)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">generate</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), by: <span class="tok-kw">fn</span>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Fills <code>xs</code> by invoking <code>by(index)</code> for each index <code>0..xs.len()</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-iota-1996">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>iota</code><a class="anchor-link" href="#fn-iota-1996" aria-label="Link to iota">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1279-L1286" title="Jump to source (L1279)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">iota</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), start: <span class="tok-type">T</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_int.html#fn-Integer-3218">Integer</a>(<span class="tok-type">T</span>) &amp;&amp; <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Fills <code>xs</code> with consecutive values starting from <code>start</code> (<code>start, start + 1, ...</code>).</p>
+  </div>
+</section>
+<section class="item" id="fn-replace-1997">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>replace</code><a class="anchor-link" href="#fn-replace-1997" aria-label="Link to replace">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1289-L1296" title="Jump to source (L1289)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">replace</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>),
+    oldVal: <span class="tok-kw">in</span> <span class="tok-type">T</span>,
+    newVal: <span class="tok-type">T</span>,
+) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<span class="tok-type">T</span>) &amp;&amp; <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Replaces all occurrences of <code>oldVal</code> in <code>xs</code> with <code>newVal</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-replace-1998">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>replace</code><a class="anchor-link" href="#fn-replace-1998" aria-label="Link to replace">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1299-L1306" title="Jump to source (L1299)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">replace</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>),
+    newVal: <span class="tok-type">T</span>,
+    by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>,
+) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Replaces all elements in <code>xs</code> satisfying <code>by</code> with <code>newVal</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-min-1999">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>min</code><a class="anchor-link" href="#fn-min-1999" aria-label="Link to min">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1309-L1323" title="Jump to source (L1309)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">min</span> :: <span class="tok-kw">fn</span>(
+    xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>),
+    by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>, <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>,
+) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the minimum element of <code>xs</code> according to <code>by(a, b)</code> (<code>a &lt; b</code>), or <code>.none</code> if empty.</p>
+  </div>
+</section>
+<section class="item" id="fn-max-2000">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>max</code><a class="anchor-link" href="#fn-max-2000" aria-label="Link to max">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1326-L1340" title="Jump to source (L1326)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">max</span> :: <span class="tok-kw">fn</span>(
+    xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>),
+    by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>, <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>,
+) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the maximum element of <code>xs</code> according to <code>by(a, b)</code> (<code>a &lt; b</code>), or <code>.none</code> if empty.</p>
+  </div>
+</section>
+<section class="item" id="fn-minMax-2001">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>minMax</code><a class="anchor-link" href="#fn-minMax-2001" aria-label="Link to minMax">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1351-L1378" title="Jump to source (L1351)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">minMax</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>)) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>((<span class="tok-type">T</span>, <span class="tok-type">T</span>)) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>) &amp;&amp; <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>(min, max)</code> of <code>xs</code> in a single pass using at most <code>1.5n</code> comparisons, or <code>.none</code> if empty.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">algo</span> :: <span class="tok-kw">use</span> std.core.algo
+a := [<span class="tok-num">4i32</span>, <span class="tok-num">1</span>, <span class="tok-num">9</span>, <span class="tok-num">2</span>]
+assert(algo.minMax(a) <span class="tok-kw">is</span> .some((<span class="tok-num">1</span>, <span class="tok-num">9</span>)))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-minIndex-2002">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>minIndex</code><a class="anchor-link" href="#fn-minIndex-2002" aria-label="Link to minIndex">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1381-L1394" title="Jump to source (L1381)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">minIndex</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>)) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the index of the first minimum element of <code>xs</code>, or <code>.none</code> if empty.</p>
+  </div>
+</section>
+<section class="item" id="fn-maxIndex-2003">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>maxIndex</code><a class="anchor-link" href="#fn-maxIndex-2003" aria-label="Link to maxIndex">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1397-L1410" title="Jump to source (L1397)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">maxIndex</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>)) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the index of the first maximum element of <code>xs</code>, or <code>.none</code> if empty.</p>
+  </div>
+</section>
+<section class="item" id="fn-minMaxIndex-2004">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>minMaxIndex</code><a class="anchor-link" href="#fn-minMaxIndex-2004" aria-label="Link to minMaxIndex">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1413-L1430" title="Jump to source (L1413)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">minMaxIndex</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>)) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>((<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>(minIndex, maxIndex)</code> of <code>xs</code> in a single pass, or <code>.none</code> if empty.</p>
+  </div>
+</section>
+<section class="item" id="fn-isHeapUntil-2005">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>isHeapUntil</code><a class="anchor-link" href="#fn-isHeapUntil-2005" aria-label="Link to isHeapUntil">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1437-L1447" title="Jump to source (L1437)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">isHeapUntil</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>)) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the length of the longest prefix of <code>xs</code> that forms a valid max-heap.</p>
+  </div>
+</section>
+<section class="item" id="fn-isHeap-2006">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>isHeap</code><a class="anchor-link" href="#fn-isHeap-2006" aria-label="Link to isHeap">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1450-L1451" title="Jump to source (L1450)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">isHeap</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>)) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if <code>xs</code> is a valid max-heap.</p>
+  </div>
+</section>
+<section class="item" id="fn-makeHeap-2007">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>makeHeap</code><a class="anchor-link" href="#fn-makeHeap-2007" aria-label="Link to makeHeap">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1454-L1457" title="Jump to source (L1454)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">makeHeap</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>)) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Rearranges <code>xs</code> into a max-heap in <code>O(n)</code> time.</p>
+  </div>
+</section>
+<section class="item" id="fn-makeHeap-2008">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>makeHeap</code><a class="anchor-link" href="#fn-makeHeap-2008" aria-label="Link to makeHeap">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1460-L1469" title="Jump to source (L1460)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">makeHeap</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>, <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Rearranges <code>xs</code> into a heap ordered by <code>by(a, b)</code> in <code>O(n)</code> time.</p>
+  </div>
+</section>
+<section class="item" id="fn-pushHeap-2009">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>pushHeap</code><a class="anchor-link" href="#fn-pushHeap-2009" aria-label="Link to pushHeap">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1472-L1475" title="Jump to source (L1472)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .logN)
+<span class="tok-fn">pushHeap</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>)) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sifts the last element <code>xs[n - 1]</code> up into the max-heap <code>xs[0..n - 1]</code> in <code>O(log n)</code> time.</p>
+  </div>
+</section>
+<section class="item" id="fn-pushHeap-2010">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>pushHeap</code><a class="anchor-link" href="#fn-pushHeap-2010" aria-label="Link to pushHeap">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1478-L1494" title="Jump to source (L1478)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .logN)
+<span class="tok-fn">pushHeap</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>, <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sifts <code>xs[n - 1]</code> up into the heap <code>xs[0..n - 1]</code> ordered by <code>by(a, b)</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-popHeap-2011">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>popHeap</code><a class="anchor-link" href="#fn-popHeap-2011" aria-label="Link to popHeap">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1497-L1500" title="Jump to source (L1497)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .logN)
+<span class="tok-fn">popHeap</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>)) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Moves the heap root <code>xs[0]</code> to <code>xs[n - 1]</code> and restores the heap on <code>xs[0..n - 1]</code> in <code>O(log n)</code> time.</p>
+  </div>
+</section>
+<section class="item" id="fn-popHeap-2012">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>popHeap</code><a class="anchor-link" href="#fn-popHeap-2012" aria-label="Link to popHeap">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1503-L1511" title="Jump to source (L1503)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .logN)
+<span class="tok-fn">popHeap</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>, <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Moves the heap root <code>xs[0]</code> to <code>xs[n - 1]</code> and restores the heap ordered by <code>by(a, b)</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-sortHeap-2013">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>sortHeap</code><a class="anchor-link" href="#fn-sortHeap-2013" aria-label="Link to sortHeap">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1514-L1517" title="Jump to source (L1514)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .nLogN)
+<span class="tok-fn">sortHeap</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>)) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sorts a max-heap <code>xs</code> in ascending order in place in <code>O(n log n)</code> time.</p>
+  </div>
+</section>
+<section class="item" id="fn-sortHeap-2014">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>sortHeap</code><a class="anchor-link" href="#fn-sortHeap-2014" aria-label="Link to sortHeap">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1520-L1526" title="Jump to source (L1520)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .nLogN)
+<span class="tok-fn">sortHeap</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>, <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sorts a heap <code>xs</code> ordered by <code>by(a, b)</code> in place in <code>O(n log n)</code> time.</p>
+  </div>
+</section>
+<section class="item" id="fn-nextPermutation-2015">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>nextPermutation</code><a class="anchor-link" href="#fn-nextPermutation-2015" aria-label="Link to nextPermutation">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1544-L1567" title="Jump to source (L1544)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">nextPermutation</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>)) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Transforms <code>xs</code> into the next lexicographically greater permutation. Returns <code>true</code> if such a permutation exists, or <code>false</code> after wrapping back to ascending order.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">algo</span> :: <span class="tok-kw">use</span> std.core.algo
+a := [<span class="tok-num">1i32</span>, <span class="tok-num">2</span>, <span class="tok-num">3</span>]
+s := a.asSlice()
+assert(algo.nextPermutation(&amp;s))
+assert(s[<span class="tok-num">0</span>] == <span class="tok-num">1</span> &amp;&amp; s[<span class="tok-num">1</span>] == <span class="tok-num">3</span> &amp;&amp; s[<span class="tok-num">2</span>] == <span class="tok-num">2</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-prevPermutation-2016">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>prevPermutation</code><a class="anchor-link" href="#fn-prevPermutation-2016" aria-label="Link to prevPermutation">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1571-L1594" title="Jump to source (L1571)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">prevPermutation</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>)) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Transforms <code>xs</code> into the previous lexicographically smaller permutation. Returns <code>true</code> if such a permutation exists, or <code>false</code> after wrapping back to descending order.</p>
+  </div>
+</section>
+<section class="item" id="fn-reduce-2017">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>reduce</code><a class="anchor-link" href="#fn-reduce-2017" aria-label="Link to reduce">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1605-L1616" title="Jump to source (L1605)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">reduce</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), by: <span class="tok-kw">fn</span>(<span class="tok-type">T</span>, <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reduces <code>xs</code> using <code>by(acc, elem)</code> without an initial seed; returns <code>.none</code> if empty.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">algo</span> :: <span class="tok-kw">use</span> std.core.algo
+a := [<span class="tok-num">1i32</span>, <span class="tok-num">2</span>, <span class="tok-num">3</span>, <span class="tok-num">4</span>]
+assert(algo.reduce(a) by = { |acc, x| acc * x } <span class="tok-kw">is</span> .some(<span class="tok-num">24</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-innerProduct-2018">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>innerProduct</code><a class="anchor-link" href="#fn-innerProduct-2018" aria-label="Link to innerProduct">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1619-L1627" title="Jump to source (L1619)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">innerProduct</span> :: <span class="tok-kw">fn</span>(
+    a: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>),
+    b: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>),
+    init: <span class="tok-type">T</span>,
+) -&gt; <span class="tok-type">T</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>) &amp;&amp; <a class="tok-type tok-link" href="std_core_arith.trait.Add.html">Add</a>(<span class="tok-type">T</span>) &amp;&amp; <a class="tok-type tok-link" href="std_core_arith.trait.Mul.html">Mul</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Computes <code>init + sum(a[i] * b[i])</code> over <code>0..min(a.len(), b.len())</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-inclusiveScan-2019">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>inclusiveScan</code><a class="anchor-link" href="#fn-inclusiveScan-2019" aria-label="Link to inclusiveScan">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1641-L1654" title="Jump to source (L1641)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">inclusiveScan</span> :: <span class="tok-kw">fn</span>(
+    src: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>),
+    <span class="tok-kw">inout</span> dst: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>),
+) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>) &amp;&amp; <a class="tok-type tok-link" href="std_core_arith.trait.Add.html">Add</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Computes inclusive prefix sums of <code>src</code> into <code>dst</code> (<code>dst[i] = src[0] + ... + src[i]</code>).</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">algo</span> :: <span class="tok-kw">use</span> std.core.algo
+src := [<span class="tok-num">1i32</span>, <span class="tok-num">2</span>, <span class="tok-num">3</span>, <span class="tok-num">4</span>]
+buf := [<span class="tok-num">0i32</span>, <span class="tok-num">0</span>, <span class="tok-num">0</span>, <span class="tok-num">0</span>]
+dst := buf.asSlice()
+algo.inclusiveScan(src, &amp;dst)
+assert(dst[<span class="tok-num">0</span>] == <span class="tok-num">1</span> &amp;&amp; dst[<span class="tok-num">1</span>] == <span class="tok-num">3</span> &amp;&amp; dst[<span class="tok-num">2</span>] == <span class="tok-num">6</span> &amp;&amp; dst[<span class="tok-num">3</span>] == <span class="tok-num">10</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-exclusiveScan-2020">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>exclusiveScan</code><a class="anchor-link" href="#fn-exclusiveScan-2020" aria-label="Link to exclusiveScan">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1657-L1667" title="Jump to source (L1657)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">exclusiveScan</span> :: <span class="tok-kw">fn</span>(
+    src: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>),
+    <span class="tok-kw">inout</span> dst: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>),
+    init: <span class="tok-type">T</span>,
+) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>) &amp;&amp; <a class="tok-type tok-link" href="std_core_arith.trait.Add.html">Add</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Computes exclusive prefix sums of <code>src</code> into <code>dst</code> (<code>dst[0] = init</code>, <code>dst[i] = init + src[0] + ... + src[i - 1]</code>).</p>
+  </div>
+</section>
+<section class="item" id="fn-adjacentDifference-2021">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>adjacentDifference</code><a class="anchor-link" href="#fn-adjacentDifference-2021" aria-label="Link to adjacentDifference">#</a></h2><a class="src-link" href="src/std_core_algo.html#L1670-L1684" title="Jump to source (L1670)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(work = .linear)
+<span class="tok-fn">adjacentDifference</span> :: <span class="tok-kw">fn</span>(
+    src: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>),
+    <span class="tok-kw">inout</span> dst: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>),
+) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>) &amp;&amp; <a class="tok-type tok-link" href="std_core_arith.trait.Sub.html">Sub</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Writes <code>dst[0] = src[0]</code> and <code>dst[i] = src[i] - src[i - 1]</code> for <code>i &gt;= 1</code>.</p>
+  </div>
+</section>
+<div class="section-divider" id="sec-implementations">Blanket &amp; Primitive Implementations</div>
+<section class="ext-block" id="extend-2024">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">$S</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_iter.trait.IndexedIterator.html">IndexedIterator</a>(<span class="tok-type">S</span>) &amp;&amp; <span class="tok-type">S</span>.<span class="tok-type">Rank</span> == <span class="tok-num">1</span></code><a class="anchor-link" href="#extend-2024" aria-label="Link to extension">#</a></span></h3>
+<div class="item-doc">
+<p>Read-only algorithm methods on any 1D <a href="std_core_iter.trait.IndexedIterator.html"><code>IndexedIterator</code></a> (<code>Slice</code>, <code>FixedArray</code>, <code>Vec</code>, <code>Deque</code>, and lazy adapters like <code>.rev()</code>, <code>.map(...)</code>, <code>.take(...)</code>, <code>.skip(...)</code>, <code>.chain(...)</code>).</p>
+<p>When <code>Contiguous(S)</code> holds, methods dispatch directly to the unchecked/SIMD <code>Slice</code> implementations.</p>
+</div>
+<section class="item method-item" id="fn-position-2025">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>position</code><a class="anchor-link" href="#fn-position-2025" aria-label="Link to position">#</a></h4><a class="src-link" href="src/std_core_algo.html#L1760-L1771" title="Jump to source (L1760)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">position</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    needle: <span class="tok-kw">in</span> <span class="tok-type">S</span>.<span class="tok-type">Elem</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<span class="tok-type">S</span>.<span class="tok-type">Elem</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the first index of <code>needle</code>, or <code>.none</code> if absent (SIMD <code>mem.findByte</code> when <code>Contiguous</code> <code>u8</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-position-2026">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>position</code><a class="anchor-link" href="#fn-position-2026" aria-label="Link to position">#</a></h4><a class="src-link" href="src/std_core_algo.html#L1774-L1785" title="Jump to source (L1774)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">position</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">S</span>.<span class="tok-type">Elem</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the first index where <code>by(x)</code> is <code>true</code>, or <code>.none</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-positionLast-2027">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>positionLast</code><a class="anchor-link" href="#fn-positionLast-2027" aria-label="Link to positionLast">#</a></h4><a class="src-link" href="src/std_core_algo.html#L1788-L1799" title="Jump to source (L1788)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">positionLast</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    needle: <span class="tok-kw">in</span> <span class="tok-type">S</span>.<span class="tok-type">Elem</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<span class="tok-type">S</span>.<span class="tok-type">Elem</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the last index of <code>needle</code>, or <code>.none</code> if absent.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-count-2028">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>count</code><a class="anchor-link" href="#fn-count-2028" aria-label="Link to count">#</a></h4><a class="src-link" href="src/std_core_algo.html#L1802-L1814" title="Jump to source (L1802)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">count</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, value: <span class="tok-kw">in</span> <span class="tok-type">S</span>.<span class="tok-type">Elem</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<span class="tok-type">S</span>.<span class="tok-type">Elem</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Counts elements equal to <code>value</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-count-2029">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>count</code><a class="anchor-link" href="#fn-count-2029" aria-label="Link to count">#</a></h4><a class="src-link" href="src/std_core_algo.html#L1817-L1829" title="Jump to source (L1817)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">count</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">S</span>.<span class="tok-type">Elem</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Counts elements satisfying <code>by</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-contains-2030">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>contains</code><a class="anchor-link" href="#fn-contains-2030" aria-label="Link to contains">#</a></h4><a class="src-link" href="src/std_core_algo.html#L1832-L1833" title="Jump to source (L1832)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">contains</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, needle: <span class="tok-kw">in</span> <span class="tok-type">S</span>.<span class="tok-type">Elem</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<span class="tok-type">S</span>.<span class="tok-type">Elem</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if <code>self</code> contains an element equal to <code>needle</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isSorted-2031">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isSorted</code><a class="anchor-link" href="#fn-isSorted-2031" aria-label="Link to isSorted">#</a></h4><a class="src-link" href="src/std_core_algo.html#L1836-L1847" title="Jump to source (L1836)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isSorted</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">S</span>.<span class="tok-type">Elem</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if <code>self</code> is sorted in non-decreasing order.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isSorted-2032">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isSorted</code><a class="anchor-link" href="#fn-isSorted-2032" aria-label="Link to isSorted">#</a></h4><a class="src-link" href="src/std_core_algo.html#L1850-L1861" title="Jump to source (L1850)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isSorted</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">S</span>.<span class="tok-type">Elem</span>, <span class="tok-kw">in</span> <span class="tok-type">S</span>.<span class="tok-type">Elem</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if <code>self</code> is sorted according to <code>by(a, b)</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-lowerBound-2033">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>lowerBound</code><a class="anchor-link" href="#fn-lowerBound-2033" aria-label="Link to lowerBound">#</a></h4><a class="src-link" href="src/std_core_algo.html#L1864-L1880" title="Jump to source (L1864)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">lowerBound</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, target: <span class="tok-kw">in</span> <span class="tok-type">S</span>.<span class="tok-type">Elem</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">S</span>.<span class="tok-type">Elem</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the first index where <code>self[i] &gt;= target</code> in <code>O(log n)</code> time (works on lazy views too).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-upperBound-2034">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>upperBound</code><a class="anchor-link" href="#fn-upperBound-2034" aria-label="Link to upperBound">#</a></h4><a class="src-link" href="src/std_core_algo.html#L1883-L1899" title="Jump to source (L1883)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">upperBound</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, target: <span class="tok-kw">in</span> <span class="tok-type">S</span>.<span class="tok-type">Elem</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">S</span>.<span class="tok-type">Elem</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the first index where <code>target &lt; self[i]</code> in <code>O(log n)</code> time.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-equalRange-2035">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>equalRange</code><a class="anchor-link" href="#fn-equalRange-2035" aria-label="Link to equalRange">#</a></h4><a class="src-link" href="src/std_core_algo.html#L1902-L1905" title="Jump to source (L1902)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">equalRange</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    target: <span class="tok-kw">in</span> <span class="tok-type">S</span>.<span class="tok-type">Elem</span>,
+) -&gt; (<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">S</span>.<span class="tok-type">Elem</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>(lowerBound, upperBound)</code> for <code>target</code> in <code>O(log n)</code> time.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-binarySearch-2036">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>binarySearch</code><a class="anchor-link" href="#fn-binarySearch-2036" aria-label="Link to binarySearch">#</a></h4><a class="src-link" href="src/std_core_algo.html#L1908-L1927" title="Jump to source (L1908)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">binarySearch</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    target: <span class="tok-kw">in</span> <span class="tok-type">S</span>.<span class="tok-type">Elem</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">S</span>.<span class="tok-type">Elem</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Binary searches <code>self</code> in <code>O(log n)</code> time (works directly on lazy views like <code>xs.map(f).binarySearch(k)</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-partitionPoint-2037">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>partitionPoint</code><a class="anchor-link" href="#fn-partitionPoint-2037" aria-label="Link to partitionPoint">#</a></h4><a class="src-link" href="src/std_core_algo.html#L1930-L1946" title="Jump to source (L1930)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">partitionPoint</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">S</span>.<span class="tok-type">Elem</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Generalized binary search: first index where <code>by(self[i])</code> becomes <code>false</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-minMax-2038">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>minMax</code><a class="anchor-link" href="#fn-minMax-2038" aria-label="Link to minMax">#</a></h4><a class="src-link" href="src/std_core_algo.html#L1949-L1966" title="Jump to source (L1949)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">minMax</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>((<span class="tok-type">S</span>.<span class="tok-type">Elem</span>, <span class="tok-type">S</span>.<span class="tok-type">Elem</span>)) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">S</span>.<span class="tok-type">Elem</span>) &amp;&amp; <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">S</span>.<span class="tok-type">Elem</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>(min, max)</code> in a single pass, or <code>.none</code> if empty.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-reduce-2039">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>reduce</code><a class="anchor-link" href="#fn-reduce-2039" aria-label="Link to reduce">#</a></h4><a class="src-link" href="src/std_core_algo.html#L1969-L1983" title="Jump to source (L1969)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">reduce</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    by: <span class="tok-kw">fn</span>(<span class="tok-type">S</span>.<span class="tok-type">Elem</span>, <span class="tok-kw">in</span> <span class="tok-type">S</span>.<span class="tok-type">Elem</span>) -&gt; <span class="tok-type">S</span>.<span class="tok-type">Elem</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">S</span>.<span class="tok-type">Elem</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">S</span>.<span class="tok-type">Elem</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reduces elements without an initial seed; returns <code>.none</code> if empty.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-2040">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">$S</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_iter.trait.MutableIndexed.html">MutableIndexed</a>(<span class="tok-type">S</span>) &amp;&amp; <span class="tok-type">S</span>.<span class="tok-type">Rank</span> == <span class="tok-num">1</span></code><a class="anchor-link" href="#extend-2040" aria-label="Link to extension">#</a></span></h3>
+<div class="item-doc">
+<p>In-place mutating algorithm methods on any 1D <a href="std_core_iter.trait.MutableIndexed.html"><code>MutableIndexed</code></a> container (<code>Slice</code>, <code>FixedArray</code>, <code>Vec</code>, <code>Deque</code>).</p>
+<p>Dispatches directly to the <code>Slice</code> fast path when <code>Contiguous(S)</code> holds.</p>
+</div>
+<section class="item method-item" id="fn-sort-2041">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sort</code><a class="anchor-link" href="#fn-sort-2041" aria-label="Link to sort">#</a></h4><a class="src-link" href="src/std_core_algo.html#L1991-L1999" title="Jump to source (L1991)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sort</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">S</span>.<span class="tok-type">Elem</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sorts <code>self</code> in ascending order in place.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-sort-2042">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sort</code><a class="anchor-link" href="#fn-sort-2042" aria-label="Link to sort">#</a></h4><a class="src-link" href="src/std_core_algo.html#L2002-L2010" title="Jump to source (L2002)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sort</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">S</span>.<span class="tok-type">Elem</span>, <span class="tok-kw">in</span> <span class="tok-type">S</span>.<span class="tok-type">Elem</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sorts <code>self</code> in place using comparator <code>by(a, b)</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-sort-2043">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sort</code><a class="anchor-link" href="#fn-sort-2043" aria-label="Link to sort">#</a></h4><a class="src-link" href="src/std_core_algo.html#L2013-L2016" title="Jump to source (L2013)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sort</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, key: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">S</span>.<span class="tok-type">Elem</span>) -&gt; <span class="tok-type">$K</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">K</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sorts <code>self</code> in place by key extracted with <code>key(x)</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-stableSort-2044">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>stableSort</code><a class="anchor-link" href="#fn-stableSort-2044" aria-label="Link to stableSort">#</a></h4><a class="src-link" href="src/std_core_algo.html#L2019-L2023" title="Jump to source (L2019)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">stableSort</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">S</span>.<span class="tok-type">Elem</span>) &amp;&amp; <a class="tok-type tok-link" href="std_core_iter.trait.Contiguous.html">Contiguous</a>(<span class="tok-type">S</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sorts <code>self</code> stably in place (zero allocations).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-stableSort-2045">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>stableSort</code><a class="anchor-link" href="#fn-stableSort-2045" aria-label="Link to stableSort">#</a></h4><a class="src-link" href="src/std_core_algo.html#L2026-L2030" title="Jump to source (L2026)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">stableSort</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">S</span>.<span class="tok-type">Elem</span>, <span class="tok-kw">in</span> <span class="tok-type">S</span>.<span class="tok-type">Elem</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>,
+) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_iter.trait.Contiguous.html">Contiguous</a>(<span class="tok-type">S</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sorts <code>self</code> stably in place using comparator <code>by(a, b)</code> (zero allocations).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-partition-2046">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>partition</code><a class="anchor-link" href="#fn-partition-2046" aria-label="Link to partition">#</a></h4><a class="src-link" href="src/std_core_algo.html#L2033-L2049" title="Jump to source (L2033)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">partition</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, by: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">S</span>.<span class="tok-type">Elem</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Partitions <code>self</code> in place so elements satisfying <code>by</code> come first; returns the partition point.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-reverse-2047">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>reverse</code><a class="anchor-link" href="#fn-reverse-2047" aria-label="Link to reverse">#</a></h4><a class="src-link" href="src/std_core_algo.html#L2052-L2060" title="Jump to source (L2052)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">reverse</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reverses <code>self</code> in place.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-rotate-2048">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>rotate</code><a class="anchor-link" href="#fn-rotate-2048" aria-label="Link to rotate">#</a></h4><a class="src-link" href="src/std_core_algo.html#L2063-L2078" title="Jump to source (L2063)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">rotate</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, left: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Rotates <code>self</code> left by <code>left</code> positions in place.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-rotate-2049">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>rotate</code><a class="anchor-link" href="#fn-rotate-2049" aria-label="Link to rotate">#</a></h4><a class="src-link" href="src/std_core_algo.html#L2081-L2086" title="Jump to source (L2081)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">rotate</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, right: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Rotates <code>self</code> right by <code>right</code> positions in place.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-dedup-2050">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>dedup</code><a class="anchor-link" href="#fn-dedup-2050" aria-label="Link to dedup">#</a></h4><a class="src-link" href="src/std_core_algo.html#L2089-L2110" title="Jump to source (L2089)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">dedup</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<span class="tok-type">S</span>.<span class="tok-type">Elem</span>) &amp;&amp; <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">S</span>.<span class="tok-type">Elem</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Removes consecutive duplicates in place and returns the new logical length.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      <nav class="prev-next" aria-label="Module pagination">
+  <a class="pager-card" href="std_context.html"><span class="pager-dir">← Previous</span><span class="pager-label">std.context</span></a>
+  <a class="pager-card is-next" href="std_core_arith.html"><span class="pager-dir">Next →</span><span class="pager-label">std.core.arith</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#sec-functions">Functions</a></li>
+    <li><a class="toc-link is-sub" href="#fn-Sorted-1933">Sorted</a></li>
+    <li><a class="toc-link is-sub" href="#fn-assumeSorted-1934">assumeSorted</a></li>
+    <li><a class="toc-link is-sub" href="#fn-containsSorted-1935">containsSorted</a></li>
+    <li><a class="toc-link is-sub" href="#fn-findSorted-1936">findSorted</a></li>
+    <li><a class="toc-link is-sub" href="#fn-count-1937">count</a></li>
+    <li><a class="toc-link is-sub" href="#fn-count-1938">count</a></li>
+    <li><a class="toc-link is-sub" href="#fn-find-1939">find</a></li>
+    <li><a class="toc-link is-sub" href="#fn-find-1940">find</a></li>
+    <li><a class="toc-link is-sub" href="#fn-findLast-1941">findLast</a></li>
+    <li><a class="toc-link is-sub" href="#fn-findLast-1942">findLast</a></li>
+    <li><a class="toc-link is-sub" href="#fn-contains-1943">contains</a></li>
+    <li><a class="toc-link is-sub" href="#fn-contains-1944">contains</a></li>
+    <li><a class="toc-link is-sub" href="#fn-adjacentFind-1945">adjacentFind</a></li>
+    <li><a class="toc-link is-sub" href="#fn-adjacentFind-1946">adjacentFind</a></li>
+    <li><a class="toc-link is-sub" href="#fn-mismatch-1947">mismatch</a></li>
+    <li><a class="toc-link is-sub" href="#fn-lexicographicalCompare-1948">lexicographicalCompare</a></li>
+    <li><a class="toc-link is-sub" href="#fn-search-1949">search</a></li>
+    <li><a class="toc-link is-sub" href="#fn-isSorted-1950">isSorted</a></li>
+    <li><a class="toc-link is-sub" href="#fn-isSorted-1951">isSorted</a></li>
+    <li><a class="toc-link is-sub" href="#fn-isSortedUntil-1952">isSortedUntil</a></li>
+    <li><a class="toc-link is-sub" href="#fn-isSortedUntil-1953">isSortedUntil</a></li>
+    <li><a class="toc-link is-sub" href="#fn-sort-1954">sort</a></li>
+    <li><a class="toc-link is-sub" href="#fn-sort-1955">sort</a></li>
+    <li><a class="toc-link is-sub" href="#fn-sort-1956">sort</a></li>
+    <li><a class="toc-link is-sub" href="#fn-stableSort-1963">stableSort</a></li>
+    <li><a class="toc-link is-sub" href="#fn-stableSort-1964">stableSort</a></li>
+    <li><a class="toc-link is-sub" href="#fn-nthElement-1965">nthElement</a></li>
+    <li><a class="toc-link is-sub" href="#fn-nthElement-1966">nthElement</a></li>
+    <li><a class="toc-link is-sub" href="#fn-partialSort-1967">partialSort</a></li>
+    <li><a class="toc-link is-sub" href="#fn-partialSort-1968">partialSort</a></li>
+    <li><a class="toc-link is-sub" href="#fn-lowerBound-1969">lowerBound</a></li>
+    <li><a class="toc-link is-sub" href="#fn-lowerBound-1970">lowerBound</a></li>
+    <li><a class="toc-link is-sub" href="#fn-upperBound-1971">upperBound</a></li>
+    <li><a class="toc-link is-sub" href="#fn-upperBound-1972">upperBound</a></li>
+    <li><a class="toc-link is-sub" href="#fn-equalRange-1973">equalRange</a></li>
+    <li><a class="toc-link is-sub" href="#fn-equalRange-1974">equalRange</a></li>
+    <li><a class="toc-link is-sub" href="#fn-binarySearch-1975">binarySearch</a></li>
+    <li><a class="toc-link is-sub" href="#fn-binarySearch-1976">binarySearch</a></li>
+    <li><a class="toc-link is-sub" href="#fn-partitionPoint-1977">partitionPoint</a></li>
+    <li><a class="toc-link is-sub" href="#fn-merge-1978">merge</a></li>
+    <li><a class="toc-link is-sub" href="#fn-includes-1979">includes</a></li>
+    <li><a class="toc-link is-sub" href="#fn-setUnion-1980">setUnion</a></li>
+    <li><a class="toc-link is-sub" href="#fn-setIntersection-1981">setIntersection</a></li>
+    <li><a class="toc-link is-sub" href="#fn-setDifference-1982">setDifference</a></li>
+    <li><a class="toc-link is-sub" href="#fn-setSymmetricDifference-1983">setSymmetricDifference</a></li>
+    <li><a class="toc-link is-sub" href="#fn-isPartitioned-1984">isPartitioned</a></li>
+    <li><a class="toc-link is-sub" href="#fn-partition-1985">partition</a></li>
+    <li><a class="toc-link is-sub" href="#fn-stablePartition-1987">stablePartition</a></li>
+    <li><a class="toc-link is-sub" href="#fn-reverse-1988">reverse</a></li>
+    <li><a class="toc-link is-sub" href="#fn-rotate-1989">rotate</a></li>
+    <li><a class="toc-link is-sub" href="#fn-rotate-1990">rotate</a></li>
+    <li><a class="toc-link is-sub" href="#fn-dedup-1991">dedup</a></li>
+    <li><a class="toc-link is-sub" href="#fn-dedup-1992">dedup</a></li>
+    <li><a class="toc-link is-sub" href="#fn-remove-1993">remove</a></li>
+    <li><a class="toc-link is-sub" href="#fn-remove-1994">remove</a></li>
+    <li><a class="toc-link is-sub" href="#fn-generate-1995">generate</a></li>
+    <li><a class="toc-link is-sub" href="#fn-iota-1996">iota</a></li>
+    <li><a class="toc-link is-sub" href="#fn-replace-1997">replace</a></li>
+    <li><a class="toc-link is-sub" href="#fn-replace-1998">replace</a></li>
+    <li><a class="toc-link is-sub" href="#fn-min-1999">min</a></li>
+    <li><a class="toc-link is-sub" href="#fn-max-2000">max</a></li>
+    <li><a class="toc-link is-sub" href="#fn-minMax-2001">minMax</a></li>
+    <li><a class="toc-link is-sub" href="#fn-minIndex-2002">minIndex</a></li>
+    <li><a class="toc-link is-sub" href="#fn-maxIndex-2003">maxIndex</a></li>
+    <li><a class="toc-link is-sub" href="#fn-minMaxIndex-2004">minMaxIndex</a></li>
+    <li><a class="toc-link is-sub" href="#fn-isHeapUntil-2005">isHeapUntil</a></li>
+    <li><a class="toc-link is-sub" href="#fn-isHeap-2006">isHeap</a></li>
+    <li><a class="toc-link is-sub" href="#fn-makeHeap-2007">makeHeap</a></li>
+    <li><a class="toc-link is-sub" href="#fn-makeHeap-2008">makeHeap</a></li>
+    <li><a class="toc-link is-sub" href="#fn-pushHeap-2009">pushHeap</a></li>
+    <li><a class="toc-link is-sub" href="#fn-pushHeap-2010">pushHeap</a></li>
+    <li><a class="toc-link is-sub" href="#fn-popHeap-2011">popHeap</a></li>
+    <li><a class="toc-link is-sub" href="#fn-popHeap-2012">popHeap</a></li>
+    <li><a class="toc-link is-sub" href="#fn-sortHeap-2013">sortHeap</a></li>
+    <li><a class="toc-link is-sub" href="#fn-sortHeap-2014">sortHeap</a></li>
+    <li><a class="toc-link is-sub" href="#fn-nextPermutation-2015">nextPermutation</a></li>
+    <li><a class="toc-link is-sub" href="#fn-prevPermutation-2016">prevPermutation</a></li>
+    <li><a class="toc-link is-sub" href="#fn-reduce-2017">reduce</a></li>
+    <li><a class="toc-link is-sub" href="#fn-innerProduct-2018">innerProduct</a></li>
+    <li><a class="toc-link is-sub" href="#fn-inclusiveScan-2019">inclusiveScan</a></li>
+    <li><a class="toc-link is-sub" href="#fn-exclusiveScan-2020">exclusiveScan</a></li>
+    <li><a class="toc-link is-sub" href="#fn-adjacentDifference-2021">adjacentDifference</a></li>
+    <li><a class="toc-link" href="#sec-implementations">Blanket &amp; Primitive Implementations</a></li>
+    <li><a class="toc-link" href="#extend-2024">extend $S where IndexedIterator(S) &amp;&amp; S.Rank == 1</a></li>
+    <li><a class="toc-link is-sub" href="#fn-position-2025">position</a></li>
+    <li><a class="toc-link is-sub" href="#fn-position-2026">position</a></li>
+    <li><a class="toc-link is-sub" href="#fn-positionLast-2027">positionLast</a></li>
+    <li><a class="toc-link is-sub" href="#fn-count-2028">count</a></li>
+    <li><a class="toc-link is-sub" href="#fn-count-2029">count</a></li>
+    <li><a class="toc-link is-sub" href="#fn-contains-2030">contains</a></li>
+    <li><a class="toc-link is-sub" href="#fn-isSorted-2031">isSorted</a></li>
+    <li><a class="toc-link is-sub" href="#fn-isSorted-2032">isSorted</a></li>
+    <li><a class="toc-link is-sub" href="#fn-lowerBound-2033">lowerBound</a></li>
+    <li><a class="toc-link is-sub" href="#fn-upperBound-2034">upperBound</a></li>
+    <li><a class="toc-link is-sub" href="#fn-equalRange-2035">equalRange</a></li>
+    <li><a class="toc-link is-sub" href="#fn-binarySearch-2036">binarySearch</a></li>
+    <li><a class="toc-link is-sub" href="#fn-partitionPoint-2037">partitionPoint</a></li>
+    <li><a class="toc-link is-sub" href="#fn-minMax-2038">minMax</a></li>
+    <li><a class="toc-link is-sub" href="#fn-reduce-2039">reduce</a></li>
+    <li><a class="toc-link" href="#extend-2040">extend $S where MutableIndexed(S) &amp;&amp; S.Rank == 1</a></li>
+    <li><a class="toc-link is-sub" href="#fn-sort-2041">sort</a></li>
+    <li><a class="toc-link is-sub" href="#fn-sort-2042">sort</a></li>
+    <li><a class="toc-link is-sub" href="#fn-sort-2043">sort</a></li>
+    <li><a class="toc-link is-sub" href="#fn-stableSort-2044">stableSort</a></li>
+    <li><a class="toc-link is-sub" href="#fn-stableSort-2045">stableSort</a></li>
+    <li><a class="toc-link is-sub" href="#fn-partition-2046">partition</a></li>
+    <li><a class="toc-link is-sub" href="#fn-reverse-2047">reverse</a></li>
+    <li><a class="toc-link is-sub" href="#fn-rotate-2048">rotate</a></li>
+    <li><a class="toc-link is-sub" href="#fn-rotate-2049">rotate</a></li>
+    <li><a class="toc-link is-sub" href="#fn-dedup-2050">dedup</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

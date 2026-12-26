@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.ui.shell.UiDriver — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_ui_shell.html">ui.shell</a><span class="crumb-sep">/</span><span class="crumb-current">UiDriver</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_ui_shell.html">← std.ui.shell</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>UiDriver</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">3</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-session"><span class="nav-link-name">session</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-frame"><span class="nav-link-name">frame</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-needRender"><span class="nav-link-name">needRender</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">8</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-10290"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-dispatchEvent-10291"><span class="nav-link-name">dispatchEvent</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-flushPendingEvents-10292"><span class="nav-link-name">flushPendingEvents</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-dispatchA11yAction-10293"><span class="nav-link-name">dispatchA11yAction</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-textInputActive-10294"><span class="nav-link-name">textInputActive</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-tick-10295"><span class="nav-link-name">tick</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-frameDelta-10296"><span class="nav-link-name">frameDelta</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-tickWithDt-10297"><span class="nav-link-name">tickWithDt</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.ui.shell</span><span class="nav-group-count">9</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_ui_shell.html#fn-rendererMode-10284"><span class="nav-link-name">rendererMode</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_shell.enum.RendererMode.html"><span class="nav-link-name">RendererMode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_shell.struct.ShellConfig.html"><span class="nav-link-name">ShellConfig</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_shell.trait.AppShell.html"><span class="nav-link-name">AppShell</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link is-current" href="std_ui_shell.struct.UiDriver.html"><span class="nav-link-name">UiDriver</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_shell.struct.NativeShell.html"><span class="nav-link-name">NativeShell</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_shell.html#fn-runApp-10311"><span class="nav-link-name">runApp</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_shell.html#fn-runApp-10312"><span class="nav-link-name">runApp</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_shell.struct.GpuSurface.html"><span class="nav-link-name">GpuSurface</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_ui_shell.html">std.ui.shell</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>UiDriver</code></h1><a class="src-link" href="src/std_ui_shell.html#L205-L216" title="Jump to source (L205)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">UiDriver</span> :: <span class="tok-kw">struct</span> {
+    session: <a class="tok-type tok-link" href="std_ui_state.struct.UiSession.html">UiSession</a>,
+    frame: <a class="tok-type tok-link" href="std_ui_runtime.struct.UiFrame.html">UiFrame</a>,
+    needRender: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">true</span>,
+    <span class="tok-cmt">/* ... */</span>
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Platform-agnostic, callback-driven UI frame driver.</p>
+<p>Desktop shells (<a href="std_ui_shell.struct.NativeShell.html"><code>NativeShell</code></a>) pump <a href="#main-content"><code>UiDriver</code></a> inside a <code>while</code> loop, while mobile/web hosts (iOS <code>CADisplayLink</code>, Android <code>Choreographer</code>, Web <code>requestAnimationFrame</code>) feed OS events into <a href="#fn-dispatchEvent-10291"><code>UiDriver.dispatchEvent</code></a> and invoke <a href="#fn-tick-10295"><code>UiDriver.tick</code></a> on every vsync callback.</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="field-session"><td class="col-name"><code>session</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_state.struct.UiSession.html">UiSession</a></code></td><td class="col-desc">Long-lived reactive state, focus, scroll, safe-area, and a11y session.</td></tr>
+    <tr id="field-frame"><td class="col-name"><code>frame</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_runtime.struct.UiFrame.html">UiFrame</a></code></td><td class="col-desc">Per-frame layout/hit-test/paint tree.</td></tr>
+    <tr id="field-needRender"><td class="col-name"><code>needRender</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">Forces a render on the next <a href="#fn-tick-10295"><code>UiDriver.tick</code></a> even if no signal changed (e.g. after resize).</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-10289">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">UiDriver</span></code><a class="anchor-link" href="#extend-10289" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-new-10290">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-10290" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_ui_shell.html#L220-L225" title="Jump to source (L220)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>(theme: <a class="tok-type tok-link" href="std_ui_theme.struct.Theme.html">Theme</a> = <a class="tok-type tok-link" href="std_ui_theme.struct.Theme.html">Theme</a>.dark()) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates a new <a href="#main-content"><code>UiDriver</code></a> initialized with <code>theme</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-dispatchEvent-10291">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>dispatchEvent</code><a class="anchor-link" href="#fn-dispatchEvent-10291" aria-label="Link to dispatchEvent">#</a></h4><a class="src-link" href="src/std_ui_shell.html#L228-L247" title="Jump to source (L228)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">dispatchEvent</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, ev: <span class="tok-type">Event</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Feeds a single OS window/touch/lifecycle <a href="std_window_types.enum.Event.html"><code>Event</code></a> into the driver, coalescing rapid mouse moves.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-flushPendingEvents-10292">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>flushPendingEvents</code><a class="anchor-link" href="#fn-flushPendingEvents-10292" aria-label="Link to flushPendingEvents">#</a></h4><a class="src-link" href="src/std_ui_shell.html#L250-L257" title="Jump to source (L250)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">flushPendingEvents</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Flushes any coalesced pointer-move event before layout/paint.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-dispatchA11yAction-10293">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>dispatchA11yAction</code><a class="anchor-link" href="#fn-dispatchA11yAction-10293" aria-label="Link to dispatchA11yAction">#</a></h4><a class="src-link" href="src/std_ui_shell.html#L260-L264" title="Jump to source (L260)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">dispatchA11yAction</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, target: <a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, action: <a class="tok-type tok-link" href="std_ui_a11y.enum.A11yAction.html">A11yAction</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Dispatches an assistive <a href="std_ui_a11y.enum.A11yAction.html"><code>A11yAction</code></a> from VoiceOver / TalkBack / UIA.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-textInputActive-10294">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>textInputActive</code><a class="anchor-link" href="#fn-textInputActive-10294" aria-label="Link to textInputActive">#</a></h4><a class="src-link" href="src/std_ui_shell.html#L267" title="Jump to source (L267)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">textInputActive</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when a text input currently holds focus (mobile shells show the soft keyboard).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-tick-10295">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tick</code><a class="anchor-link" href="#fn-tick-10295" aria-label="Link to tick">#</a></h4><a class="src-link" href="src/std_ui_shell.html#L270-L289" title="Jump to source (L270)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tick</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    viewport: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>,
+    scale: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    textBackend: <span class="tok-kw">inout</span> some <a class="tok-type tok-link" href="std_gfx_text.trait.TextBackend.html">TextBackend</a>,
+    renderer: <span class="tok-kw">inout</span> some <a class="tok-type tok-link" href="std_gfx_backend.trait.FrameRenderer.html">FrameRenderer</a>,
+    atlas: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_gfx_text.struct.GlyphAtlas.html">GlyphAtlas</a>,
+    a11y: <span class="tok-kw">inout</span> some <a class="tok-type tok-link" href="std_ui_a11y.trait.A11yBackend.html">A11yBackend</a>,
+    view: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Advances one vsync tick using wall-clock elapsed time. Returns <code>true</code> if a new frame was rendered.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>viewport</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a></code></td><td class="col-desc">Logical viewport rectangle <code>(0, 0, width, height)</code>.</td></tr>
+    <tr><td class="col-name"><code>scale</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Display HiDPI scale factor (<code>&gt;= 1.0</code>).</td></tr>
+    <tr><td class="col-name"><code>textBackend</code></td><td class="col-type"><code><span class="tok-kw">inout</span> some <a class="tok-type tok-link" href="std_gfx_text.trait.TextBackend.html">TextBackend</a></code></td><td class="col-desc">Active platform text backend.</td></tr>
+    <tr><td class="col-name"><code>renderer</code></td><td class="col-type"><code><span class="tok-kw">inout</span> some <a class="tok-type tok-link" href="std_gfx_backend.trait.FrameRenderer.html">FrameRenderer</a></code></td><td class="col-desc">Receives the frame in physical pixels.</td></tr>
+    <tr><td class="col-name"><code>atlas</code></td><td class="col-type"><code><span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_gfx_text.struct.GlyphAtlas.html">GlyphAtlas</a></code></td><td class="col-desc">Glyph atlas shared across frames.</td></tr>
+    <tr><td class="col-name"><code>a11y</code></td><td class="col-type"><code><span class="tok-kw">inout</span> some <a class="tok-type tok-link" href="std_ui_a11y.trait.A11yBackend.html">A11yBackend</a></code></td><td class="col-desc">Accessibility backend synchronized after layout.</td></tr>
+    <tr><td class="col-name"><code>view</code></td><td class="col-type"><code><span class="tok-kw">inout</span> <span class="tok-kw">fn</span>()</code></td><td class="col-desc">Declarative UI view function.</td></tr>
+  </tbody></table></div>
+</section>
+<section class="item method-item" id="fn-frameDelta-10296">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>frameDelta</code><a class="anchor-link" href="#fn-frameDelta-10296" aria-label="Link to frameDelta">#</a></h4><a class="src-link" href="src/std_ui_shell.html#L292-L296" title="Jump to source (L292)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">frameDelta</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Seconds since the last wall-clock tick, and starts the next one.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-tickWithDt-10297">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tickWithDt</code><a class="anchor-link" href="#fn-tickWithDt-10297" aria-label="Link to tickWithDt">#</a></h4><a class="src-link" href="src/std_ui_shell.html#L299-L371" title="Jump to source (L299)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tickWithDt</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    dt: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    viewport: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>,
+    scale: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    textBackend: <span class="tok-kw">inout</span> some <a class="tok-type tok-link" href="std_gfx_text.trait.TextBackend.html">TextBackend</a>,
+    renderer: <span class="tok-kw">inout</span> some <a class="tok-type tok-link" href="std_gfx_backend.trait.FrameRenderer.html">FrameRenderer</a>,
+    atlas: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_gfx_text.struct.GlyphAtlas.html">GlyphAtlas</a>,
+    a11y: <span class="tok-kw">inout</span> some <a class="tok-type tok-link" href="std_ui_a11y.trait.A11yBackend.html">A11yBackend</a>,
+    view: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Advances one deterministic tick by <code>dt</code> seconds. Returns <code>true</code> if a new frame was rendered.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>dt</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Deterministic time step in seconds (<code>&gt;= 0.0</code>).</td></tr>
+    <tr><td class="col-name"><code>viewport</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a></code></td><td class="col-desc">Logical viewport rectangle <code>(0, 0, width, height)</code>.</td></tr>
+    <tr><td class="col-name"><code>scale</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Display HiDPI scale factor (<code>&gt;= 1.0</code>).</td></tr>
+    <tr><td class="col-name"><code>textBackend</code></td><td class="col-type"><code><span class="tok-kw">inout</span> some <a class="tok-type tok-link" href="std_gfx_text.trait.TextBackend.html">TextBackend</a></code></td><td class="col-desc">Active platform text backend.</td></tr>
+    <tr><td class="col-name"><code>renderer</code></td><td class="col-type"><code><span class="tok-kw">inout</span> some <a class="tok-type tok-link" href="std_gfx_backend.trait.FrameRenderer.html">FrameRenderer</a></code></td><td class="col-desc">Receives the frame in physical pixels.</td></tr>
+    <tr><td class="col-name"><code>atlas</code></td><td class="col-type"><code><span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_gfx_text.struct.GlyphAtlas.html">GlyphAtlas</a></code></td><td class="col-desc">Glyph atlas shared across frames.</td></tr>
+    <tr><td class="col-name"><code>a11y</code></td><td class="col-type"><code><span class="tok-kw">inout</span> some <a class="tok-type tok-link" href="std_ui_a11y.trait.A11yBackend.html">A11yBackend</a></code></td><td class="col-desc">Accessibility backend synchronized after layout.</td></tr>
+    <tr><td class="col-name"><code>view</code></td><td class="col-type"><code><span class="tok-kw">inout</span> <span class="tok-kw">fn</span>()</code></td><td class="col-desc">Declarative UI view function.</td></tr>
+  </tbody></table></div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

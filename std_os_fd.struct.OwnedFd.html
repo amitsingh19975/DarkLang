@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.os.fd.OwnedFd — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_os_fd.html">os.fd</a><span class="crumb-sep">/</span><span class="crumb-current">OwnedFd</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_os_fd.html">← std.os.fd</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>OwnedFd</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">18</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-raw-7332"><span class="nav-link-name">raw</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fromRaw-7333"><span class="nav-link-name">fromRaw</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-intoRaw-7334"><span class="nav-link-name">intoRaw</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-close-70901"><span class="nav-link-name">close</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-closeIgnore-70902"><span class="nav-link-name">closeIgnore</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-read-70903"><span class="nav-link-name">read</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-write-70904"><span class="nav-link-name">write</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-writeAll-70905"><span class="nav-link-name">writeAll</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-writev-70906"><span class="nav-link-name">writev</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pread-70907"><span class="nav-link-name">pread</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pwrite-70908"><span class="nav-link-name">pwrite</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-seek-70909"><span class="nav-link-name">seek</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-sync-70910"><span class="nav-link-name">sync</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-truncate-70911"><span class="nav-link-name">truncate</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isTerminal-70912"><span class="nav-link-name">isTerminal</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-dup-70913"><span class="nav-link-name">dup</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-closeOnExec-70914"><span class="nav-link-name">closeOnExec</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-setCloseOnExec-70915"><span class="nav-link-name">setCloseOnExec</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-7324"><span class="nav-link-name">AsFd</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-7326"><span class="nav-link-name">View</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.os.fd</span><span class="nav-group-count">6</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_os_fd.enum.SeekFrom.html"><span class="nav-link-name">SeekFrom</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_os_fd.trait.AsFd.html"><span class="nav-link-name">AsFd</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_os_fd.struct.BorrowedFd.html"><span class="nav-link-name">BorrowedFd</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_os_fd.struct.OwnedFd.html"><span class="nav-link-name">OwnedFd</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_os_fd.html#const-RawFd-70882"><span class="nav-link-name">RawFd</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_fd.html#fn-pipe-70916"><span class="nav-link-name">pipe</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_os_fd.html">std.os.fd</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>OwnedFd</code> <span class="badge" data-badge="info">@drop(.explicit)</span></h1><a class="src-link" href="src/std_os_fd.html#L61-L65" title="Jump to source (L61)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@repr</span>(<span class="tok-kw">transparent</span>)
+<span class="tok-type">OwnedFd</span> :: <span class="tok-kw">struct</span> { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>A linearly owned operating system file descriptor.</p>
+<p><a href="#main-content"><code>OwnedFd</code></a> is marked <code>@drop(.explicit)</code>: every code path must explicitly consume it via <a href="#fn-close-70901"><code>OwnedFd.close</code></a> (which surfaces close errors such as <code>EIO</code>/<code>ENOSPC</code>), <a href="#fn-closeIgnore-70902"><code>OwnedFd.closeIgnore</code></a> (ideal with auto-disarming <code>defer fd.closeIgnore()</code>), or <a href="#fn-intoRaw-7334"><code>OwnedFd.intoRaw</code></a>.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-7331">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">OwnedFd</span></code><a class="anchor-link" href="#extend-7331" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-raw-7332">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>raw</code><a class="anchor-link" href="#fn-raw-7332" aria-label="Link to raw">#</a></h4><a class="src-link" href="src/std_os_fd.html#L101-L102" title="Jump to source (L101)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">raw</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_os_fd.html#const-RawFd-70882">RawFd</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the underlying platform-native raw descriptor value without releasing ownership.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fromRaw-7333">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromRaw</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-fromRaw-7333" aria-label="Link to fromRaw">#</a></h4><a class="src-link" href="src/std_os_fd.html#L108-L110" title="Jump to source (L108)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-fn">fromRaw</span> :: <span class="tok-kw">fn</span>(fd: <a class="tok-type tok-link" href="std_os_fd.html#const-RawFd-70882">RawFd</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Takes ownership of a raw OS descriptor <code>fd</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>fd</code> must be a valid open descriptor not owned by any other <a href="#main-content"><code>OwnedFd</code></a>, and must be safe to close when this <a href="#main-content"><code>OwnedFd</code></a> is consumed.</p></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-intoRaw-7334">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>intoRaw</code> <span class="badge" data-badge="info">@drop(.explicit)</span><a class="anchor-link" href="#fn-intoRaw-7334" aria-label="Link to intoRaw">#</a></h4><a class="src-link" href="src/std_os_fd.html#L113-L115" title="Jump to source (L113)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@drop</span>(.explicit, <span class="tok-str">&quot;transfer ownership to a raw OS descriptor&quot;</span>)
+<span class="tok-fn">intoRaw</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_os_fd.html#const-RawFd-70882">RawFd</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Transfers ownership out of this <a href="#main-content"><code>OwnedFd</code></a> and returns the raw OS descriptor without closing it.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-70900">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">OwnedFd</span></code><a class="anchor-link" href="#extend-70900" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-close-70901">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>close</code> <span class="badge" data-badge="info">@drop(.explicit)</span><a class="anchor-link" href="#fn-close-70901" aria-label="Link to close">#</a></h4><a class="src-link" href="src/std_os_fd.html#L389-L396" title="Jump to source (L389)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@drop</span>(.explicit, <span class="tok-str">&quot;close descriptor and check for I/O errors&quot;</span>)
+<span class="tok-fn">close</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_os_error.struct.OsError.html">OsError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Closes the file descriptor and returns any OS error (such as deferred write failure <code>EIO</code>/<code>ENOSPC</code>).</p>
+<p>Does not retry on <code>EINTR</code> (on Linux and Darwin the descriptor is already closed on return).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-closeIgnore-70902">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>closeIgnore</code> <span class="badge" data-badge="info">@drop(.explicit)</span><a class="anchor-link" href="#fn-closeIgnore-70902" aria-label="Link to closeIgnore">#</a></h4><a class="src-link" href="src/std_os_fd.html#L402-L405" title="Jump to source (L402)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@drop</span>(.explicit, <span class="tok-str">&quot;close descriptor, ignoring any close error&quot;</span>)
+<span class="tok-fn">closeIgnore</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Closes the file descriptor, discarding any close error.</p>
+<p>Pair with <code>defer fd.closeIgnore()</code> before fallible <code>?</code> calls: Dark automatically disarms the deferred cleanup once <code>fd.close()?</code> consumes <code>fd</code> on the success path.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-read-70903">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>read</code><a class="anchor-link" href="#fn-read-70903" aria-label="Link to read">#</a></h4><a class="src-link" href="src/std_os_fd.html#L408-L413" title="Jump to source (L408)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@borrows</span>(dst)
+<span class="tok-fn">read</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    dst: <span class="tok-kw">out</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>),
+) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>), <a class="tok-type tok-link" href="std_os_error.struct.OsError.html">OsError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reads up to <code>dst.len()</code> bytes into <code>dst</code>, returning the initialized prefix slice (length <code>0</code> on EOF).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-write-70904">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>write</code><a class="anchor-link" href="#fn-write-70904" aria-label="Link to write">#</a></h4><a class="src-link" href="src/std_os_fd.html#L416-L417" title="Jump to source (L416)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">write</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, bytes: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, <a class="tok-type tok-link" href="std_os_error.struct.OsError.html">OsError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Writes up to <code>bytes.len()</code> bytes from <code>bytes</code>, retrying automatically on <code>EINTR</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-writeAll-70905">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>writeAll</code><a class="anchor-link" href="#fn-writeAll-70905" aria-label="Link to writeAll">#</a></h4><a class="src-link" href="src/std_os_fd.html#L420-L424" title="Jump to source (L420)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">writeAll</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    bytes: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>),
+) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_os_error.struct.OsError.html">OsError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Writes every byte in <code>bytes</code>, looping over partial writes and retrying <code>EINTR</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-writev-70906">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>writev</code><a class="anchor-link" href="#fn-writev-70906" aria-label="Link to writev">#</a></h4><a class="src-link" href="src/std_os_fd.html#L427-L431" title="Jump to source (L427)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">writev</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    bufs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)),
+) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, <a class="tok-type tok-link" href="std_os_error.struct.OsError.html">OsError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Gather-writes byte slices from <code>bufs</code> in a single <code>writev</code> syscall.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-pread-70907">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pread</code><a class="anchor-link" href="#fn-pread-70907" aria-label="Link to pread">#</a></h4><a class="src-link" href="src/std_os_fd.html#L434-L439" title="Jump to source (L434)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pread</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    buf: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>),
+    offset: <span class="tok-type">u64</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, <a class="tok-type tok-link" href="std_os_error.struct.OsError.html">OsError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reads up to <code>buf.len()</code> bytes starting at byte <code>offset</code> without changing the file offset.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-pwrite-70908">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pwrite</code><a class="anchor-link" href="#fn-pwrite-70908" aria-label="Link to pwrite">#</a></h4><a class="src-link" href="src/std_os_fd.html#L442-L447" title="Jump to source (L442)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pwrite</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    bytes: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>),
+    offset: <span class="tok-type">u64</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, <a class="tok-type tok-link" href="std_os_error.struct.OsError.html">OsError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Writes up to <code>bytes.len()</code> bytes starting at byte <code>offset</code> without changing the file offset.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-seek-70909">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>seek</code><a class="anchor-link" href="#fn-seek-70909" aria-label="Link to seek">#</a></h4><a class="src-link" href="src/std_os_fd.html#L450-L451" title="Jump to source (L450)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">seek</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, pos: <a class="tok-type tok-link" href="std_os_fd.enum.SeekFrom.html">SeekFrom</a>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-type">u64</span>, <a class="tok-type tok-link" href="std_os_error.struct.OsError.html">OsError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Repositions the file offset according to <code>pos</code> and returns the new absolute offset.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-sync-70910">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sync</code><a class="anchor-link" href="#fn-sync-70910" aria-label="Link to sync">#</a></h4><a class="src-link" href="src/std_os_fd.html#L454-L455" title="Jump to source (L454)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sync</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_os_error.struct.OsError.html">OsError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Flushes modified file data and metadata to stable storage (<code>fsync</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-truncate-70911">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>truncate</code><a class="anchor-link" href="#fn-truncate-70911" aria-label="Link to truncate">#</a></h4><a class="src-link" href="src/std_os_fd.html#L458-L459" title="Jump to source (L458)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">truncate</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, length: <span class="tok-type">u64</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_os_error.struct.OsError.html">OsError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Truncates or extends the underlying file to <code>length</code> bytes (<code>ftruncate</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isTerminal-70912">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isTerminal</code><a class="anchor-link" href="#fn-isTerminal-70912" aria-label="Link to isTerminal">#</a></h4><a class="src-link" href="src/std_os_fd.html#L462-L463" title="Jump to source (L462)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isTerminal</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if this file descriptor refers to an interactive terminal (<code>isatty</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-dup-70913">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>dup</code><a class="anchor-link" href="#fn-dup-70913" aria-label="Link to dup">#</a></h4><a class="src-link" href="src/std_os_fd.html#L466-L467" title="Jump to source (L466)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">dup</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-type">OwnedFd</span>, <a class="tok-type tok-link" href="std_os_error.struct.OsError.html">OsError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Duplicates this descriptor with <code>FD_CLOEXEC</code> set atomically.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-closeOnExec-70914">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>closeOnExec</code><a class="anchor-link" href="#fn-closeOnExec-70914" aria-label="Link to closeOnExec">#</a></h4><a class="src-link" href="src/std_os_fd.html#L470-L471" title="Jump to source (L470)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">closeOnExec</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>, <a class="tok-type tok-link" href="std_os_error.struct.OsError.html">OsError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns whether <code>FD_CLOEXEC</code> is currently set on this descriptor.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-setCloseOnExec-70915">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>setCloseOnExec</code><a class="anchor-link" href="#fn-setCloseOnExec-70915" aria-label="Link to setCloseOnExec">#</a></h4><a class="src-link" href="src/std_os_fd.html#L474-L478" title="Jump to source (L474)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">setCloseOnExec</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    enabled: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>,
+) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_os_error.struct.OsError.html">OsError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sets or clears <code>FD_CLOEXEC</code> on this descriptor.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-7324">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">OwnedFd</span>: <a class="tok-type tok-link" href="std_os_fd.trait.AsFd.html">AsFd</a></code> <a class="origin-pill is-trait" href="std_os_fd.trait.AsFd.html">trait AsFd</a><a class="anchor-link" href="#extend-7324" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-asFd-7325">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asFd</code><a class="anchor-link" href="#fn-asFd-7325" aria-label="Link to asFd">#</a></h4><a class="src-link" href="src/std_os_fd.html#L75-L76" title="Jump to source (L75)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asFd</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_os_fd.struct.BorrowedFd.html">BorrowedFd</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Borrows this owned descriptor as a non-owning <a href="std_os_fd.struct.BorrowedFd.html"><code>BorrowedFd</code></a>.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-7326">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">OwnedFd</span>: <a class="tok-type tok-link" href="std_core_view.trait.View.html">View</a>(<a class="tok-type tok-link" href="std_os_fd.struct.BorrowedFd.html">BorrowedFd</a>)</code> <a class="origin-pill is-trait" href="std_core_view.trait.View.html">trait View</a><a class="anchor-link" href="#extend-7326" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-asView-7327">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asView</code><a class="anchor-link" href="#fn-asView-7327" aria-label="Link to asView">#</a></h4><a class="src-link" href="src/std_os_fd.html#L81-L82" title="Jump to source (L81)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asView</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_os_fd.struct.BorrowedFd.html">BorrowedFd</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Implicitly coerces a borrowed <a href="#main-content"><code>OwnedFd</code></a> to <a href="std_os_fd.struct.BorrowedFd.html"><code>BorrowedFd</code></a>.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

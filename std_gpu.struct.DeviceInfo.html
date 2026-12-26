@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.gpu.DeviceInfo — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_gpu.html">gpu</a><span class="crumb-sep">/</span><span class="crumb-current">DeviceInfo</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_gpu.html">← std.gpu</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>DeviceInfo</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">15</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-id"><span class="nav-link-name">id</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-name"><span class="nav-link-name">name</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-backend"><span class="nav-link-name">backend</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-kind"><span class="nav-link-name">kind</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-unifiedMemory"><span class="nav-link-name">unifiedMemory</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-totalMemory"><span class="nav-link-name">totalMemory</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-maxThreadsPerBlock"><span class="nav-link-name">maxThreadsPerBlock</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-maxBlockDim"><span class="nav-link-name">maxBlockDim</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-maxGridDim"><span class="nav-link-name">maxGridDim</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-sharedMemPerBlock"><span class="nav-link-name">sharedMemPerBlock</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-subgroupSize"><span class="nav-link-name">subgroupSize</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-computeUnits"><span class="nav-link-name">computeUnits</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-hasF16"><span class="nav-link-name">hasF16</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-hasF64"><span class="nav-link-name">hasF64</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-hasMma"><span class="nav-link-name">hasMma</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-supports-6663"><span class="nav-link-name">supports</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.gpu</span><span class="nav-group-count">64</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_gpu.enum.Backend.html"><span class="nav-link-name">Backend</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-target-6657"><span class="nav-link-name">target</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-supports-6658"><span class="nav-link-name">supports</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.enum.DeviceKind.html"><span class="nav-link-name">DeviceKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gpu.struct.Device.html"><span class="nav-link-name">Device</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_gpu.struct.DeviceInfo.html"><span class="nav-link-name">DeviceInfo</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-deviceCount-6666"><span class="nav-link-name">deviceCount</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-available-6667"><span class="nav-link-name">available</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-device-6668"><span class="nav-link-name">device</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-defaultDevice-6669"><span class="nav-link-name">defaultDevice</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.struct.Stream.html"><span class="nav-link-name">Stream</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gpu.struct.Token.html"><span class="nav-link-name">Token</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-waitOn-6681"><span class="nav-link-name">waitOn</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-waitAll-6682"><span class="nav-link-name">waitAll</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-wait-6683"><span class="nav-link-name">wait</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-beginBatch-6684"><span class="nav-link-name">beginBatch</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-endBatch-6685"><span class="nav-link-name">endBatch</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.struct.Buf.html"><span class="nav-link-name">Buf</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-launch-6698"><span class="nav-link-name">launch</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-launch-6699"><span class="nav-link-name">launch</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-launch-6700"><span class="nav-link-name">launch</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-launch-6701"><span class="nav-link-name">launch</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-launchAsync-6702"><span class="nav-link-name">launchAsync</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-launchAsync-6703"><span class="nav-link-name">launchAsync</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-launchAsync-6704"><span class="nav-link-name">launchAsync</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-launchAsync-6705"><span class="nav-link-name">launchAsync</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-run-6706"><span class="nav-link-name">run</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-threadId-6707"><span class="nav-link-name">threadId</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-threadId-6708"><span class="nav-link-name">threadId</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-threadId-6709"><span class="nav-link-name">threadId</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-blockId-6710"><span class="nav-link-name">blockId</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-blockId-6711"><span class="nav-link-name">blockId</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-blockId-6712"><span class="nav-link-name">blockId</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-blockDim-6713"><span class="nav-link-name">blockDim</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-blockDim-6714"><span class="nav-link-name">blockDim</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-blockDim-6715"><span class="nav-link-name">blockDim</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-gridDim-6716"><span class="nav-link-name">gridDim</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-gridDim-6717"><span class="nav-link-name">gridDim</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-gridDim-6718"><span class="nav-link-name">gridDim</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-globalId-6719"><span class="nav-link-name">globalId</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-globalId-6720"><span class="nav-link-name">globalId</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-globalId-6721"><span class="nav-link-name">globalId</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-shared-6722"><span class="nav-link-name">shared</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-barrier-6723"><span class="nav-link-name">barrier</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-allReduce-6724"><span class="nav-link-name">allReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-allReduce-6725"><span class="nav-link-name">allReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-allReduce-6726"><span class="nav-link-name">allReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-allReduce-6727"><span class="nav-link-name">allReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-allReduce-6728"><span class="nav-link-name">allReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-allReduce-6729"><span class="nav-link-name">allReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-allReduce-6730"><span class="nav-link-name">allReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-subgroupReduce-6731"><span class="nav-link-name">subgroupReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-subgroupReduce-6732"><span class="nav-link-name">subgroupReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-subgroupReduce-6733"><span class="nav-link-name">subgroupReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-subgroupReduce-6734"><span class="nav-link-name">subgroupReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-subgroupReduce-6735"><span class="nav-link-name">subgroupReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-subgroupReduce-6736"><span class="nav-link-name">subgroupReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-subgroupReduce-6737"><span class="nav-link-name">subgroupReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-shuffle-6738"><span class="nav-link-name">shuffle</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-shuffle-6739"><span class="nav-link-name">shuffle</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-shuffle-6740"><span class="nav-link-name">shuffle</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-shuffle-6741"><span class="nav-link-name">shuffle</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-mma-6742"><span class="nav-link-name">mma</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-matmulMpp-6743"><span class="nav-link-name">matmulMpp</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_gpu.html">std.gpu</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>DeviceInfo</code></h1><a class="src-link" href="src/std_gpu.html#L244-L275" title="Jump to source (L244)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">DeviceInfo</span> :: <span class="tok-kw">struct</span> {
+    id: <span class="tok-type">u32</span>,
+    name: <a class="tok-type tok-link" href="std_string.struct.String.html">String</a>,
+    backend: <a class="tok-type tok-link" href="std_gpu.enum.Backend.html">Backend</a>,
+    kind: <a class="tok-type tok-link" href="std_gpu.enum.DeviceKind.html">DeviceKind</a>,
+    unifiedMemory: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>,
+    totalMemory: <span class="tok-type">u64</span>,
+    maxThreadsPerBlock: <span class="tok-type">u32</span>,
+    maxBlockDim: (<span class="tok-type">u32</span>, <span class="tok-type">u32</span>, <span class="tok-type">u32</span>),
+    maxGridDim: (<span class="tok-type">u32</span>, <span class="tok-type">u32</span>, <span class="tok-type">u32</span>),
+    sharedMemPerBlock: <span class="tok-type">u32</span>,
+    subgroupSize: <span class="tok-type">u32</span>,
+    computeUnits: <span class="tok-type">u32</span>,
+    hasF16: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>,
+    hasF64: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>,
+    hasMma: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Capabilities and identity of a GPU <a href="std_gpu.struct.Device.html"><code>Device</code></a>, returned by <a href="std_gpu.struct.Device.html#fn-info-6671"><code>Device.info</code></a>.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">gpu</span> :: <span class="tok-kw">use</span> std.gpu
+
+<span class="tok-fn">supportsUnifiedF16</span> :: <span class="tok-kw">fn</span>(info: <span class="tok-kw">in</span> gpu.<span class="tok-type">DeviceInfo</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> =
+    info.unifiedMemory &amp;&amp; info.hasF16</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="field-id"><td class="col-name"><code>id</code></td><td class="col-type"><code><span class="tok-type">u32</span></code></td><td class="col-desc">Zero-based runtime device index.</td></tr>
+    <tr id="field-name"><td class="col-name"><code>name</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_string.struct.String.html">String</a></code></td><td class="col-desc">Human-readable device name (for example <code>&quot;Apple M4 Max&quot;</code>).</td></tr>
+    <tr id="field-backend"><td class="col-name"><code>backend</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_gpu.enum.Backend.html">Backend</a></code></td><td class="col-desc">Execution backend powering this device.</td></tr>
+    <tr id="field-kind"><td class="col-name"><code>kind</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_gpu.enum.DeviceKind.html">DeviceKind</a></code></td><td class="col-desc">Hardware category (<code>discrete</code>, <code>integrated</code>, <code>cpu</code>, <code>virtual</code>).</td></tr>
+    <tr id="field-unifiedMemory"><td class="col-name"><code>unifiedMemory</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc"><code>true</code> when host and device share unified physical memory.</td></tr>
+    <tr id="field-totalMemory"><td class="col-name"><code>totalMemory</code></td><td class="col-type"><code><span class="tok-type">u64</span></code></td><td class="col-desc">Total device memory in bytes (<code>0</code> if unknown).</td></tr>
+    <tr id="field-maxThreadsPerBlock"><td class="col-name"><code>maxThreadsPerBlock</code></td><td class="col-type"><code><span class="tok-type">u32</span></code></td><td class="col-desc">Maximum total threads allowed in a single block.</td></tr>
+    <tr id="field-maxBlockDim"><td class="col-name"><code>maxBlockDim</code></td><td class="col-type"><code>(<span class="tok-type">u32</span>, <span class="tok-type">u32</span>, <span class="tok-type">u32</span>)</code></td><td class="col-desc">Maximum threads per block along <code>(x, y, z)</code>.</td></tr>
+    <tr id="field-maxGridDim"><td class="col-name"><code>maxGridDim</code></td><td class="col-type"><code>(<span class="tok-type">u32</span>, <span class="tok-type">u32</span>, <span class="tok-type">u32</span>)</code></td><td class="col-desc">Maximum blocks per grid along <code>(x, y, z)</code>.</td></tr>
+    <tr id="field-sharedMemPerBlock"><td class="col-name"><code>sharedMemPerBlock</code></td><td class="col-type"><code><span class="tok-type">u32</span></code></td><td class="col-desc">Maximum block-shared memory per block in bytes.</td></tr>
+    <tr id="field-subgroupSize"><td class="col-name"><code>subgroupSize</code></td><td class="col-type"><code><span class="tok-type">u32</span></code></td><td class="col-desc">Hardware subgroup / warp / wavefront width in threads.</td></tr>
+    <tr id="field-computeUnits"><td class="col-name"><code>computeUnits</code></td><td class="col-type"><code><span class="tok-type">u32</span></code></td><td class="col-desc">Number of compute units / streaming multiprocessors.</td></tr>
+    <tr id="field-hasF16"><td class="col-name"><code>hasF16</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc"><code>true</code> if native <code>f16</code> arithmetic is supported.</td></tr>
+    <tr id="field-hasF64"><td class="col-name"><code>hasF64</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc"><code>true</code> if native <code>f64</code> arithmetic is supported.</td></tr>
+    <tr id="field-hasMma"><td class="col-name"><code>hasMma</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc"><code>true</code> if hardware matrix multiply-accumulate (<code>mma</code>) is supported.</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-6662">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">DeviceInfo</span></code><a class="anchor-link" href="#extend-6662" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-supports-6663">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>supports</code><a class="anchor-link" href="#fn-supports-6663" aria-label="Link to supports">#</a></h4><a class="src-link" href="src/std_gpu.html#L281-L294" title="Jump to source (L281)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">supports</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, <span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when this runtime GPU device supports scalar/vector type <code>T</code>.</p>
+<p>Combines the device's <a href="std_gpu.enum.Backend.html#fn-supports-6656"><code>Backend.supports</code></a> matrix with hardware flags (<code>hasF16</code>, <code>hasF64</code>).</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.atomic.Atomic — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_core_atomic.html">core.atomic</a><span class="crumb-sep">/</span><span class="crumb-current">Atomic</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_core_atomic.html">← std.core.atomic</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Atomic</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">22</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#const-IS_LOCK_FREE-2180"><span class="nav-link-name">IS_LOCK_FREE</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-new-2181"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-load-2182"><span class="nav-link-name">load</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-store-2183"><span class="nav-link-name">store</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-swap-2184"><span class="nav-link-name">swap</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-compareExchange-2185"><span class="nav-link-name">compareExchange</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-compareExchangeWeak-2186"><span class="nav-link-name">compareExchangeWeak</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fetchUpdate-2187"><span class="nav-link-name">fetchUpdate</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-getNonAtomic-2188"><span class="nav-link-name">getNonAtomic</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-setNonAtomic-2189"><span class="nav-link-name">setNonAtomic</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fetchAdd-2191"><span class="nav-link-name">fetchAdd</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fetchSub-2192"><span class="nav-link-name">fetchSub</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fetchAnd-2193"><span class="nav-link-name">fetchAnd</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fetchNand-2194"><span class="nav-link-name">fetchNand</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fetchOr-2195"><span class="nav-link-name">fetchOr</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fetchXor-2196"><span class="nav-link-name">fetchXor</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fetchMax-2197"><span class="nav-link-name">fetchMax</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fetchMin-2198"><span class="nav-link-name">fetchMin</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fetchAnd-2200"><span class="nav-link-name">fetchAnd</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fetchNand-2201"><span class="nav-link-name">fetchNand</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fetchOr-2202"><span class="nav-link-name">fetchOr</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fetchXor-2203"><span class="nav-link-name">fetchXor</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Functions (UCS)</span><span class="nav-group-count">7</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-waitOs-8496"><span class="nav-link-name">waitOs</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-wait-8497"><span class="nav-link-name">wait</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-waitTimeout-8498"><span class="nav-link-name">waitTimeout</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-wakeOneOs-8499"><span class="nav-link-name">wakeOneOs</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-wakeAllOs-8500"><span class="nav-link-name">wakeAllOs</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-wakeOne-8501"><span class="nav-link-name">wakeOne</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-wakeAll-8502"><span class="nav-link-name">wakeAll</span><span class="nav-link-count">ucs</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.core.atomic</span><span class="nav-group-count">9</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_core_atomic.enum.Ordering.html"><span class="nav-link-name">Ordering</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_atomic.html#fn-hasAtomic128-2162"><span class="nav-link-name">hasAtomic128</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_atomic.html#fn-AtomicInt-2163"><span class="nav-link-name">AtomicInt</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_atomic.html#fn-AtomicValue-2167"><span class="nav-link-name">AtomicValue</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_atomic.html#fn-isLockFree-2168"><span class="nav-link-name">isLockFree</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link is-current" href="std_core_atomic.struct.Atomic.html"><span class="nav-link-name">Atomic</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_atomic.html#fn-fence-2204"><span class="nav-link-name">fence</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_atomic.html#fn-compilerFence-2205"><span class="nav-link-name">compilerFence</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_atomic.html#fn-spinLoopHint-2206"><span class="nav-link-name">spinLoopHint</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_core_atomic.html">std.core.atomic</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Atomic</code></h1><a class="src-link" href="src/std_core_atomic.html#L239-L243" title="Jump to source (L239)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@repr</span>(<span class="tok-kw">transparent</span>)
+<span class="tok-type">Atomic</span> :: <span class="tok-kw">struct</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>): ~<a class="tok-type tok-link" href="std_core_marker.html#fn-Move-131">Move</a> { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>An address-stable (<code>: ~Move</code>), lock-free atomic cell holding a value of type <code>T</code>.</p>
+<p>Supports <code>bool</code>, <code>Ptr(U)</code>, <code>usize</code>, <code>isize</code>, and 8/16/32/64-bit scalar integers. All atomic operations accept <code>in self</code> (shared interior mutability) because <code>: ~Move</code> guarantees <code>self</code> is always passed by pointer with stable address.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-2179">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Atomic</span>(<span class="tok-type">$T</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_atomic.html#fn-AtomicValue-2167">AtomicValue</a>(<span class="tok-type">T</span>)</code><a class="anchor-link" href="#extend-2179" aria-label="Link to implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Core atomic operations available for all <a href="std_core_atomic.html#fn-AtomicValue-2167"><code>AtomicValue</code></a> types (<code>bool</code>, <code>Ptr</code>, and integers).</p>
+</div>
+<section class="item method-item" id="const-IS_LOCK_FREE-2180">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>IS_LOCK_FREE</code><a class="anchor-link" href="#const-IS_LOCK_FREE-2180" aria-label="Link to IS_LOCK_FREE">#</a></h4><a class="src-link" href="src/std_core_atomic.html#L252" title="Jump to source (L252)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">IS_LOCK_FREE</span> :: isLockFree(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Compile-time constant: <code>true</code> if operations on <code>Atomic(T)</code> are lock-free on this target, <code>false</code> if they use an internal lock fallback.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-new-2181">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-2181" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_core_atomic.html#L255-L256" title="Jump to source (L255)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>(value: <span class="tok-type">T</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates a new <a href="#main-content"><code>Atomic</code></a> initialized with <code>value</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-load-2182">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>load</code><a class="anchor-link" href="#fn-load-2182" aria-label="Link to load">#</a></h4><a class="src-link" href="src/std_core_atomic.html#L259-L263" title="Jump to source (L259)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">load</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, <span class="tok-type">$order</span>: <a class="tok-type tok-link" href="std_core_atomic.enum.Ordering.html">Ordering</a> = .seqCst) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Loads and returns the current value with the given memory <code>order</code> (defaults to <code>.seqCst</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-store-2183">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>store</code><a class="anchor-link" href="#fn-store-2183" aria-label="Link to store">#</a></h4><a class="src-link" href="src/std_core_atomic.html#L266-L269" title="Jump to source (L266)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">store</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, value: <span class="tok-type">T</span>, <span class="tok-type">$order</span>: <a class="tok-type tok-link" href="std_core_atomic.enum.Ordering.html">Ordering</a> = .seqCst)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Stores <code>value</code> into this atomic cell with the given memory <code>order</code> (defaults to <code>.seqCst</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-swap-2184">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>swap</code><a class="anchor-link" href="#fn-swap-2184" aria-label="Link to swap">#</a></h4><a class="src-link" href="src/std_core_atomic.html#L272-L276" title="Jump to source (L272)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">swap</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, value: <span class="tok-type">T</span>, <span class="tok-type">$order</span>: <a class="tok-type tok-link" href="std_core_atomic.enum.Ordering.html">Ordering</a> = .seqCst) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Atomically replaces the stored value with <code>value</code> and returns the previous value.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-compareExchange-2185">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>compareExchange</code><a class="anchor-link" href="#fn-compareExchange-2185" aria-label="Link to compareExchange">#</a></h4><a class="src-link" href="src/std_core_atomic.html#L281-L304" title="Jump to source (L281)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">compareExchange</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    current: <span class="tok-type">T</span>,
+    new: <span class="tok-type">T</span>,
+    <span class="tok-type">$success</span>: <a class="tok-type tok-link" href="std_core_atomic.enum.Ordering.html">Ordering</a> = .seqCst,
+    <span class="tok-type">$failure</span>: <a class="tok-type tok-link" href="std_core_atomic.enum.Ordering.html">Ordering</a> = .seqCst,
+) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-type">T</span>, <span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Atomically stores <code>new</code> if the current value equals <code>current</code>.</p>
+<p>Returns <code>.ok(previous)</code> on success, or <code>.err(actual)</code> with the observed value on failure.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-compareExchangeWeak-2186">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>compareExchangeWeak</code><a class="anchor-link" href="#fn-compareExchangeWeak-2186" aria-label="Link to compareExchangeWeak">#</a></h4><a class="src-link" href="src/std_core_atomic.html#L307-L314" title="Jump to source (L307)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">compareExchangeWeak</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    current: <span class="tok-type">T</span>,
+    new: <span class="tok-type">T</span>,
+    <span class="tok-type">$success</span>: <a class="tok-type tok-link" href="std_core_atomic.enum.Ordering.html">Ordering</a> = .seqCst,
+    <span class="tok-type">$failure</span>: <a class="tok-type tok-link" href="std_core_atomic.enum.Ordering.html">Ordering</a> = .seqCst,
+) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-type">T</span>, <span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Weak compare-and-exchange (may spuriously fail on LL/SC architectures; use in CAS loops).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fetchUpdate-2187">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fetchUpdate</code><a class="anchor-link" href="#fn-fetchUpdate-2187" aria-label="Link to fetchUpdate">#</a></h4><a class="src-link" href="src/std_core_atomic.html#L320-L341" title="Jump to source (L320)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fetchUpdate</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    f: <span class="tok-kw">fn</span>(<span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>),
+    <span class="tok-type">$setOrder</span>: <a class="tok-type tok-link" href="std_core_atomic.enum.Ordering.html">Ordering</a> = .seqCst,
+    <span class="tok-type">$fetchOrder</span>: <a class="tok-type tok-link" href="std_core_atomic.enum.Ordering.html">Ordering</a> = .seqCst,
+) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-type">T</span>, <span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Atomically updates the value using <code>f</code> in a compare-and-exchange loop.</p>
+<p>Calls <code>f(current)</code> until it returns <code>.none</code> (returning <code>.err(current)</code>) or the CAS succeeds (returning <code>.ok(previous)</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-getNonAtomic-2188">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>getNonAtomic</code><a class="anchor-link" href="#fn-getNonAtomic-2188" aria-label="Link to getNonAtomic">#</a></h4><a class="src-link" href="src/std_core_atomic.html#L344-L345" title="Jump to source (L344)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">getNonAtomic</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Non-atomically reads the value when exclusive <code>inout</code> access guarantees no concurrent writers.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-setNonAtomic-2189">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>setNonAtomic</code><a class="anchor-link" href="#fn-setNonAtomic-2189" aria-label="Link to setNonAtomic">#</a></h4><a class="src-link" href="src/std_core_atomic.html#L348-L351" title="Jump to source (L348)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">setNonAtomic</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, value: <span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Non-atomically overwrites the value when exclusive <code>inout</code> access guarantees no concurrent readers/writers.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-2190">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Atomic</span>(<span class="tok-type">$T</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_atomic.html#fn-AtomicInt-2163">AtomicInt</a>(<span class="tok-type">T</span>)</code><a class="anchor-link" href="#extend-2190" aria-label="Link to implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Atomic arithmetic and bitwise read-modify-write operations on integer <a href="#main-content"><code>Atomic</code></a> cells.</p>
+</div>
+<section class="item method-item" id="fn-fetchAdd-2191">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fetchAdd</code><a class="anchor-link" href="#fn-fetchAdd-2191" aria-label="Link to fetchAdd">#</a></h4><a class="src-link" href="src/std_core_atomic.html#L357-L361" title="Jump to source (L357)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fetchAdd</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, val: <span class="tok-type">T</span>, <span class="tok-type">$order</span>: <a class="tok-type tok-link" href="std_core_atomic.enum.Ordering.html">Ordering</a> = .seqCst) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Atomically adds <code>val</code> (wrapping on overflow) and returns the previous value.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fetchSub-2192">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fetchSub</code><a class="anchor-link" href="#fn-fetchSub-2192" aria-label="Link to fetchSub">#</a></h4><a class="src-link" href="src/std_core_atomic.html#L364-L368" title="Jump to source (L364)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fetchSub</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, val: <span class="tok-type">T</span>, <span class="tok-type">$order</span>: <a class="tok-type tok-link" href="std_core_atomic.enum.Ordering.html">Ordering</a> = .seqCst) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Atomically subtracts <code>val</code> (wrapping on overflow) and returns the previous value.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fetchAnd-2193">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fetchAnd</code><a class="anchor-link" href="#fn-fetchAnd-2193" aria-label="Link to fetchAnd">#</a></h4><a class="src-link" href="src/std_core_atomic.html#L371-L375" title="Jump to source (L371)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fetchAnd</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, val: <span class="tok-type">T</span>, <span class="tok-type">$order</span>: <a class="tok-type tok-link" href="std_core_atomic.enum.Ordering.html">Ordering</a> = .seqCst) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Atomically performs bitwise AND with <code>val</code> and returns the previous value.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fetchNand-2194">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fetchNand</code><a class="anchor-link" href="#fn-fetchNand-2194" aria-label="Link to fetchNand">#</a></h4><a class="src-link" href="src/std_core_atomic.html#L378-L382" title="Jump to source (L378)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fetchNand</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, val: <span class="tok-type">T</span>, <span class="tok-type">$order</span>: <a class="tok-type tok-link" href="std_core_atomic.enum.Ordering.html">Ordering</a> = .seqCst) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Atomically performs bitwise NAND (<code>~(old &amp; val)</code>) and returns the previous value.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fetchOr-2195">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fetchOr</code><a class="anchor-link" href="#fn-fetchOr-2195" aria-label="Link to fetchOr">#</a></h4><a class="src-link" href="src/std_core_atomic.html#L385-L389" title="Jump to source (L385)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fetchOr</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, val: <span class="tok-type">T</span>, <span class="tok-type">$order</span>: <a class="tok-type tok-link" href="std_core_atomic.enum.Ordering.html">Ordering</a> = .seqCst) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Atomically performs bitwise OR with <code>val</code> and returns the previous value.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fetchXor-2196">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fetchXor</code><a class="anchor-link" href="#fn-fetchXor-2196" aria-label="Link to fetchXor">#</a></h4><a class="src-link" href="src/std_core_atomic.html#L392-L396" title="Jump to source (L392)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fetchXor</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, val: <span class="tok-type">T</span>, <span class="tok-type">$order</span>: <a class="tok-type tok-link" href="std_core_atomic.enum.Ordering.html">Ordering</a> = .seqCst) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Atomically performs bitwise XOR with <code>val</code> and returns the previous value.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fetchMax-2197">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fetchMax</code><a class="anchor-link" href="#fn-fetchMax-2197" aria-label="Link to fetchMax">#</a></h4><a class="src-link" href="src/std_core_atomic.html#L399-L404" title="Jump to source (L399)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fetchMax</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, val: <span class="tok-type">T</span>, <span class="tok-type">$order</span>: <a class="tok-type tok-link" href="std_core_atomic.enum.Ordering.html">Ordering</a> = .seqCst) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Atomically stores the maximum of the current value and <code>val</code>, returning the previous value.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fetchMin-2198">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fetchMin</code><a class="anchor-link" href="#fn-fetchMin-2198" aria-label="Link to fetchMin">#</a></h4><a class="src-link" href="src/std_core_atomic.html#L407-L412" title="Jump to source (L407)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fetchMin</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, val: <span class="tok-type">T</span>, <span class="tok-type">$order</span>: <a class="tok-type tok-link" href="std_core_atomic.enum.Ordering.html">Ordering</a> = .seqCst) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Atomically stores the minimum of the current value and <code>val</code>, returning the previous value.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-2199">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Atomic</span>(<a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>)</code><a class="anchor-link" href="#extend-2199" aria-label="Link to implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Atomic logical read-modify-write operations on <code>Atomic(bool)</code>.</p>
+</div>
+<section class="item method-item" id="fn-fetchAnd-2200">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fetchAnd</code><a class="anchor-link" href="#fn-fetchAnd-2200" aria-label="Link to fetchAnd">#</a></h4><a class="src-link" href="src/std_core_atomic.html#L418-L420" title="Jump to source (L418)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fetchAnd</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, val: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>, <span class="tok-type">$order</span>: <a class="tok-type tok-link" href="std_core_atomic.enum.Ordering.html">Ordering</a> = .seqCst) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Atomically performs logical AND with <code>val</code> and returns the previous value.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fetchNand-2201">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fetchNand</code><a class="anchor-link" href="#fn-fetchNand-2201" aria-label="Link to fetchNand">#</a></h4><a class="src-link" href="src/std_core_atomic.html#L423-L436" title="Jump to source (L423)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fetchNand</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, val: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>, <span class="tok-type">$order</span>: <a class="tok-type tok-link" href="std_core_atomic.enum.Ordering.html">Ordering</a> = .seqCst) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Atomically performs logical NAND (<code>!(old &amp;&amp; val)</code>) and returns the previous value.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fetchOr-2202">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fetchOr</code><a class="anchor-link" href="#fn-fetchOr-2202" aria-label="Link to fetchOr">#</a></h4><a class="src-link" href="src/std_core_atomic.html#L439-L441" title="Jump to source (L439)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fetchOr</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, val: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>, <span class="tok-type">$order</span>: <a class="tok-type tok-link" href="std_core_atomic.enum.Ordering.html">Ordering</a> = .seqCst) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Atomically performs logical OR with <code>val</code> and returns the previous value.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fetchXor-2203">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fetchXor</code><a class="anchor-link" href="#fn-fetchXor-2203" aria-label="Link to fetchXor">#</a></h4><a class="src-link" href="src/std_core_atomic.html#L444-L446" title="Jump to source (L444)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fetchXor</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, val: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>, <span class="tok-type">$order</span>: <a class="tok-type tok-link" href="std_core_atomic.enum.Ordering.html">Ordering</a> = .seqCst) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Atomically performs logical XOR with <code>val</code> and returns the previous value.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="ucs-functions">Functions (Universal Call &amp; Related)</div>
+<div class="ext-block ucs-block">
+<section class="item method-item ucs-item" id="ucs-fn-waitOs-8496">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>waitOs</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_sync_futex.html#fn-waitOs-8496">std.sync.futex</a><a class="anchor-link" href="#ucs-fn-waitOs-8496" aria-label="Link to waitOs">#</a></h4><a class="src-link" href="src/std_sync_futex.html#L23-L55" title="Jump to source (L23)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">waitOs</span> :: <span class="tok-kw">fn</span>(atom: <span class="tok-kw">in</span> <span class="tok-type">Atomic</span>(<span class="tok-type">u32</span>), expected: <span class="tok-type">u32</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Parks the calling OS thread directly in the kernel while <code>atom.load(.relaxed) == expected</code>, bypassing cooperative async coroutine suspension.</p>
+<p>Intended for OS worker-pool loops and low-level runtime internals that must never suspend a coroutine. May return spuriously; callers must always re-check their condition in a loop.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-wait-8497">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>wait</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_sync_futex.html#fn-wait-8497">std.sync.futex</a><a class="anchor-link" href="#ucs-fn-wait-8497" aria-label="Link to wait">#</a></h4><a class="src-link" href="src/std_sync_futex.html#L61-L70" title="Jump to source (L61)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">wait</span> :: <span class="tok-kw">fn</span>(atom: <span class="tok-kw">in</span> <span class="tok-type">Atomic</span>(<span class="tok-type">u32</span>), expected: <span class="tok-type">u32</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Parks the calling thread while <code>atom.load(.relaxed) == expected</code>.</p>
+<p>Inside <code>std.async.run</code>, parks the current coroutine cooperatively instead of blocking the OS thread. May return spuriously; callers must always re-check their condition in a loop.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-waitTimeout-8498">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>waitTimeout</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_sync_futex.html#fn-waitTimeout-8498">std.sync.futex</a><a class="anchor-link" href="#ucs-fn-waitTimeout-8498" aria-label="Link to waitTimeout">#</a></h4><a class="src-link" href="src/std_sync_futex.html#L76-L139" title="Jump to source (L76)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">waitTimeout</span> :: <span class="tok-kw">fn</span>(
+    atom: <span class="tok-kw">in</span> <span class="tok-type">Atomic</span>(<span class="tok-type">u32</span>),
+    expected: <span class="tok-type">u32</span>,
+    timeout: <a class="tok-type tok-link" href="std_core_time.struct.Duration.html">Duration</a>,
+) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Parks the calling thread while <code>atom.load(.relaxed) == expected</code>, up to <code>timeout</code>.</p>
+<p>Returns <code>false</code> if the wait timed out, or <code>true</code> if woken (possibly spuriously) or if the value no longer matched <code>expected</code>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-wakeOneOs-8499">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>wakeOneOs</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_sync_futex.html#fn-wakeOneOs-8499">std.sync.futex</a><a class="anchor-link" href="#ucs-fn-wakeOneOs-8499" aria-label="Link to wakeOneOs">#</a></h4><a class="src-link" href="src/std_sync_futex.html#L143-L164" title="Jump to source (L143)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">wakeOneOs</span> :: <span class="tok-kw">fn</span>(atom: <span class="tok-kw">in</span> <span class="tok-type">Atomic</span>(<span class="tok-type">u32</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Wakes at most one OS thread currently parked in the kernel on <code>atom</code>, bypassing cooperative async coroutine wake queues.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-wakeAllOs-8500">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>wakeAllOs</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_sync_futex.html#fn-wakeAllOs-8500">std.sync.futex</a><a class="anchor-link" href="#ucs-fn-wakeAllOs-8500" aria-label="Link to wakeAllOs">#</a></h4><a class="src-link" href="src/std_sync_futex.html#L168-L189" title="Jump to source (L168)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">wakeAllOs</span> :: <span class="tok-kw">fn</span>(atom: <span class="tok-kw">in</span> <span class="tok-type">Atomic</span>(<span class="tok-type">u32</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Wakes all OS threads currently parked in the kernel on <code>atom</code>, bypassing cooperative async coroutine wake queues.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-wakeOne-8501">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>wakeOne</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_sync_futex.html#fn-wakeOne-8501">std.sync.futex</a><a class="anchor-link" href="#ucs-fn-wakeOne-8501" aria-label="Link to wakeOne">#</a></h4><a class="src-link" href="src/std_sync_futex.html#L192-L199" title="Jump to source (L192)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">wakeOne</span> :: <span class="tok-kw">fn</span>(atom: <span class="tok-kw">in</span> <span class="tok-type">Atomic</span>(<span class="tok-type">u32</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Wakes at most one thread currently parked on <code>atom</code>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-wakeAll-8502">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>wakeAll</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_sync_futex.html#fn-wakeAll-8502">std.sync.futex</a><a class="anchor-link" href="#ucs-fn-wakeAll-8502" aria-label="Link to wakeAll">#</a></h4><a class="src-link" href="src/std_sync_futex.html#L202-L209" title="Jump to source (L202)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">wakeAll</span> :: <span class="tok-kw">fn</span>(atom: <span class="tok-kw">in</span> <span class="tok-type">Atomic</span>(<span class="tok-type">u32</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Wakes all threads currently parked on <code>atom</code>.</p>
+  </div>
+</section>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

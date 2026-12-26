@@ -1,0 +1,954 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.math — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-module">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><span class="crumb-current">core.math</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><span>std</span><span class="nav-group-count">189</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_allocator.html"><span class="nav-link-name">allocator</span><span class="nav-link-count">56</span></a></li>
+    <li><a class="nav-link" href="std_any.html"><span class="nav-link-name">any</span><span class="nav-link-count">35</span></a></li>
+    <li><a class="nav-link" href="std_arena.html"><span class="nav-link-name">arena</span><span class="nav-link-count">25</span></a></li>
+    <li><a class="nav-link" href="std_async.html"><span class="nav-link-name">async</span><span class="nav-link-count">47</span></a></li>
+    <li><a class="nav-link" href="std_box.html"><span class="nav-link-name">box</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_build.html"><span class="nav-link-name">build</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.html"><span class="nav-link-name">build.plugin</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html"><span class="nav-link-name">build.workspace</span><span class="nav-link-count">134</span></a></li>
+    <li><a class="nav-link" href="std_cli.html"><span class="nav-link-name">cli</span><span class="nav-link-count">115</span></a></li>
+    <li><a class="nav-link" href="std_collections.html"><span class="nav-link-name">collections</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_collections_binary_heap.html"><span class="nav-link-name">collections.binary_heap</span><span class="nav-link-count">19</span></a></li>
+    <li><a class="nav-link" href="std_collections_deque.html"><span class="nav-link-name">collections.deque</span><span class="nav-link-count">39</span></a></li>
+    <li><a class="nav-link" href="std_collections_dict.html"><span class="nav-link-name">collections.dict</span><span class="nav-link-count">30</span></a></li>
+    <li><a class="nav-link" href="std_collections_set.html"><span class="nav-link-name">collections.set</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_collections_vec.html"><span class="nav-link-name">collections.vec</span><span class="nav-link-count">64</span></a></li>
+    <li><a class="nav-link" href="std_context.html"><span class="nav-link-name">context</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_core_algo.html"><span class="nav-link-name">core.algo</span><span class="nav-link-count">107</span></a></li>
+    <li><a class="nav-link" href="std_core_arith.html"><span class="nav-link-name">core.arith</span><span class="nav-link-count">36</span></a></li>
+    <li><a class="nav-link" href="std_core_array.html"><span class="nav-link-name">core.array</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_core_ascii.html"><span class="nav-link-name">core.ascii</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_core_assert.html"><span class="nav-link-name">core.assert</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_core_atomic.html"><span class="nav-link-name">core.atomic</span><span class="nav-link-count">31</span></a></li>
+    <li><a class="nav-link" href="std_core_base.html"><span class="nav-link-name">core.base</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_core_char.html"><span class="nav-link-name">core.char</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_cmp.html"><span class="nav-link-name">core.cmp</span><span class="nav-link-count">27</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.html"><span class="nav-link-name">core.compiler</span><span class="nav-link-count">168</span></a></li>
+    <li><a class="nav-link" href="std_core_convert.html"><span class="nav-link-name">core.convert</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_core_cstr.html"><span class="nav-link-name">core.cstr</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_core_default.html"><span class="nav-link-name">core.default</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_core_deref.html"><span class="nav-link-name">core.deref</span><span class="nav-link-count">1</span></a></li>
+    <li><a class="nav-link" href="std_core_diag.html"><span class="nav-link-name">core.diag</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_core_dyn.html"><span class="nav-link-name">core.dyn</span><span class="nav-link-count">21</span></a></li>
+    <li><a class="nav-link" href="std_core_enum.html"><span class="nav-link-name">core.enum</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_core_error.html"><span class="nav-link-name">core.error</span><span class="nav-link-count">4</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html"><span class="nav-link-name">core.float</span><span class="nav-link-count">52</span></a></li>
+    <li><a class="nav-link" href="std_core_fmt.html"><span class="nav-link-name">core.fmt</span><span class="nav-link-count">44</span></a></li>
+    <li><a class="nav-link" href="std_core_geom.html"><span class="nav-link-name">core.geom</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_angle.html"><span class="nav-link-name">core.geom.angle</span><span class="nav-link-count">30</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_mat.html"><span class="nav-link-name">core.geom.mat</span><span class="nav-link-count">74</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_rect.html"><span class="nav-link-name">core.geom.rect</span><span class="nav-link-count">65</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_vec.html"><span class="nav-link-name">core.geom.vec</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_index.html"><span class="nav-link-name">core.index</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_core_int.html"><span class="nav-link-name">core.int</span><span class="nav-link-count">194</span></a></li>
+    <li><a class="nav-link" href="std_core_io.html"><span class="nav-link-name">core.io</span><span class="nav-link-count">45</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.html"><span class="nav-link-name">core.iter</span><span class="nav-link-count">198</span></a></li>
+    <li><a class="nav-link" href="std_core_keypath.html"><span class="nav-link-name">core.keypath</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_core_literal.html"><span class="nav-link-name">core.literal</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_core_loc.html"><span class="nav-link-name">core.loc</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_core_loop.html"><span class="nav-link-name">core.loop</span><span class="nav-link-count">3</span></a></li>
+    <li><a class="nav-link" href="std_core_marker.html"><span class="nav-link-name">core.marker</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link is-active" href="std_core_math.html"><span class="nav-link-name">core.math</span><span class="nav-link-count">68</span></a></li>
+    <li><a class="nav-link" href="std_core_mem.html"><span class="nav-link-name">core.mem</span><span class="nav-link-count">83</span></a></li>
+    <li><a class="nav-link" href="std_core_meta.html"><span class="nav-link-name">core.meta</span><span class="nav-link-count">154</span></a></li>
+    <li><a class="nav-link" href="std_core_num.html"><span class="nav-link-name">core.num</span><span class="nav-link-count">31</span></a></li>
+    <li><a class="nav-link" href="std_core_ops.html"><span class="nav-link-name">core.ops</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_option.html"><span class="nav-link-name">core.option</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_core_prelude.html"><span class="nav-link-name">core.prelude</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_core_ptr.html"><span class="nav-link-name">core.ptr</span><span class="nav-link-count">21</span></a></li>
+    <li><a class="nav-link" href="std_core_range.html"><span class="nav-link-name">core.range</span><span class="nav-link-count">40</span></a></li>
+    <li><a class="nav-link" href="std_core_reflection.html"><span class="nav-link-name">core.reflection</span><span class="nav-link-count">37</span></a></li>
+    <li><a class="nav-link" href="std_core_result.html"><span class="nav-link-name">core.result</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_core_schema.html"><span class="nav-link-name">core.schema</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_simd.html"><span class="nav-link-name">core.simd</span><span class="nav-link-count">91</span></a></li>
+    <li><a class="nav-link" href="std_core_slice.html"><span class="nav-link-name">core.slice</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_core_softfloat.html"><span class="nav-link-name">core.softfloat</span><span class="nav-link-count">60</span></a></li>
+    <li><a class="nav-link" href="std_core_str.html"><span class="nav-link-name">core.str</span><span class="nav-link-count">83</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.html"><span class="nav-link-name">core.syntax</span><span class="nav-link-count">103</span></a></li>
+    <li><a class="nav-link" href="std_core_tensor.html"><span class="nav-link-name">core.tensor</span><span class="nav-link-count">75</span></a></li>
+    <li><a class="nav-link" href="std_core_test.html"><span class="nav-link-name">core.test</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_core_time.html"><span class="nav-link-name">core.time</span><span class="nav-link-count">80</span></a></li>
+    <li><a class="nav-link" href="std_core_trait.html"><span class="nav-link-name">core.trait</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_core_unicode.html"><span class="nav-link-name">core.unicode</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_core_view.html"><span class="nav-link-name">core.view</span><span class="nav-link-count">1</span></a></li>
+    <li><a class="nav-link" href="std_coro.html"><span class="nav-link-name">coro</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_crypto.html"><span class="nav-link-name">crypto</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_crypto_cipher.html"><span class="nav-link-name">crypto.cipher</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_crypto_digest.html"><span class="nav-link-name">crypto.digest</span><span class="nav-link-count">36</span></a></li>
+    <li><a class="nav-link" href="std_crypto_ec.html"><span class="nav-link-name">crypto.ec</span><span class="nav-link-count">6</span></a></li>
+    <li><a class="nav-link" href="std_crypto_encoding.html"><span class="nav-link-name">crypto.encoding</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_db.html"><span class="nav-link-name">db</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_db_orm.html"><span class="nav-link-name">db.orm</span><span class="nav-link-count">74</span></a></li>
+    <li><a class="nav-link" href="std_db_prefs.html"><span class="nav-link-name">db.prefs</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_db_secure.html"><span class="nav-link-name">db.secure</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_db_sqlite.html"><span class="nav-link-name">db.sqlite</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_env.html"><span class="nav-link-name">env</span><span class="nav-link-count">25</span></a></li>
+    <li><a class="nav-link" href="std_fs.html"><span class="nav-link-name">fs</span><span class="nav-link-count">52</span></a></li>
+    <li><a class="nav-link" href="std_fs_watch.html"><span class="nav-link-name">fs_watch</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_gfx.html"><span class="nav-link-name">gfx</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_gfx_backend.html"><span class="nav-link-name">gfx.backend</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.html"><span class="nav-link-name">gfx.color</span><span class="nav-link-count">156</span></a></li>
+    <li><a class="nav-link" href="std_gfx_display_list.html"><span class="nav-link-name">gfx.display_list</span><span class="nav-link-count">32</span></a></li>
+    <li><a class="nav-link" href="std_gfx_image.html"><span class="nav-link-name">gfx.image</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_gfx_layout.html"><span class="nav-link-name">gfx.layout</span><span class="nav-link-count">31</span></a></li>
+    <li><a class="nav-link" href="std_gfx_path.html"><span class="nav-link-name">gfx.path</span><span class="nav-link-count">23</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform.html"><span class="nav-link-name">gfx.platform</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform_apple_coretext.html"><span class="nav-link-name">gfx.platform.apple.coretext</span><span class="nav-link-count">4</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform_apple_metal.html"><span class="nav-link-name">gfx.platform.apple.metal</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform_apple_renderer.html"><span class="nav-link-name">gfx.platform.apple.renderer</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_gfx_software.html"><span class="nav-link-name">gfx.software</span><span class="nav-link-count">16</span></a></li>
+    <li><a class="nav-link" href="std_gfx_svg.html"><span class="nav-link-name">gfx.svg</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_gfx_text.html"><span class="nav-link-name">gfx.text</span><span class="nav-link-count">72</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html"><span class="nav-link-name">gpu</span><span class="nav-link-count">82</span></a></li>
+    <li><a class="nav-link" href="std_gpu_rt.html"><span class="nav-link-name">gpu.rt</span><span class="nav-link-count">24</span></a></li>
+    <li><a class="nav-link" href="std_hash.html"><span class="nav-link-name">hash</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_http.html"><span class="nav-link-name">http</span><span class="nav-link-count">93</span></a></li>
+    <li><a class="nav-link" href="std_io.html"><span class="nav-link-name">io</span><span class="nav-link-count">40</span></a></li>
+    <li><a class="nav-link" href="std_json.html"><span class="nav-link-name">json</span><span class="nav-link-count">53</span></a></li>
+    <li><a class="nav-link" href="std_logger.html"><span class="nav-link-name">logger</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_markdown.html"><span class="nav-link-name">markdown</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_net.html"><span class="nav-link-name">net</span><span class="nav-link-count">68</span></a></li>
+    <li><a class="nav-link" href="std_os.html"><span class="nav-link-name">os</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_os_error.html"><span class="nav-link-name">os.error</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_os_fd.html"><span class="nav-link-name">os.fd</span><span class="nav-link-count">45</span></a></li>
+    <li><a class="nav-link" href="std_os_fs.html"><span class="nav-link-name">os.fs</span><span class="nav-link-count">28</span></a></li>
+    <li><a class="nav-link" href="std_os_raw.html"><span class="nav-link-name">os.raw</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html"><span class="nav-link-name">os.raw.apple</span><span class="nav-link-count">93</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_bsd.html"><span class="nav-link-name">os.raw.bsd</span><span class="nav-link-count">87</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html"><span class="nav-link-name">os.raw.linux</span><span class="nav-link-count">93</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html"><span class="nav-link-name">os.raw.posix</span><span class="nav-link-count">139</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_wasi.html"><span class="nav-link-name">os.raw.wasi</span><span class="nav-link-count">83</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html"><span class="nav-link-name">os.raw.windows</span><span class="nav-link-count">47</span></a></li>
+    <li><a class="nav-link" href="std_path.html"><span class="nav-link-name">path</span><span class="nav-link-count">62</span></a></li>
+    <li><a class="nav-link" href="std_prelude.html"><span class="nav-link-name">prelude</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_process.html"><span class="nav-link-name">process</span><span class="nav-link-count">37</span></a></li>
+    <li><a class="nav-link" href="std_rand.html"><span class="nav-link-name">rand</span><span class="nav-link-count">34</span></a></li>
+    <li><a class="nav-link" href="std_semver.html"><span class="nav-link-name">semver</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_start.html"><span class="nav-link-name">start</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_string.html"><span class="nav-link-name">string</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_sync.html"><span class="nav-link-name">sync</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_sync_arc.html"><span class="nav-link-name">sync.arc</span><span class="nav-link-count">20</span></a></li>
+    <li><a class="nav-link" href="std_sync_barrier.html"><span class="nav-link-name">sync.barrier</span><span class="nav-link-count">5</span></a></li>
+    <li><a class="nav-link" href="std_sync_channel.html"><span class="nav-link-name">sync.channel</span><span class="nav-link-count">50</span></a></li>
+    <li><a class="nav-link" href="std_sync_condvar.html"><span class="nav-link-name">sync.condvar</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_sync_futex.html"><span class="nav-link-name">sync.futex</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_sync_latch.html"><span class="nav-link-name">sync.latch</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_sync_mpmc.html"><span class="nav-link-name">sync.mpmc</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_sync_mpsc.html"><span class="nav-link-name">sync.mpsc</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_sync_mutex.html"><span class="nav-link-name">sync.mutex</span><span class="nav-link-count">20</span></a></li>
+    <li><a class="nav-link" href="std_sync_once.html"><span class="nav-link-name">sync.once</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_sync_rc.html"><span class="nav-link-name">sync.rc</span><span class="nav-link-count">18</span></a></li>
+    <li><a class="nav-link" href="std_sync_rwlock.html"><span class="nav-link-name">sync.rwlock</span><span class="nav-link-count">25</span></a></li>
+    <li><a class="nav-link" href="std_sync_semaphore.html"><span class="nav-link-name">sync.semaphore</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_sync_signal_tree.html"><span class="nav-link-name">sync.signal_tree</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_sync_spsc.html"><span class="nav-link-name">sync.spsc</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_sync_stack.html"><span class="nav-link-name">sync.stack</span><span class="nav-link-count">16</span></a></li>
+    <li><a class="nav-link" href="std_sync_work_steal.html"><span class="nav-link-name">sync.work_steal</span><span class="nav-link-count">18</span></a></li>
+    <li><a class="nav-link" href="std_tensor.html"><span class="nav-link-name">tensor</span><span class="nav-link-count">57</span></a></li>
+    <li><a class="nav-link" href="std_term.html"><span class="nav-link-name">term</span><span class="nav-link-count">44</span></a></li>
+    <li><a class="nav-link" href="std_testing.html"><span class="nav-link-name">testing</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_thread.html"><span class="nav-link-name">thread</span><span class="nav-link-count">19</span></a></li>
+    <li><a class="nav-link" href="std_time.html"><span class="nav-link-name">time</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_ui.html"><span class="nav-link-name">ui</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_ui_a11y.html"><span class="nav-link-name">ui.a11y</span><span class="nav-link-count">24</span></a></li>
+    <li><a class="nav-link" href="std_ui_anim.html"><span class="nav-link-name">ui.anim</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_ui_annotated.html"><span class="nav-link-name">ui.annotated</span><span class="nav-link-count">43</span></a></li>
+    <li><a class="nav-link" href="std_ui_components.html"><span class="nav-link-name">ui.components</span><span class="nav-link-count">51</span></a></li>
+    <li><a class="nav-link" href="std_ui_doc.html"><span class="nav-link-name">ui.doc</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_ui_gesture.html"><span class="nav-link-name">ui.gesture</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_ui_inspector.html"><span class="nav-link-name">ui.inspector</span><span class="nav-link-count">23</span></a></li>
+    <li><a class="nav-link" href="std_ui_lifecycle.html"><span class="nav-link-name">ui.lifecycle</span><span class="nav-link-count">5</span></a></li>
+    <li><a class="nav-link" href="std_ui_navigation.html"><span class="nav-link-name">ui.navigation</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_ui_panel.html"><span class="nav-link-name">ui.panel</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform.html"><span class="nav-link-name">ui.platform</span><span class="nav-link-count">5</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_apple_a11y.html"><span class="nav-link-name">ui.platform.apple.a11y</span><span class="nav-link-count">4</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_apple_clipboard.html"><span class="nav-link-name">ui.platform.apple.clipboard</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_ios_clipboard.html"><span class="nav-link-name">ui.platform.ios.clipboard</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_windows_clipboard.html"><span class="nav-link-name">ui.platform.windows.clipboard</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_ui_preview.html"><span class="nav-link-name">ui.preview</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_ui_responsive.html"><span class="nav-link-name">ui.responsive</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.html"><span class="nav-link-name">ui.runtime</span><span class="nav-link-count">44</span></a></li>
+    <li><a class="nav-link" href="std_ui_shell.html"><span class="nav-link-name">ui.shell</span><span class="nav-link-count">33</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html"><span class="nav-link-name">ui.state</span><span class="nav-link-count">90</span></a></li>
+    <li><a class="nav-link" href="std_ui_storage.html"><span class="nav-link-name">ui.storage</span><span class="nav-link-count">3</span></a></li>
+    <li><a class="nav-link" href="std_ui_style.html"><span class="nav-link-name">ui.style</span><span class="nav-link-count">3</span></a></li>
+    <li><a class="nav-link" href="std_ui_task.html"><span class="nav-link-name">ui.task</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_ui_theme.html"><span class="nav-link-name">ui.theme</span><span class="nav-link-count">27</span></a></li>
+    <li><a class="nav-link" href="std_ui_virtual_list.html"><span class="nav-link-name">ui.virtual_list</span><span class="nav-link-count">28</span></a></li>
+    <li><a class="nav-link" href="std_ui_widgets.html"><span class="nav-link-name">ui.widgets</span><span class="nav-link-count">43</span></a></li>
+    <li><a class="nav-link" href="std_uuid.html"><span class="nav-link-name">uuid</span><span class="nav-link-count">41</span></a></li>
+    <li><a class="nav-link" href="std_window.html"><span class="nav-link-name">window</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_window_platform.html"><span class="nav-link-name">window.platform</span><span class="nav-link-count">1</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_android.html"><span class="nav-link-name">window.platform.android</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_apple.html"><span class="nav-link-name">window.platform.apple</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_ios.html"><span class="nav-link-name">window.platform.ios</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_linux.html"><span class="nav-link-name">window.platform.linux</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_web.html"><span class="nav-link-name">window.platform.web</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_windows.html"><span class="nav-link-name">window.platform.windows</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_types.html"><span class="nav-link-name">window.types</span><span class="nav-link-count">18</span></a></li>
+    <li><a class="nav-link" href="std_xml.html"><span class="nav-link-name">xml</span><span class="nav-link-count">62</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Package std</div>
+<div class="module-head-row"><h1><code>std.core.math</code></h1><a class="src-link" href="src/std_core_math.html" title="View full source file">source</a></div>
+<div class="lead">
+<p>Math functions and constants for integers and floating-point numbers.</p>
+<p>Every function here works lane by lane on SIMD vectors as it does on scalars: <code>x.sin()</code> of an <code>f32x4</code> is the four sines, <code>f32x4.PI</code> is <code>PI</code> in every lane, and a test such as <code>isNan</code> returns one mask lane per lane.</p>
+<p><code>abs</code>, <code>sqrt</code>, <code>floor</code>, <code>ceil</code>, <code>round</code>, <code>trunc</code>, <code>min</code>, <code>max</code>, <code>clamp</code>, <code>fma</code> and <code>copysign</code> are in <a href="std_core_float.html"><code>std.core.float</code></a>; checked, wrapping and bit-level integer operations are in <a href="std_core_int.html"><code>std.core.int</code></a>.</p>
+<p>The VM rounds the transcendental functions correctly, a native build asks the system's math library: results can differ in the last digit.</p>
+</div>
+<div class="section-divider" id="sec-implementations">Blanket &amp; Primitive Implementations</div>
+<section class="ext-block" id="extend-3835">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">$T</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_float.html#fn-Floating-2727">Floating</a>(<span class="tok-type">T</span>)</code><a class="anchor-link" href="#extend-3835" aria-label="Link to extension">#</a></span></h3>
+<section class="item method-item" id="const-PI-3836">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>PI</code><a class="anchor-link" href="#const-PI-3836" aria-label="Link to PI">#</a></h4><a class="src-link" href="src/std_core_math.html#L150" title="Jump to source (L150)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">PI</span> :: constant(<span class="tok-kw">Self</span>, <span class="tok-num">3</span>.<span class="tok-num">14159265358979323846264338327950288</span>, <span class="tok-num">0x4000921fb54442d18469898cc51701b8</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Archimedes' constant.</p>
+  </div>
+</section>
+<section class="item method-item" id="const-TAU-3837">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>TAU</code><a class="anchor-link" href="#const-TAU-3837" aria-label="Link to TAU">#</a></h4><a class="src-link" href="src/std_core_math.html#L152" title="Jump to source (L152)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">TAU</span> :: constant(<span class="tok-kw">Self</span>, <span class="tok-num">6</span>.<span class="tok-num">28318530717958647692528676655900577</span>, <span class="tok-num">0x4001921fb54442d18469898cc51701b8</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>A full turn in radians, <code>2 * PI</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="const-FRAC_PI_2-3838">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>FRAC_PI_2</code><a class="anchor-link" href="#const-FRAC_PI_2-3838" aria-label="Link to FRAC_PI_2">#</a></h4><a class="src-link" href="src/std_core_math.html#L154-L158" title="Jump to source (L154)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">FRAC_PI_2</span> :: constant(
+    <span class="tok-kw">Self</span>,
+    <span class="tok-num">1</span>.<span class="tok-num">57079632679489661923132169163975144</span>,
+    <span class="tok-num">0x3fff921fb54442d18469898cc51701b8</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>PI / 2</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="const-FRAC_PI_4-3839">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>FRAC_PI_4</code><a class="anchor-link" href="#const-FRAC_PI_4-3839" aria-label="Link to FRAC_PI_4">#</a></h4><a class="src-link" href="src/std_core_math.html#L160-L164" title="Jump to source (L160)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">FRAC_PI_4</span> :: constant(
+    <span class="tok-kw">Self</span>,
+    <span class="tok-num">0</span>.<span class="tok-num">785398163397448309615660845819875721</span>,
+    <span class="tok-num">0x3ffe921fb54442d18469898cc51701b8</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>PI / 4</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="const-E-3840">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>E</code><a class="anchor-link" href="#const-E-3840" aria-label="Link to E">#</a></h4><a class="src-link" href="src/std_core_math.html#L166" title="Jump to source (L166)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">E</span> :: constant(<span class="tok-kw">Self</span>, <span class="tok-num">2</span>.<span class="tok-num">71828182845904523536028747135266250</span>, <span class="tok-num">0x40005bf0a8b1457695355fb8ac404e7a</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Euler's number.</p>
+  </div>
+</section>
+<section class="item method-item" id="const-LN_2-3841">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>LN_2</code><a class="anchor-link" href="#const-LN_2-3841" aria-label="Link to LN_2">#</a></h4><a class="src-link" href="src/std_core_math.html#L168-L172" title="Jump to source (L168)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">LN_2</span> :: constant(
+    <span class="tok-kw">Self</span>,
+    <span class="tok-num">0</span>.<span class="tok-num">693147180559945309417232121458176568</span>,
+    <span class="tok-num">0x3ffe62e42fefa39ef35793c7673007e6</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The natural logarithm of 2.</p>
+  </div>
+</section>
+<section class="item method-item" id="const-LN_10-3842">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>LN_10</code><a class="anchor-link" href="#const-LN_10-3842" aria-label="Link to LN_10">#</a></h4><a class="src-link" href="src/std_core_math.html#L174-L178" title="Jump to source (L174)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">LN_10</span> :: constant(
+    <span class="tok-kw">Self</span>,
+    <span class="tok-num">2</span>.<span class="tok-num">30258509299404568401799145468436421</span>,
+    <span class="tok-num">0x400026bb1bbb5551582dd4adac5705a6</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The natural logarithm of 10.</p>
+  </div>
+</section>
+<section class="item method-item" id="const-LOG2_E-3843">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>LOG2_E</code><a class="anchor-link" href="#const-LOG2_E-3843" aria-label="Link to LOG2_E">#</a></h4><a class="src-link" href="src/std_core_math.html#L180-L184" title="Jump to source (L180)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">LOG2_E</span> :: constant(
+    <span class="tok-kw">Self</span>,
+    <span class="tok-num">1</span>.<span class="tok-num">44269504088896340735992468100189214</span>,
+    <span class="tok-num">0x3fff71547652b82fe1777d0ffda0d23b</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The base 2 logarithm of <code>E</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="const-LOG10_E-3844">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>LOG10_E</code><a class="anchor-link" href="#const-LOG10_E-3844" aria-label="Link to LOG10_E">#</a></h4><a class="src-link" href="src/std_core_math.html#L186-L190" title="Jump to source (L186)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">LOG10_E</span> :: constant(
+    <span class="tok-kw">Self</span>,
+    <span class="tok-num">0</span>.<span class="tok-num">434294481903251827651128918916605082</span>,
+    <span class="tok-num">0x3ffdbcb7b1526e50e32a6ab7555f5a68</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The base 10 logarithm of <code>E</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="const-SQRT_2-3845">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>SQRT_2</code><a class="anchor-link" href="#const-SQRT_2-3845" aria-label="Link to SQRT_2">#</a></h4><a class="src-link" href="src/std_core_math.html#L192-L196" title="Jump to source (L192)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">SQRT_2</span> :: constant(
+    <span class="tok-kw">Self</span>,
+    <span class="tok-num">1</span>.<span class="tok-num">41421356237309504880168872420969808</span>,
+    <span class="tok-num">0x3fff6a09e667f3bcc908b2fb1366ea95</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The square root of 2.</p>
+  </div>
+</section>
+<section class="item method-item" id="const-FRAC_1_SQRT_2-3846">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>FRAC_1_SQRT_2</code><a class="anchor-link" href="#const-FRAC_1_SQRT_2-3846" aria-label="Link to FRAC_1_SQRT_2">#</a></h4><a class="src-link" href="src/std_core_math.html#L198-L202" title="Jump to source (L198)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">FRAC_1_SQRT_2</span> :: constant(
+    <span class="tok-kw">Self</span>,
+    <span class="tok-num">0</span>.<span class="tok-num">707106781186547524400844362104849039</span>,
+    <span class="tok-num">0x3ffe6a09e667f3bcc908b2fb1366ea95</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>1 / sqrt(2)</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="const-INFINITY-3847">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>INFINITY</code><a class="anchor-link" href="#const-INFINITY-3847" aria-label="Link to INFINITY">#</a></h4><a class="src-link" href="src/std_core_math.html#L204" title="Jump to source (L204)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">INFINITY</span> :: fromLaneBits(<span class="tok-kw">Self</span>, infinityBits(<span class="tok-kw">Self</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Positive infinity.</p>
+  </div>
+</section>
+<section class="item method-item" id="const-NAN-3848">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>NAN</code><a class="anchor-link" href="#const-NAN-3848" aria-label="Link to NAN">#</a></h4><a class="src-link" href="src/std_core_math.html#L206" title="Jump to source (L206)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">NAN</span> :: fromLaneBits(<span class="tok-kw">Self</span>, quietNanBits(<span class="tok-kw">Self</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>A quiet NaN. It is equal to nothing, itself included: test with <code>isNan</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="const-MAX-3849">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>MAX</code><a class="anchor-link" href="#const-MAX-3849" aria-label="Link to MAX">#</a></h4><a class="src-link" href="src/std_core_math.html#L208" title="Jump to source (L208)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">MAX</span> :: fromLaneBits(<span class="tok-kw">Self</span>, infinityBits(<span class="tok-kw">Self</span>) - <span class="tok-num">1</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The largest finite value.</p>
+  </div>
+</section>
+<section class="item method-item" id="const-MIN-3850">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>MIN</code><a class="anchor-link" href="#const-MIN-3850" aria-label="Link to MIN">#</a></h4><a class="src-link" href="src/std_core_math.html#L210" title="Jump to source (L210)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">MIN</span> :: fromLaneBits(<span class="tok-kw">Self</span>, lowestBits(<span class="tok-kw">Self</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The smallest finite value, <code>-MAX</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="const-MIN_POSITIVE-3851">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>MIN_POSITIVE</code><a class="anchor-link" href="#const-MIN_POSITIVE-3851" aria-label="Link to MIN_POSITIVE">#</a></h4><a class="src-link" href="src/std_core_math.html#L212" title="Jump to source (L212)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">MIN_POSITIVE</span> :: fromLaneBits(<span class="tok-kw">Self</span>, smallestNormalBits(<span class="tok-kw">Self</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The smallest positive value with full precision.</p>
+  </div>
+</section>
+<section class="item method-item" id="const-EPSILON-3852">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>EPSILON</code><a class="anchor-link" href="#const-EPSILON-3852" aria-label="Link to EPSILON">#</a></h4><a class="src-link" href="src/std_core_math.html#L214" title="Jump to source (L214)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">EPSILON</span> :: fromLaneBits(<span class="tok-kw">Self</span>, epsilonBits(<span class="tok-kw">Self</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The gap between 1 and the next value above it.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-3853">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">$T</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_float.html#fn-Floating-2727">Floating</a>(<span class="tok-type">T</span>)</code><a class="anchor-link" href="#extend-3853" aria-label="Link to extension">#</a></span></h3>
+<section class="item method-item" id="fn-toBits-3854">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toBits</code><a class="anchor-link" href="#fn-toBits-3854" aria-label="Link to toBits">#</a></h4><a class="src-link" href="src/std_core_math.html#L227-L233" title="Jump to source (L227)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toBits</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">BitsOf</span>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The bits of each lane as an unsigned integer.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">assert(<span class="tok-num">1</span>.<span class="tok-num">0f32</span>.toBits() == <span class="tok-num">0x3f800000u32</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-fromBits-3855">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromBits</code><a class="anchor-link" href="#fn-fromBits-3855" aria-label="Link to fromBits">#</a></h4><a class="src-link" href="src/std_core_math.html#L242-L248" title="Jump to source (L242)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromBits</span> :: <span class="tok-kw">fn</span>(bits: <span class="tok-type">BitsOf</span>(<span class="tok-type">T</span>)) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The float whose bits are <code>bits</code>.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">assert(<a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>.fromBits(<span class="tok-num">0x3f800000</span>) == <span class="tok-num">1</span>.<span class="tok-num">0</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-isNan-3856">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isNan</code><a class="anchor-link" href="#fn-isNan-3856" aria-label="Link to isNan">#</a></h4><a class="src-link" href="src/std_core_math.html#L251-L257" title="Jump to source (L251)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isNan</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_simd.html#fn-SimdMask-4508">SimdMask</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Whether the value is NaN.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isInf-3857">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isInf</code><a class="anchor-link" href="#fn-isInf-3857" aria-label="Link to isInf">#</a></h4><a class="src-link" href="src/std_core_math.html#L260-L266" title="Jump to source (L260)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isInf</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_simd.html#fn-SimdMask-4508">SimdMask</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Whether the value is positive or negative infinity.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isFinite-3858">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isFinite</code><a class="anchor-link" href="#fn-isFinite-3858" aria-label="Link to isFinite">#</a></h4><a class="src-link" href="src/std_core_math.html#L269-L275" title="Jump to source (L269)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isFinite</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_simd.html#fn-SimdMask-4508">SimdMask</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Whether the value is neither infinite nor NaN.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isNormal-3859">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isNormal</code><a class="anchor-link" href="#fn-isNormal-3859" aria-label="Link to isNormal">#</a></h4><a class="src-link" href="src/std_core_math.html#L278-L284" title="Jump to source (L278)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isNormal</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_simd.html#fn-SimdMask-4508">SimdMask</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Whether the value is not zero, subnormal, infinite or NaN.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isSignNegative-3860">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isSignNegative</code><a class="anchor-link" href="#fn-isSignNegative-3860" aria-label="Link to isSignNegative">#</a></h4><a class="src-link" href="src/std_core_math.html#L287-L293" title="Jump to source (L287)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isSignNegative</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_simd.html#fn-SimdMask-4508">SimdMask</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Whether the sign bit is set: true of <code>-0.0</code> too.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-signum-3861">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>signum</code><a class="anchor-link" href="#fn-signum-3861" aria-label="Link to signum">#</a></h4><a class="src-link" href="src/std_core_math.html#L302-L303" title="Jump to source (L302)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">signum</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>1.0</code> or <code>-1.0</code> by the sign bit; NaN stays NaN.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">assert((-<span class="tok-num">3</span>.<span class="tok-num">5</span>).signum() == -<span class="tok-num">1</span>.<span class="tok-num">0</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-3862">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">$T</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_float.html#fn-Floating-2727">Floating</a>(<span class="tok-type">T</span>)</code><a class="anchor-link" href="#extend-3862" aria-label="Link to extension">#</a></span></h3>
+<section class="item method-item" id="fn-roundEven-3863">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>roundEven</code><a class="anchor-link" href="#fn-roundEven-3863" aria-label="Link to roundEven">#</a></h4><a class="src-link" href="src/std_core_math.html#L316-L322" title="Jump to source (L316)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">roundEven</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The nearest integral value, a half going to the even one.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">assert(<span class="tok-num">2</span>.<span class="tok-num">5</span>.roundEven() == <span class="tok-num">2</span>.<span class="tok-num">0</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-minimum-3864">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>minimum</code><a class="anchor-link" href="#fn-minimum-3864" aria-label="Link to minimum">#</a></h4><a class="src-link" href="src/std_core_math.html#L325-L331" title="Jump to source (L325)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">minimum</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, other: <span class="tok-type">T</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The smaller value, NaN if either is NaN (<code>min</code> ignores a NaN).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-maximum-3865">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>maximum</code><a class="anchor-link" href="#fn-maximum-3865" aria-label="Link to maximum">#</a></h4><a class="src-link" href="src/std_core_math.html#L334-L340" title="Jump to source (L334)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">maximum</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, other: <span class="tok-type">T</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The larger value, NaN if either is NaN (<code>max</code> ignores a NaN).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-recip-3866">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>recip</code><a class="anchor-link" href="#fn-recip-3866" aria-label="Link to recip">#</a></h4><a class="src-link" href="src/std_core_math.html#L343-L344" title="Jump to source (L343)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">recip</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>1 / self</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-lerp-3867">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>lerp</code><a class="anchor-link" href="#fn-lerp-3867" aria-label="Link to lerp">#</a></h4><a class="src-link" href="src/std_core_math.html#L353-L354" title="Jump to source (L353)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">lerp</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, other: <span class="tok-type">T</span>, t: <span class="tok-type">T</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The point a fraction <code>t</code> of the way from <code>self</code> to <code>other</code>, exact at both ends.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">assert(<span class="tok-num">2</span>.<span class="tok-num">0</span>.lerp(<span class="tok-num">4</span>.<span class="tok-num">0</span>, <span class="tok-num">0</span>.<span class="tok-num">5</span>) == <span class="tok-num">3</span>.<span class="tok-num">0</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-3868">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">$T</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_float.html#fn-Floating-2727">Floating</a>(<span class="tok-type">T</span>)</code><a class="anchor-link" href="#extend-3868" aria-label="Link to extension">#</a></span></h3>
+<section class="item method-item" id="fn-pow-3869">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pow</code><a class="anchor-link" href="#fn-pow-3869" aria-label="Link to pow">#</a></h4><a class="src-link" href="src/std_core_math.html#L367-L373" title="Jump to source (L367)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pow</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, exponent: <span class="tok-type">T</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>self</code> to the power <code>exponent</code>.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">assert(<span class="tok-num">2</span>.<span class="tok-num">0</span>.pow(<span class="tok-num">10</span>.<span class="tok-num">0</span>) == <span class="tok-num">1024</span>.<span class="tok-num">0</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-powi-3870">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>powi</code><a class="anchor-link" href="#fn-powi-3870" aria-label="Link to powi">#</a></h4><a class="src-link" href="src/std_core_math.html#L376-L383" title="Jump to source (L376)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">powi</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, exponent: <span class="tok-type">i32</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>self</code> to the integer power <code>exponent</code>, the same in every lane.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-cbrt-3871">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>cbrt</code><a class="anchor-link" href="#fn-cbrt-3871" aria-label="Link to cbrt">#</a></h4><a class="src-link" href="src/std_core_math.html#L386-L392" title="Jump to source (L386)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">cbrt</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The cube root.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-rsqrt-3872">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>rsqrt</code><a class="anchor-link" href="#fn-rsqrt-3872" aria-label="Link to rsqrt">#</a></h4><a class="src-link" href="src/std_core_math.html#L395-L401" title="Jump to source (L395)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">rsqrt</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>1 / sqrt(self)</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-exp-3873">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>exp</code><a class="anchor-link" href="#fn-exp-3873" aria-label="Link to exp">#</a></h4><a class="src-link" href="src/std_core_math.html#L404-L410" title="Jump to source (L404)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">exp</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>E</code> to the power <code>self</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-exp2-3874">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>exp2</code><a class="anchor-link" href="#fn-exp2-3874" aria-label="Link to exp2">#</a></h4><a class="src-link" href="src/std_core_math.html#L413-L419" title="Jump to source (L413)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">exp2</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>2 to the power <code>self</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-exp10-3875">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>exp10</code><a class="anchor-link" href="#fn-exp10-3875" aria-label="Link to exp10">#</a></h4><a class="src-link" href="src/std_core_math.html#L422-L423" title="Jump to source (L422)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">exp10</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>10 to the power <code>self</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-expm1-3876">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>expm1</code><a class="anchor-link" href="#fn-expm1-3876" aria-label="Link to expm1">#</a></h4><a class="src-link" href="src/std_core_math.html#L426-L432" title="Jump to source (L426)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">expm1</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>exp(self) - 1</code>, accurate near zero.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-ln-3877">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>ln</code><a class="anchor-link" href="#fn-ln-3877" aria-label="Link to ln">#</a></h4><a class="src-link" href="src/std_core_math.html#L435-L441" title="Jump to source (L435)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">ln</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The natural logarithm.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-log2-3878">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>log2</code><a class="anchor-link" href="#fn-log2-3878" aria-label="Link to log2">#</a></h4><a class="src-link" href="src/std_core_math.html#L450-L456" title="Jump to source (L450)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">log2</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The base 2 logarithm.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">assert(<span class="tok-num">8</span>.<span class="tok-num">0</span>.log2() == <span class="tok-num">3</span>.<span class="tok-num">0</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-log10-3879">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>log10</code><a class="anchor-link" href="#fn-log10-3879" aria-label="Link to log10">#</a></h4><a class="src-link" href="src/std_core_math.html#L459-L465" title="Jump to source (L459)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">log10</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The base 10 logarithm.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-log1p-3880">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>log1p</code><a class="anchor-link" href="#fn-log1p-3880" aria-label="Link to log1p">#</a></h4><a class="src-link" href="src/std_core_math.html#L468-L474" title="Jump to source (L468)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">log1p</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>ln(1 + self)</code>, accurate near zero.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-log-3881">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>log</code><a class="anchor-link" href="#fn-log-3881" aria-label="Link to log">#</a></h4><a class="src-link" href="src/std_core_math.html#L477-L478" title="Jump to source (L477)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">log</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, base: <span class="tok-type">T</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The logarithm to the base <code>base</code>. <code>log2</code> and <code>log10</code> are more accurate for theirs.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-erf-3882">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>erf</code><a class="anchor-link" href="#fn-erf-3882" aria-label="Link to erf">#</a></h4><a class="src-link" href="src/std_core_math.html#L481-L487" title="Jump to source (L481)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">erf</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The error function.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-erfc-3883">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>erfc</code><a class="anchor-link" href="#fn-erfc-3883" aria-label="Link to erfc">#</a></h4><a class="src-link" href="src/std_core_math.html#L490-L496" title="Jump to source (L490)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">erfc</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>1 - erf(self)</code>, accurate where that is near zero.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-3884">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">$T</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_float.html#fn-Floating-2727">Floating</a>(<span class="tok-type">T</span>)</code><a class="anchor-link" href="#extend-3884" aria-label="Link to extension">#</a></span></h3>
+<section class="item method-item" id="fn-sin-3885">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sin</code><a class="anchor-link" href="#fn-sin-3885" aria-label="Link to sin">#</a></h4><a class="src-link" href="src/std_core_math.html#L504-L510" title="Jump to source (L504)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sin</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The sine of an angle in radians.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-cos-3886">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>cos</code><a class="anchor-link" href="#fn-cos-3886" aria-label="Link to cos">#</a></h4><a class="src-link" href="src/std_core_math.html#L513-L519" title="Jump to source (L513)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">cos</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The cosine of an angle in radians.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-tan-3887">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tan</code><a class="anchor-link" href="#fn-tan-3887" aria-label="Link to tan">#</a></h4><a class="src-link" href="src/std_core_math.html#L522-L528" title="Jump to source (L522)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tan</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The tangent of an angle in radians.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-asin-3888">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asin</code><a class="anchor-link" href="#fn-asin-3888" aria-label="Link to asin">#</a></h4><a class="src-link" href="src/std_core_math.html#L531-L537" title="Jump to source (L531)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asin</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The arcsine, in radians.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-acos-3889">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>acos</code><a class="anchor-link" href="#fn-acos-3889" aria-label="Link to acos">#</a></h4><a class="src-link" href="src/std_core_math.html#L540-L546" title="Jump to source (L540)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">acos</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The arccosine, in radians.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-atan-3890">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>atan</code><a class="anchor-link" href="#fn-atan-3890" aria-label="Link to atan">#</a></h4><a class="src-link" href="src/std_core_math.html#L549-L555" title="Jump to source (L549)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">atan</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The arctangent, in radians.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-atan2-3891">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>atan2</code><a class="anchor-link" href="#fn-atan2-3891" aria-label="Link to atan2">#</a></h4><a class="src-link" href="src/std_core_math.html#L558-L564" title="Jump to source (L558)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">atan2</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, x: <span class="tok-type">T</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The angle of the point <code>(x, self)</code>, in radians: <code>y.atan2(x)</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-sinh-3892">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sinh</code><a class="anchor-link" href="#fn-sinh-3892" aria-label="Link to sinh">#</a></h4><a class="src-link" href="src/std_core_math.html#L567-L573" title="Jump to source (L567)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sinh</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The hyperbolic sine.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-cosh-3893">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>cosh</code><a class="anchor-link" href="#fn-cosh-3893" aria-label="Link to cosh">#</a></h4><a class="src-link" href="src/std_core_math.html#L576-L582" title="Jump to source (L576)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">cosh</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The hyperbolic cosine.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-tanh-3894">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tanh</code><a class="anchor-link" href="#fn-tanh-3894" aria-label="Link to tanh">#</a></h4><a class="src-link" href="src/std_core_math.html#L585-L591" title="Jump to source (L585)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tanh</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The hyperbolic tangent.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-asinh-3895">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asinh</code><a class="anchor-link" href="#fn-asinh-3895" aria-label="Link to asinh">#</a></h4><a class="src-link" href="src/std_core_math.html#L594-L600" title="Jump to source (L594)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asinh</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The inverse hyperbolic sine.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-acosh-3896">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>acosh</code><a class="anchor-link" href="#fn-acosh-3896" aria-label="Link to acosh">#</a></h4><a class="src-link" href="src/std_core_math.html#L603-L609" title="Jump to source (L603)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">acosh</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The inverse hyperbolic cosine.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-atanh-3897">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>atanh</code><a class="anchor-link" href="#fn-atanh-3897" aria-label="Link to atanh">#</a></h4><a class="src-link" href="src/std_core_math.html#L612-L618" title="Jump to source (L612)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">atanh</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The inverse hyperbolic tangent.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-toRadians-3898">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toRadians</code><a class="anchor-link" href="#fn-toRadians-3898" aria-label="Link to toRadians">#</a></h4><a class="src-link" href="src/std_core_math.html#L621-L622" title="Jump to source (L621)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toRadians</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>An angle in degrees as radians.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-toDegrees-3899">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toDegrees</code><a class="anchor-link" href="#fn-toDegrees-3899" aria-label="Link to toDegrees">#</a></h4><a class="src-link" href="src/std_core_math.html#L625-L626" title="Jump to source (L625)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toDegrees</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>An angle in radians as degrees.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-hypot-3900">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>hypot</code><a class="anchor-link" href="#fn-hypot-3900" aria-label="Link to hypot">#</a></h4><a class="src-link" href="src/std_core_math.html#L636-L645" title="Jump to source (L636)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">hypot</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, other: <span class="tok-type">T</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The length of <code>(self, other)</code>, <code>sqrt(self * self + other * other)</code>, without overflowing on the way. Infinite when either is, even if the other is NaN.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">assert(<span class="tok-num">3</span>.<span class="tok-num">0</span>.hypot(<span class="tok-num">4</span>.<span class="tok-num">0</span>) == <span class="tok-num">5</span>.<span class="tok-num">0</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-3906">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">$T</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_int.html#fn-Integer-3218">Integer</a>(<span class="tok-type">T</span>)</code><a class="anchor-link" href="#extend-3906" aria-label="Link to extension">#</a></span></h3>
+<section class="item method-item" id="fn-gcd-3907">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>gcd</code><a class="anchor-link" href="#fn-gcd-3907" aria-label="Link to gcd">#</a></h4><a class="src-link" href="src/std_core_math.html#L728" title="Jump to source (L728)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">gcd</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, other: <a class="tok-type tok-link" href="std_core_int.html#fn-Base-3224">Base</a>(<span class="tok-type">T</span>)) -&gt; <a class="tok-type tok-link" href="std_core_int.html#fn-UnsignedOf-3225">UnsignedOf</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Greatest common divisor of the magnitudes; <code>0.gcd(0)</code> is <code>0</code>.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">assert(<span class="tok-num">12u32</span>.gcd(<span class="tok-num">18</span>) == <span class="tok-num">6</span>)
+assert((-<span class="tok-num">12i32</span>).gcd(<span class="tok-num">18</span>) == <span class="tok-num">6u32</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-lcm-3908">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>lcm</code><a class="anchor-link" href="#fn-lcm-3908" aria-label="Link to lcm">#</a></h4><a class="src-link" href="src/std_core_math.html#L737-L744" title="Jump to source (L737)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">lcm</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, other: <a class="tok-type tok-link" href="std_core_int.html#fn-Base-3224">Base</a>(<span class="tok-type">T</span>)) -&gt; <a class="tok-type tok-link" href="std_core_int.html#fn-UnsignedOf-3225">UnsignedOf</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Least common multiple of the magnitudes, <code>0</code> if either is zero; overflows as <code>*</code> does.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">assert(<span class="tok-num">4u32</span>.lcm(<span class="tok-num">6</span>) == <span class="tok-num">12</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-isqrt-3909">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isqrt</code><a class="anchor-link" href="#fn-isqrt-3909" aria-label="Link to isqrt">#</a></h4><a class="src-link" href="src/std_core_math.html#L753-L761" title="Jump to source (L753)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isqrt</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#fn-Base-3224">Base</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The largest integer whose square is at most <code>self</code>. Traps on a negative value.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">assert(<span class="tok-num">17u32</span>.isqrt() == <span class="tok-num">4</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-3910">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">$T</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_int.html#fn-Integer-3218">Integer</a>(<span class="tok-type">T</span>) &amp;&amp; <span class="tok-type">T</span>.<span class="tok-type">Info</span>.lanes == <span class="tok-num">1</span> &amp;&amp; !<span class="tok-type">T</span>.<span class="tok-type">Info</span>.flags.scalable</code><a class="anchor-link" href="#extend-3910" aria-label="Link to extension">#</a></span></h3>
+<section class="item method-item" id="fn-ilog-3911">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>ilog</code><a class="anchor-link" href="#fn-ilog-3911" aria-label="Link to ilog">#</a></h4><a class="src-link" href="src/std_core_math.html#L772-L782" title="Jump to source (L772)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">ilog</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, base: <a class="tok-type tok-link" href="std_core_int.html#fn-Base-3224">Base</a>(<span class="tok-type">T</span>)) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The logarithm to the base <code>base</code>, rounded down. Traps unless <code>self &gt; 0</code> and <code>base &gt;= 2</code>.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">assert(<span class="tok-num">80u32</span>.ilog(<span class="tok-num">3</span>) == <span class="tok-num">3</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-ilog10-3912">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>ilog10</code><a class="anchor-link" href="#fn-ilog10-3912" aria-label="Link to ilog10">#</a></h4><a class="src-link" href="src/std_core_math.html#L791-L794" title="Jump to source (L791)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">ilog10</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> <span class="tok-kw">where</span> <span class="tok-type">T</span>.<span class="tok-type">Info</span>.bits &gt;= <span class="tok-num">5</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The base 10 logarithm, rounded down. Traps unless <code>self &gt; 0</code>.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">assert(<span class="tok-num">999u32</span>.ilog10() == <span class="tok-num">2</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-3913">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">$T</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_int.html#fn-Integer-3218">Integer</a>(<span class="tok-type">T</span>) &amp;&amp; (<span class="tok-type">T</span>.<span class="tok-type">Info</span>.lanes &gt; <span class="tok-num">1</span> || <span class="tok-type">T</span>.<span class="tok-type">Info</span>.flags.scalable)</code><a class="anchor-link" href="#extend-3913" aria-label="Link to extension">#</a></span></h3>
+<section class="item method-item" id="fn-ilog-3914">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>ilog</code><a class="anchor-link" href="#fn-ilog-3914" aria-label="Link to ilog">#</a></h4><a class="src-link" href="src/std_core_math.html#L799-L809" title="Jump to source (L799)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">ilog</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, base: <a class="tok-type tok-link" href="std_core_int.html#fn-Base-3224">Base</a>(<span class="tok-type">T</span>)) -&gt; <a class="tok-type tok-link" href="std_core_int.html#fn-Base-3224">Base</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The logarithm to the base <code>base</code>, rounded down. Traps unless <code>self &gt; 0</code> and <code>base &gt;= 2</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-ilog10-3915">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>ilog10</code><a class="anchor-link" href="#fn-ilog10-3915" aria-label="Link to ilog10">#</a></h4><a class="src-link" href="src/std_core_math.html#L812-L815" title="Jump to source (L812)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">ilog10</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#fn-Base-3224">Base</a>(<span class="tok-type">T</span>) <span class="tok-kw">where</span> <span class="tok-type">T</span>.<span class="tok-type">Info</span>.bits &gt;= <span class="tok-num">5</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The base 10 logarithm, rounded down. Traps unless <code>self &gt; 0</code>.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      <nav class="prev-next" aria-label="Module pagination">
+  <a class="pager-card" href="std_core_marker.html"><span class="pager-dir">← Previous</span><span class="pager-label">std.core.marker</span></a>
+  <a class="pager-card is-next" href="std_core_mem.html"><span class="pager-dir">Next →</span><span class="pager-label">std.core.mem</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#sec-implementations">Blanket &amp; Primitive Implementations</a></li>
+    <li><a class="toc-link" href="#extend-3835">extend $T where Floating(T)</a></li>
+    <li><a class="toc-link is-sub" href="#const-PI-3836">PI</a></li>
+    <li><a class="toc-link is-sub" href="#const-TAU-3837">TAU</a></li>
+    <li><a class="toc-link is-sub" href="#const-FRAC_PI_2-3838">FRAC_PI_2</a></li>
+    <li><a class="toc-link is-sub" href="#const-FRAC_PI_4-3839">FRAC_PI_4</a></li>
+    <li><a class="toc-link is-sub" href="#const-E-3840">E</a></li>
+    <li><a class="toc-link is-sub" href="#const-LN_2-3841">LN_2</a></li>
+    <li><a class="toc-link is-sub" href="#const-LN_10-3842">LN_10</a></li>
+    <li><a class="toc-link is-sub" href="#const-LOG2_E-3843">LOG2_E</a></li>
+    <li><a class="toc-link is-sub" href="#const-LOG10_E-3844">LOG10_E</a></li>
+    <li><a class="toc-link is-sub" href="#const-SQRT_2-3845">SQRT_2</a></li>
+    <li><a class="toc-link is-sub" href="#const-FRAC_1_SQRT_2-3846">FRAC_1_SQRT_2</a></li>
+    <li><a class="toc-link is-sub" href="#const-INFINITY-3847">INFINITY</a></li>
+    <li><a class="toc-link is-sub" href="#const-NAN-3848">NAN</a></li>
+    <li><a class="toc-link is-sub" href="#const-MAX-3849">MAX</a></li>
+    <li><a class="toc-link is-sub" href="#const-MIN-3850">MIN</a></li>
+    <li><a class="toc-link is-sub" href="#const-MIN_POSITIVE-3851">MIN_POSITIVE</a></li>
+    <li><a class="toc-link is-sub" href="#const-EPSILON-3852">EPSILON</a></li>
+    <li><a class="toc-link" href="#extend-3853">extend $T where Floating(T)</a></li>
+    <li><a class="toc-link is-sub" href="#fn-toBits-3854">toBits</a></li>
+    <li><a class="toc-link is-sub" href="#fn-fromBits-3855">fromBits</a></li>
+    <li><a class="toc-link is-sub" href="#fn-isNan-3856">isNan</a></li>
+    <li><a class="toc-link is-sub" href="#fn-isInf-3857">isInf</a></li>
+    <li><a class="toc-link is-sub" href="#fn-isFinite-3858">isFinite</a></li>
+    <li><a class="toc-link is-sub" href="#fn-isNormal-3859">isNormal</a></li>
+    <li><a class="toc-link is-sub" href="#fn-isSignNegative-3860">isSignNegative</a></li>
+    <li><a class="toc-link is-sub" href="#fn-signum-3861">signum</a></li>
+    <li><a class="toc-link" href="#extend-3862">extend $T where Floating(T)</a></li>
+    <li><a class="toc-link is-sub" href="#fn-roundEven-3863">roundEven</a></li>
+    <li><a class="toc-link is-sub" href="#fn-minimum-3864">minimum</a></li>
+    <li><a class="toc-link is-sub" href="#fn-maximum-3865">maximum</a></li>
+    <li><a class="toc-link is-sub" href="#fn-recip-3866">recip</a></li>
+    <li><a class="toc-link is-sub" href="#fn-lerp-3867">lerp</a></li>
+    <li><a class="toc-link" href="#extend-3868">extend $T where Floating(T)</a></li>
+    <li><a class="toc-link is-sub" href="#fn-pow-3869">pow</a></li>
+    <li><a class="toc-link is-sub" href="#fn-powi-3870">powi</a></li>
+    <li><a class="toc-link is-sub" href="#fn-cbrt-3871">cbrt</a></li>
+    <li><a class="toc-link is-sub" href="#fn-rsqrt-3872">rsqrt</a></li>
+    <li><a class="toc-link is-sub" href="#fn-exp-3873">exp</a></li>
+    <li><a class="toc-link is-sub" href="#fn-exp2-3874">exp2</a></li>
+    <li><a class="toc-link is-sub" href="#fn-exp10-3875">exp10</a></li>
+    <li><a class="toc-link is-sub" href="#fn-expm1-3876">expm1</a></li>
+    <li><a class="toc-link is-sub" href="#fn-ln-3877">ln</a></li>
+    <li><a class="toc-link is-sub" href="#fn-log2-3878">log2</a></li>
+    <li><a class="toc-link is-sub" href="#fn-log10-3879">log10</a></li>
+    <li><a class="toc-link is-sub" href="#fn-log1p-3880">log1p</a></li>
+    <li><a class="toc-link is-sub" href="#fn-log-3881">log</a></li>
+    <li><a class="toc-link is-sub" href="#fn-erf-3882">erf</a></li>
+    <li><a class="toc-link is-sub" href="#fn-erfc-3883">erfc</a></li>
+    <li><a class="toc-link" href="#extend-3884">extend $T where Floating(T)</a></li>
+    <li><a class="toc-link is-sub" href="#fn-sin-3885">sin</a></li>
+    <li><a class="toc-link is-sub" href="#fn-cos-3886">cos</a></li>
+    <li><a class="toc-link is-sub" href="#fn-tan-3887">tan</a></li>
+    <li><a class="toc-link is-sub" href="#fn-asin-3888">asin</a></li>
+    <li><a class="toc-link is-sub" href="#fn-acos-3889">acos</a></li>
+    <li><a class="toc-link is-sub" href="#fn-atan-3890">atan</a></li>
+    <li><a class="toc-link is-sub" href="#fn-atan2-3891">atan2</a></li>
+    <li><a class="toc-link is-sub" href="#fn-sinh-3892">sinh</a></li>
+    <li><a class="toc-link is-sub" href="#fn-cosh-3893">cosh</a></li>
+    <li><a class="toc-link is-sub" href="#fn-tanh-3894">tanh</a></li>
+    <li><a class="toc-link is-sub" href="#fn-asinh-3895">asinh</a></li>
+    <li><a class="toc-link is-sub" href="#fn-acosh-3896">acosh</a></li>
+    <li><a class="toc-link is-sub" href="#fn-atanh-3897">atanh</a></li>
+    <li><a class="toc-link is-sub" href="#fn-toRadians-3898">toRadians</a></li>
+    <li><a class="toc-link is-sub" href="#fn-toDegrees-3899">toDegrees</a></li>
+    <li><a class="toc-link is-sub" href="#fn-hypot-3900">hypot</a></li>
+    <li><a class="toc-link" href="#extend-3906">extend $T where Integer(T)</a></li>
+    <li><a class="toc-link is-sub" href="#fn-gcd-3907">gcd</a></li>
+    <li><a class="toc-link is-sub" href="#fn-lcm-3908">lcm</a></li>
+    <li><a class="toc-link is-sub" href="#fn-isqrt-3909">isqrt</a></li>
+    <li><a class="toc-link" href="#extend-3910">extend $T where Integer(T) &amp;&amp; T.Info.lanes == 1 &amp;&amp; !T.Info.flags.scalable</a></li>
+    <li><a class="toc-link is-sub" href="#fn-ilog-3911">ilog</a></li>
+    <li><a class="toc-link is-sub" href="#fn-ilog10-3912">ilog10</a></li>
+    <li><a class="toc-link" href="#extend-3913">extend $T where Integer(T) &amp;&amp; (T.Info.lanes &gt; 1 || T.Info.flags.scalable)</a></li>
+    <li><a class="toc-link is-sub" href="#fn-ilog-3914">ilog</a></li>
+    <li><a class="toc-link is-sub" href="#fn-ilog10-3915">ilog10</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

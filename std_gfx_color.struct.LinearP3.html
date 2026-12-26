@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.gfx.color.LinearP3 — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_gfx_color.html">gfx.color</a><span class="crumb-sep">/</span><span class="crumb-current">LinearP3</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_gfx_color.html">← std.gfx.color</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>LinearP3</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-rgba"><span class="nav-link-name">rgba</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">3</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-5837"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toDisplayP3-5838"><span class="nav-link-name">toDisplayP3</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toLinearSrgb-5839"><span class="nav-link-name">toLinearSrgb</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.gfx.color</span><span class="nav-group-count">30</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_gfx_color.enum.ColorSpace.html"><span class="nav-link-name">ColorSpace</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.PixelFormat.html"><span class="nav-link-name">PixelFormat</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.SurfaceFormat.html"><span class="nav-link-name">SurfaceFormat</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.html#fn-srgbToLinear4-5788"><span class="nav-link-name">srgbToLinear4</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.html#fn-linearToSrgb4-5789"><span class="nav-link-name">linearToSrgb4</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Rgba8.html"><span class="nav-link-name">Rgba8</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Bgra8.html"><span class="nav-link-name">Bgra8</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Rgba16F.html"><span class="nav-link-name">Rgba16F</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.PremulRgba.html"><span class="nav-link-name">PremulRgba</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Srgb.html"><span class="nav-link-name">Srgb</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.DisplayP3.html"><span class="nav-link-name">DisplayP3</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_gfx_color.struct.LinearP3.html"><span class="nav-link-name">LinearP3</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Oklab.html"><span class="nav-link-name">Oklab</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Oklch.html"><span class="nav-link-name">Oklch</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Hsl.html"><span class="nav-link-name">Hsl</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Hsv.html"><span class="nav-link-name">Hsv</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.LinearSrgb.html"><span class="nav-link-name">LinearSrgb</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.html#const-Color-5882"><span class="nav-link-name">Color</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.LinearGradient.html"><span class="nav-link-name">LinearGradient</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.Paint.html"><span class="nav-link-name">Paint</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.CornerRadius.html"><span class="nav-link-name">CornerRadius</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.LineCap.html"><span class="nav-link-name">LineCap</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.LineJoin.html"><span class="nav-link-name">LineJoin</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Stroke.html"><span class="nav-link-name">Stroke</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Shadow.html"><span class="nav-link-name">Shadow</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.BlendMode.html"><span class="nav-link-name">BlendMode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.BlurMaterial.html"><span class="nav-link-name">BlurMaterial</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.BlurDirection.html"><span class="nav-link-name">BlurDirection</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.GlassVariant.html"><span class="nav-link-name">GlassVariant</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.GlassStyle.html"><span class="nav-link-name">GlassStyle</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_gfx_color.html">std.gfx.color</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>LinearP3</code></h1><a class="src-link" href="src/std_gfx_color.html#L357-L360" title="Jump to source (L357)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@repr</span>(c)
+<span class="tok-type">LinearP3</span> :: <span class="tok-kw">struct</span> {
+    rgba: <span class="tok-type">f32x4</span>,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Linear-light Display P3 color.</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th></tr></thead><tbody>
+    <tr id="field-rgba"><td class="col-name"><code>rgba</code></td><td class="col-type"><code><span class="tok-type">f32x4</span></code></td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-5836">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">LinearP3</span></code><a class="anchor-link" href="#extend-5836" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-new-5837">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-5837" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L363" title="Jump to source (L363)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>(r: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, g: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, b: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, a: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">0</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-toDisplayP3-5838">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toDisplayP3</code><a class="anchor-link" href="#fn-toDisplayP3-5838" aria-label="Link to toDisplayP3">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L364" title="Jump to source (L364)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toDisplayP3</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_gfx_color.struct.DisplayP3.html">DisplayP3</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-toLinearSrgb-5839">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toLinearSrgb</code><a class="anchor-link" href="#fn-toLinearSrgb-5839" aria-label="Link to toLinearSrgb">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L365-L368" title="Jump to source (L365)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toLinearSrgb</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_gfx_color.struct.LinearSrgb.html">LinearSrgb</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

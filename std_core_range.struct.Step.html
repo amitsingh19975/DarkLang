@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.range.Step — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_core_range.html">core.range</a><span class="crumb-sep">/</span><span class="crumb-current">Step</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_core_range.html">← std.core.range</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Step</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-range"><span class="nav-link-name">range</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-step"><span class="nav-link-name">step</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">10</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-4379"><span class="nav-link-name">Iterator</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-4379"><span class="nav-link-name">FastIterator</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-4382"><span class="nav-link-name">Iterator</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-4382"><span class="nav-link-name">FastIterator</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-4397"><span class="nav-link-name">View</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-4399"><span class="nav-link-name">View</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-4401"><span class="nav-link-name">View</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-4403"><span class="nav-link-name">View</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-4405"><span class="nav-link-name">View</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-4407"><span class="nav-link-name">View</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.core.range</span><span class="nav-group-count">14</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_core_range.struct.Range.html"><span class="nav-link-name">Range</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_range.struct.RangeInclusive.html"><span class="nav-link-name">RangeInclusive</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_range.struct.RangeFull.html"><span class="nav-link-name">RangeFull</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_range.struct.RangeFrom.html"><span class="nav-link-name">RangeFrom</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_range.struct.RangeTo.html"><span class="nav-link-name">RangeTo</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_range.struct.RangeToInclusive.html"><span class="nav-link-name">RangeToInclusive</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_core_range.struct.Step.html"><span class="nav-link-name">Step</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_range.struct.AxisSlice.html"><span class="nav-link-name">AxisSlice</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_range.html#fn-__-4409"><span class="nav-link-name">..</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_range.html#fn-__-4410"><span class="nav-link-name">..</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_range.html#fn-___-4411"><span class="nav-link-name">..=</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_range.html#fn-__-4412"><span class="nav-link-name">..</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_range.html#fn-__-4413"><span class="nav-link-name">..</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_range.html#fn-___-4414"><span class="nav-link-name">..=</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_core_range.html">std.core.range</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Step</code></h1><a class="src-link" href="src/std_core_range.html#L78-L81" title="Jump to source (L78)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Step</span> :: <span class="tok-kw">struct</span>(<span class="tok-type">$R</span>: <span class="tok-kw">type</span>, <span class="tok-type">$T</span>: <span class="tok-kw">type</span>) {
+    range: <span class="tok-type">R</span>,
+    step: <span class="tok-type">T</span>,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Wraps any range (<code>..</code>, <code>a..b</code>, <code>a..=b</code>, <code>..b</code>, <code>..=b</code>, <code>a..</code>) with a positive step size (<code>r:step</code> or <code>r.step(step)</code>).</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th></tr></thead><tbody>
+    <tr id="field-range"><td class="col-name"><code>range</code></td><td class="col-type"><code><span class="tok-type">R</span></code></td></tr>
+    <tr id="field-step"><td class="col-name"><code>step</code></td><td class="col-type"><code><span class="tok-type">T</span></code></td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-4379">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Step</span>(<a class="tok-type tok-link" href="std_core_range.struct.Range.html">Range</a>(<span class="tok-type">$T</span>), <span class="tok-type">$S</span>): <a class="tok-type tok-link" href="std_core_iter.trait.Iterator.html">Iterator</a>, <a class="tok-type tok-link" href="std_core_iter.trait.FastIterator.html">FastIterator</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_int.html#fn-Integer-3218">Integer</a>(<span class="tok-type">T</span>) &amp;&amp; <a class="tok-type tok-link" href="std_core_int.html#fn-Integer-3218">Integer</a>(<span class="tok-type">S</span>)</code> <a class="origin-pill is-trait" href="std_core_iter.trait.Iterator.html">trait Iterator</a><a class="anchor-link" href="#extend-4379" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-next-4380">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>next</code><a class="anchor-link" href="#fn-next-4380" aria-label="Link to next">#</a></h4><a class="src-link" href="src/std_core_range.html#L160-L202" title="Jump to source (L160)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">next</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-internalFold-4381">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>internalFold</code><a class="anchor-link" href="#fn-internalFold-4381" aria-label="Link to internalFold">#</a></h4><a class="src-link" href="src/std_core_range.html#L204-L243" title="Jump to source (L204)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">internalFold</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, init: <span class="tok-type">$Acc</span>, f: <span class="tok-kw">fn</span>(<span class="tok-type">Acc</span>, <span class="tok-type">T</span>) -&gt; <span class="tok-type">Acc</span>) -&gt; <span class="tok-type">Acc</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-4379">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Step</span>(<a class="tok-type tok-link" href="std_core_range.struct.Range.html">Range</a>(<span class="tok-type">$T</span>), <span class="tok-type">$S</span>): <a class="tok-type tok-link" href="std_core_iter.trait.Iterator.html">Iterator</a>, <a class="tok-type tok-link" href="std_core_iter.trait.FastIterator.html">FastIterator</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_int.html#fn-Integer-3218">Integer</a>(<span class="tok-type">T</span>) &amp;&amp; <a class="tok-type tok-link" href="std_core_int.html#fn-Integer-3218">Integer</a>(<span class="tok-type">S</span>)</code> <a class="origin-pill is-trait" href="std_core_iter.trait.FastIterator.html">trait FastIterator</a><a class="anchor-link" href="#extend-4379" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-next-4380">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>next</code><a class="anchor-link" href="#fn-next-4380" aria-label="Link to next">#</a></h4><a class="src-link" href="src/std_core_range.html#L160-L202" title="Jump to source (L160)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">next</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-internalFold-4381">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>internalFold</code><a class="anchor-link" href="#fn-internalFold-4381" aria-label="Link to internalFold">#</a></h4><a class="src-link" href="src/std_core_range.html#L204-L243" title="Jump to source (L204)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">internalFold</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, init: <span class="tok-type">$Acc</span>, f: <span class="tok-kw">fn</span>(<span class="tok-type">Acc</span>, <span class="tok-type">T</span>) -&gt; <span class="tok-type">Acc</span>) -&gt; <span class="tok-type">Acc</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-4382">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Step</span>(<a class="tok-type tok-link" href="std_core_range.struct.RangeInclusive.html">RangeInclusive</a>(<span class="tok-type">$T</span>), <span class="tok-type">$S</span>): <a class="tok-type tok-link" href="std_core_iter.trait.Iterator.html">Iterator</a>, <a class="tok-type tok-link" href="std_core_iter.trait.FastIterator.html">FastIterator</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_int.html#fn-Integer-3218">Integer</a>(<span class="tok-type">T</span>) &amp;&amp; <a class="tok-type tok-link" href="std_core_int.html#fn-Integer-3218">Integer</a>(<span class="tok-type">S</span>)</code> <a class="origin-pill is-trait" href="std_core_iter.trait.Iterator.html">trait Iterator</a><a class="anchor-link" href="#extend-4382" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-next-4383">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>next</code><a class="anchor-link" href="#fn-next-4383" aria-label="Link to next">#</a></h4><a class="src-link" href="src/std_core_range.html#L247-L278" title="Jump to source (L247)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">next</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-internalFold-4384">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>internalFold</code><a class="anchor-link" href="#fn-internalFold-4384" aria-label="Link to internalFold">#</a></h4><a class="src-link" href="src/std_core_range.html#L280-L317" title="Jump to source (L280)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">internalFold</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, init: <span class="tok-type">$Acc</span>, f: <span class="tok-kw">fn</span>(<span class="tok-type">Acc</span>, <span class="tok-type">T</span>) -&gt; <span class="tok-type">Acc</span>) -&gt; <span class="tok-type">Acc</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-4382">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Step</span>(<a class="tok-type tok-link" href="std_core_range.struct.RangeInclusive.html">RangeInclusive</a>(<span class="tok-type">$T</span>), <span class="tok-type">$S</span>): <a class="tok-type tok-link" href="std_core_iter.trait.Iterator.html">Iterator</a>, <a class="tok-type tok-link" href="std_core_iter.trait.FastIterator.html">FastIterator</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_int.html#fn-Integer-3218">Integer</a>(<span class="tok-type">T</span>) &amp;&amp; <a class="tok-type tok-link" href="std_core_int.html#fn-Integer-3218">Integer</a>(<span class="tok-type">S</span>)</code> <a class="origin-pill is-trait" href="std_core_iter.trait.FastIterator.html">trait FastIterator</a><a class="anchor-link" href="#extend-4382" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-next-4383">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>next</code><a class="anchor-link" href="#fn-next-4383" aria-label="Link to next">#</a></h4><a class="src-link" href="src/std_core_range.html#L247-L278" title="Jump to source (L247)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">next</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-internalFold-4384">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>internalFold</code><a class="anchor-link" href="#fn-internalFold-4384" aria-label="Link to internalFold">#</a></h4><a class="src-link" href="src/std_core_range.html#L280-L317" title="Jump to source (L280)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">internalFold</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, init: <span class="tok-type">$Acc</span>, f: <span class="tok-kw">fn</span>(<span class="tok-type">Acc</span>, <span class="tok-type">T</span>) -&gt; <span class="tok-type">Acc</span>) -&gt; <span class="tok-type">Acc</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-4397">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Step</span>(<a class="tok-type tok-link" href="std_core_range.struct.Range.html">Range</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>), <span class="tok-type">$S</span>): <a class="tok-type tok-link" href="std_core_view.trait.View.html">View</a>(<a class="tok-type tok-link" href="std_core_range.struct.AxisSlice.html">AxisSlice</a>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_int.html#fn-Integer-3218">Integer</a>(<span class="tok-type">S</span>)</code> <a class="origin-pill is-trait" href="std_core_view.trait.View.html">trait View</a><a class="anchor-link" href="#extend-4397" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-asView-4398">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asView</code><a class="anchor-link" href="#fn-asView-4398" aria-label="Link to asView">#</a></h4><a class="src-link" href="src/std_core_range.html#L351-L357" title="Jump to source (L351)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asView</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_range.struct.AxisSlice.html">AxisSlice</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-4399">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Step</span>(<a class="tok-type tok-link" href="std_core_range.struct.RangeInclusive.html">RangeInclusive</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>), <span class="tok-type">$S</span>): <a class="tok-type tok-link" href="std_core_view.trait.View.html">View</a>(<a class="tok-type tok-link" href="std_core_range.struct.AxisSlice.html">AxisSlice</a>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_int.html#fn-Integer-3218">Integer</a>(<span class="tok-type">S</span>)</code> <a class="origin-pill is-trait" href="std_core_view.trait.View.html">trait View</a><a class="anchor-link" href="#extend-4399" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-asView-4400">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asView</code><a class="anchor-link" href="#fn-asView-4400" aria-label="Link to asView">#</a></h4><a class="src-link" href="src/std_core_range.html#L361-L367" title="Jump to source (L361)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asView</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_range.struct.AxisSlice.html">AxisSlice</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-4401">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Step</span>(<a class="tok-type tok-link" href="std_core_range.struct.RangeFull.html">RangeFull</a>, <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>): <a class="tok-type tok-link" href="std_core_view.trait.View.html">View</a>(<a class="tok-type tok-link" href="std_core_range.struct.AxisSlice.html">AxisSlice</a>)</code> <a class="origin-pill is-trait" href="std_core_view.trait.View.html">trait View</a><a class="anchor-link" href="#extend-4401" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-asView-4402">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asView</code><a class="anchor-link" href="#fn-asView-4402" aria-label="Link to asView">#</a></h4><a class="src-link" href="src/std_core_range.html#L371-L372" title="Jump to source (L371)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asView</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_range.struct.AxisSlice.html">AxisSlice</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-4403">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Step</span>(<a class="tok-type tok-link" href="std_core_range.struct.RangeFrom.html">RangeFrom</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>), <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>): <a class="tok-type tok-link" href="std_core_view.trait.View.html">View</a>(<a class="tok-type tok-link" href="std_core_range.struct.AxisSlice.html">AxisSlice</a>)</code> <a class="origin-pill is-trait" href="std_core_view.trait.View.html">trait View</a><a class="anchor-link" href="#extend-4403" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-asView-4404">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asView</code><a class="anchor-link" href="#fn-asView-4404" aria-label="Link to asView">#</a></h4><a class="src-link" href="src/std_core_range.html#L376-L377" title="Jump to source (L376)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asView</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_range.struct.AxisSlice.html">AxisSlice</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-4405">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Step</span>(<a class="tok-type tok-link" href="std_core_range.struct.RangeTo.html">RangeTo</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>), <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>): <a class="tok-type tok-link" href="std_core_view.trait.View.html">View</a>(<a class="tok-type tok-link" href="std_core_range.struct.AxisSlice.html">AxisSlice</a>)</code> <a class="origin-pill is-trait" href="std_core_view.trait.View.html">trait View</a><a class="anchor-link" href="#extend-4405" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-asView-4406">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asView</code><a class="anchor-link" href="#fn-asView-4406" aria-label="Link to asView">#</a></h4><a class="src-link" href="src/std_core_range.html#L381-L382" title="Jump to source (L381)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asView</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_range.struct.AxisSlice.html">AxisSlice</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-4407">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Step</span>(<a class="tok-type tok-link" href="std_core_range.struct.RangeToInclusive.html">RangeToInclusive</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>), <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>): <a class="tok-type tok-link" href="std_core_view.trait.View.html">View</a>(<a class="tok-type tok-link" href="std_core_range.struct.AxisSlice.html">AxisSlice</a>)</code> <a class="origin-pill is-trait" href="std_core_view.trait.View.html">trait View</a><a class="anchor-link" href="#extend-4407" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-asView-4408">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asView</code><a class="anchor-link" href="#fn-asView-4408" aria-label="Link to asView">#</a></h4><a class="src-link" href="src/std_core_range.html#L386-L387" title="Jump to source (L386)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asView</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_range.struct.AxisSlice.html">AxisSlice</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

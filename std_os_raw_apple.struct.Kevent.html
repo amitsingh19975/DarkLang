@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.os.raw.apple.Kevent — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_os_raw_apple.html">os.raw.apple</a><span class="crumb-sep">/</span><span class="crumb-current">Kevent</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_os_raw_apple.html">← std.os.raw.apple</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Kevent</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">6</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-ident"><span class="nav-link-name">ident</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-filter"><span class="nav-link-name">filter</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-flags"><span class="nav-link-name">flags</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-fflags"><span class="nav-link-name">fflags</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-data"><span class="nav-link-name">data</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-udata"><span class="nav-link-name">udata</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.os.raw.apple</span><span class="nav-group-count">93</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_os_raw_apple.html#fn-open-7369"><span class="nav-link-name">open</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#fn-openat-7370"><span class="nav-link-name">openat</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#fn-fcntl-7371"><span class="nav-link-name">fcntl</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-TIOCGWINSZ-7372"><span class="nav-link-name">TIOCGWINSZ</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-CLOCK_REALTIME-7373"><span class="nav-link-name">CLOCK_REALTIME</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-CLOCK_MONOTONIC-7374"><span class="nav-link-name">CLOCK_MONOTONIC</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#fn-errnoPtr-7375"><span class="nav-link-name">errnoPtr</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#fn-errno-7376"><span class="nav-link-name">errno</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#fn-setErrno-7377"><span class="nav-link-name">setErrno</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-UL_COMPARE_AND_WAIT-7378"><span class="nav-link-name">UL_COMPARE_AND_WAIT</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-ULF_WAKE_ALL-7379"><span class="nav-link-name">ULF_WAKE_ALL</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-ULF_NO_ERRNO-7380"><span class="nav-link-name">ULF_NO_ERRNO</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-SC_NPROCESSORS_ONLN-7381"><span class="nav-link-name">SC_NPROCESSORS_ONLN</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#fn-ulockWait-7382"><span class="nav-link-name">ulockWait</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#fn-ulockWake-7383"><span class="nav-link-name">ulockWake</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-AT_FDCWD-7384"><span class="nav-link-name">AT_FDCWD</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-O_RDONLY-7385"><span class="nav-link-name">O_RDONLY</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-O_WRONLY-7386"><span class="nav-link-name">O_WRONLY</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-O_RDWR-7387"><span class="nav-link-name">O_RDWR</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-O_NONBLOCK-7388"><span class="nav-link-name">O_NONBLOCK</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-O_APPEND-7389"><span class="nav-link-name">O_APPEND</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-O_SYNC-7390"><span class="nav-link-name">O_SYNC</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-O_NOFOLLOW-7391"><span class="nav-link-name">O_NOFOLLOW</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-O_CREAT-7392"><span class="nav-link-name">O_CREAT</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-O_TRUNC-7393"><span class="nav-link-name">O_TRUNC</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-O_EXCL-7394"><span class="nav-link-name">O_EXCL</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-O_NOCTTY-7395"><span class="nav-link-name">O_NOCTTY</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-O_DIRECTORY-7396"><span class="nav-link-name">O_DIRECTORY</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-O_DSYNC-7397"><span class="nav-link-name">O_DSYNC</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-O_CLOEXEC-7398"><span class="nav-link-name">O_CLOEXEC</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-F_DUPFD-7399"><span class="nav-link-name">F_DUPFD</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-F_GETFD-7400"><span class="nav-link-name">F_GETFD</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-F_SETFD-7401"><span class="nav-link-name">F_SETFD</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-F_GETFL-7402"><span class="nav-link-name">F_GETFL</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-F_SETFL-7403"><span class="nav-link-name">F_SETFL</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-F_DUPFD_CLOEXEC-7404"><span class="nav-link-name">F_DUPFD_CLOEXEC</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-FD_CLOEXEC-7405"><span class="nav-link-name">FD_CLOEXEC</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EPERM-7406"><span class="nav-link-name">EPERM</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-ENOENT-7407"><span class="nav-link-name">ENOENT</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-ESRCH-7408"><span class="nav-link-name">ESRCH</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EINTR-7409"><span class="nav-link-name">EINTR</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EIO-7410"><span class="nav-link-name">EIO</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-ENXIO-7411"><span class="nav-link-name">ENXIO</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EBADF-7412"><span class="nav-link-name">EBADF</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EDEADLK-7413"><span class="nav-link-name">EDEADLK</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-ENOMEM-7414"><span class="nav-link-name">ENOMEM</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EACCES-7415"><span class="nav-link-name">EACCES</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EFAULT-7416"><span class="nav-link-name">EFAULT</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EBUSY-7417"><span class="nav-link-name">EBUSY</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EEXIST-7418"><span class="nav-link-name">EEXIST</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EXDEV-7419"><span class="nav-link-name">EXDEV</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-ENODEV-7420"><span class="nav-link-name">ENODEV</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-ENOTDIR-7421"><span class="nav-link-name">ENOTDIR</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EISDIR-7422"><span class="nav-link-name">EISDIR</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EINVAL-7423"><span class="nav-link-name">EINVAL</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-ENFILE-7424"><span class="nav-link-name">ENFILE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EMFILE-7425"><span class="nav-link-name">EMFILE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-ENOTTY-7426"><span class="nav-link-name">ENOTTY</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EFBIG-7427"><span class="nav-link-name">EFBIG</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-ENOSPC-7428"><span class="nav-link-name">ENOSPC</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-ESPIPE-7429"><span class="nav-link-name">ESPIPE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EROFS-7430"><span class="nav-link-name">EROFS</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EMLINK-7431"><span class="nav-link-name">EMLINK</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EPIPE-7432"><span class="nav-link-name">EPIPE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-ERANGE-7433"><span class="nav-link-name">ERANGE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EAGAIN-7434"><span class="nav-link-name">EAGAIN</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EWOULDBLOCK-7435"><span class="nav-link-name">EWOULDBLOCK</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-ECONNRESET-7436"><span class="nav-link-name">ECONNRESET</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-ETIMEDOUT-7437"><span class="nav-link-name">ETIMEDOUT</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-ECONNREFUSED-7438"><span class="nav-link-name">ECONNREFUSED</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-ELOOP-7439"><span class="nav-link-name">ELOOP</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-ENAMETOOLONG-7440"><span class="nav-link-name">ENAMETOOLONG</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-ENOTEMPTY-7441"><span class="nav-link-name">ENOTEMPTY</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-ENOSYS-7442"><span class="nav-link-name">ENOSYS</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-ECANCELED-7443"><span class="nav-link-name">ECANCELED</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EOPNOTSUPP-7444"><span class="nav-link-name">EOPNOTSUPP</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EINPROGRESS-7445"><span class="nav-link-name">EINPROGRESS</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-SO_ERROR-7446"><span class="nav-link-name">SO_ERROR</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-MSG_DONTWAIT-7447"><span class="nav-link-name">MSG_DONTWAIT</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EVFILT_READ-7448"><span class="nav-link-name">EVFILT_READ</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EVFILT_WRITE-7449"><span class="nav-link-name">EVFILT_WRITE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EV_ADD-7450"><span class="nav-link-name">EV_ADD</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EV_DELETE-7451"><span class="nav-link-name">EV_DELETE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EV_ENABLE-7452"><span class="nav-link-name">EV_ENABLE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EV_ONESHOT-7453"><span class="nav-link-name">EV_ONESHOT</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EV_CLEAR-7454"><span class="nav-link-name">EV_CLEAR</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EV_ERROR-7455"><span class="nav-link-name">EV_ERROR</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-EV_EOF-7456"><span class="nav-link-name">EV_EOF</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link is-current" href="std_os_raw_apple.struct.Kevent.html"><span class="nav-link-name">Kevent</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#fn-kqueue-7458"><span class="nav-link-name">kqueue</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#fn-kevent-7459"><span class="nav-link-name">kevent</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#fn-arc4randomBuf-7460"><span class="nav-link-name">arc4randomBuf</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html#const-MAP_ANON-7461"><span class="nav-link-name">MAP_ANON</span><span class="nav-link-count">const</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_os_raw_apple.html">std.os.raw.apple</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Kevent</code></h1><a class="src-link" href="src/std_os_raw_apple.html#L269-L282" title="Jump to source (L269)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Kevent</span> :: <span class="tok-kw">struct</span> {
+    ident: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    filter: <span class="tok-type">i16</span>,
+    flags: <span class="tok-type">u16</span>,
+    fflags: <span class="tok-type">u32</span>,
+    data: <a class="tok-type tok-link" href="std_core_int.html#const-isize-3209">isize</a>,
+    udata: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Darwin <code>struct kevent</code> descriptor for <code>kevent(2)</code>.</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="field-ident"><td class="col-name"><code>ident</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></td><td class="col-desc">Event identifier (typically file descriptor).</td></tr>
+    <tr id="field-filter"><td class="col-name"><code>filter</code></td><td class="col-type"><code><span class="tok-type">i16</span></code></td><td class="col-desc">Filter type (<code>EVFILT_READ</code>, <code>EVFILT_WRITE</code>).</td></tr>
+    <tr id="field-flags"><td class="col-name"><code>flags</code></td><td class="col-type"><code><span class="tok-type">u16</span></code></td><td class="col-desc">Action flags (<code>EV_ADD</code>, <code>EV_ONESHOT</code>, etc.).</td></tr>
+    <tr id="field-fflags"><td class="col-name"><code>fflags</code></td><td class="col-type"><code><span class="tok-type">u32</span></code></td><td class="col-desc">Filter-specific flags.</td></tr>
+    <tr id="field-data"><td class="col-name"><code>data</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_int.html#const-isize-3209">isize</a></code></td><td class="col-desc">Filter-specific data value.</td></tr>
+    <tr id="field-udata"><td class="col-name"><code>udata</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></td><td class="col-desc">Opaque user-defined pointer/token carried through the kernel.</td></tr>
+  </tbody></table></div>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

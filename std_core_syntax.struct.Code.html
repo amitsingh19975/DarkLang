@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.syntax.Code — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_core_syntax.html">core.syntax</a><span class="crumb-sep">/</span><span class="crumb-current">Code</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_core_syntax.html">← std.core.syntax</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Code</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">24</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-show-388"><span class="nav-link-name">show</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-debug-389"><span class="nav-link-name">debug</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-kind-390"><span class="nav-link-name">kind</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-text-391"><span class="nav-link-name">text</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-span-392"><span class="nav-link-name">span</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-parse-393"><span class="nav-link-name">parse</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-parse-394"><span class="nav-link-name">parse</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-statements-395"><span class="nav-link-name">statements</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-nodes-396"><span class="nav-link-name">nodes</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-tokens-397"><span class="nav-link-name">tokens</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-tokenStream-398"><span class="nav-link-name">tokenStream</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fromTokenStream-399"><span class="nav-link-name">fromTokenStream</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-form-400"><span class="nav-link-name">form</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-empty-401"><span class="nav-link-name">empty</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-unit-402"><span class="nav-link-name">unit</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isEmpty-403"><span class="nav-link-name">isEmpty</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isStmt-404"><span class="nav-link-name">isStmt</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isExpr-405"><span class="nav-link-name">isExpr</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isItem-406"><span class="nav-link-name">isItem</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isType-407"><span class="nav-link-name">isType</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isPat-408"><span class="nav-link-name">isPat</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-then-409"><span class="nav-link-name">then</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-inBlock-410"><span class="nav-link-name">inBlock</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-parens-411"><span class="nav-link-name">parens</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Functions (UCS)</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-assert-2144"><span class="nav-link-name">assert</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-assume-2147"><span class="nav-link-name">assume</span><span class="nav-link-count">ucs</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.core.syntax</span><span class="nav-group-count">31</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_core_syntax.struct.Token.html"><span class="nav-link-name">Token</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.Ident.html"><span class="nav-link-name">Ident</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_core_syntax.struct.Code.html"><span class="nav-link-name">Code</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.Span.html"><span class="nav-link-name">Span</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.ShapeId.html"><span class="nav-link-name">ShapeId</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.Builder.html"><span class="nav-link-name">Builder</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.TokenKind.html"><span class="nav-link-name">TokenKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.SemanticKind.html"><span class="nav-link-name">SemanticKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.SemanticModifier.html"><span class="nav-link-name">SemanticModifier</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.Delimiter.html"><span class="nav-link-name">Delimiter</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.Spacing.html"><span class="nav-link-name">Spacing</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.CompletionKind.html"><span class="nav-link-name">CompletionKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.SemanticToken.html"><span class="nav-link-name">SemanticToken</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.CompletionItem.html"><span class="nav-link-name">CompletionItem</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.TokenStream.html"><span class="nav-link-name">TokenStream</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.TokenTree.html"><span class="nav-link-name">TokenTree</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.LangOutput.html"><span class="nav-link-name">LangOutput</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.Mode.html"><span class="nav-link-name">Mode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.Category.html"><span class="nav-link-name">Category</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.Leaf.html"><span class="nav-link-name">Leaf</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.Atom.html"><span class="nav-link-name">Atom</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.Alt.html"><span class="nav-link-name">Alt</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.RepOf.html"><span class="nav-link-name">RepOf</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.Rep.html"><span class="nav-link-name">Rep</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.Kind.html"><span class="nav-link-name">Kind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.Name.html"><span class="nav-link-name">Name</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.Item.html"><span class="nav-link-name">Item</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.Glue.html"><span class="nav-link-name">Glue</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.Signature.html"><span class="nav-link-name">Signature</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.Syntax.html"><span class="nav-link-name">Syntax</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.Form.html"><span class="nav-link-name">Form</span><span class="nav-link-count">enum</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_core_syntax.html">std.core.syntax</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Code</code></h1><a class="src-link" href="src/std_core_syntax.html#L32" title="Jump to source (L32)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Code</span> :: <span class="tok-kw">struct</span>.<span class="tok-kw">opaque</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Opaque compile-time handle to a parsed syntax fragment produced by <code>#code { ... }</code>, <code>Code.parse</code>, or <code>builtin.node.*</code>.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-387">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Code</span></code><a class="anchor-link" href="#extend-387" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-show-388">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>show</code><a class="anchor-link" href="#fn-show-388" aria-label="Link to show">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L523" title="Jump to source (L523)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">show</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, w: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_dyn.struct.Dyn.html">Dyn</a>(<span class="tok-type">Writer</span>), f: <a class="tok-type tok-link" href="std_core_fmt.struct.Format.html">Format</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Formats this code fragment as source text.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-debug-389">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>debug</code><a class="anchor-link" href="#fn-debug-389" aria-label="Link to debug">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L525" title="Jump to source (L525)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">debug</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, w: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_dyn.struct.Dyn.html">Dyn</a>(<span class="tok-type">Writer</span>), f: <a class="tok-type tok-link" href="std_core_fmt.struct.Format.html">Format</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Debug-formats this code fragment.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-kind-390">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>kind</code><a class="anchor-link" href="#fn-kind-390" aria-label="Link to kind">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L535-L536" title="Jump to source (L535)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">kind</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_syntax.enum.Category.html">Category</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the grammar <a href="std_core_syntax.enum.Category.html"><code>Category</code></a> of this code fragment.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">expr := <span class="tok-attr">#code</span> { <span class="tok-num">1</span> + <span class="tok-num">2</span> }
+assert(expr.kind() == .expr)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-text-391">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>text</code><a class="anchor-link" href="#fn-text-391" aria-label="Link to text">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L546-L547" title="Jump to source (L546)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">text</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the raw source bytes as originally written.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">expr := <span class="tok-attr">#code</span> { <span class="tok-num">1</span> + <span class="tok-num">2</span> }
+assert(expr.text().len() &gt; <span class="tok-num">0</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-span-392">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>span</code><a class="anchor-link" href="#fn-span-392" aria-label="Link to span">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L557-L558" title="Jump to source (L557)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">span</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_syntax.struct.Span.html">Span</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the source <a href="std_core_syntax.struct.Span.html"><code>Span</code></a> where this code was written or quoted.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">expr := <span class="tok-attr">#code</span> { x + <span class="tok-num">1</span> }
+loc := <a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a>.of(expr.span())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-parse-393">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>parse</code><a class="anchor-link" href="#fn-parse-393" aria-label="Link to parse">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L568-L569" title="Jump to source (L568)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">parse</span> :: <span class="tok-kw">fn</span>(s: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)) -&gt; <span class="tok-type">Code</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Parses dynamically constructed source bytes <code>s</code> using quote grammar into <a href="#main-content"><code>Code</code></a>.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">expr := <span class="tok-type">Code</span>.parse(<span class="tok-str">&quot;1 + 2&quot;</span>.asBytes())
+assert(expr.isExpr())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-parse-394">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>parse</code><a class="anchor-link" href="#fn-parse-394" aria-label="Link to parse">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L579" title="Jump to source (L579)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">parse</span> :: <span class="tok-kw">fn</span>(s: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-type">Code</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Parses dynamically constructed source text <code>s</code> using quote grammar into <a href="#main-content"><code>Code</code></a>.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">expr := <span class="tok-type">Code</span>.parse(<span class="tok-str">&quot;1 + 2&quot;</span>)
+assert(expr.isExpr())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-statements-395">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>statements</code><a class="anchor-link" href="#fn-statements-395" aria-label="Link to statements">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L592-L593" title="Jump to source (L592)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">statements</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">Code</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the child statements of a block code fragment.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">block := <span class="tok-attr">#code</span> {
+    a := <span class="tok-num">1</span>
+    b := <span class="tok-num">2</span>
+}
+assert(block.statements().len() == <span class="tok-num">2</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-nodes-396">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>nodes</code><a class="anchor-link" href="#fn-nodes-396" aria-label="Link to nodes">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L603-L604" title="Jump to source (L603)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">nodes</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">Code</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the direct child syntax fragments of this <a href="#main-content"><code>Code</code></a> node.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">expr := <span class="tok-attr">#code</span> { a + b }
+assert(expr.nodes().len() == <span class="tok-num">2</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-tokens-397">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tokens</code><a class="anchor-link" href="#fn-tokens-397" aria-label="Link to tokens">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L614-L615" title="Jump to source (L614)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tokens</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<a class="tok-type tok-link" href="std_core_syntax.struct.Token.html">Token</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the lexed <a href="std_core_syntax.struct.Token.html"><code>Token</code></a>s belonging to this <a href="#main-content"><code>Code</code></a> fragment without stringifying.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">expr := <span class="tok-attr">#code</span> { a + b }
+assert(expr.tokens().len() == <span class="tok-num">3</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-tokenStream-398">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tokenStream</code><a class="anchor-link" href="#fn-tokenStream-398" aria-label="Link to tokenStream">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L618" title="Jump to source (L618)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tokenStream</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_syntax.struct.TokenStream.html">TokenStream</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Converts this <a href="#main-content"><code>Code</code></a> fragment into a balanced <a href="std_core_syntax.struct.TokenStream.html"><code>TokenStream</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fromTokenStream-399">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromTokenStream</code><a class="anchor-link" href="#fn-fromTokenStream-399" aria-label="Link to fromTokenStream">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L621" title="Jump to source (L621)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromTokenStream</span> :: <span class="tok-kw">fn</span>(stream: <a class="tok-type tok-link" href="std_core_syntax.struct.TokenStream.html">TokenStream</a>) -&gt; <span class="tok-type">Code</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Converts a balanced <a href="std_core_syntax.struct.TokenStream.html"><code>TokenStream</code></a> into a Dark <a href="#main-content"><code>Code</code></a> fragment.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-form-400">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>form</code><a class="anchor-link" href="#fn-form-400" aria-label="Link to form">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L634-L635" title="Jump to source (L634)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">form</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_syntax.enum.Form.html">Form</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Classifies this unchecked syntax fragment into a curated <a href="std_core_syntax.enum.Form.html"><code>Form</code></a>.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">stmt := <span class="tok-attr">#code</span> { foo(<span class="tok-num">1</span>, <span class="tok-num">2</span>) }
+<span class="tok-kw">match</span> stmt.form() {
+    .call(callee, args) =&gt; assert(args.len() == <span class="tok-num">2</span>),
+    _ =&gt; panic(<span class="tok-str">&quot;expected call&quot;</span>),
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-empty-401">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>empty</code><a class="anchor-link" href="#fn-empty-401" aria-label="Link to empty">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L645" title="Jump to source (L645)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">empty</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">Code</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns an empty <a href="#main-content"><code>Code</code></a> fragment (a no-op in statement or item position).</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">noop := <span class="tok-type">Code</span>.empty()
+assert(noop.isEmpty())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-unit-402">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>unit</code><a class="anchor-link" href="#fn-unit-402" aria-label="Link to unit">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L655" title="Jump to source (L655)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">unit</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">Code</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a unit expression (<code>()</code>) <a href="#main-content"><code>Code</code></a> fragment for expression-position no-ops.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">val := <span class="tok-type">Code</span>.unit()
+assert(val.isExpr())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-isEmpty-403">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isEmpty</code><a class="anchor-link" href="#fn-isEmpty-403" aria-label="Link to isEmpty">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L665" title="Jump to source (L665)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isEmpty</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when this code fragment has no child syntax nodes.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">assert(<span class="tok-type">Code</span>.empty().isEmpty())
+assert(!(<span class="tok-attr">#code</span> { a := <span class="tok-num">1</span> }).isEmpty())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-isStmt-404">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isStmt</code><a class="anchor-link" href="#fn-isStmt-404" aria-label="Link to isStmt">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L675" title="Jump to source (L675)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isStmt</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when this fragment's grammar <a href="std_core_syntax.enum.Category.html"><code>Category</code></a> is <a href="std_core_syntax.enum.Category.html#variant-stmt"><code>Category.stmt</code></a>.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">stmt := <span class="tok-attr">#code</span> { x = <span class="tok-num">1</span> }
+assert(stmt.isStmt())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-isExpr-405">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isExpr</code><a class="anchor-link" href="#fn-isExpr-405" aria-label="Link to isExpr">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L685" title="Jump to source (L685)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isExpr</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when this fragment's grammar <a href="std_core_syntax.enum.Category.html"><code>Category</code></a> is <a href="std_core_syntax.enum.Category.html#variant-expr"><code>Category.expr</code></a>.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">expr := <span class="tok-attr">#code</span> { <span class="tok-num">1</span> + <span class="tok-num">2</span> }
+assert(expr.isExpr())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-isItem-406">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isItem</code><a class="anchor-link" href="#fn-isItem-406" aria-label="Link to isItem">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L695" title="Jump to source (L695)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isItem</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when this fragment's grammar <a href="std_core_syntax.enum.Category.html"><code>Category</code></a> is <a href="std_core_syntax.enum.Category.html#variant-item"><code>Category.item</code></a>.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">item := <span class="tok-attr">#code</span> { <span class="tok-fn">answer</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">i32</span> = <span class="tok-num">42</span> }
+assert(item.isItem())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-isType-407">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isType</code><a class="anchor-link" href="#fn-isType-407" aria-label="Link to isType">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L705" title="Jump to source (L705)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isType</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when this fragment's grammar <a href="std_core_syntax.enum.Category.html"><code>Category</code></a> is <a href="std_core_syntax.enum.Category.html#variant-type"><code>Category.type</code></a>.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">ty := <span class="tok-attr">#code</span> { <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">i32</span>) }
+assert(ty.isType())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-isPat-408">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isPat</code><a class="anchor-link" href="#fn-isPat-408" aria-label="Link to isPat">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L715" title="Jump to source (L715)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isPat</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when this fragment's grammar <a href="std_core_syntax.enum.Category.html"><code>Category</code></a> is <a href="std_core_syntax.enum.Category.html#variant-pat"><code>Category.pat</code></a>.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">pat := <span class="tok-attr">#code</span> { .some(x) }
+assert(pat.isPat())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-then-409">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>then</code><a class="anchor-link" href="#fn-then-409" aria-label="Link to then">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L725-L728" title="Jump to source (L725)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">then</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, next: <span class="tok-type">Code</span>) -&gt; <span class="tok-type">Code</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sequences <code>self</code> followed by <code>next</code> into a single <a href="#main-content"><code>Code</code></a> fragment.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">combined := (<span class="tok-attr">#code</span> { a := <span class="tok-num">1</span> }).then(<span class="tok-attr">#code</span> { b := a + <span class="tok-num">1</span> })
+assert(combined.statements().len() == <span class="tok-num">2</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-inBlock-410">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>inBlock</code><a class="anchor-link" href="#fn-inBlock-410" aria-label="Link to inBlock">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L738" title="Jump to source (L738)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">inBlock</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">Code</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Wraps this code fragment in its own lexical <code>{ ... }</code> block scope.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">scoped := (<span class="tok-attr">#code</span> { tmp := <span class="tok-num">1</span> }).inBlock()
+assert(!scoped.isEmpty())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-parens-411">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>parens</code><a class="anchor-link" href="#fn-parens-411" aria-label="Link to parens">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L748" title="Jump to source (L748)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">parens</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">Code</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Wraps this expression code fragment in parentheses to preserve operator precedence when spliced.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">sum := (<span class="tok-attr">#code</span> { <span class="tok-num">1</span> + <span class="tok-num">2</span> }).parens()
+doubled := <span class="tok-attr">#code</span> { <span class="tok-attr">#insert</span>(sum) * <span class="tok-num">2</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="ucs-functions">Functions (Universal Call &amp; Related)</div>
+<div class="ext-block ucs-block">
+<section class="item method-item ucs-item" id="ucs-fn-assert-2144">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>assert</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_core_assert.html#fn-assert-2144">std.core.assert</a><a class="anchor-link" href="#ucs-fn-assert-2144" aria-label="Link to assert">#</a></h4><a class="src-link" href="src/std_core_assert.html#L123-L228" title="Jump to source (L123)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@semantics</span>(check(safety))
+<span class="tok-fn">assert</span> :: <span class="tok-kw">fn</span>(
+    cond: <span class="tok-type">Code</span>,
+    message: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    labels: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<a class="tok-type tok-link" href="std_core_loc.struct.Label.html">Label</a>) = [],
+) -&gt; <span class="tok-type">Code</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Stops the program when <code>cond</code> evaluates to <code>false</code> in builds with <code>info().safetyChecks</code> enabled.</p>
+<p>Because <code>cond</code> is a <a href="#main-content"><code>Code</code></a> parameter, calls expand at compile time: when <code>info().safetyChecks</code> is <code>true</code> (default in debug/test builds, or enabled explicitly via <code>--safety-checks</code>), the generated check is tagged with the condition's source span so failures draw the source directly without formatting strings on the passing path. When <code>info().safetyChecks</code> is <code>false</code> (default in release builds, or disabled via <code>--no-safety-checks</code>), <code>assert</code> expands to <a href="#fn-empty-401"><code>Code.empty</code></a> and <code>cond</code> is not evaluated—do not rely on side effects inside <code>cond</code>. Use <a href="std_core_assert.html#fn-panic-2146"><code>panic</code></a> for checks that must always trap regardless of <code>safetyChecks</code>.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">assert(<span class="tok-num">1</span> + <span class="tok-num">1</span> == <span class="tok-num">2</span>, <span class="tok-str">&quot;arithmetic works&quot;</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>cond</code></td><td class="col-type"><code><span class="tok-type">Code</span></code></td><td class="col-desc">Condition expression evaluated once when <code>info().safetyChecks</code> is enabled; must have type <code>bool</code>.</td></tr>
+    <tr><td class="col-name"><code>message</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></td><td class="col-desc">Optional compile-time message describing the invariant.</td></tr>
+    <tr><td class="col-name"><code>labels</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<a class="tok-type tok-link" href="std_core_loc.struct.Label.html">Label</a>)</code></td><td class="col-desc">Optional source <code>Label</code>s highlighting sub-expressions captured with <code>expr#name</code>.</td></tr>
+  </tbody></table></div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-assume-2147">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>assume</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_core_assert.html#fn-assume-2147">std.core.assert</a><a class="anchor-link" href="#ucs-fn-assume-2147" aria-label="Link to assume">#</a></h4><a class="src-link" href="src/std_core_assert.html#L274-L297" title="Jump to source (L274)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">assume</span> :: <span class="tok-kw">fn</span>(
+    cond: <span class="tok-type">Code</span>,
+    message: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;assumption does not hold&quot;</span>,
+) -&gt; <span class="tok-type">Code</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Tells the compiler that <code>cond</code> is true here, like clang's <code>__builtin_assume</code>. Any expression: <code>assume(i &lt; n &amp;&amp; n % 8 == 0)</code>.</p>
+<p>With safety checks it is an <a href="std_core_assert.html#fn-assert-2144"><code>assert</code></a>, so a false assumption is caught and reported. Without them a false assumption is undefined behaviour, and the optimizer uses it as a fact (to drop a bounds check, fold a branch, vectorize).</p>
+<p>For a fact about a whole function use <code>@assumes(..)</code> (what callers owe it) and <code>@ensures(..)</code> (what it owes callers).</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">sum</span> :: <span class="tok-kw">fn</span>(xs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">i64</span>), n: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <span class="tok-type">i64</span> {
+    assume(n &lt;= xs.len())
+    <span class="tok-cmt">// ...</span>
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>cond</code></td><td class="col-type"><code><span class="tok-type">Code</span></code></td><td class="col-desc">The condition taken as true; must have type <code>bool</code>.</td></tr>
+    <tr><td class="col-name"><code>message</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></td><td class="col-desc">Optional message reported when the assumption fails under safety checks.</td></tr>
+  </tbody></table></div>
+</section>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>shape — IR operations</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-book">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="ops.html">IR operations</a><span class="crumb-sep">/</span><span class="crumb-current">shape</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><a href="ir.html">The IR guide</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="ir-getting-started.html"><span class="nav-link-name">Getting started with DIL</span></a></li>
+    <li><a class="nav-link" href="ir-syntax.html"><span class="nav-link-name">The two syntaxes</span></a></li>
+    <li><a class="nav-link" href="ir-values-and-types.html"><span class="nav-link-name">Values and types</span></a></li>
+    <li><a class="nav-link" href="ir-control-flow.html"><span class="nav-link-name">Control flow</span></a></li>
+    <li><a class="nav-link" href="ir-memory.html"><span class="nav-link-name">Memory</span></a></li>
+    <li><a class="nav-link" href="ir-attributes.html"><span class="nav-link-name">Attributes with a meaning</span></a></li>
+    <li><a class="nav-link" href="ir-passes.html"><span class="nav-link-name">Passes and pipelines</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="irref.html">IR reference</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="irref-overview.html"><span class="nav-link-name">DIL language reference</span></a></li>
+    <li><a class="nav-link" href="irref-lexical.html"><span class="nav-link-name">Lexical structure</span></a></li>
+    <li><a class="nav-link" href="irref-types.html"><span class="nav-link-name">Types</span></a></li>
+    <li><a class="nav-link" href="irref-attributes.html"><span class="nav-link-name">Attributes</span></a></li>
+    <li><a class="nav-link" href="irref-aliases.html"><span class="nav-link-name">Aliases</span></a></li>
+    <li><a class="nav-link" href="irref-operations.html"><span class="nav-link-name">Operations</span></a></li>
+    <li><a class="nav-link" href="irref-grammar.html"><span class="nav-link-name">Grammar</span></a></li>
+    <li><a class="nav-link" href="irref-affine.html"><span class="nav-link-name">Affine maps and sets</span></a></li>
+    <li><a class="nav-link" href="irref-panics.html"><span class="nav-link-name">Panics, format strings and capture tables</span></a></li>
+    <li><a class="nav-link" href="irref-generics.html"><span class="nav-link-name">Generics (rewrite)</span></a></li>
+    <li><a class="nav-link" href="irref-asm.html"><span class="nav-link-name">Inline assembly</span></a></li>
+    <li><a class="nav-link" href="irref-gpu.html"><span class="nav-link-name">GPU kernels</span></a></li>
+    <li><a class="nav-link" href="irref-stdlib.html"><span class="nav-link-name">The first dialects: <code>arith</code> and <code>func</code></span></a></li>
+    <li><a class="nav-link" href="irref-verify.html"><span class="nav-link-name">Checking and the standard pipeline</span></a></li>
+    <li><a class="nav-link" href="irref-verification.html"><span class="nav-link-name">Verification (design; phases 0 to 2 built, phase 3 started)</span></a></li>
+    <li><a class="nav-link" href="irref-declarative.html"><span class="nav-link-name">Declarative op descriptions</span></a></li>
+    <li><a class="nav-link" href="irref-dialects.html"><span class="nav-link-name">Writing a dialect</span></a></li>
+    <li><a class="nav-link" href="irref-builder.html"><span class="nav-link-name">The builder</span></a></li>
+    <li><a class="nav-link" href="irref-converter.html"><span class="nav-link-name">From text to IR: the converter</span></a></li>
+    <li><a class="nav-link" href="irref-recovery.html"><span class="nav-link-name">Error recovery</span></a></li>
+    <li><a class="nav-link" href="irref-testing.html"><span class="nav-link-name">Testing</span></a></li>
+    <li><a class="nav-link" href="irref-vm.html"><span class="nav-link-name">The VM</span></a></li>
+    <li><a class="nav-link" href="irref-jit.html"><span class="nav-link-name">The JIT</span></a></li>
+    <li><a class="nav-link" href="irref-differences.html"><span class="nav-link-name">Differences from MLIR, planned work, limits</span></a></li>
+    <li><a class="nav-link" href="irref-leftovers.html"><span class="nav-link-name">Leftovers: known limitations and caveats</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="ops.html">IR operations</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="op-acc.html"><span class="nav-link-name">acc</span></a></li>
+    <li><a class="nav-link" href="op-affine.html"><span class="nav-link-name">affine</span></a></li>
+    <li><a class="nav-link" href="op-amdgpu.html"><span class="nav-link-name">amdgpu</span></a></li>
+    <li><a class="nav-link" href="op-arith.html"><span class="nav-link-name">arith</span></a></li>
+    <li><a class="nav-link" href="op-arm_neon.html"><span class="nav-link-name">arm_neon</span></a></li>
+    <li><a class="nav-link" href="op-arm_sme.html"><span class="nav-link-name">arm_sme</span></a></li>
+    <li><a class="nav-link" href="op-arm_sve.html"><span class="nav-link-name">arm_sve</span></a></li>
+    <li><a class="nav-link" href="op-array.html"><span class="nav-link-name">array</span></a></li>
+    <li><a class="nav-link" href="op-asm.html"><span class="nav-link-name">asm</span></a></li>
+    <li><a class="nav-link" href="op-async.html"><span class="nav-link-name">async</span></a></li>
+    <li><a class="nav-link" href="op-bufferization.html"><span class="nav-link-name">bufferization</span></a></li>
+    <li><a class="nav-link" href="op-builtin.html"><span class="nav-link-name">builtin</span></a></li>
+    <li><a class="nav-link" href="op-cf.html"><span class="nav-link-name">cf</span></a></li>
+    <li><a class="nav-link" href="op-complex.html"><span class="nav-link-name">complex</span></a></li>
+    <li><a class="nav-link" href="op-contract.html"><span class="nav-link-name">contract</span></a></li>
+    <li><a class="nav-link" href="op-coro.html"><span class="nav-link-name">coro</span></a></li>
+    <li><a class="nav-link" href="op-dyn.html"><span class="nav-link-name">dyn</span></a></li>
+    <li><a class="nav-link" href="op-emitc.html"><span class="nav-link-name">emitc</span></a></li>
+    <li><a class="nav-link" href="op-func.html"><span class="nav-link-name">func</span></a></li>
+    <li><a class="nav-link" href="op-gen.html"><span class="nav-link-name">gen</span></a></li>
+    <li><a class="nav-link" href="op-gpu.html"><span class="nav-link-name">gpu</span></a></li>
+    <li><a class="nav-link" href="op-index.html"><span class="nav-link-name">index</span></a></li>
+    <li><a class="nav-link" href="op-irdl.html"><span class="nav-link-name">irdl</span></a></li>
+    <li><a class="nav-link" href="op-layout.html"><span class="nav-link-name">layout</span></a></li>
+    <li><a class="nav-link" href="op-linalg.html"><span class="nav-link-name">linalg</span></a></li>
+    <li><a class="nav-link" href="op-llvm.html"><span class="nav-link-name">llvm</span></a></li>
+    <li><a class="nav-link" href="op-math.html"><span class="nav-link-name">math</span></a></li>
+    <li><a class="nav-link" href="op-memref.html"><span class="nav-link-name">memref</span></a></li>
+    <li><a class="nav-link" href="op-mpi.html"><span class="nav-link-name">mpi</span></a></li>
+    <li><a class="nav-link" href="op-nvgpu.html"><span class="nav-link-name">nvgpu</span></a></li>
+    <li><a class="nav-link" href="op-nvvm.html"><span class="nav-link-name">nvvm</span></a></li>
+    <li><a class="nav-link" href="op-omp.html"><span class="nav-link-name">omp</span></a></li>
+    <li><a class="nav-link" href="op-pdl.html"><span class="nav-link-name">pdl</span></a></li>
+    <li><a class="nav-link" href="op-pdl_interp.html"><span class="nav-link-name">pdl_interp</span></a></li>
+    <li><a class="nav-link" href="op-quant.html"><span class="nav-link-name">quant</span></a></li>
+    <li><a class="nav-link" href="op-rewrite.html"><span class="nav-link-name">rewrite</span></a></li>
+    <li><a class="nav-link" href="op-rocdl.html"><span class="nav-link-name">rocdl</span></a></li>
+    <li><a class="nav-link" href="op-scf.html"><span class="nav-link-name">scf</span></a></li>
+    <li><a class="nav-link is-active" href="op-shape.html"><span class="nav-link-name">shape</span></a></li>
+    <li><a class="nav-link" href="op-shard.html"><span class="nav-link-name">shard</span></a></li>
+    <li><a class="nav-link" href="op-smt.html"><span class="nav-link-name">smt</span></a></li>
+    <li><a class="nav-link" href="op-sparse_tensor.html"><span class="nav-link-name">sparse_tensor</span></a></li>
+    <li><a class="nav-link" href="op-spirv.html"><span class="nav-link-name">spirv</span></a></li>
+    <li><a class="nav-link" href="op-struct.html"><span class="nav-link-name">struct</span></a></li>
+    <li><a class="nav-link" href="op-target.html"><span class="nav-link-name">target</span></a></li>
+    <li><a class="nav-link" href="op-tensor.html"><span class="nav-link-name">tensor</span></a></li>
+    <li><a class="nav-link" href="op-tosa.html"><span class="nav-link-name">tosa</span></a></li>
+    <li><a class="nav-link" href="op-transform.html"><span class="nav-link-name">transform</span></a></li>
+    <li><a class="nav-link" href="op-type.html"><span class="nav-link-name">type</span></a></li>
+    <li><a class="nav-link" href="op-ub.html"><span class="nav-link-name">ub</span></a></li>
+    <li><a class="nav-link" href="op-vcix.html"><span class="nav-link-name">vcix</span></a></li>
+    <li><a class="nav-link" href="op-vector.html"><span class="nav-link-name">vector</span></a></li>
+    <li><a class="nav-link" href="op-wasmssa.html"><span class="nav-link-name">wasmssa</span></a></li>
+    <li><a class="nav-link" href="op-x86.html"><span class="nav-link-name">x86</span></a></li>
+    <li><a class="nav-link" href="op-xegpu.html"><span class="nav-link-name">xegpu</span></a></li>
+    <li><a class="nav-link" href="op-xevm.html"><span class="nav-link-name">xevm</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="book.html">The language →</a></div>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">IR operations</div>
+<h1>shape</h1>
+<p>Computations on the shapes of tensors, mirrored from MLIR's <code>shape</code>.</p>
+<p>40 operations.</p>
+<h2 class="book-heading" id="shape-add">shape.add</h2>
+<p>Operands: <code>lhs,rhs</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.add&quot;</span>(%lhs, %rhs) : (type-of-lhs, type-of-rhs) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-any">shape.any</h2>
+<p>Operands: <code>inputs*</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.any&quot;</span>(%inputs*) : (type-of-inputs*) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-assuming">shape.assuming</h2>
+<p>Operands: <code>witness</code></p>
+<p>Results: <code>results*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results* = <span class="tok-str">&quot;shape.assuming&quot;</span>(%witness) : (type-of-witness) -&gt; (type-of-results*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-assuming-all">shape.assuming_all</h2>
+<p>Operands: <code>inputs*</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.assuming_all&quot;</span>(%inputs*) : (type-of-inputs*) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-assuming-yield">shape.assuming_yield</h2>
+<p>Operands: <code>operands*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;shape.assuming_yield&quot;</span>(%operands*) : (type-of-operands*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+<h2 class="book-heading" id="shape-broadcast">shape.broadcast</h2>
+<p>Operands: <code>shapes*</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.broadcast&quot;</span>(%shapes*) : (type-of-shapes*) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-concat">shape.concat</h2>
+<p>Operands: <code>lhs,rhs</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.concat&quot;</span>(%lhs, %rhs) : (type-of-lhs, type-of-rhs) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-const-shape">shape.const_shape</h2>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.const_shape&quot;</span>() : () -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-const-size">shape.const_size</h2>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.const_size&quot;</span>() : () -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-const-witness">shape.const_witness</h2>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.const_witness&quot;</span>() : () -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-cstr-broadcastable">shape.cstr_broadcastable</h2>
+<p>Operands: <code>shapes*</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.cstr_broadcastable&quot;</span>(%shapes*) : (type-of-shapes*) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-cstr-eq">shape.cstr_eq</h2>
+<p>Operands: <code>shapes*</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.cstr_eq&quot;</span>(%shapes*) : (type-of-shapes*) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-cstr-require">shape.cstr_require</h2>
+<p>Operands: <code>pred</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.cstr_require&quot;</span>(%pred) : (type-of-pred) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-debug-print">shape.debug_print</h2>
+<p>Operands: <code>input</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;shape.debug_print&quot;</span>(%input) : (type-of-input) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-dim">shape.dim</h2>
+<p>Operands: <code>value,index</code></p>
+<p>Results: <code>extent</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%extent = <span class="tok-str">&quot;shape.dim&quot;</span>(%value, %index) : (type-of-value, type-of-<span class="tok-type">index</span>) -&gt; (type-of-extent)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-div">shape.div</h2>
+<p>Operands: <code>lhs,rhs</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.div&quot;</span>(%lhs, %rhs) : (type-of-lhs, type-of-rhs) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-from-extent-tensor">shape.from_extent_tensor</h2>
+<p>Operands: <code>input</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.from_extent_tensor&quot;</span>(%input) : (type-of-input) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-from-extents">shape.from_extents</h2>
+<p>Operands: <code>extents*</code></p>
+<p>Results: <code>shape</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%shape = <span class="tok-str">&quot;shape.from_extents&quot;</span>(%extents*) : (type-of-extents*) -&gt; (type-of-shape)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-func">shape.func</h2>
+<p><code>shape</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;shape.func&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: isolated from above.</p>
+<h2 class="book-heading" id="shape-function-library">shape.function_library</h2>
+<p><code>shape</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;shape.function_library&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: isolated from above.</p>
+<h2 class="book-heading" id="shape-get-extent">shape.get_extent</h2>
+<p>Operands: <code>shape,dim</code></p>
+<p>Results: <code>extent</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%extent = <span class="tok-str">&quot;shape.get_extent&quot;</span>(%shape, %dim) : (type-of-shape, type-of-dim) -&gt; (type-of-extent)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-index-to-size">shape.index_to_size</h2>
+<p>Operands: <code>arg</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.index_to_size&quot;</span>(%arg) : (type-of-arg) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-is-broadcastable">shape.is_broadcastable</h2>
+<p>Operands: <code>shapes*</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.is_broadcastable&quot;</span>(%shapes*) : (type-of-shapes*) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-max">shape.max</h2>
+<p>Operands: <code>lhs,rhs</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.max&quot;</span>(%lhs, %rhs) : (type-of-lhs, type-of-rhs) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-meet">shape.meet</h2>
+<p>Operands: <code>arg0,arg1</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.meet&quot;</span>(%arg0, %arg1) : (type-of-arg0, type-of-arg1) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-min">shape.min</h2>
+<p>Operands: <code>lhs,rhs</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.min&quot;</span>(%lhs, %rhs) : (type-of-lhs, type-of-rhs) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-mul">shape.mul</h2>
+<p>Operands: <code>lhs,rhs</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.mul&quot;</span>(%lhs, %rhs) : (type-of-lhs, type-of-rhs) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-num-elements">shape.num_elements</h2>
+<p>Operands: <code>shape</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.num_elements&quot;</span>(%shape) : (type-of-shape) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-rank">shape.rank</h2>
+<p>Operands: <code>shape</code></p>
+<p>Results: <code>rank</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%rank = <span class="tok-str">&quot;shape.rank&quot;</span>(%shape) : (type-of-shape) -&gt; (type-of-rank)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-reduce">shape.reduce</h2>
+<p>Operands: <code>shape,initVals*</code></p>
+<p>Results: <code>result*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result* = <span class="tok-str">&quot;shape.reduce&quot;</span>(%shape, %initVals*) : (type-of-shape, type-of-initVals*) -&gt; (type-of-result*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-return">shape.return</h2>
+<p>Operands: <code>operands*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;shape.return&quot;</span>(%operands*) : (type-of-operands*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+<h2 class="book-heading" id="shape-shape-eq">shape.shape_eq</h2>
+<p>Operands: <code>shapes*</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.shape_eq&quot;</span>(%shapes*) : (type-of-shapes*) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-shape-of">shape.shape_of</h2>
+<p>Operands: <code>arg</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.shape_of&quot;</span>(%arg) : (type-of-arg) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-size-to-index">shape.size_to_index</h2>
+<p>Operands: <code>arg</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.size_to_index&quot;</span>(%arg) : (type-of-arg) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-split-at">shape.split_at</h2>
+<p>Operands: <code>operand,index</code></p>
+<p>Results: <code>head,tail</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%head, %tail = <span class="tok-str">&quot;shape.split_at&quot;</span>(%operand, %index) : (type-of-operand, type-of-<span class="tok-type">index</span>) -&gt; (type-of-head, type-of-tail)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-to-extent-tensor">shape.to_extent_tensor</h2>
+<p>Operands: <code>input</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.to_extent_tensor&quot;</span>(%input) : (type-of-input) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-value-as-shape">shape.value_as_shape</h2>
+<p>Operands: <code>arg</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.value_as_shape&quot;</span>(%arg) : (type-of-arg) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-value-of">shape.value_of</h2>
+<p>Operands: <code>arg</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.value_of&quot;</span>(%arg) : (type-of-arg) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-with-shape">shape.with_shape</h2>
+<p>Operands: <code>operand,shape</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;shape.with_shape&quot;</span>(%operand, %shape) : (type-of-operand, type-of-shape) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shape-yield">shape.yield</h2>
+<p>Operands: <code>operands*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;shape.yield&quot;</span>(%operands*) : (type-of-operands*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+
+      </article>
+      <nav class="prev-next" aria-label="Chapter pagination">
+  <a class="pager-card" href="op-scf.html"><span class="pager-dir">← Previous</span><span class="pager-label">scf</span></a>
+  <a class="pager-card is-next" href="op-shard.html"><span class="pager-dir">Next →</span><span class="pager-label">shard</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#shape-add">shape.add</a></li>
+    <li><a class="toc-link" href="#shape-any">shape.any</a></li>
+    <li><a class="toc-link" href="#shape-assuming">shape.assuming</a></li>
+    <li><a class="toc-link" href="#shape-assuming-all">shape.assuming_all</a></li>
+    <li><a class="toc-link" href="#shape-assuming-yield">shape.assuming_yield</a></li>
+    <li><a class="toc-link" href="#shape-broadcast">shape.broadcast</a></li>
+    <li><a class="toc-link" href="#shape-concat">shape.concat</a></li>
+    <li><a class="toc-link" href="#shape-const-shape">shape.const_shape</a></li>
+    <li><a class="toc-link" href="#shape-const-size">shape.const_size</a></li>
+    <li><a class="toc-link" href="#shape-const-witness">shape.const_witness</a></li>
+    <li><a class="toc-link" href="#shape-cstr-broadcastable">shape.cstr_broadcastable</a></li>
+    <li><a class="toc-link" href="#shape-cstr-eq">shape.cstr_eq</a></li>
+    <li><a class="toc-link" href="#shape-cstr-require">shape.cstr_require</a></li>
+    <li><a class="toc-link" href="#shape-debug-print">shape.debug_print</a></li>
+    <li><a class="toc-link" href="#shape-dim">shape.dim</a></li>
+    <li><a class="toc-link" href="#shape-div">shape.div</a></li>
+    <li><a class="toc-link" href="#shape-from-extent-tensor">shape.from_extent_tensor</a></li>
+    <li><a class="toc-link" href="#shape-from-extents">shape.from_extents</a></li>
+    <li><a class="toc-link" href="#shape-func">shape.func</a></li>
+    <li><a class="toc-link" href="#shape-function-library">shape.function_library</a></li>
+    <li><a class="toc-link" href="#shape-get-extent">shape.get_extent</a></li>
+    <li><a class="toc-link" href="#shape-index-to-size">shape.index_to_size</a></li>
+    <li><a class="toc-link" href="#shape-is-broadcastable">shape.is_broadcastable</a></li>
+    <li><a class="toc-link" href="#shape-max">shape.max</a></li>
+    <li><a class="toc-link" href="#shape-meet">shape.meet</a></li>
+    <li><a class="toc-link" href="#shape-min">shape.min</a></li>
+    <li><a class="toc-link" href="#shape-mul">shape.mul</a></li>
+    <li><a class="toc-link" href="#shape-num-elements">shape.num_elements</a></li>
+    <li><a class="toc-link" href="#shape-rank">shape.rank</a></li>
+    <li><a class="toc-link" href="#shape-reduce">shape.reduce</a></li>
+    <li><a class="toc-link" href="#shape-return">shape.return</a></li>
+    <li><a class="toc-link" href="#shape-shape-eq">shape.shape_eq</a></li>
+    <li><a class="toc-link" href="#shape-shape-of">shape.shape_of</a></li>
+    <li><a class="toc-link" href="#shape-size-to-index">shape.size_to_index</a></li>
+    <li><a class="toc-link" href="#shape-split-at">shape.split_at</a></li>
+    <li><a class="toc-link" href="#shape-to-extent-tensor">shape.to_extent_tensor</a></li>
+    <li><a class="toc-link" href="#shape-value-as-shape">shape.value_as_shape</a></li>
+    <li><a class="toc-link" href="#shape-value-of">shape.value_of</a></li>
+    <li><a class="toc-link" href="#shape-with-shape">shape.with_shape</a></li>
+    <li><a class="toc-link" href="#shape-yield">shape.yield</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

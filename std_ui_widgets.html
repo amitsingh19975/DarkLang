@@ -1,0 +1,990 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.ui.widgets — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-module">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><span class="crumb-current">ui.widgets</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><span>std</span><span class="nav-group-count">189</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_allocator.html"><span class="nav-link-name">allocator</span><span class="nav-link-count">56</span></a></li>
+    <li><a class="nav-link" href="std_any.html"><span class="nav-link-name">any</span><span class="nav-link-count">35</span></a></li>
+    <li><a class="nav-link" href="std_arena.html"><span class="nav-link-name">arena</span><span class="nav-link-count">25</span></a></li>
+    <li><a class="nav-link" href="std_async.html"><span class="nav-link-name">async</span><span class="nav-link-count">47</span></a></li>
+    <li><a class="nav-link" href="std_box.html"><span class="nav-link-name">box</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_build.html"><span class="nav-link-name">build</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.html"><span class="nav-link-name">build.plugin</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html"><span class="nav-link-name">build.workspace</span><span class="nav-link-count">134</span></a></li>
+    <li><a class="nav-link" href="std_cli.html"><span class="nav-link-name">cli</span><span class="nav-link-count">115</span></a></li>
+    <li><a class="nav-link" href="std_collections.html"><span class="nav-link-name">collections</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_collections_binary_heap.html"><span class="nav-link-name">collections.binary_heap</span><span class="nav-link-count">19</span></a></li>
+    <li><a class="nav-link" href="std_collections_deque.html"><span class="nav-link-name">collections.deque</span><span class="nav-link-count">39</span></a></li>
+    <li><a class="nav-link" href="std_collections_dict.html"><span class="nav-link-name">collections.dict</span><span class="nav-link-count">30</span></a></li>
+    <li><a class="nav-link" href="std_collections_set.html"><span class="nav-link-name">collections.set</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_collections_vec.html"><span class="nav-link-name">collections.vec</span><span class="nav-link-count">64</span></a></li>
+    <li><a class="nav-link" href="std_context.html"><span class="nav-link-name">context</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_core_algo.html"><span class="nav-link-name">core.algo</span><span class="nav-link-count">107</span></a></li>
+    <li><a class="nav-link" href="std_core_arith.html"><span class="nav-link-name">core.arith</span><span class="nav-link-count">36</span></a></li>
+    <li><a class="nav-link" href="std_core_array.html"><span class="nav-link-name">core.array</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_core_ascii.html"><span class="nav-link-name">core.ascii</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_core_assert.html"><span class="nav-link-name">core.assert</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_core_atomic.html"><span class="nav-link-name">core.atomic</span><span class="nav-link-count">31</span></a></li>
+    <li><a class="nav-link" href="std_core_base.html"><span class="nav-link-name">core.base</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_core_char.html"><span class="nav-link-name">core.char</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_cmp.html"><span class="nav-link-name">core.cmp</span><span class="nav-link-count">27</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.html"><span class="nav-link-name">core.compiler</span><span class="nav-link-count">168</span></a></li>
+    <li><a class="nav-link" href="std_core_convert.html"><span class="nav-link-name">core.convert</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_core_cstr.html"><span class="nav-link-name">core.cstr</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_core_default.html"><span class="nav-link-name">core.default</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_core_deref.html"><span class="nav-link-name">core.deref</span><span class="nav-link-count">1</span></a></li>
+    <li><a class="nav-link" href="std_core_diag.html"><span class="nav-link-name">core.diag</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_core_dyn.html"><span class="nav-link-name">core.dyn</span><span class="nav-link-count">21</span></a></li>
+    <li><a class="nav-link" href="std_core_enum.html"><span class="nav-link-name">core.enum</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_core_error.html"><span class="nav-link-name">core.error</span><span class="nav-link-count">4</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html"><span class="nav-link-name">core.float</span><span class="nav-link-count">52</span></a></li>
+    <li><a class="nav-link" href="std_core_fmt.html"><span class="nav-link-name">core.fmt</span><span class="nav-link-count">44</span></a></li>
+    <li><a class="nav-link" href="std_core_geom.html"><span class="nav-link-name">core.geom</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_angle.html"><span class="nav-link-name">core.geom.angle</span><span class="nav-link-count">30</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_mat.html"><span class="nav-link-name">core.geom.mat</span><span class="nav-link-count">74</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_rect.html"><span class="nav-link-name">core.geom.rect</span><span class="nav-link-count">65</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_vec.html"><span class="nav-link-name">core.geom.vec</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_index.html"><span class="nav-link-name">core.index</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_core_int.html"><span class="nav-link-name">core.int</span><span class="nav-link-count">194</span></a></li>
+    <li><a class="nav-link" href="std_core_io.html"><span class="nav-link-name">core.io</span><span class="nav-link-count">45</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.html"><span class="nav-link-name">core.iter</span><span class="nav-link-count">198</span></a></li>
+    <li><a class="nav-link" href="std_core_keypath.html"><span class="nav-link-name">core.keypath</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_core_literal.html"><span class="nav-link-name">core.literal</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_core_loc.html"><span class="nav-link-name">core.loc</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_core_loop.html"><span class="nav-link-name">core.loop</span><span class="nav-link-count">3</span></a></li>
+    <li><a class="nav-link" href="std_core_marker.html"><span class="nav-link-name">core.marker</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_core_math.html"><span class="nav-link-name">core.math</span><span class="nav-link-count">68</span></a></li>
+    <li><a class="nav-link" href="std_core_mem.html"><span class="nav-link-name">core.mem</span><span class="nav-link-count">83</span></a></li>
+    <li><a class="nav-link" href="std_core_meta.html"><span class="nav-link-name">core.meta</span><span class="nav-link-count">154</span></a></li>
+    <li><a class="nav-link" href="std_core_num.html"><span class="nav-link-name">core.num</span><span class="nav-link-count">31</span></a></li>
+    <li><a class="nav-link" href="std_core_ops.html"><span class="nav-link-name">core.ops</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_option.html"><span class="nav-link-name">core.option</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_core_prelude.html"><span class="nav-link-name">core.prelude</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_core_ptr.html"><span class="nav-link-name">core.ptr</span><span class="nav-link-count">21</span></a></li>
+    <li><a class="nav-link" href="std_core_range.html"><span class="nav-link-name">core.range</span><span class="nav-link-count">40</span></a></li>
+    <li><a class="nav-link" href="std_core_reflection.html"><span class="nav-link-name">core.reflection</span><span class="nav-link-count">37</span></a></li>
+    <li><a class="nav-link" href="std_core_result.html"><span class="nav-link-name">core.result</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_core_schema.html"><span class="nav-link-name">core.schema</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_simd.html"><span class="nav-link-name">core.simd</span><span class="nav-link-count">91</span></a></li>
+    <li><a class="nav-link" href="std_core_slice.html"><span class="nav-link-name">core.slice</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_core_softfloat.html"><span class="nav-link-name">core.softfloat</span><span class="nav-link-count">60</span></a></li>
+    <li><a class="nav-link" href="std_core_str.html"><span class="nav-link-name">core.str</span><span class="nav-link-count">83</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.html"><span class="nav-link-name">core.syntax</span><span class="nav-link-count">103</span></a></li>
+    <li><a class="nav-link" href="std_core_tensor.html"><span class="nav-link-name">core.tensor</span><span class="nav-link-count">75</span></a></li>
+    <li><a class="nav-link" href="std_core_test.html"><span class="nav-link-name">core.test</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_core_time.html"><span class="nav-link-name">core.time</span><span class="nav-link-count">80</span></a></li>
+    <li><a class="nav-link" href="std_core_trait.html"><span class="nav-link-name">core.trait</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_core_unicode.html"><span class="nav-link-name">core.unicode</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_core_view.html"><span class="nav-link-name">core.view</span><span class="nav-link-count">1</span></a></li>
+    <li><a class="nav-link" href="std_coro.html"><span class="nav-link-name">coro</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_crypto.html"><span class="nav-link-name">crypto</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_crypto_cipher.html"><span class="nav-link-name">crypto.cipher</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_crypto_digest.html"><span class="nav-link-name">crypto.digest</span><span class="nav-link-count">36</span></a></li>
+    <li><a class="nav-link" href="std_crypto_ec.html"><span class="nav-link-name">crypto.ec</span><span class="nav-link-count">6</span></a></li>
+    <li><a class="nav-link" href="std_crypto_encoding.html"><span class="nav-link-name">crypto.encoding</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_db.html"><span class="nav-link-name">db</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_db_orm.html"><span class="nav-link-name">db.orm</span><span class="nav-link-count">74</span></a></li>
+    <li><a class="nav-link" href="std_db_prefs.html"><span class="nav-link-name">db.prefs</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_db_secure.html"><span class="nav-link-name">db.secure</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_db_sqlite.html"><span class="nav-link-name">db.sqlite</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_env.html"><span class="nav-link-name">env</span><span class="nav-link-count">25</span></a></li>
+    <li><a class="nav-link" href="std_fs.html"><span class="nav-link-name">fs</span><span class="nav-link-count">52</span></a></li>
+    <li><a class="nav-link" href="std_fs_watch.html"><span class="nav-link-name">fs_watch</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_gfx.html"><span class="nav-link-name">gfx</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_gfx_backend.html"><span class="nav-link-name">gfx.backend</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.html"><span class="nav-link-name">gfx.color</span><span class="nav-link-count">156</span></a></li>
+    <li><a class="nav-link" href="std_gfx_display_list.html"><span class="nav-link-name">gfx.display_list</span><span class="nav-link-count">32</span></a></li>
+    <li><a class="nav-link" href="std_gfx_image.html"><span class="nav-link-name">gfx.image</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_gfx_layout.html"><span class="nav-link-name">gfx.layout</span><span class="nav-link-count">31</span></a></li>
+    <li><a class="nav-link" href="std_gfx_path.html"><span class="nav-link-name">gfx.path</span><span class="nav-link-count">23</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform.html"><span class="nav-link-name">gfx.platform</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform_apple_coretext.html"><span class="nav-link-name">gfx.platform.apple.coretext</span><span class="nav-link-count">4</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform_apple_metal.html"><span class="nav-link-name">gfx.platform.apple.metal</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform_apple_renderer.html"><span class="nav-link-name">gfx.platform.apple.renderer</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_gfx_software.html"><span class="nav-link-name">gfx.software</span><span class="nav-link-count">16</span></a></li>
+    <li><a class="nav-link" href="std_gfx_svg.html"><span class="nav-link-name">gfx.svg</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_gfx_text.html"><span class="nav-link-name">gfx.text</span><span class="nav-link-count">72</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html"><span class="nav-link-name">gpu</span><span class="nav-link-count">82</span></a></li>
+    <li><a class="nav-link" href="std_gpu_rt.html"><span class="nav-link-name">gpu.rt</span><span class="nav-link-count">24</span></a></li>
+    <li><a class="nav-link" href="std_hash.html"><span class="nav-link-name">hash</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_http.html"><span class="nav-link-name">http</span><span class="nav-link-count">93</span></a></li>
+    <li><a class="nav-link" href="std_io.html"><span class="nav-link-name">io</span><span class="nav-link-count">40</span></a></li>
+    <li><a class="nav-link" href="std_json.html"><span class="nav-link-name">json</span><span class="nav-link-count">53</span></a></li>
+    <li><a class="nav-link" href="std_logger.html"><span class="nav-link-name">logger</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_markdown.html"><span class="nav-link-name">markdown</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_net.html"><span class="nav-link-name">net</span><span class="nav-link-count">68</span></a></li>
+    <li><a class="nav-link" href="std_os.html"><span class="nav-link-name">os</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_os_error.html"><span class="nav-link-name">os.error</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_os_fd.html"><span class="nav-link-name">os.fd</span><span class="nav-link-count">45</span></a></li>
+    <li><a class="nav-link" href="std_os_fs.html"><span class="nav-link-name">os.fs</span><span class="nav-link-count">28</span></a></li>
+    <li><a class="nav-link" href="std_os_raw.html"><span class="nav-link-name">os.raw</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html"><span class="nav-link-name">os.raw.apple</span><span class="nav-link-count">93</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_bsd.html"><span class="nav-link-name">os.raw.bsd</span><span class="nav-link-count">87</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html"><span class="nav-link-name">os.raw.linux</span><span class="nav-link-count">93</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html"><span class="nav-link-name">os.raw.posix</span><span class="nav-link-count">139</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_wasi.html"><span class="nav-link-name">os.raw.wasi</span><span class="nav-link-count">83</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html"><span class="nav-link-name">os.raw.windows</span><span class="nav-link-count">47</span></a></li>
+    <li><a class="nav-link" href="std_path.html"><span class="nav-link-name">path</span><span class="nav-link-count">62</span></a></li>
+    <li><a class="nav-link" href="std_prelude.html"><span class="nav-link-name">prelude</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_process.html"><span class="nav-link-name">process</span><span class="nav-link-count">37</span></a></li>
+    <li><a class="nav-link" href="std_rand.html"><span class="nav-link-name">rand</span><span class="nav-link-count">34</span></a></li>
+    <li><a class="nav-link" href="std_semver.html"><span class="nav-link-name">semver</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_start.html"><span class="nav-link-name">start</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_string.html"><span class="nav-link-name">string</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_sync.html"><span class="nav-link-name">sync</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_sync_arc.html"><span class="nav-link-name">sync.arc</span><span class="nav-link-count">20</span></a></li>
+    <li><a class="nav-link" href="std_sync_barrier.html"><span class="nav-link-name">sync.barrier</span><span class="nav-link-count">5</span></a></li>
+    <li><a class="nav-link" href="std_sync_channel.html"><span class="nav-link-name">sync.channel</span><span class="nav-link-count">50</span></a></li>
+    <li><a class="nav-link" href="std_sync_condvar.html"><span class="nav-link-name">sync.condvar</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_sync_futex.html"><span class="nav-link-name">sync.futex</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_sync_latch.html"><span class="nav-link-name">sync.latch</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_sync_mpmc.html"><span class="nav-link-name">sync.mpmc</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_sync_mpsc.html"><span class="nav-link-name">sync.mpsc</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_sync_mutex.html"><span class="nav-link-name">sync.mutex</span><span class="nav-link-count">20</span></a></li>
+    <li><a class="nav-link" href="std_sync_once.html"><span class="nav-link-name">sync.once</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_sync_rc.html"><span class="nav-link-name">sync.rc</span><span class="nav-link-count">18</span></a></li>
+    <li><a class="nav-link" href="std_sync_rwlock.html"><span class="nav-link-name">sync.rwlock</span><span class="nav-link-count">25</span></a></li>
+    <li><a class="nav-link" href="std_sync_semaphore.html"><span class="nav-link-name">sync.semaphore</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_sync_signal_tree.html"><span class="nav-link-name">sync.signal_tree</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_sync_spsc.html"><span class="nav-link-name">sync.spsc</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_sync_stack.html"><span class="nav-link-name">sync.stack</span><span class="nav-link-count">16</span></a></li>
+    <li><a class="nav-link" href="std_sync_work_steal.html"><span class="nav-link-name">sync.work_steal</span><span class="nav-link-count">18</span></a></li>
+    <li><a class="nav-link" href="std_tensor.html"><span class="nav-link-name">tensor</span><span class="nav-link-count">57</span></a></li>
+    <li><a class="nav-link" href="std_term.html"><span class="nav-link-name">term</span><span class="nav-link-count">44</span></a></li>
+    <li><a class="nav-link" href="std_testing.html"><span class="nav-link-name">testing</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_thread.html"><span class="nav-link-name">thread</span><span class="nav-link-count">19</span></a></li>
+    <li><a class="nav-link" href="std_time.html"><span class="nav-link-name">time</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_ui.html"><span class="nav-link-name">ui</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_ui_a11y.html"><span class="nav-link-name">ui.a11y</span><span class="nav-link-count">24</span></a></li>
+    <li><a class="nav-link" href="std_ui_anim.html"><span class="nav-link-name">ui.anim</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_ui_annotated.html"><span class="nav-link-name">ui.annotated</span><span class="nav-link-count">43</span></a></li>
+    <li><a class="nav-link" href="std_ui_components.html"><span class="nav-link-name">ui.components</span><span class="nav-link-count">51</span></a></li>
+    <li><a class="nav-link" href="std_ui_doc.html"><span class="nav-link-name">ui.doc</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_ui_gesture.html"><span class="nav-link-name">ui.gesture</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_ui_inspector.html"><span class="nav-link-name">ui.inspector</span><span class="nav-link-count">23</span></a></li>
+    <li><a class="nav-link" href="std_ui_lifecycle.html"><span class="nav-link-name">ui.lifecycle</span><span class="nav-link-count">5</span></a></li>
+    <li><a class="nav-link" href="std_ui_navigation.html"><span class="nav-link-name">ui.navigation</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_ui_panel.html"><span class="nav-link-name">ui.panel</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform.html"><span class="nav-link-name">ui.platform</span><span class="nav-link-count">5</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_apple_a11y.html"><span class="nav-link-name">ui.platform.apple.a11y</span><span class="nav-link-count">4</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_apple_clipboard.html"><span class="nav-link-name">ui.platform.apple.clipboard</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_ios_clipboard.html"><span class="nav-link-name">ui.platform.ios.clipboard</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_windows_clipboard.html"><span class="nav-link-name">ui.platform.windows.clipboard</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_ui_preview.html"><span class="nav-link-name">ui.preview</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_ui_responsive.html"><span class="nav-link-name">ui.responsive</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.html"><span class="nav-link-name">ui.runtime</span><span class="nav-link-count">44</span></a></li>
+    <li><a class="nav-link" href="std_ui_shell.html"><span class="nav-link-name">ui.shell</span><span class="nav-link-count">33</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html"><span class="nav-link-name">ui.state</span><span class="nav-link-count">90</span></a></li>
+    <li><a class="nav-link" href="std_ui_storage.html"><span class="nav-link-name">ui.storage</span><span class="nav-link-count">3</span></a></li>
+    <li><a class="nav-link" href="std_ui_style.html"><span class="nav-link-name">ui.style</span><span class="nav-link-count">3</span></a></li>
+    <li><a class="nav-link" href="std_ui_task.html"><span class="nav-link-name">ui.task</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_ui_theme.html"><span class="nav-link-name">ui.theme</span><span class="nav-link-count">27</span></a></li>
+    <li><a class="nav-link" href="std_ui_virtual_list.html"><span class="nav-link-name">ui.virtual_list</span><span class="nav-link-count">28</span></a></li>
+    <li><a class="nav-link is-active" href="std_ui_widgets.html"><span class="nav-link-name">ui.widgets</span><span class="nav-link-count">43</span></a></li>
+    <li><a class="nav-link" href="std_uuid.html"><span class="nav-link-name">uuid</span><span class="nav-link-count">41</span></a></li>
+    <li><a class="nav-link" href="std_window.html"><span class="nav-link-name">window</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_window_platform.html"><span class="nav-link-name">window.platform</span><span class="nav-link-count">1</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_android.html"><span class="nav-link-name">window.platform.android</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_apple.html"><span class="nav-link-name">window.platform.apple</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_ios.html"><span class="nav-link-name">window.platform.ios</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_linux.html"><span class="nav-link-name">window.platform.linux</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_web.html"><span class="nav-link-name">window.platform.web</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_windows.html"><span class="nav-link-name">window.platform.windows</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_types.html"><span class="nav-link-name">window.types</span><span class="nav-link-count">18</span></a></li>
+    <li><a class="nav-link" href="std_xml.html"><span class="nav-link-name">xml</span><span class="nav-link-count">62</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Package std</div>
+<div class="module-head-row"><h1><code>std.ui.widgets</code></h1><a class="src-link" href="src/std_ui_widgets.html" title="View full source file">source</a></div>
+<div class="lead">
+<p>SwiftUI / Jetpack Compose-style declarative widgets with built-in Flexbox layout and accessibility.</p>
+<p>Layout containers: <a href="#fn-vstack-10771"><code>vstack</code></a>, <a href="#fn-hstack-10773"><code>hstack</code></a>, <a href="#fn-zstack-10774"><code>zstack</code></a>, <a href="#fn-box-10777"><code>box</code></a>, <a href="#fn-card-10778"><code>card</code></a>, <a href="#fn-scrollView-10781"><code>scrollView</code></a>, <a href="#fn-spacer-10782"><code>spacer</code></a>, <a href="#fn-divider-10783"><code>divider</code></a>. Display widgets: <code>text</code>, <a href="#fn-heading-10787"><code>heading</code></a>, <a href="#fn-badge-10788"><code>badge</code></a>, <a href="#fn-progressBar-10789"><code>progressBar</code></a>, <a href="#fn-image-10790"><code>image</code></a>. Interactive controls: <a href="#fn-button-10791"><code>button</code></a>, <code>toggle</code>, <code>slider</code>, <code>textField</code>.</p>
+</div>
+<section class="dir-section" id="sec-structs">
+  <div class="section-divider">Structs</div>
+  <div class="item-dir">
+    <div class="item-dir-row">
+      <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_ui_widgets.struct.DragInfo.html">DragInfo</a></span><span class="item-dir-meta">4 fields · 1 fn</span></div>
+      <div class="item-dir-summary">Live state of a <a href="#fn-dragHandle-10812"><code>dragHandle</code></a> gesture for the current frame.</div>
+    </div>
+  </div>
+</section>
+<div class="section-divider" id="sec-functions">Functions</div>
+<section class="item" id="fn-vstack-10771">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>vstack</code><a class="anchor-link" href="#fn-vstack-10771" aria-label="Link to vstack">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L63-L87" title="Jump to source (L63)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">vstack</span> :: <span class="tok-kw">fn</span>(
+    gap: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">8</span>.<span class="tok-num">0</span>,
+    padding: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Insets.html">Insets</a> = .zero(),
+    align: <span class="tok-type">Align</span> = .stretch,
+    justify: <a class="tok-type tok-link" href="std_gfx_layout.enum.Justify.html">Justify</a> = .start,
+    flex: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+    body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Vertical Flexbox stack (<code>column</code> direction).</p>
+  </div>
+</section>
+<section class="item" id="fn-safeArea-10772">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>safeArea</code><a class="anchor-link" href="#fn-safeArea-10772" aria-label="Link to safeArea">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L91-L120" title="Jump to source (L91)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">safeArea</span> :: <span class="tok-kw">fn</span>(
+    gap: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    padding: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Insets.html">Insets</a> = .zero(),
+    align: <span class="tok-type">Align</span> = .stretch,
+    justify: <a class="tok-type tok-link" href="std_gfx_layout.enum.Justify.html">Justify</a> = .start,
+    flex: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">0</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+    body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Vertical container that automatically pads its content by the OS safe-area insets (iOS notch / Dynamic Island / home indicator, Android status / navigation bars).</p>
+  </div>
+</section>
+<section class="item" id="fn-hstack-10773">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>hstack</code><a class="anchor-link" href="#fn-hstack-10773" aria-label="Link to hstack">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L123-L147" title="Jump to source (L123)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">hstack</span> :: <span class="tok-kw">fn</span>(
+    gap: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">8</span>.<span class="tok-num">0</span>,
+    padding: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Insets.html">Insets</a> = .zero(),
+    align: <span class="tok-type">Align</span> = .center,
+    justify: <a class="tok-type tok-link" href="std_gfx_layout.enum.Justify.html">Justify</a> = .start,
+    flex: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+    body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Horizontal Flexbox stack (<code>row</code> direction).</p>
+  </div>
+</section>
+<section class="item" id="fn-zstack-10774">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>zstack</code><a class="anchor-link" href="#fn-zstack-10774" aria-label="Link to zstack">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L150-L173" title="Jump to source (L150)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">zstack</span> :: <span class="tok-kw">fn</span>(
+    padding: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Insets.html">Insets</a> = .zero(),
+    align: <span class="tok-type">Align</span> = .stretch,
+    justify: <a class="tok-type tok-link" href="std_gfx_layout.enum.Justify.html">Justify</a> = .start,
+    flex: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+    body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Layered overlay stack (<code>DisplayMode.stack</code>): children render on top of each other (great for modals &amp; badges).</p>
+  </div>
+</section>
+<section class="item" id="fn-bottomDock-10775">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>bottomDock</code><a class="anchor-link" href="#fn-bottomDock-10775" aria-label="Link to bottomDock">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L179-L198" title="Jump to source (L179)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">bottomDock</span> :: <span class="tok-kw">fn</span>(
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    content: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+    style: <span class="tok-type">Style</span> = .{},
+    body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>body</code> floating over the bottom of <code>content</code> (a composer, a toolbar of actions). Content runs behind it, and scroll views in it pad their end by the dock's height, so the last row scrolls clear. The dock takes the pointer: nothing behind it can be clicked through it. <code>style</code> sizes the dock; give <code>body</code> a blurred or glass surface so what passes behind stays quiet.</p>
+  </div>
+</section>
+<section class="item" id="fn-grid-10776">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>grid</code><a class="anchor-link" href="#fn-grid-10776" aria-label="Link to grid">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L201-L224" title="Jump to source (L201)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">grid</span> :: <span class="tok-kw">fn</span>(
+    columns: <span class="tok-type">u32</span> = <span class="tok-num">2u32</span>,
+    gap: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">12</span>.<span class="tok-num">0</span>,
+    padding: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Insets.html">Insets</a> = .zero(),
+    flex: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+    body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Uniform-column CSS Grid container (<code>DisplayMode.grid</code>).</p>
+  </div>
+</section>
+<section class="item" id="fn-box-10777">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>box</code><a class="anchor-link" href="#fn-box-10777" aria-label="Link to box">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L227-L245" title="Jump to source (L227)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">box</span> :: <span class="tok-kw">fn</span>(
+    padding: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Insets.html">Insets</a> = .zero(),
+    flex: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+    body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Generic styled container box.</p>
+  </div>
+</section>
+<section class="item" id="fn-card-10778">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>card</code><a class="anchor-link" href="#fn-card-10778" aria-label="Link to card">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L248-L271" title="Jump to source (L248)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">card</span> :: <span class="tok-kw">fn</span>(
+    gap: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">10</span>.<span class="tok-num">0</span>,
+    padding: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Insets.html">Insets</a> = .all(<span class="tok-num">16</span>.<span class="tok-num">0</span>),
+    flex: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    elevation: <a class="tok-type tok-link" href="std_ui_theme.enum.Elevation.html">Elevation</a> = .raised,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+    body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Elevated themed card container (<code>flat</code>, <code>raised</code>, <code>overlay</code>, or Adaptive Liquid <code>glass</code>).</p>
+  </div>
+</section>
+<section class="item" id="fn-toolbar-10779">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>toolbar</code><a class="anchor-link" href="#fn-toolbar-10779" aria-label="Link to toolbar">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L274-L291" title="Jump to source (L274)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toolbar</span> :: <span class="tok-kw">fn</span>(
+    gap: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">8</span>.<span class="tok-num">0</span>,
+    padding: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Insets.html">Insets</a> = .symmetric(<span class="tok-num">12</span>.<span class="tok-num">0</span>, <span class="tok-num">8</span>.<span class="tok-num">0</span>),
+    elevation: <a class="tok-type tok-link" href="std_ui_theme.enum.Elevation.html">Elevation</a> = .glass,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+    body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Floating Adaptive Liquid Glass toolbar container with optical concentric corner radii.</p>
+  </div>
+</section>
+<section class="item" id="fn-blurBox-10780">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>blurBox</code><a class="anchor-link" href="#fn-blurBox-10780" aria-label="Link to blurBox">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L295-L326" title="Jump to source (L295)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">blurBox</span> :: <span class="tok-kw">fn</span>(
+    material: <a class="tok-type tok-link" href="std_gfx_color.enum.BlurMaterial.html">BlurMaterial</a> = .regular,
+    gap: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">8</span>.<span class="tok-num">0</span>,
+    padding: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Insets.html">Insets</a> = .all(<span class="tok-num">14</span>.<span class="tok-num">0</span>),
+    flex: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+    body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>iOS / macOS vibrancy blur container (<code>ultraThin</code>, <code>thin</code>, <code>regular</code>, <code>thick</code>, <code>ultraThick</code>, <code>chrome</code>), automatically adapting to Light, Dark, and High-Contrast accessibility modes.</p>
+  </div>
+</section>
+<section class="item" id="fn-scrollView-10781">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>scrollView</code><a class="anchor-link" href="#fn-scrollView-10781" aria-label="Link to scrollView">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L329-L361" title="Jump to source (L329)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">scrollView</span> :: <span class="tok-kw">fn</span>(
+    gap: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">8</span>.<span class="tok-num">0</span>,
+    padding: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Insets.html">Insets</a> = .zero(),
+    flex: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">0</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+    body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Scrollable vertical container persisting its scroll offset across frames in <code>UiSession</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-spacer-10782">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>spacer</code><a class="anchor-link" href="#fn-spacer-10782" aria-label="Link to spacer">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L364-L369" title="Jump to source (L364)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">spacer</span> :: <span class="tok-kw">fn</span>(flex: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">0</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Flexible empty space expanding along the parent's main axis.</p>
+  </div>
+</section>
+<section class="item" id="fn-divider-10783">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>divider</code><a class="anchor-link" href="#fn-divider-10783" aria-label="Link to divider">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L372-L376" title="Jump to source (L372)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">divider</span> :: <span class="tok-kw">fn</span>(style: <span class="tok-type">Style</span> = .{})</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Horizontal hairline separator.</p>
+  </div>
+</section>
+<section class="item" id="fn-text-10784">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>text</code><a class="anchor-link" href="#fn-text-10784" aria-label="Link to text">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L381-L413" title="Jump to source (L381)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">text</span> :: <span class="tok-kw">fn</span>(
+    content: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    role: <a class="tok-type tok-link" href="std_ui_theme.enum.FontRole.html">FontRole</a> = .body,
+    size: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    weight: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_gfx_text.struct.FontWeight.html">FontWeight</a>) = .none,
+    color: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Color</span>) = .none,
+    muted: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    shrinkToFit: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    minFontSize: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">8</span>.<span class="tok-num">0</span>,
+    singleLine: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Static text label with SwiftUI-style Dynamic Type <a href="std_ui_theme.enum.FontRole.html"><code>FontRole</code></a> scaling and optional <code>shrinkToFit</code>.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>content</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>role</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_theme.enum.FontRole.html">FontRole</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>size</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>weight</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_gfx_text.struct.FontWeight.html">FontWeight</a>)</code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>color</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Color</span>)</code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>muted</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>shrinkToFit</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>minFontSize</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>singleLine</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">Never wrap: after shrinking, cut the tail with <code>...</code>.</td></tr>
+    <tr><td class="col-name"><code>style</code></td><td class="col-type"><code><span class="tok-type">Style</span></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>a11y</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+  </tbody></table></div>
+</section>
+<section class="item" id="fn-richText-10785">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>richText</code><a class="anchor-link" href="#fn-richText-10785" aria-label="Link to richText">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L417-L443" title="Jump to source (L417)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">richText</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> content: <a class="tok-type tok-link" href="std_ui_annotated.struct.AnnotatedString.html">AnnotatedString</a>,
+    role: <a class="tok-type tok-link" href="std_ui_theme.enum.FontRole.html">FontRole</a> = .body,
+    size: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    weight: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_gfx_text.struct.FontWeight.html">FontWeight</a>) = .none,
+    color: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Color</span>) = .none,
+    muted: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Multi-span styled rich text widget accepting an <a href="std_ui_annotated.struct.AnnotatedString.html"><code>AnnotatedString</code></a> with automatic word wrapping and baseline alignment.</p>
+  </div>
+</section>
+<section class="item" id="fn-text-10786">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>text</code><a class="anchor-link" href="#fn-text-10786" aria-label="Link to text">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L446-L468" title="Jump to source (L446)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">text</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> content: <a class="tok-type tok-link" href="std_ui_annotated.struct.AnnotatedString.html">AnnotatedString</a>,
+    role: <a class="tok-type tok-link" href="std_ui_theme.enum.FontRole.html">FontRole</a> = .body,
+    size: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    weight: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_gfx_text.struct.FontWeight.html">FontWeight</a>) = .none,
+    color: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Color</span>) = .none,
+    muted: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Overload of <code>text</code> accepting an <a href="std_ui_annotated.struct.AnnotatedString.html"><code>AnnotatedString</code></a> directly.</p>
+  </div>
+</section>
+<section class="item" id="fn-heading-10787">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>heading</code><a class="anchor-link" href="#fn-heading-10787" aria-label="Link to heading">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L471-L491" title="Jump to source (L471)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">heading</span> :: <span class="tok-kw">fn</span>(
+    content: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    role: <a class="tok-type tok-link" href="std_ui_theme.enum.FontRole.html">FontRole</a> = .title,
+    size: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    color: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Color</span>) = .none,
+    shrinkToFit: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    minFontSize: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">10</span>.<span class="tok-num">0</span>,
+    style: <span class="tok-type">Style</span> = .{},
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Semantic heading text (exposed with <code>A11yRole.heading</code>), defaulting to <a href="std_ui_theme.enum.FontRole.html#variant-title"><code>FontRole.title</code></a>.</p>
+  </div>
+</section>
+<section class="item" id="fn-badge-10788">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>badge</code><a class="anchor-link" href="#fn-badge-10788" aria-label="Link to badge">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L494-L508" title="Jump to source (L494)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">badge</span> :: <span class="tok-kw">fn</span>(
+    label: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    tone: <a class="tok-type tok-link" href="std_ui_theme.enum.Tone.html">Tone</a> = .accent,
+    color: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Color</span>) = .none,
+    style: <span class="tok-type">Style</span> = .{},
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Compact semantic pill badge.</p>
+  </div>
+</section>
+<section class="item" id="fn-progressBar-10789">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>progressBar</code><a class="anchor-link" href="#fn-progressBar-10789" aria-label="Link to progressBar">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L512-L531" title="Jump to source (L512)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">progressBar</span> :: <span class="tok-kw">fn</span>(
+    ratio: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    label: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;Progress&quot;</span>,
+    color: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Color</span>) = .none,
+    style: <span class="tok-type">Style</span> = .{},
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Linear progress indicator (<code>ratio</code> in <code>0.0..=1.0</code>, exposed with <code>A11yRole.progressBar</code>) with smooth spring-animated fill transitions.</p>
+  </div>
+</section>
+<section class="item" id="fn-image-10790">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>image</code><a class="anchor-link" href="#fn-image-10790" aria-label="Link to image">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L534-L546" title="Jump to source (L534)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">image</span> :: <span class="tok-kw">fn</span>(
+    id: <a class="tok-type tok-link" href="std_gfx_display_list.struct.ImageId.html">ImageId</a>,
+    alt: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Displays a registered <a href="std_gfx_display_list.struct.ImageId.html"><code>ImageId</code></a>.</p>
+  </div>
+</section>
+<section class="item" id="fn-button-10791">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>button</code><a class="anchor-link" href="#fn-button-10791" aria-label="Link to button">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L553-L591" title="Jump to source (L553)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">button</span> :: <span class="tok-kw">fn</span>(
+    label: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    variant: <span class="tok-type">Variant</span> = .solid,
+    tone: <a class="tok-type tok-link" href="std_ui_theme.enum.Tone.html">Tone</a> = .accent,
+    size: <a class="tok-type tok-link" href="std_ui_theme.enum.ControlSize.html">ControlSize</a> = .md,
+    disabled: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    textColor: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Color</span>) = .none,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Pressable button supporting all 5 design-system <a href="std_ui_theme.enum.Variant.html"><code>Variant</code></a>s, <a href="std_ui_theme.enum.Tone.html"><code>Tone</code></a>s, and <a href="std_ui_theme.enum.ControlSize.html"><code>ControlSize</code></a>s, with M3 Expressive press shape-morphing and automatic WCAG contrast. Returns <code>true</code> on the frame it was activated.</p>
+  </div>
+</section>
+<section class="item" id="fn-chip-10792">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>chip</code><a class="anchor-link" href="#fn-chip-10792" aria-label="Link to chip">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L594-L615" title="Jump to source (L594)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">chip</span> :: <span class="tok-kw">fn</span>(
+    label: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    selected: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    tone: <a class="tok-type tok-link" href="std_ui_theme.enum.Tone.html">Tone</a> = .accent,
+    disabled: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Compact M3 Expressive filter / selection chip (pill-shaped <code>.tonal</code> when selected, <code>.outline</code> when unselected).</p>
+  </div>
+</section>
+<section class="item" id="fn-segmentedControl-10793">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>segmentedControl</code><a class="anchor-link" href="#fn-segmentedControl-10793" aria-label="Link to segmentedControl">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L618-L684" title="Jump to source (L618)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">segmentedControl</span> :: <span class="tok-kw">fn</span>(
+    selected: <a class="tok-type tok-link" href="std_ui_state.struct.State.html">State</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>),
+    items: []<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    variant: <span class="tok-type">Variant</span> = .tonal,
+    tone: <a class="tok-type tok-link" href="std_ui_theme.enum.Tone.html">Tone</a> = .accent,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Horizontal segmented control bound to <code>State(usize)</code> with a smooth spring sliding pill indicator.</p>
+  </div>
+</section>
+<section class="item" id="fn-tabs-10794">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>tabs</code><a class="anchor-link" href="#fn-tabs-10794" aria-label="Link to tabs">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L687-L730" title="Jump to source (L687)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tabs</span> :: <span class="tok-kw">fn</span>(
+    selected: <a class="tok-type tok-link" href="std_ui_state.struct.State.html">State</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>),
+    items: []<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    tone: <a class="tok-type tok-link" href="std_ui_theme.enum.Tone.html">Tone</a> = .accent,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Horizontal tab bar bound to <code>State(usize)</code> with a clean M3 Expressive sliding underline bar.</p>
+  </div>
+</section>
+<section class="item" id="fn-modalLayer-10795">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>modalLayer</code><a class="anchor-link" href="#fn-modalLayer-10795" aria-label="Link to modalLayer">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L733-L771" title="Jump to source (L733)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">modalLayer</span> :: <span class="tok-kw">fn</span>(
+    open: <a class="tok-type tok-link" href="std_ui_state.struct.State.html">State</a>(<a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>),
+    align: <span class="tok-type">Align</span> = .center,
+    justify: <a class="tok-type tok-link" href="std_gfx_layout.enum.Justify.html">Justify</a> = .center,
+    dismissOnOutsideClick: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    dismissOnEscape: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">true</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The full-window root of a modal sheet or dialog shown by <code>open</code>: a modal layer (<code>Style.modal</code>) whose identity follows <code>open</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-sheet-10796">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>sheet</code><a class="anchor-link" href="#fn-sheet-10796" aria-label="Link to sheet">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L774-L821" title="Jump to source (L774)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sheet</span> :: <span class="tok-kw">fn</span>(
+    open: <a class="tok-type tok-link" href="std_ui_state.struct.State.html">State</a>(<a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>),
+    title: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    width: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">420</span>.<span class="tok-num">0</span>,
+    elevation: <a class="tok-type tok-link" href="std_ui_theme.enum.Elevation.html">Elevation</a> = .glass,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Adaptive Liquid Glass modal sheet powered by <code>animatedVisibility</code> (smooth enter/exit).</p>
+  </div>
+</section>
+<section class="item" id="fn-toast-10797">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>toast</code><a class="anchor-link" href="#fn-toast-10797" aria-label="Link to toast">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L824-L856" title="Jump to source (L824)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toast</span> :: <span class="tok-kw">fn</span>(
+    open: <a class="tok-type tok-link" href="std_ui_state.struct.State.html">State</a>(<a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>),
+    message: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    tone: <a class="tok-type tok-link" href="std_ui_theme.enum.Tone.html">Tone</a> = .neutral,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Floating Adaptive Liquid Glass notification toast powered by <code>animatedVisibility</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-toggle-10798">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>toggle</code><a class="anchor-link" href="#fn-toggle-10798" aria-label="Link to toggle">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L859-L889" title="Jump to source (L859)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toggle</span> :: <span class="tok-kw">fn</span>(
+    label: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    value: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_ui_state.struct.Signal.html">Signal</a>(<a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>),
+    disabled: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Accessible on/off switch bound directly to a reactive <code>Signal(bool)</code> with smooth spring knob motion.</p>
+  </div>
+</section>
+<section class="item" id="fn-toggle-10799">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>toggle</code><a class="anchor-link" href="#fn-toggle-10799" aria-label="Link to toggle">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L892-L901" title="Jump to source (L892)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toggle</span> :: <span class="tok-kw">fn</span>(
+    label: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    value: <a class="tok-type tok-link" href="std_ui_state.struct.State.html">State</a>(<a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>),
+    disabled: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Accessible on/off switch bound directly to view-local <code>State(bool)</code> (from <code>useState</code>).</p>
+  </div>
+</section>
+<section class="item" id="fn-checkbox-10800">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>checkbox</code><a class="anchor-link" href="#fn-checkbox-10800" aria-label="Link to checkbox">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L904-L934" title="Jump to source (L904)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">checkbox</span> :: <span class="tok-kw">fn</span>(
+    label: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    value: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_ui_state.struct.Signal.html">Signal</a>(<a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>),
+    disabled: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Accessible checkbox bound directly to a reactive <code>Signal(bool)</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-checkbox-10801">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>checkbox</code><a class="anchor-link" href="#fn-checkbox-10801" aria-label="Link to checkbox">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L937-L946" title="Jump to source (L937)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">checkbox</span> :: <span class="tok-kw">fn</span>(
+    label: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    value: <a class="tok-type tok-link" href="std_ui_state.struct.State.html">State</a>(<a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>),
+    disabled: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Accessible checkbox bound directly to view-local <code>State(bool)</code> (from <code>useState</code>).</p>
+  </div>
+</section>
+<section class="item" id="fn-customCanvas-10802">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>customCanvas</code><a class="anchor-link" href="#fn-customCanvas-10802" aria-label="Link to customCanvas">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L949-L972" title="Jump to source (L949)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">customCanvas</span> :: <span class="tok-kw">fn</span>(
+    width: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    height: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+    draw: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_gfx_display_list.struct.Canvas.html">Canvas</a>),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Escape hatch for drawing arbitrary <code>std.gfx.Canvas</code> vector graphics inside any <code>std.ui</code> layout.</p>
+  </div>
+</section>
+<section class="item" id="fn-slider-10803">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>slider</code><a class="anchor-link" href="#fn-slider-10803" aria-label="Link to slider">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L976-L1031" title="Jump to source (L976)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">slider</span> :: <span class="tok-kw">fn</span>(
+    label: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    value: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_ui_state.struct.Signal.html">Signal</a>(<a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>),
+    min: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    max: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">0</span>,
+    step: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">05</span>,
+    disabled: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Continuous range slider bound directly to a reactive <code>Signal(f32)</code>. Supports pointer click/drag, Left/Right arrow keys when focused, and <code>A11yAction.increment</code>/<code>decrement</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-slider-10804">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>slider</code><a class="anchor-link" href="#fn-slider-10804" aria-label="Link to slider">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L1034-L1058" title="Jump to source (L1034)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">slider</span> :: <span class="tok-kw">fn</span>(
+    label: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    value: <a class="tok-type tok-link" href="std_ui_state.struct.State.html">State</a>(<a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>),
+    min: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    max: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">0</span>,
+    step: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">05</span>,
+    disabled: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Continuous range slider bound directly to view-local <code>State(f32)</code> (from <code>useState</code>).</p>
+  </div>
+</section>
+<section class="item" id="fn-dragHandle-10812">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>dragHandle</code><a class="anchor-link" href="#fn-dragHandle-10812" aria-label="Link to dragHandle">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L1159-L1208" title="Jump to source (L1159)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">dragHandle</span> :: <span class="tok-kw">fn</span>(
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    width: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">96</span>.<span class="tok-num">0</span>,
+    height: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">22</span>.<span class="tok-num">0</span>,
+    vertical: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    a11yLabel: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;Drag handle&quot;</span>,
+    showGrip: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">true</span>,
+) -&gt; <a class="tok-type tok-link" href="std_ui_widgets.struct.DragInfo.html">DragInfo</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Grab handle with a draggable hit area, for sheets, drawers, split panes, reorderable rows or any custom component. The handle only reports the gesture; the caller decides what moves.</p>
+<div class="code-wrap"><pre><code class="lang-dark">drag := dragHandle(key = <span class="tok-str">&quot;panel-grip&quot;</span>)
+<span class="tok-kw">if</span> drag.dragging { offset.set(drag.delta.y) }
+<span class="tok-kw">if</span> drag.released &amp;&amp; drag.delta.y &gt; <span class="tok-num">120</span>.<span class="tok-num">0</span> { open.set(<span class="tok-kw">false</span>) }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>key</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>width</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Hit area size; the visible pill is centered inside it.</td></tr>
+    <tr><td class="col-name"><code>height</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>vertical</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">Vertical grip bar (for resizing side-by-side panes) instead of a horizontal pill.</td></tr>
+    <tr><td class="col-name"><code>a11yLabel</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>showGrip</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc"><code>false</code> for an invisible hit area, such as a swipe strip along a screen edge.</td></tr>
+  </tbody></table></div>
+</section>
+<section class="item" id="fn-keyPressed-10813">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>keyPressed</code><a class="anchor-link" href="#fn-keyPressed-10813" aria-label="Link to keyPressed">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L1212-L1222" title="Jump to source (L1212)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">keyPressed</span> :: <span class="tok-kw">fn</span>(key: <span class="tok-type">Key</span>, primary: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>, shift: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Claims a press of <code>key</code> made this frame: <code>true</code> for the first caller only. <code>primary</code> is Cmd on Apple platforms and Ctrl elsewhere.</p>
+  </div>
+</section>
+<section class="item" id="fn-fieldSubmitted-10814">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>fieldSubmitted</code><a class="anchor-link" href="#fn-fieldSubmitted-10814" aria-label="Link to fieldSubmitted">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L1225-L1228" title="Jump to source (L1225)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fieldSubmitted</span> :: <span class="tok-kw">fn</span>() -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>true</code> if the text field or area declared just before this call was submitted this frame.</p>
+  </div>
+</section>
+<section class="item" id="fn-focusField-10815">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>focusField</code><a class="anchor-link" href="#fn-focusField-10815" aria-label="Link to focusField">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L1232-L1235" title="Jump to source (L1232)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">focusField</span> :: <span class="tok-kw">fn</span>(key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Gives the focus to the text field or area composed with <code>key</code>, with the caret after its text. Call it before that field in the same frame, or in an earlier one.</p>
+  </div>
+</section>
+<section class="item" id="fn-textField-10816">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>textField</code><a class="anchor-link" href="#fn-textField-10816" aria-label="Link to textField">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L1242-L1462" title="Jump to source (L1242)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">textField</span> :: <span class="tok-kw">fn</span>(
+    value: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_ui_state.struct.Signal.html">Signal</a>(<a class="tok-type tok-link" href="std_string.struct.String.html">String</a>),
+    placeholder: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    disabled: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    multiline: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    submitOnEnter: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Editable single-line text field bound directly to a reactive <code>Signal(String)</code>. The text is submitted by <code>Enter</code>, or in a multiline field by <code>Cmd</code>/<code>Ctrl</code>+<code>Enter</code> (plain <code>Enter</code> with <code>submitOnEnter</code>, where <code>Shift</code>+<code>Enter</code> adds the line). Read it with <a href="#fn-fieldSubmitted-10814"><code>fieldSubmitted</code></a>. Supports caret-accurate UTF-8 typing, OS-native word/line jump &amp; deletion (<code>Option</code>/<code>Cmd</code> on macOS, <code>Ctrl</code> on Windows/Linux), Shift selection, Select All, Cut/Copy/Paste, and <code>A11yAction.setValue</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-textField-10817">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>textField</code><a class="anchor-link" href="#fn-textField-10817" aria-label="Link to textField">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L1465-L1487" title="Jump to source (L1465)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">textField</span> :: <span class="tok-kw">fn</span>(
+    value: <a class="tok-type tok-link" href="std_ui_state.struct.State.html">State</a>(<a class="tok-type tok-link" href="std_string.struct.String.html">String</a>),
+    placeholder: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    disabled: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    multiline: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    submitOnEnter: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Editable single-line text field bound directly to view-local <code>State(String)</code> (from <code>useStateWith</code>).</p>
+  </div>
+</section>
+<section class="item" id="fn-textArea-10818">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>textArea</code><a class="anchor-link" href="#fn-textArea-10818" aria-label="Link to textArea">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L1491-L1519" title="Jump to source (L1491)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">textArea</span> :: <span class="tok-kw">fn</span>(
+    value: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_ui_state.struct.Signal.html">Signal</a>(<a class="tok-type tok-link" href="std_string.struct.String.html">String</a>),
+    placeholder: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    minHeight: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">64</span>.<span class="tok-num">0</span>,
+    maxHeight: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">180</span>.<span class="tok-num">0</span>,
+    disabled: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    submitOnEnter: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Editable multiline text area (auto-grows from <code>minHeight</code> to <code>maxHeight</code>). <code>Enter</code> inserts a newline unless <code>submitOnEnter</code>; see <code>textField</code> for what the result means.</p>
+  </div>
+</section>
+<section class="item" id="fn-textArea-10819">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>textArea</code><a class="anchor-link" href="#fn-textArea-10819" aria-label="Link to textArea">#</a></h2><a class="src-link" href="src/std_ui_widgets.html#L1522-L1546" title="Jump to source (L1522)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">textArea</span> :: <span class="tok-kw">fn</span>(
+    value: <a class="tok-type tok-link" href="std_ui_state.struct.State.html">State</a>(<a class="tok-type tok-link" href="std_string.struct.String.html">String</a>),
+    placeholder: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    minHeight: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">64</span>.<span class="tok-num">0</span>,
+    maxHeight: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">180</span>.<span class="tok-num">0</span>,
+    disabled: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    submitOnEnter: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Editable multiline text area bound directly to view-local <code>State(String)</code> (from <code>useStateWith</code>).</p>
+  </div>
+</section>
+
+      </article>
+      <nav class="prev-next" aria-label="Module pagination">
+  <a class="pager-card" href="std_ui_virtual_list.html"><span class="pager-dir">← Previous</span><span class="pager-label">std.ui.virtual_list</span></a>
+  <a class="pager-card is-next" href="std_uuid.html"><span class="pager-dir">Next →</span><span class="pager-label">std.uuid</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#sec-structs">Structs</a></li>
+    <li><a class="toc-link" href="#sec-functions">Functions</a></li>
+    <li><a class="toc-link is-sub" href="#fn-vstack-10771">vstack</a></li>
+    <li><a class="toc-link is-sub" href="#fn-safeArea-10772">safeArea</a></li>
+    <li><a class="toc-link is-sub" href="#fn-hstack-10773">hstack</a></li>
+    <li><a class="toc-link is-sub" href="#fn-zstack-10774">zstack</a></li>
+    <li><a class="toc-link is-sub" href="#fn-bottomDock-10775">bottomDock</a></li>
+    <li><a class="toc-link is-sub" href="#fn-grid-10776">grid</a></li>
+    <li><a class="toc-link is-sub" href="#fn-box-10777">box</a></li>
+    <li><a class="toc-link is-sub" href="#fn-card-10778">card</a></li>
+    <li><a class="toc-link is-sub" href="#fn-toolbar-10779">toolbar</a></li>
+    <li><a class="toc-link is-sub" href="#fn-blurBox-10780">blurBox</a></li>
+    <li><a class="toc-link is-sub" href="#fn-scrollView-10781">scrollView</a></li>
+    <li><a class="toc-link is-sub" href="#fn-spacer-10782">spacer</a></li>
+    <li><a class="toc-link is-sub" href="#fn-divider-10783">divider</a></li>
+    <li><a class="toc-link is-sub" href="#fn-text-10784">text</a></li>
+    <li><a class="toc-link is-sub" href="#fn-richText-10785">richText</a></li>
+    <li><a class="toc-link is-sub" href="#fn-text-10786">text</a></li>
+    <li><a class="toc-link is-sub" href="#fn-heading-10787">heading</a></li>
+    <li><a class="toc-link is-sub" href="#fn-badge-10788">badge</a></li>
+    <li><a class="toc-link is-sub" href="#fn-progressBar-10789">progressBar</a></li>
+    <li><a class="toc-link is-sub" href="#fn-image-10790">image</a></li>
+    <li><a class="toc-link is-sub" href="#fn-button-10791">button</a></li>
+    <li><a class="toc-link is-sub" href="#fn-chip-10792">chip</a></li>
+    <li><a class="toc-link is-sub" href="#fn-segmentedControl-10793">segmentedControl</a></li>
+    <li><a class="toc-link is-sub" href="#fn-tabs-10794">tabs</a></li>
+    <li><a class="toc-link is-sub" href="#fn-modalLayer-10795">modalLayer</a></li>
+    <li><a class="toc-link is-sub" href="#fn-sheet-10796">sheet</a></li>
+    <li><a class="toc-link is-sub" href="#fn-toast-10797">toast</a></li>
+    <li><a class="toc-link is-sub" href="#fn-toggle-10798">toggle</a></li>
+    <li><a class="toc-link is-sub" href="#fn-toggle-10799">toggle</a></li>
+    <li><a class="toc-link is-sub" href="#fn-checkbox-10800">checkbox</a></li>
+    <li><a class="toc-link is-sub" href="#fn-checkbox-10801">checkbox</a></li>
+    <li><a class="toc-link is-sub" href="#fn-customCanvas-10802">customCanvas</a></li>
+    <li><a class="toc-link is-sub" href="#fn-slider-10803">slider</a></li>
+    <li><a class="toc-link is-sub" href="#fn-slider-10804">slider</a></li>
+    <li><a class="toc-link is-sub" href="#fn-dragHandle-10812">dragHandle</a></li>
+    <li><a class="toc-link is-sub" href="#fn-keyPressed-10813">keyPressed</a></li>
+    <li><a class="toc-link is-sub" href="#fn-fieldSubmitted-10814">fieldSubmitted</a></li>
+    <li><a class="toc-link is-sub" href="#fn-focusField-10815">focusField</a></li>
+    <li><a class="toc-link is-sub" href="#fn-textField-10816">textField</a></li>
+    <li><a class="toc-link is-sub" href="#fn-textField-10817">textField</a></li>
+    <li><a class="toc-link is-sub" href="#fn-textArea-10818">textArea</a></li>
+    <li><a class="toc-link is-sub" href="#fn-textArea-10819">textArea</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

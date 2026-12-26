@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.schema.Schema — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_core_schema.html">core.schema</a><span class="crumb-sep">/</span><span class="crumb-current">Schema</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_core_schema.html">← std.core.schema</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Schema</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">22</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-empty-267"><span class="nav-link-name">empty</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-from-268"><span class="nav-link-name">from</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-from-269"><span class="nav-link-name">from</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-from-270"><span class="nav-link-name">from</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-field-271"><span class="nav-link-name">field</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-field-272"><span class="nav-link-name">field</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-field-273"><span class="nav-link-name">field</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-omit-274"><span class="nav-link-name">omit</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pick-275"><span class="nav-link-name">pick</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-omitNamed-276"><span class="nav-link-name">omitNamed</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pickNamed-277"><span class="nav-link-name">pickNamed</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-rename-278"><span class="nav-link-name">rename</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-update-279"><span class="nav-link-name">update</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-filter-280"><span class="nav-link-name">filter</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-map-281"><span class="nav-link-name">map</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-concat-282"><span class="nav-link-name">concat</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-append-283"><span class="nav-link-name">append</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-publicOnly-284"><span class="nav-link-name">publicOnly</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-partial-285"><span class="nav-link-name">partial</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-required-286"><span class="nav-link-name">required</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-len-287"><span class="nav-link-name">len</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fields-288"><span class="nav-link-name">fields</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Functions (UCS)</span><span class="nav-group-count">8</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-fieldsOf-289"><span class="nav-link-name">fieldsOf</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-paramsOf-290"><span class="nav-link-name">paramsOf</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-Public-291"><span class="nav-link-name">Public</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-Pick-292"><span class="nav-link-name">Pick</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-Omit-293"><span class="nav-link-name">Omit</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-Partial-294"><span class="nav-link-name">Partial</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-Required-295"><span class="nav-link-name">Required</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-Params-296"><span class="nav-link-name">Params</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.core.schema</span><span class="nav-group-count">13</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_core_schema.enum.Visibility.html"><span class="nav-link-name">Visibility</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_schema.struct.CtVal.html"><span class="nav-link-name">CtVal</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_schema.enum.Default.html"><span class="nav-link-name">Default</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_schema.struct.FieldSpec.html"><span class="nav-link-name">FieldSpec</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_core_schema.struct.Schema.html"><span class="nav-link-name">Schema</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_schema.html#fn-fieldsOf-289"><span class="nav-link-name">fieldsOf</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_schema.html#fn-paramsOf-290"><span class="nav-link-name">paramsOf</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_schema.html#fn-Public-291"><span class="nav-link-name">Public</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_schema.html#fn-Pick-292"><span class="nav-link-name">Pick</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_schema.html#fn-Omit-293"><span class="nav-link-name">Omit</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_schema.html#fn-Partial-294"><span class="nav-link-name">Partial</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_schema.html#fn-Required-295"><span class="nav-link-name">Required</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_schema.html#fn-Params-296"><span class="nav-link-name">Params</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_core_schema.html">std.core.schema</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Schema</code></h1><a class="src-link" href="src/std_core_schema.html#L97" title="Jump to source (L97)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Schema</span> :: <span class="tok-kw">struct</span>.<span class="tok-kw">comptime</span>(<span class="tok-type">$Root</span>: <span class="tok-kw">type</span> = ())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Compile-time ordered list of <a href="std_core_schema.struct.FieldSpec.html"><code>FieldSpec</code></a> descriptors, optionally rooted at <code>Root</code> so <code>.omit(\.field)</code>, <code>.pick(\.field)</code>, <code>.update(\.field, ...)</code>, and <code>.rename(\.field, ...)</code> infer <code>Root</code> automatically without stringly-typed field names.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-266">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Schema</span>(<span class="tok-type">$Root</span>)</code><a class="anchor-link" href="#extend-266" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-empty-267">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>empty</code><a class="anchor-link" href="#fn-empty-267" aria-label="Link to empty">#</a></h4><a class="src-link" href="src/std_core_schema.html#L101-L102" title="Jump to source (L101)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">empty</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">Schema</span>(())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns an empty <code>Schema(())</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-from-268">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>from</code><a class="anchor-link" href="#fn-from-268" aria-label="Link to from">#</a></h4><a class="src-link" href="src/std_core_schema.html#L105-L106" title="Jump to source (L105)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">from</span> :: <span class="tok-kw">fn</span>(fields: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<a class="tok-type tok-link" href="std_core_schema.struct.FieldSpec.html">FieldSpec</a>)) -&gt; <span class="tok-type">Schema</span>(())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Builds a <code>Schema(())</code> from a slice/array of <a href="std_core_schema.struct.FieldSpec.html"><code>FieldSpec</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-from-269">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>from</code><a class="anchor-link" href="#fn-from-269" aria-label="Link to from">#</a></h4><a class="src-link" href="src/std_core_schema.html#L109-L110" title="Jump to source (L109)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">from</span> :: <span class="tok-kw">fn</span>(pairs: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>((<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, <span class="tok-kw">type</span>))) -&gt; <span class="tok-type">Schema</span>(())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Builds a <code>Schema(())</code> from <code>(name, type)</code> pairs.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-from-270">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>from</code><a class="anchor-link" href="#fn-from-270" aria-label="Link to from">#</a></h4><a class="src-link" href="src/std_core_schema.html#L113-L114" title="Jump to source (L113)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">from</span> :: <span class="tok-kw">fn</span>(triples: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>((<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, <span class="tok-kw">type</span>, <span class="tok-type">$V</span>))) -&gt; <span class="tok-type">Schema</span>(())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Builds a <code>Schema(())</code> from <code>(name, type, default)</code> triples.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-field-271">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>field</code><a class="anchor-link" href="#fn-field-271" aria-label="Link to field">#</a></h4><a class="src-link" href="src/std_core_schema.html#L117-L118" title="Jump to source (L117)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">field</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, <span class="tok-type">$T</span>: <span class="tok-kw">type</span>, mode: <a class="tok-type tok-link" href="std_core_reflection.enum.ParamMode.html">ParamMode</a> = .<span class="tok-kw">in</span>) -&gt; <span class="tok-type">Schema</span>(())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends a field <code>(name, T)</code> with optional passing <code>mode</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-field-272">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>field</code><a class="anchor-link" href="#fn-field-272" aria-label="Link to field">#</a></h4><a class="src-link" href="src/std_core_schema.html#L121-L122" title="Jump to source (L121)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">field</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">self</span>,
+    name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    <span class="tok-type">$T</span>: <span class="tok-kw">type</span>,
+    default: <span class="tok-type">T</span>,
+    mode: <a class="tok-type tok-link" href="std_core_reflection.enum.ParamMode.html">ParamMode</a> = .<span class="tok-kw">in</span>,
+) -&gt; <span class="tok-type">Schema</span>(())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends a field <code>(name, T)</code> with a type-checked compile-time default value <code>default</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-field-273">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>field</code><a class="anchor-link" href="#fn-field-273" aria-label="Link to field">#</a></h4><a class="src-link" href="src/std_core_schema.html#L125-L126" title="Jump to source (L125)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">field</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">self</span>,
+    name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    <span class="tok-type">$T</span>: <span class="tok-kw">type</span>,
+    defaultCode: <a class="tok-type tok-link" href="std_core_syntax.struct.Code.html">Code</a>,
+    mode: <a class="tok-type tok-link" href="std_core_reflection.enum.ParamMode.html">ParamMode</a> = .<span class="tok-kw">in</span>,
+) -&gt; <span class="tok-type">Schema</span>(())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends a field <code>(name, T)</code> with a quoted call-site default expression <code>defaultCode</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-omit-274">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>omit</code><a class="anchor-link" href="#fn-omit-274" aria-label="Link to omit">#</a></h4><a class="src-link" href="src/std_core_schema.html#L129-L130" title="Jump to source (L129)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">omit</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, ...<span class="tok-type">$keys</span>: <a class="tok-type tok-link" href="std_core_keypath.struct.FieldPath.html">FieldPath</a>(<span class="tok-type">Root</span>)) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Removes fields identified by <a href="std_core_keypath.struct.FieldPath.html"><code>FieldPath</code></a>s of <code>Root</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-pick-275">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pick</code><a class="anchor-link" href="#fn-pick-275" aria-label="Link to pick">#</a></h4><a class="src-link" href="src/std_core_schema.html#L133-L134" title="Jump to source (L133)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pick</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, ...<span class="tok-type">$keys</span>: <a class="tok-type tok-link" href="std_core_keypath.struct.FieldPath.html">FieldPath</a>(<span class="tok-type">Root</span>)) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Keeps only fields identified by <a href="std_core_keypath.struct.FieldPath.html"><code>FieldPath</code></a>s of <code>Root</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-omitNamed-276">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>omitNamed</code><a class="anchor-link" href="#fn-omitNamed-276" aria-label="Link to omitNamed">#</a></h4><a class="src-link" href="src/std_core_schema.html#L137-L138" title="Jump to source (L137)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">omitNamed</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, ...names: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-type">Schema</span>(())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Removes fields by string name.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-pickNamed-277">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pickNamed</code><a class="anchor-link" href="#fn-pickNamed-277" aria-label="Link to pickNamed">#</a></h4><a class="src-link" href="src/std_core_schema.html#L141-L142" title="Jump to source (L141)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pickNamed</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, ...names: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-type">Schema</span>(())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Keeps only fields matching the given string names.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-rename-278">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>rename</code><a class="anchor-link" href="#fn-rename-278" aria-label="Link to rename">#</a></h4><a class="src-link" href="src/std_core_schema.html#L145-L146" title="Jump to source (L145)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">rename</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, <span class="tok-type">$key</span>: <a class="tok-type tok-link" href="std_core_keypath.struct.FieldPath.html">FieldPath</a>(<span class="tok-type">Root</span>), to: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-type">Schema</span>(())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Renames a field identified by <a href="std_core_keypath.struct.FieldPath.html"><code>FieldPath</code></a> of <code>Root</code> to <code>to</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-update-279">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>update</code><a class="anchor-link" href="#fn-update-279" aria-label="Link to update">#</a></h4><a class="src-link" href="src/std_core_schema.html#L149-L150" title="Jump to source (L149)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">update</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">self</span>,
+    <span class="tok-type">$key</span>: <a class="tok-type tok-link" href="std_core_keypath.struct.FieldPath.html">FieldPath</a>(<span class="tok-type">Root</span>),
+    f: <span class="tok-kw">move</span> <span class="tok-kw">fn</span>.once(<a class="tok-type tok-link" href="std_core_schema.struct.FieldSpec.html">FieldSpec</a>) -&gt; <a class="tok-type tok-link" href="std_core_schema.struct.FieldSpec.html">FieldSpec</a>,
+) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Updates a single field identified by <a href="std_core_keypath.struct.FieldPath.html"><code>FieldPath</code></a> of <code>Root</code> via <code>f</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-filter-280">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>filter</code><a class="anchor-link" href="#fn-filter-280" aria-label="Link to filter">#</a></h4><a class="src-link" href="src/std_core_schema.html#L153-L154" title="Jump to source (L153)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">filter</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, pred: <span class="tok-kw">fn</span>(<a class="tok-type tok-link" href="std_core_schema.struct.FieldSpec.html">FieldSpec</a>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Keeps fields for which <code>pred</code> returns <code>true</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-map-281">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>map</code><a class="anchor-link" href="#fn-map-281" aria-label="Link to map">#</a></h4><a class="src-link" href="src/std_core_schema.html#L157-L158" title="Jump to source (L157)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">map</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, f: <span class="tok-kw">fn</span>(<a class="tok-type tok-link" href="std_core_schema.struct.FieldSpec.html">FieldSpec</a>) -&gt; <a class="tok-type tok-link" href="std_core_schema.struct.FieldSpec.html">FieldSpec</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Transforms each <a href="std_core_schema.struct.FieldSpec.html"><code>FieldSpec</code></a> via <code>f</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-concat-282">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>concat</code><a class="anchor-link" href="#fn-concat-282" aria-label="Link to concat">#</a></h4><a class="src-link" href="src/std_core_schema.html#L161-L162" title="Jump to source (L161)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">concat</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, other: <span class="tok-type">Schema</span>(<span class="tok-type">$Other</span>)) -&gt; <span class="tok-type">Schema</span>(())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Concatenates <code>other</code> after <code>self</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-append-283">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>append</code><a class="anchor-link" href="#fn-append-283" aria-label="Link to append">#</a></h4><a class="src-link" href="src/std_core_schema.html#L165-L166" title="Jump to source (L165)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">append</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, spec: <a class="tok-type tok-link" href="std_core_schema.struct.FieldSpec.html">FieldSpec</a>) -&gt; <span class="tok-type">Schema</span>(())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends a single <a href="std_core_schema.struct.FieldSpec.html"><code>FieldSpec</code></a> after <code>self</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-publicOnly-284">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>publicOnly</code><a class="anchor-link" href="#fn-publicOnly-284" aria-label="Link to publicOnly">#</a></h4><a class="src-link" href="src/std_core_schema.html#L169-L170" title="Jump to source (L169)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">publicOnly</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Keeps only fields with <a href="std_core_schema.enum.Visibility.html#variant-public"><code>Visibility.public</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-partial-285">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>partial</code><a class="anchor-link" href="#fn-partial-285" aria-label="Link to partial">#</a></h4><a class="src-link" href="src/std_core_schema.html#L173-L174" title="Jump to source (L173)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">partial</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Wraps every field's type in <code>Option(T)</code> with default <code>.none</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-required-286">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>required</code><a class="anchor-link" href="#fn-required-286" aria-label="Link to required">#</a></h4><a class="src-link" href="src/std_core_schema.html#L177-L178" title="Jump to source (L177)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">required</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Strips defaults from all fields.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-len-287">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>len</code><a class="anchor-link" href="#fn-len-287" aria-label="Link to len">#</a></h4><a class="src-link" href="src/std_core_schema.html#L181-L182" title="Jump to source (L181)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">len</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the number of fields in this schema.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fields-288">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fields</code><a class="anchor-link" href="#fn-fields-288" aria-label="Link to fields">#</a></h4><a class="src-link" href="src/std_core_schema.html#L185-L186" title="Jump to source (L185)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fields</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<a class="tok-type tok-link" href="std_core_schema.struct.FieldSpec.html">FieldSpec</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the underlying slice of <a href="std_core_schema.struct.FieldSpec.html"><code>FieldSpec</code></a> descriptors.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="ucs-functions">Functions (Universal Call &amp; Related)</div>
+<div class="ext-block ucs-block">
+<section class="item method-item ucs-item" id="ucs-fn-fieldsOf-289">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fieldsOf</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_core_schema.html#fn-fieldsOf-289">std.core.schema</a><a class="anchor-link" href="#ucs-fn-fieldsOf-289" aria-label="Link to fieldsOf">#</a></h4><a class="src-link" href="src/std_core_schema.html#L190-L191" title="Jump to source (L190)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fieldsOf</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <span class="tok-type">Schema</span>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Extracts the fields of a <code>struct</code> or named tuple type <code>T</code> as <code>Schema(T)</code>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-paramsOf-290">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>paramsOf</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_core_schema.html#fn-paramsOf-290">std.core.schema</a><a class="anchor-link" href="#ucs-fn-paramsOf-290" aria-label="Link to paramsOf">#</a></h4><a class="src-link" href="src/std_core_schema.html#L194-L195" title="Jump to source (L194)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">paramsOf</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$f</span>) -&gt; <span class="tok-type">Schema</span>(())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Extracts the parameters of function <code>f</code> (preserving names, types, modes, defaults) as <code>Schema(())</code>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-Public-291">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>Public</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_core_schema.html#fn-Public-291">std.core.schema</a><a class="anchor-link" href="#ucs-fn-Public-291" aria-label="Link to Public">#</a></h4><a class="src-link" href="src/std_core_schema.html#L198" title="Jump to source (L198)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Public</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <span class="tok-type">Schema</span>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a schema containing only the public fields of <code>T</code>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-Pick-292">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>Pick</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_core_schema.html#fn-Pick-292">std.core.schema</a><a class="anchor-link" href="#ucs-fn-Pick-292" aria-label="Link to Pick">#</a></h4><a class="src-link" href="src/std_core_schema.html#L201" title="Jump to source (L201)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Pick</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>, ...<span class="tok-type">$keys</span>: <a class="tok-type tok-link" href="std_core_keypath.struct.FieldPath.html">FieldPath</a>(<span class="tok-type">T</span>)) -&gt; <span class="tok-type">Schema</span>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a schema containing only the selected <a href="std_core_keypath.struct.FieldPath.html"><code>FieldPath</code></a>s of <code>T</code>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-Omit-293">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>Omit</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_core_schema.html#fn-Omit-293">std.core.schema</a><a class="anchor-link" href="#ucs-fn-Omit-293" aria-label="Link to Omit">#</a></h4><a class="src-link" href="src/std_core_schema.html#L204" title="Jump to source (L204)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Omit</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>, ...<span class="tok-type">$keys</span>: <a class="tok-type tok-link" href="std_core_keypath.struct.FieldPath.html">FieldPath</a>(<span class="tok-type">T</span>)) -&gt; <span class="tok-type">Schema</span>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a schema containing all fields of <code>T</code> except the selected <a href="std_core_keypath.struct.FieldPath.html"><code>FieldPath</code></a>s.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-Partial-294">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>Partial</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_core_schema.html#fn-Partial-294">std.core.schema</a><a class="anchor-link" href="#ucs-fn-Partial-294" aria-label="Link to Partial">#</a></h4><a class="src-link" href="src/std_core_schema.html#L207" title="Jump to source (L207)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Partial</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <span class="tok-type">Schema</span>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a schema where every field of <code>T</code> is wrapped in <code>Option(F)</code> with default <code>.none</code>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-Required-295">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>Required</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_core_schema.html#fn-Required-295">std.core.schema</a><a class="anchor-link" href="#ucs-fn-Required-295" aria-label="Link to Required">#</a></h4><a class="src-link" href="src/std_core_schema.html#L210" title="Jump to source (L210)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Required</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <span class="tok-type">Schema</span>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a schema containing all fields of <code>T</code> with defaults removed.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-Params-296">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>Params</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_core_schema.html#fn-Params-296">std.core.schema</a><a class="anchor-link" href="#ucs-fn-Params-296" aria-label="Link to Params">#</a></h4><a class="src-link" href="src/std_core_schema.html#L213" title="Jump to source (L213)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Params</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$f</span>) -&gt; <span class="tok-type">Schema</span>(())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the parameter schema of function <code>f</code> (preserving names, types, modes, and defaults).</p>
+  </div>
+</section>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

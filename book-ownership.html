@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ownership and modes — The Dark Guide</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-book">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="book.html">The Dark Guide</a><span class="crumb-sep">/</span><span class="crumb-current">Ownership and modes</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><a href="book.html">The Dark Guide</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="book-getting-started.html"><span class="nav-link-name">Getting started</span></a></li>
+    <li><a class="nav-link" href="book-lexical.html"><span class="nav-link-name">Comments, names and literals</span></a></li>
+    <li><a class="nav-link" href="book-variables.html"><span class="nav-link-name">Declarations, variables and constants</span></a></li>
+    <li><a class="nav-link" href="book-types.html"><span class="nav-link-name">Types, tuples and layout</span></a></li>
+    <li><a class="nav-link" href="book-integers.html"><span class="nav-link-name">Numbers</span></a></li>
+    <li><a class="nav-link" href="book-text.html"><span class="nav-link-name">Text and formatting</span></a></li>
+    <li><a class="nav-link" href="book-functions.html"><span class="nav-link-name">Functions</span></a></li>
+    <li><a class="nav-link" href="book-operators.html"><span class="nav-link-name">Operators</span></a></li>
+    <li><a class="nav-link" href="book-control-flow.html"><span class="nav-link-name">Conditions, ranges and jumps</span></a></li>
+    <li><a class="nav-link" href="book-loops.html"><span class="nav-link-name">Loops</span></a></li>
+    <li><a class="nav-link" href="book-patterns.html"><span class="nav-link-name">Pattern matching</span></a></li>
+    <li><a class="nav-link" href="book-structs.html"><span class="nav-link-name">Structs and methods</span></a></li>
+    <li><a class="nav-link" href="book-enums.html"><span class="nav-link-name">Enums</span></a></li>
+    <li><a class="nav-link" href="book-arrays.html"><span class="nav-link-name">Arrays, slices and tensors</span></a></li>
+    <li><a class="nav-link" href="book-collections.html"><span class="nav-link-name">Collections</span></a></li>
+    <li><a class="nav-link" href="book-iterators.html"><span class="nav-link-name">Optionals and coroutines</span></a></li>
+    <li><a class="nav-link" href="book-errors.html"><span class="nav-link-name">Error handling</span></a></li>
+    <li><a class="nav-link is-active" href="book-ownership.html"><span class="nav-link-name">Ownership and modes</span></a></li>
+    <li><a class="nav-link" href="book-generics.html"><span class="nav-link-name">Generics</span></a></li>
+    <li><a class="nav-link" href="book-traits.html"><span class="nav-link-name">Traits</span></a></li>
+    <li><a class="nav-link" href="book-closures.html"><span class="nav-link-name">Closures and function types</span></a></li>
+    <li><a class="nav-link" href="book-context.html"><span class="nav-link-name">The context and allocators</span></a></li>
+    <li><a class="nav-link" href="book-contracts.html"><span class="nav-link-name">Contracts</span></a></li>
+    <li><a class="nav-link" href="book-attributes.html"><span class="nav-link-name">Attributes</span></a></li>
+    <li><a class="nav-link" href="book-concurrency.html"><span class="nav-link-name">Threads and synchronisation</span></a></li>
+    <li><a class="nav-link" href="book-async.html"><span class="nav-link-name">Async</span></a></li>
+    <li><a class="nav-link" href="book-parallel.html"><span class="nav-link-name">Parallel loops</span></a></li>
+    <li><a class="nav-link" href="book-simd.html"><span class="nav-link-name">Vectors (SIMD)</span></a></li>
+    <li><a class="nav-link" href="book-gpu.html"><span class="nav-link-name">GPU</span></a></li>
+    <li><a class="nav-link" href="book-modules.html"><span class="nav-link-name">Modules and packages</span></a></li>
+    <li><a class="nav-link" href="book-testing.html"><span class="nav-link-name">Testing and documentation</span></a></li>
+    <li><a class="nav-link" href="book-ui-inspector.html"><span class="nav-link-name">Inspecting a UI</span></a></li>
+    <li><a class="nav-link" href="book-docs.html"><span class="nav-link-name">Documentation</span></a></li>
+    <li><a class="nav-link" href="book-ffi.html"><span class="nav-link-name">Calling other languages</span></a></li>
+    <li><a class="nav-link" href="book-unsafe.html"><span class="nav-link-name">Unsafe code</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="comptime.html">Compile time</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="comptime-run.html"><span class="nav-link-name">Running code at compile time</span></a></li>
+    <li><a class="nav-link" href="comptime-if.html"><span class="nav-link-name">Compile-time decisions</span></a></li>
+    <li><a class="nav-link" href="comptime-reflection.html"><span class="nav-link-name">Type information</span></a></li>
+    <li><a class="nav-link" href="comptime-extend.html"><span class="nav-link-name">Extending the language</span></a></li>
+    <li><a class="nav-link" href="comptime-rewrite.html"><span class="nav-link-name">Rewrite laws</span></a></li>
+    <li><a class="nav-link" href="comptime-code.html"><span class="nav-link-name">Code as a value</span></a></li>
+    <li><a class="nav-link" href="comptime-tokens.html"><span class="nav-link-name">Token streams</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="project.html">Projects and packages</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="project-build.html"><span class="nav-link-name">build.dk: the build script</span></a></li>
+    <li><a class="nav-link" href="project-interceptors.html"><span class="nav-link-name">Compiler messages</span></a></li>
+    <li><a class="nav-link" href="project-packages.html"><span class="nav-link-name">pkg.dk: library packages</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="tutorial.html">Tutorial</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="tutorial-1-setup.html"><span class="nav-link-name">1. Set up the project</span></a></li>
+    <li><a class="nav-link" href="tutorial-2-model.html"><span class="nav-link-name">2. Model a task</span></a></li>
+    <li><a class="nav-link" href="tutorial-3-list.html"><span class="nav-link-name">3. Keep a list</span></a></li>
+    <li><a class="nav-link" href="tutorial-4-change.html"><span class="nav-link-name">4. Change the list</span></a></li>
+    <li><a class="nav-link" href="tutorial-5-errors.html"><span class="nav-link-name">5. Handle mistakes</span></a></li>
+    <li><a class="nav-link" href="tutorial-6-tests.html"><span class="nav-link-name">6. Add tests</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="reference.html">Reference</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="ref-cheatsheet.html"><span class="nav-link-name">Cheat sheet</span></a></li>
+    <li><a class="nav-link" href="ref-commands.html"><span class="nav-link-name">Commands</span></a></li>
+    <li><a class="nav-link" href="std-overview.html"><span class="nav-link-name">A tour of the standard library</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="ir.html">The IR (DIL) →</a></div>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">The Dark Guide</div>
+<h1>Ownership and modes</h1>
+<p>Dark has values, not references, and no lifetimes to write. A parameter says how it is passed, and the call marks the argument wherever that changes its meaning.</p>
+<h2 class="book-heading" id="the-four-modes">The four modes</h2>
+<div class="table-wrap"><table><thead><tr><th>Mode</th><th>In the signature</th><th>At the call</th><th>The function may</th></tr></thead><tbody>
+<tr><td><code>in</code> (default)</td><td><code>x: T</code></td><td><code>f(x)</code></td><td>read</td></tr>
+<tr><td><code>inout</code></td><td><code>x: inout T</code></td><td><code>f(&amp;x)</code> or <code>f(inout x)</code></td><td>change it, exclusively</td></tr>
+<tr><td><code>out</code></td><td><code>x: out T</code></td><td><code>f(&amp;x)</code> or <code>f(out x)</code></td><td>fill it in</td></tr>
+<tr><td><code>move</code></td><td><code>x: move T</code></td><td><code>f(move x)</code></td><td>take ownership</td></tr>
+</tbody></table></div>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-kw">use</span> std.io.{ println }
+
+<span class="tok-fn">total</span> :: <span class="tok-kw">fn</span>(xs: <span class="tok-type">Vec</span>(<span class="tok-type">i64</span>)) -&gt; <span class="tok-type">i64</span> {
+    sum := <span class="tok-num">0i64</span>
+    <span class="tok-kw">for</span> x <span class="tok-kw">in</span> xs { sum += x }
+    <span class="tok-kw">return</span> sum
+}
+
+<span class="tok-fn">addOne</span> :: <span class="tok-kw">fn</span>(xs: <span class="tok-kw">inout</span> <span class="tok-type">Vec</span>(<span class="tok-type">i64</span>)) { xs.push(<span class="tok-num">1</span>) }
+
+<span class="tok-fn">consume</span> :: <span class="tok-kw">fn</span>(xs: <span class="tok-kw">move</span> <span class="tok-type">Vec</span>(<span class="tok-type">i64</span>)) -&gt; <span class="tok-type">usize</span> = xs.len()
+
+<span class="tok-fn">fill</span> :: <span class="tok-kw">fn</span>(n: <span class="tok-kw">out</span> <span class="tok-type">i64</span>) { n = <span class="tok-num">42</span> }
+
+<span class="tok-fn">main</span> :: <span class="tok-kw">fn</span>() {
+    numbers := <span class="tok-type">Vec</span>(<span class="tok-type">i64</span>).new()
+    addOne(&amp;numbers)
+    addOne(&amp;numbers)
+    println(f<span class="tok-str">&quot;{total(numbers)}&quot;</span>)
+    println(f<span class="tok-str">&quot;{consume(move numbers)}&quot;</span>)
+
+    answer: <span class="tok-type">i64</span>
+    fill(&amp;answer)
+    println(f<span class="tok-str">&quot;{answer}&quot;</span>)
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="code-wrap is-output"><pre><code class="lang-output">2
+2
+42</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="methods">Methods</h2>
+<p><code>self</code> takes its mode before its name: <code>fn(self)</code> reads, <code>fn(inout self)</code> changes, <code>fn(move self)</code> consumes. The receiver is never marked at the call.</p>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-kw">use</span> std.io.{ println }
+
+<span class="tok-type">Counter</span> :: <span class="tok-kw">struct</span> { n: <span class="tok-type">i64</span> }
+
+<span class="tok-kw">extend</span> <span class="tok-type">Counter</span> {
+    <span class="tok-fn">bump</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) { <span class="tok-kw">self</span>.n += <span class="tok-num">1</span> }
+    <span class="tok-fn">value</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">i64</span> = <span class="tok-kw">self</span>.n
+    <span class="tok-fn">finish</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-type">i64</span> = <span class="tok-kw">self</span>.n * <span class="tok-num">10</span>
+}
+
+<span class="tok-fn">main</span> :: <span class="tok-kw">fn</span>() {
+    c := <span class="tok-type">Counter</span>.{ n = <span class="tok-num">0</span> }
+    c.bump()
+    println(f<span class="tok-str">&quot;{c.value()} {c.finish()}&quot;</span>)
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="code-wrap is-output"><pre><code class="lang-output">1 10</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="exclusive-access">Exclusive access</h2>
+<p>An <code>inout</code> argument cannot be passed a second time in the same call.</p>
+<div class="code-wrap"><span class="code-badge" data-kind="error">compile-fail</span><pre><code class="lang-dark"><span class="tok-fn">two</span> :: <span class="tok-kw">fn</span>(a: <span class="tok-kw">inout</span> <span class="tok-type">i64</span>, b: <span class="tok-kw">inout</span> <span class="tok-type">i64</span>) {}
+
+<span class="tok-fn">main</span> :: <span class="tok-kw">fn</span>() {
+    x: <span class="tok-type">i64</span> = <span class="tok-num">1</span>
+    two(&amp;x, &amp;x)
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="code-wrap is-output"><pre><code class="lang-output">error[E166]: `x` is passed twice to `two`, including as an exclusive
+             (`inout`/`out`) argument
+   ├─[main.dk:5:1]
+   │
+ 5 | two(&amp;x, &amp;x)
+   ┆ ▲^^^^^^^^^^
+   ┆ │
+   │ │╭─ Note ───────────────────╮
+   │ ╰┤ `x` is passed here first │
+   │  ╰──────────────────────────╯
+   │
+   │
+   │ ╭─ Help ──────────────────────────────────────────────────────────────────╮
+   ╰─┤ an `inout` or `out` parameter requires exclusive access during the call │
+     │ pass it once, or pass a copy as the other argument                      │
+     ╰─────────────────────────────────────────────────────────────────────────╯</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="use-after-move">Use after move</h2>
+<p>A moved value is gone, and the compiler says where it went.</p>
+<div class="code-wrap"><span class="code-badge" data-kind="error">compile-fail</span><pre><code class="lang-dark"><span class="tok-fn">consume</span> :: <span class="tok-kw">fn</span>(v: <span class="tok-kw">move</span> <span class="tok-type">Vec</span>(<span class="tok-type">i64</span>)) {}
+
+<span class="tok-fn">main</span> :: <span class="tok-kw">fn</span>() {
+    v := <span class="tok-type">Vec</span>(<span class="tok-type">i64</span>).new()
+    consume(<span class="tok-kw">move</span> v)
+    v.push(<span class="tok-num">1</span>)
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="code-wrap is-output"><pre><code class="lang-output">error[E324]: use of moved value `v`
+   ├─[main.dk:6:1]
+   │
+ 6 | v.push(1)
+   ┆ ^ invalid parameter/argument mode here
+   ┆
+ 5 | consume(move v)
+   ┆         ~~~~ `v` was moved here
+   ┆
+   │
+   │ ╭─ Help ───────────────────────────────────────────────────────────────╮
+   ╰─┤ reassign `v` before using it again, or call `.clone()` before moving │
+     ╰──────────────────────────────────────────────────────────────────────╯</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="copy-and-move-types">Copy and move types</h2>
+<p>A struct or enum is copied on assignment when all its parts are, unless it says <code>: ~Copy</code> or has a <code>@drop</code> method. Types that own memory, such as <code>Vec</code> and <code>String</code>, are moved, and <code>clone()</code> makes an explicit second one. <code>: Copy</code> asserts that a type is copyable, and <code>: ~Move</code> pins a type whose address matters.</p>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-kw">use</span> std.io.{ println }
+
+<span class="tok-type">Point</span> :: <span class="tok-kw">struct</span> { x: <span class="tok-type">i64</span> }
+
+<span class="tok-fn">main</span> :: <span class="tok-kw">fn</span>() {
+    a := <span class="tok-type">Point</span>.{ x = <span class="tok-num">1</span> }
+    b := a
+    b.x = <span class="tok-num">2</span>
+    println(f<span class="tok-str">&quot;{a.x} {b.x}&quot;</span>)
+
+    xs: <span class="tok-type">Vec</span>(<span class="tok-type">i64</span>) = [<span class="tok-num">1</span>]
+    ys := xs.clone()
+    ys.push(<span class="tok-num">2</span>)
+    println(f<span class="tok-str">&quot;{xs.len()} {ys.len()}&quot;</span>)
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="code-wrap is-output"><pre><code class="lang-output">1 2
+1 2</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="code-wrap"><span class="code-badge" data-kind="error">compile-fail</span><pre><code class="lang-dark"><span class="tok-fn">main</span> :: <span class="tok-kw">fn</span>() {
+    xs: <span class="tok-type">Vec</span>(<span class="tok-type">i64</span>) = [<span class="tok-num">1</span>]
+    ys := xs
+    n := xs.len()
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="code-wrap is-output"><pre><code class="lang-output">error[E324]: use of moved value `xs`
+   ├─[main.dk:4:6]
+   │
+ 4 | n := xs.len()
+   ┆      ╍╍ invalid parameter/argument mode here
+   ┆
+ 3 | ys := xs
+   ┆ ~~ `xs` was moved here
+   ┆
+   │
+   │ ╭─ Help ────────────────────────────────────────────────────────────────╮
+   ╰─┤ reassign `xs` before using it again, or call `.clone()` before moving │
+     ╰───────────────────────────────────────────────────────────────────────╯</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="returning-a-part-of-a-value">Returning a part of a value</h2>
+<p>A function whose result is <code>-&gt; in T</code> or <code>-&gt; inout T</code> lends out a place inside its argument. It is valid while the source is not changed.</p>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-kw">use</span> std.io.{ println }
+
+<span class="tok-type">Pair</span> :: <span class="tok-kw">struct</span> { a: <span class="tok-type">i64</span>, b: <span class="tok-type">i64</span> }
+
+<span class="tok-kw">extend</span> <span class="tok-type">Pair</span> {
+    <span class="tok-fn">first</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-kw">inout</span> <span class="tok-type">i64</span> = <span class="tok-kw">self</span>.a
+}
+
+<span class="tok-fn">main</span> :: <span class="tok-kw">fn</span>() {
+    p := <span class="tok-type">Pair</span>.{ a = <span class="tok-num">1</span>, b = <span class="tok-num">2</span> }
+    p.first() += <span class="tok-num">10</span>
+    println(f<span class="tok-str">&quot;{p.a}&quot;</span>)
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="code-wrap is-output"><pre><code class="lang-output">11</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p><code>&amp;x</code> is a marker on an argument and never a value: there is no <code>y := &amp;x</code>. For a raw address, see <a href="book-unsafe.html">Unsafe</a>.</p>
+<h2 class="book-heading" id="memory-is-freed-for-you">Memory is freed for you</h2>
+<p>A value is dropped after its last use. There is no garbage collector. <code>dark file.dk --run main --fail-on-leaks</code> checks that nothing was left behind. A type can run code when it dies, see <a href="book-attributes.html">Attributes</a>.</p>
+
+      </article>
+      <nav class="prev-next" aria-label="Chapter pagination">
+  <a class="pager-card" href="book-errors.html"><span class="pager-dir">← Previous</span><span class="pager-label">Error handling</span></a>
+  <a class="pager-card is-next" href="book-generics.html"><span class="pager-dir">Next →</span><span class="pager-label">Generics</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#the-four-modes">The four modes</a></li>
+    <li><a class="toc-link" href="#methods">Methods</a></li>
+    <li><a class="toc-link" href="#exclusive-access">Exclusive access</a></li>
+    <li><a class="toc-link" href="#use-after-move">Use after move</a></li>
+    <li><a class="toc-link" href="#copy-and-move-types">Copy and move types</a></li>
+    <li><a class="toc-link" href="#returning-a-part-of-a-value">Returning a part of a value</a></li>
+    <li><a class="toc-link" href="#memory-is-freed-for-you">Memory is freed for you</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

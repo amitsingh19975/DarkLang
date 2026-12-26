@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>acc — IR operations</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-book">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="ops.html">IR operations</a><span class="crumb-sep">/</span><span class="crumb-current">acc</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><a href="ir.html">The IR guide</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="ir-getting-started.html"><span class="nav-link-name">Getting started with DIL</span></a></li>
+    <li><a class="nav-link" href="ir-syntax.html"><span class="nav-link-name">The two syntaxes</span></a></li>
+    <li><a class="nav-link" href="ir-values-and-types.html"><span class="nav-link-name">Values and types</span></a></li>
+    <li><a class="nav-link" href="ir-control-flow.html"><span class="nav-link-name">Control flow</span></a></li>
+    <li><a class="nav-link" href="ir-memory.html"><span class="nav-link-name">Memory</span></a></li>
+    <li><a class="nav-link" href="ir-attributes.html"><span class="nav-link-name">Attributes with a meaning</span></a></li>
+    <li><a class="nav-link" href="ir-passes.html"><span class="nav-link-name">Passes and pipelines</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="irref.html">IR reference</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="irref-overview.html"><span class="nav-link-name">DIL language reference</span></a></li>
+    <li><a class="nav-link" href="irref-lexical.html"><span class="nav-link-name">Lexical structure</span></a></li>
+    <li><a class="nav-link" href="irref-types.html"><span class="nav-link-name">Types</span></a></li>
+    <li><a class="nav-link" href="irref-attributes.html"><span class="nav-link-name">Attributes</span></a></li>
+    <li><a class="nav-link" href="irref-aliases.html"><span class="nav-link-name">Aliases</span></a></li>
+    <li><a class="nav-link" href="irref-operations.html"><span class="nav-link-name">Operations</span></a></li>
+    <li><a class="nav-link" href="irref-grammar.html"><span class="nav-link-name">Grammar</span></a></li>
+    <li><a class="nav-link" href="irref-affine.html"><span class="nav-link-name">Affine maps and sets</span></a></li>
+    <li><a class="nav-link" href="irref-panics.html"><span class="nav-link-name">Panics, format strings and capture tables</span></a></li>
+    <li><a class="nav-link" href="irref-generics.html"><span class="nav-link-name">Generics (rewrite)</span></a></li>
+    <li><a class="nav-link" href="irref-asm.html"><span class="nav-link-name">Inline assembly</span></a></li>
+    <li><a class="nav-link" href="irref-gpu.html"><span class="nav-link-name">GPU kernels</span></a></li>
+    <li><a class="nav-link" href="irref-stdlib.html"><span class="nav-link-name">The first dialects: <code>arith</code> and <code>func</code></span></a></li>
+    <li><a class="nav-link" href="irref-verify.html"><span class="nav-link-name">Checking and the standard pipeline</span></a></li>
+    <li><a class="nav-link" href="irref-verification.html"><span class="nav-link-name">Verification (design; phases 0 to 2 built, phase 3 started)</span></a></li>
+    <li><a class="nav-link" href="irref-declarative.html"><span class="nav-link-name">Declarative op descriptions</span></a></li>
+    <li><a class="nav-link" href="irref-dialects.html"><span class="nav-link-name">Writing a dialect</span></a></li>
+    <li><a class="nav-link" href="irref-builder.html"><span class="nav-link-name">The builder</span></a></li>
+    <li><a class="nav-link" href="irref-converter.html"><span class="nav-link-name">From text to IR: the converter</span></a></li>
+    <li><a class="nav-link" href="irref-recovery.html"><span class="nav-link-name">Error recovery</span></a></li>
+    <li><a class="nav-link" href="irref-testing.html"><span class="nav-link-name">Testing</span></a></li>
+    <li><a class="nav-link" href="irref-vm.html"><span class="nav-link-name">The VM</span></a></li>
+    <li><a class="nav-link" href="irref-jit.html"><span class="nav-link-name">The JIT</span></a></li>
+    <li><a class="nav-link" href="irref-differences.html"><span class="nav-link-name">Differences from MLIR, planned work, limits</span></a></li>
+    <li><a class="nav-link" href="irref-leftovers.html"><span class="nav-link-name">Leftovers: known limitations and caveats</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="ops.html">IR operations</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link is-active" href="op-acc.html"><span class="nav-link-name">acc</span></a></li>
+    <li><a class="nav-link" href="op-affine.html"><span class="nav-link-name">affine</span></a></li>
+    <li><a class="nav-link" href="op-amdgpu.html"><span class="nav-link-name">amdgpu</span></a></li>
+    <li><a class="nav-link" href="op-arith.html"><span class="nav-link-name">arith</span></a></li>
+    <li><a class="nav-link" href="op-arm_neon.html"><span class="nav-link-name">arm_neon</span></a></li>
+    <li><a class="nav-link" href="op-arm_sme.html"><span class="nav-link-name">arm_sme</span></a></li>
+    <li><a class="nav-link" href="op-arm_sve.html"><span class="nav-link-name">arm_sve</span></a></li>
+    <li><a class="nav-link" href="op-array.html"><span class="nav-link-name">array</span></a></li>
+    <li><a class="nav-link" href="op-asm.html"><span class="nav-link-name">asm</span></a></li>
+    <li><a class="nav-link" href="op-async.html"><span class="nav-link-name">async</span></a></li>
+    <li><a class="nav-link" href="op-bufferization.html"><span class="nav-link-name">bufferization</span></a></li>
+    <li><a class="nav-link" href="op-builtin.html"><span class="nav-link-name">builtin</span></a></li>
+    <li><a class="nav-link" href="op-cf.html"><span class="nav-link-name">cf</span></a></li>
+    <li><a class="nav-link" href="op-complex.html"><span class="nav-link-name">complex</span></a></li>
+    <li><a class="nav-link" href="op-contract.html"><span class="nav-link-name">contract</span></a></li>
+    <li><a class="nav-link" href="op-coro.html"><span class="nav-link-name">coro</span></a></li>
+    <li><a class="nav-link" href="op-dyn.html"><span class="nav-link-name">dyn</span></a></li>
+    <li><a class="nav-link" href="op-emitc.html"><span class="nav-link-name">emitc</span></a></li>
+    <li><a class="nav-link" href="op-func.html"><span class="nav-link-name">func</span></a></li>
+    <li><a class="nav-link" href="op-gen.html"><span class="nav-link-name">gen</span></a></li>
+    <li><a class="nav-link" href="op-gpu.html"><span class="nav-link-name">gpu</span></a></li>
+    <li><a class="nav-link" href="op-index.html"><span class="nav-link-name">index</span></a></li>
+    <li><a class="nav-link" href="op-irdl.html"><span class="nav-link-name">irdl</span></a></li>
+    <li><a class="nav-link" href="op-layout.html"><span class="nav-link-name">layout</span></a></li>
+    <li><a class="nav-link" href="op-linalg.html"><span class="nav-link-name">linalg</span></a></li>
+    <li><a class="nav-link" href="op-llvm.html"><span class="nav-link-name">llvm</span></a></li>
+    <li><a class="nav-link" href="op-math.html"><span class="nav-link-name">math</span></a></li>
+    <li><a class="nav-link" href="op-memref.html"><span class="nav-link-name">memref</span></a></li>
+    <li><a class="nav-link" href="op-mpi.html"><span class="nav-link-name">mpi</span></a></li>
+    <li><a class="nav-link" href="op-nvgpu.html"><span class="nav-link-name">nvgpu</span></a></li>
+    <li><a class="nav-link" href="op-nvvm.html"><span class="nav-link-name">nvvm</span></a></li>
+    <li><a class="nav-link" href="op-omp.html"><span class="nav-link-name">omp</span></a></li>
+    <li><a class="nav-link" href="op-pdl.html"><span class="nav-link-name">pdl</span></a></li>
+    <li><a class="nav-link" href="op-pdl_interp.html"><span class="nav-link-name">pdl_interp</span></a></li>
+    <li><a class="nav-link" href="op-quant.html"><span class="nav-link-name">quant</span></a></li>
+    <li><a class="nav-link" href="op-rewrite.html"><span class="nav-link-name">rewrite</span></a></li>
+    <li><a class="nav-link" href="op-rocdl.html"><span class="nav-link-name">rocdl</span></a></li>
+    <li><a class="nav-link" href="op-scf.html"><span class="nav-link-name">scf</span></a></li>
+    <li><a class="nav-link" href="op-shape.html"><span class="nav-link-name">shape</span></a></li>
+    <li><a class="nav-link" href="op-shard.html"><span class="nav-link-name">shard</span></a></li>
+    <li><a class="nav-link" href="op-smt.html"><span class="nav-link-name">smt</span></a></li>
+    <li><a class="nav-link" href="op-sparse_tensor.html"><span class="nav-link-name">sparse_tensor</span></a></li>
+    <li><a class="nav-link" href="op-spirv.html"><span class="nav-link-name">spirv</span></a></li>
+    <li><a class="nav-link" href="op-struct.html"><span class="nav-link-name">struct</span></a></li>
+    <li><a class="nav-link" href="op-target.html"><span class="nav-link-name">target</span></a></li>
+    <li><a class="nav-link" href="op-tensor.html"><span class="nav-link-name">tensor</span></a></li>
+    <li><a class="nav-link" href="op-tosa.html"><span class="nav-link-name">tosa</span></a></li>
+    <li><a class="nav-link" href="op-transform.html"><span class="nav-link-name">transform</span></a></li>
+    <li><a class="nav-link" href="op-type.html"><span class="nav-link-name">type</span></a></li>
+    <li><a class="nav-link" href="op-ub.html"><span class="nav-link-name">ub</span></a></li>
+    <li><a class="nav-link" href="op-vcix.html"><span class="nav-link-name">vcix</span></a></li>
+    <li><a class="nav-link" href="op-vector.html"><span class="nav-link-name">vector</span></a></li>
+    <li><a class="nav-link" href="op-wasmssa.html"><span class="nav-link-name">wasmssa</span></a></li>
+    <li><a class="nav-link" href="op-x86.html"><span class="nav-link-name">x86</span></a></li>
+    <li><a class="nav-link" href="op-xegpu.html"><span class="nav-link-name">xegpu</span></a></li>
+    <li><a class="nav-link" href="op-xevm.html"><span class="nav-link-name">xevm</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="book.html">The language →</a></div>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">IR operations</div>
+<h1>acc</h1>
+<p>OpenACC: directives that say which loops and data of a program run on an accelerator, mirrored from MLIR's <code>acc</code>.</p>
+<p>68 operations.</p>
+<h2 class="book-heading" id="acc-atomic-capture">acc.atomic.capture</h2>
+<p>Operands: <code>ifCond</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.atomic.capture&quot;</span>(%ifCond) : (type-of-ifCond) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-atomic-read">acc.atomic.read</h2>
+<p>Operands: <code>x,v,ifCond</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.atomic.read&quot;</span>(%x, %v, %ifCond) : (type-of-x, type-of-v, type-of-ifCond) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-atomic-update">acc.atomic.update</h2>
+<p>Operands: <code>x,ifCond</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.atomic.update&quot;</span>(%x, %ifCond) : (type-of-x, type-of-ifCond) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-atomic-write">acc.atomic.write</h2>
+<p>Operands: <code>x,expr,ifCond</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.atomic.write&quot;</span>(%x, %expr, %ifCond) : (type-of-x, type-of-expr, type-of-ifCond) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-attach">acc.attach</h2>
+<p>Operands: <code>var,varPtrPtr,bounds*,asyncOperands*</code></p>
+<p>Results: <code>accVar</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%accVar = <span class="tok-str">&quot;acc.attach&quot;</span>(%var, %varPtrPtr, %bounds*, %asyncOperands*) : (type-of-var, type-of-varPtrPtr, type-of-bounds*, type-of-asyncOperands*) -&gt; (type-of-accVar)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-bounds">acc.bounds</h2>
+<p>Operands: <code>lowerbound,upperbound,extent,sourceExtent,stride,startIdx</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;acc.bounds&quot;</span>(%lowerbound, %upperbound, %extent, %sourceExtent, %stride, %startIdx) : (type-of-lowerbound, type-of-upperbound, type-of-extent, type-of-sourceExtent, type-of-stride, type-of-startIdx) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-cache">acc.cache</h2>
+<p>Operands: <code>var,varPtrPtr,bounds*,asyncOperands*</code></p>
+<p>Results: <code>accVar</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%accVar = <span class="tok-str">&quot;acc.cache&quot;</span>(%var, %varPtrPtr, %bounds*, %asyncOperands*) : (type-of-var, type-of-varPtrPtr, type-of-bounds*, type-of-asyncOperands*) -&gt; (type-of-accVar)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-compute-region">acc.compute_region</h2>
+<p>Operands: <code>launchArgs*,inputArgs*,stream</code></p>
+<p>Results: <code>results*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results* = <span class="tok-str">&quot;acc.compute_region&quot;</span>(%launchArgs*, %inputArgs*, %stream) : (type-of-launchArgs*, type-of-inputArgs*, type-of-stream) -&gt; (type-of-results*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: isolated from above.</p>
+<h2 class="book-heading" id="acc-copyin">acc.copyin</h2>
+<p>Operands: <code>var,varPtrPtr,bounds*,asyncOperands*</code></p>
+<p>Results: <code>accVar</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%accVar = <span class="tok-str">&quot;acc.copyin&quot;</span>(%var, %varPtrPtr, %bounds*, %asyncOperands*) : (type-of-var, type-of-varPtrPtr, type-of-bounds*, type-of-asyncOperands*) -&gt; (type-of-accVar)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-copyout">acc.copyout</h2>
+<p>Operands: <code>accVar,var,bounds*,asyncOperands*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.copyout&quot;</span>(%accVar, %var, %bounds*, %asyncOperands*) : (type-of-accVar, type-of-var, type-of-bounds*, type-of-asyncOperands*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-create">acc.create</h2>
+<p>Operands: <code>var,varPtrPtr,bounds*,asyncOperands*</code></p>
+<p>Results: <code>accVar</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%accVar = <span class="tok-str">&quot;acc.create&quot;</span>(%var, %varPtrPtr, %bounds*, %asyncOperands*) : (type-of-var, type-of-varPtrPtr, type-of-bounds*, type-of-asyncOperands*) -&gt; (type-of-accVar)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-data">acc.data</h2>
+<p>Operands: <code>ifCond,asyncOperands*,waitOperands*,dataClauseOperands*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.data&quot;</span>(%ifCond, %asyncOperands*, %waitOperands*, %dataClauseOperands*) : (type-of-ifCond, type-of-asyncOperands*, type-of-waitOperands*, type-of-dataClauseOperands*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-declare">acc.declare</h2>
+<p>Operands: <code>dataClauseOperands*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.declare&quot;</span>(%dataClauseOperands*) : (type-of-dataClauseOperands*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-declare-device-resident">acc.declare_device_resident</h2>
+<p>Operands: <code>var,varPtrPtr,bounds*,asyncOperands*</code></p>
+<p>Results: <code>accVar</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%accVar = <span class="tok-str">&quot;acc.declare_device_resident&quot;</span>(%var, %varPtrPtr, %bounds*, %asyncOperands*) : (type-of-var, type-of-varPtrPtr, type-of-bounds*, type-of-asyncOperands*) -&gt; (type-of-accVar)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-declare-enter">acc.declare_enter</h2>
+<p>Operands: <code>dataClauseOperands*</code></p>
+<p>Results: <code>token</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%token = <span class="tok-str">&quot;acc.declare_enter&quot;</span>(%dataClauseOperands*) : (type-of-dataClauseOperands*) -&gt; (type-of-token)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-declare-exit">acc.declare_exit</h2>
+<p>Operands: <code>token,dataClauseOperands*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.declare_exit&quot;</span>(%token, %dataClauseOperands*) : (type-of-token, type-of-dataClauseOperands*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-declare-link">acc.declare_link</h2>
+<p>Operands: <code>var,varPtrPtr,bounds*,asyncOperands*</code></p>
+<p>Results: <code>accVar</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%accVar = <span class="tok-str">&quot;acc.declare_link&quot;</span>(%var, %varPtrPtr, %bounds*, %asyncOperands*) : (type-of-var, type-of-varPtrPtr, type-of-bounds*, type-of-asyncOperands*) -&gt; (type-of-accVar)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-delete">acc.delete</h2>
+<p>Operands: <code>accVar,bounds*,asyncOperands*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.delete&quot;</span>(%accVar, %bounds*, %asyncOperands*) : (type-of-accVar, type-of-bounds*, type-of-asyncOperands*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-detach">acc.detach</h2>
+<p>Operands: <code>accVar,bounds*,asyncOperands*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.detach&quot;</span>(%accVar, %bounds*, %asyncOperands*) : (type-of-accVar, type-of-bounds*, type-of-asyncOperands*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-deviceptr">acc.deviceptr</h2>
+<p>Operands: <code>var,varPtrPtr,bounds*,asyncOperands*</code></p>
+<p>Results: <code>accVar</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%accVar = <span class="tok-str">&quot;acc.deviceptr&quot;</span>(%var, %varPtrPtr, %bounds*, %asyncOperands*) : (type-of-var, type-of-varPtrPtr, type-of-bounds*, type-of-asyncOperands*) -&gt; (type-of-accVar)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-enter-data">acc.enter_data</h2>
+<p>Operands: <code>ifCond,asyncOperand,waitDevnum,waitOperands*,dataClauseOperands*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.enter_data&quot;</span>(%ifCond, %asyncOperand, %waitDevnum, %waitOperands*, %dataClauseOperands*) : (type-of-ifCond, type-of-asyncOperand, type-of-waitDevnum, type-of-waitOperands*, type-of-dataClauseOperands*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-exit-data">acc.exit_data</h2>
+<p>Operands: <code>ifCond,asyncOperand,waitDevnum,waitOperands*,dataClauseOperands*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.exit_data&quot;</span>(%ifCond, %asyncOperand, %waitDevnum, %waitOperands*, %dataClauseOperands*) : (type-of-ifCond, type-of-asyncOperand, type-of-waitDevnum, type-of-waitOperands*, type-of-dataClauseOperands*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-firstprivate">acc.firstprivate</h2>
+<p>Operands: <code>var,varPtrPtr,bounds*,asyncOperands*</code></p>
+<p>Results: <code>accVar</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%accVar = <span class="tok-str">&quot;acc.firstprivate&quot;</span>(%var, %varPtrPtr, %bounds*, %asyncOperands*) : (type-of-var, type-of-varPtrPtr, type-of-bounds*, type-of-asyncOperands*) -&gt; (type-of-accVar)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-firstprivate-recipe">acc.firstprivate.recipe</h2>
+<p><code>acc</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.firstprivate.recipe&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: isolated from above.</p>
+<h2 class="book-heading" id="acc-firstprivate-map">acc.firstprivate_map</h2>
+<p>Operands: <code>var,varPtrPtr,bounds*,asyncOperands*</code></p>
+<p>Results: <code>accVar</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%accVar = <span class="tok-str">&quot;acc.firstprivate_map&quot;</span>(%var, %varPtrPtr, %bounds*, %asyncOperands*) : (type-of-var, type-of-varPtrPtr, type-of-bounds*, type-of-asyncOperands*) -&gt; (type-of-accVar)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-get-extent">acc.get_extent</h2>
+<p>Operands: <code>bounds</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;acc.get_extent&quot;</span>(%bounds) : (type-of-bounds) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-get-lowerbound">acc.get_lowerbound</h2>
+<p>Operands: <code>bounds</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;acc.get_lowerbound&quot;</span>(%bounds) : (type-of-bounds) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-get-stride">acc.get_stride</h2>
+<p>Operands: <code>bounds</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;acc.get_stride&quot;</span>(%bounds) : (type-of-bounds) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-get-upperbound">acc.get_upperbound</h2>
+<p>Operands: <code>bounds</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;acc.get_upperbound&quot;</span>(%bounds) : (type-of-bounds) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-getdeviceptr">acc.getdeviceptr</h2>
+<p>Operands: <code>var,varPtrPtr,bounds*,asyncOperands*</code></p>
+<p>Results: <code>accVar</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%accVar = <span class="tok-str">&quot;acc.getdeviceptr&quot;</span>(%var, %varPtrPtr, %bounds*, %asyncOperands*) : (type-of-var, type-of-varPtrPtr, type-of-bounds*, type-of-asyncOperands*) -&gt; (type-of-accVar)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-global-ctor">acc.global_ctor</h2>
+<p><code>acc</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.global_ctor&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: isolated from above.</p>
+<h2 class="book-heading" id="acc-global-dtor">acc.global_dtor</h2>
+<p><code>acc</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.global_dtor&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: isolated from above.</p>
+<h2 class="book-heading" id="acc-gpu-shared-memory">acc.gpu_shared_memory</h2>
+<p>Operands: <code>dynamic_sizes*</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;acc.gpu_shared_memory&quot;</span>(%dynamic_sizes*) : (type-of-dynamic_sizes*) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-host-data">acc.host_data</h2>
+<p>Operands: <code>ifCond,dataClauseOperands*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.host_data&quot;</span>(%ifCond, %dataClauseOperands*) : (type-of-ifCond, type-of-dataClauseOperands*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-init">acc.init</h2>
+<p>Operands: <code>deviceNum,ifCond</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.init&quot;</span>(%deviceNum, %ifCond) : (type-of-deviceNum, type-of-ifCond) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-kernel-environment">acc.kernel_environment</h2>
+<p>Operands: <code>dataClauseOperands*,asyncOperand,waitDevnum,waitOperands*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.kernel_environment&quot;</span>(%dataClauseOperands*, %asyncOperand, %waitDevnum, %waitOperands*) : (type-of-dataClauseOperands*, type-of-asyncOperand, type-of-waitDevnum, type-of-waitOperands*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-kernels">acc.kernels</h2>
+<p>Operands: <code>asyncOperands*,waitOperands*,numGangs*,numWorkers*,vectorLength*,ifCond,selfCond,reductionOperands*,privateOperands*,firstprivateOperands*,dataClauseOperands*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.kernels&quot;</span>(%asyncOperands*, %waitOperands*, %numGangs*, %numWorkers*, %vectorLength*, %ifCond, %selfCond, %reductionOperands*, %privateOperands*, %firstprivateOperands*, %dataClauseOperands*) : (type-of-asyncOperands*, type-of-waitOperands*, type-of-numGangs*, type-of-numWorkers*, type-of-vectorLength*, type-of-ifCond, type-of-selfCond, type-of-reductionOperands*, type-of-privateOperands*, type-of-firstprivateOperands*, type-of-dataClauseOperands*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-loop">acc.loop</h2>
+<p>Operands: <code>lowerbound*,upperbound*,step*,gangOperands*,workerNumOperands*,vectorOperands*,tileOperands*,cacheOperands*,privateOperands*,firstprivateOperands*,reductionOperands*</code></p>
+<p>Results: <code>results*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%results* = <span class="tok-str">&quot;acc.loop&quot;</span>(%lowerbound*, %upperbound*, %step*, %gangOperands*, %workerNumOperands*, %vectorOperands*, %tileOperands*, %cacheOperands*, %privateOperands*, %firstprivateOperands*, %reductionOperands*) : (type-of-lowerbound*, type-of-upperbound*, type-of-step*, type-of-gangOperands*, type-of-workerNumOperands*, type-of-vectorOperands*, type-of-tileOperands*, type-of-cacheOperands*, type-of-privateOperands*, type-of-firstprivateOperands*, type-of-reductionOperands*) -&gt; (type-of-results*)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-map-info">acc.map_info</h2>
+<p>Operands: <code>var,varPtrPtr,desc,bounds*,size</code></p>
+<p>Results: <code>accVar</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%accVar = <span class="tok-str">&quot;acc.map_info&quot;</span>(%var, %varPtrPtr, %desc, %bounds*, %size) : (type-of-var, type-of-varPtrPtr, type-of-desc, type-of-bounds*, type-of-size) -&gt; (type-of-accVar)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-nocreate">acc.nocreate</h2>
+<p>Operands: <code>var,varPtrPtr,bounds*,asyncOperands*</code></p>
+<p>Results: <code>accVar</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%accVar = <span class="tok-str">&quot;acc.nocreate&quot;</span>(%var, %varPtrPtr, %bounds*, %asyncOperands*) : (type-of-var, type-of-varPtrPtr, type-of-bounds*, type-of-asyncOperands*) -&gt; (type-of-accVar)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-on-device">acc.on_device</h2>
+<p>Operands: <code>deviceType</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;acc.on_device&quot;</span>(%deviceType) : (type-of-deviceType) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-par-width">acc.par_width</h2>
+<p>Operands: <code>launchArg</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;acc.par_width&quot;</span>(%launchArg) : (type-of-launchArg) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-parallel">acc.parallel</h2>
+<p>Operands: <code>asyncOperands*,waitOperands*,numGangs*,numWorkers*,vectorLength*,ifCond,selfCond,reductionOperands*,privateOperands*,firstprivateOperands*,dataClauseOperands*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.parallel&quot;</span>(%asyncOperands*, %waitOperands*, %numGangs*, %numWorkers*, %vectorLength*, %ifCond, %selfCond, %reductionOperands*, %privateOperands*, %firstprivateOperands*, %dataClauseOperands*) : (type-of-asyncOperands*, type-of-waitOperands*, type-of-numGangs*, type-of-numWorkers*, type-of-vectorLength*, type-of-ifCond, type-of-selfCond, type-of-reductionOperands*, type-of-privateOperands*, type-of-firstprivateOperands*, type-of-dataClauseOperands*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-predicate-region">acc.predicate_region</h2>
+<p><code>acc</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.predicate_region&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-present">acc.present</h2>
+<p>Operands: <code>var,varPtrPtr,bounds*,asyncOperands*</code></p>
+<p>Results: <code>accVar</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%accVar = <span class="tok-str">&quot;acc.present&quot;</span>(%var, %varPtrPtr, %bounds*, %asyncOperands*) : (type-of-var, type-of-varPtrPtr, type-of-bounds*, type-of-asyncOperands*) -&gt; (type-of-accVar)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-private">acc.private</h2>
+<p>Operands: <code>var,varPtrPtr,bounds*,asyncOperands*</code></p>
+<p>Results: <code>accVar</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%accVar = <span class="tok-str">&quot;acc.private&quot;</span>(%var, %varPtrPtr, %bounds*, %asyncOperands*) : (type-of-var, type-of-varPtrPtr, type-of-bounds*, type-of-asyncOperands*) -&gt; (type-of-accVar)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-private-recipe">acc.private.recipe</h2>
+<p><code>acc</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.private.recipe&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: isolated from above.</p>
+<h2 class="book-heading" id="acc-private-local">acc.private_local</h2>
+<p>Operands: <code>privatized</code></p>
+<p>Results: <code>output</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%output = <span class="tok-str">&quot;acc.private_local&quot;</span>(%privatized) : (type-of-privatized) -&gt; (type-of-output)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-privatize">acc.privatize</h2>
+<p>Operands: <code>dynamicSizes*</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;acc.privatize&quot;</span>(%dynamicSizes*) : (type-of-dynamicSizes*) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-reduction">acc.reduction</h2>
+<p>Operands: <code>var,varPtrPtr,bounds*,asyncOperands*</code></p>
+<p>Results: <code>accVar</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%accVar = <span class="tok-str">&quot;acc.reduction&quot;</span>(%var, %varPtrPtr, %bounds*, %asyncOperands*) : (type-of-var, type-of-varPtrPtr, type-of-bounds*, type-of-asyncOperands*) -&gt; (type-of-accVar)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-reduction-recipe">acc.reduction.recipe</h2>
+<p><code>acc</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.reduction.recipe&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: isolated from above.</p>
+<h2 class="book-heading" id="acc-reduction-accumulate">acc.reduction_accumulate</h2>
+<p>Operands: <code>value,memref</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.reduction_accumulate&quot;</span>(%value, %memref) : (type-of-value, type-of-<span class="tok-type">memref</span>) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-reduction-accumulate-array">acc.reduction_accumulate_array</h2>
+<p>Operands: <code>memref,bounds</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.reduction_accumulate_array&quot;</span>(%memref, %bounds) : (type-of-<span class="tok-type">memref</span>, type-of-bounds) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-reduction-combine">acc.reduction_combine</h2>
+<p>Operands: <code>destMemref,srcMemref</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.reduction_combine&quot;</span>(%destMemref, %srcMemref) : (type-of-destMemref, type-of-srcMemref) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-reduction-combine-region">acc.reduction_combine_region</h2>
+<p>Operands: <code>destVar,srcVar</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.reduction_combine_region&quot;</span>(%destVar, %srcVar) : (type-of-destVar, type-of-srcVar) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-reduction-init">acc.reduction_init</h2>
+<p>Operands: <code>var,bounds*</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;acc.reduction_init&quot;</span>(%var, %bounds*) : (type-of-var, type-of-bounds*) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-routine">acc.routine</h2>
+<p><code>acc</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.routine&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: isolated from above.</p>
+<h2 class="book-heading" id="acc-serial">acc.serial</h2>
+<p>Operands: <code>asyncOperands*,waitOperands*,ifCond,selfCond,reductionOperands*,privateOperands*,firstprivateOperands*,dataClauseOperands*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.serial&quot;</span>(%asyncOperands*, %waitOperands*, %ifCond, %selfCond, %reductionOperands*, %privateOperands*, %firstprivateOperands*, %dataClauseOperands*) : (type-of-asyncOperands*, type-of-waitOperands*, type-of-ifCond, type-of-selfCond, type-of-reductionOperands*, type-of-privateOperands*, type-of-firstprivateOperands*, type-of-dataClauseOperands*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-set">acc.set</h2>
+<p>Operands: <code>defaultAsync,deviceNum,ifCond</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.set&quot;</span>(%defaultAsync, %deviceNum, %ifCond) : (type-of-defaultAsync, type-of-deviceNum, type-of-ifCond) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-shutdown">acc.shutdown</h2>
+<p>Operands: <code>deviceNum,ifCond</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.shutdown&quot;</span>(%deviceNum, %ifCond) : (type-of-deviceNum, type-of-ifCond) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-terminator">acc.terminator</h2>
+<p><code>acc</code> dialect operation.</p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.terminator&quot;</span>() : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+<h2 class="book-heading" id="acc-unwrap-private">acc.unwrap_private</h2>
+<p>Operands: <code>handle</code></p>
+<p>Results: <code>result</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%result = <span class="tok-str">&quot;acc.unwrap_private&quot;</span>(%handle) : (type-of-handle) -&gt; (type-of-result)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-update">acc.update</h2>
+<p>Operands: <code>ifCond,asyncOperands*,waitOperands*,dataClauseOperands*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.update&quot;</span>(%ifCond, %asyncOperands*, %waitOperands*, %dataClauseOperands*) : (type-of-ifCond, type-of-asyncOperands*, type-of-waitOperands*, type-of-dataClauseOperands*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-update-device">acc.update_device</h2>
+<p>Operands: <code>var,varPtrPtr,bounds*,asyncOperands*</code></p>
+<p>Results: <code>accVar</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%accVar = <span class="tok-str">&quot;acc.update_device&quot;</span>(%var, %varPtrPtr, %bounds*, %asyncOperands*) : (type-of-var, type-of-varPtrPtr, type-of-bounds*, type-of-asyncOperands*) -&gt; (type-of-accVar)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-update-host">acc.update_host</h2>
+<p>Operands: <code>accVar,var,bounds*,asyncOperands*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.update_host&quot;</span>(%accVar, %var, %bounds*, %asyncOperands*) : (type-of-accVar, type-of-var, type-of-bounds*, type-of-asyncOperands*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-use-device">acc.use_device</h2>
+<p>Operands: <code>var,varPtrPtr,bounds*,asyncOperands*</code></p>
+<p>Results: <code>accVar</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil">%accVar = <span class="tok-str">&quot;acc.use_device&quot;</span>(%var, %varPtrPtr, %bounds*, %asyncOperands*) : (type-of-var, type-of-varPtrPtr, type-of-bounds*, type-of-asyncOperands*) -&gt; (type-of-accVar)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-wait">acc.wait</h2>
+<p>Operands: <code>waitOperands*,asyncOperand,waitDevnum,ifCond</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.wait&quot;</span>(%waitOperands*, %asyncOperand, %waitDevnum, %ifCond) : (type-of-waitOperands*, type-of-asyncOperand, type-of-waitDevnum, type-of-ifCond) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="acc-yield">acc.yield</h2>
+<p>Operands: <code>operands*</code></p>
+<p>Generic form:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-str">&quot;acc.yield&quot;</span>(%operands*) : (type-of-operands*) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Flags: terminator.</p>
+
+      </article>
+      <nav class="prev-next" aria-label="Chapter pagination">
+  <a class="pager-card is-next" href="op-affine.html"><span class="pager-dir">Next →</span><span class="pager-label">affine</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#acc-atomic-capture">acc.atomic.capture</a></li>
+    <li><a class="toc-link" href="#acc-atomic-read">acc.atomic.read</a></li>
+    <li><a class="toc-link" href="#acc-atomic-update">acc.atomic.update</a></li>
+    <li><a class="toc-link" href="#acc-atomic-write">acc.atomic.write</a></li>
+    <li><a class="toc-link" href="#acc-attach">acc.attach</a></li>
+    <li><a class="toc-link" href="#acc-bounds">acc.bounds</a></li>
+    <li><a class="toc-link" href="#acc-cache">acc.cache</a></li>
+    <li><a class="toc-link" href="#acc-compute-region">acc.compute_region</a></li>
+    <li><a class="toc-link" href="#acc-copyin">acc.copyin</a></li>
+    <li><a class="toc-link" href="#acc-copyout">acc.copyout</a></li>
+    <li><a class="toc-link" href="#acc-create">acc.create</a></li>
+    <li><a class="toc-link" href="#acc-data">acc.data</a></li>
+    <li><a class="toc-link" href="#acc-declare">acc.declare</a></li>
+    <li><a class="toc-link" href="#acc-declare-device-resident">acc.declare_device_resident</a></li>
+    <li><a class="toc-link" href="#acc-declare-enter">acc.declare_enter</a></li>
+    <li><a class="toc-link" href="#acc-declare-exit">acc.declare_exit</a></li>
+    <li><a class="toc-link" href="#acc-declare-link">acc.declare_link</a></li>
+    <li><a class="toc-link" href="#acc-delete">acc.delete</a></li>
+    <li><a class="toc-link" href="#acc-detach">acc.detach</a></li>
+    <li><a class="toc-link" href="#acc-deviceptr">acc.deviceptr</a></li>
+    <li><a class="toc-link" href="#acc-enter-data">acc.enter_data</a></li>
+    <li><a class="toc-link" href="#acc-exit-data">acc.exit_data</a></li>
+    <li><a class="toc-link" href="#acc-firstprivate">acc.firstprivate</a></li>
+    <li><a class="toc-link" href="#acc-firstprivate-recipe">acc.firstprivate.recipe</a></li>
+    <li><a class="toc-link" href="#acc-firstprivate-map">acc.firstprivate_map</a></li>
+    <li><a class="toc-link" href="#acc-get-extent">acc.get_extent</a></li>
+    <li><a class="toc-link" href="#acc-get-lowerbound">acc.get_lowerbound</a></li>
+    <li><a class="toc-link" href="#acc-get-stride">acc.get_stride</a></li>
+    <li><a class="toc-link" href="#acc-get-upperbound">acc.get_upperbound</a></li>
+    <li><a class="toc-link" href="#acc-getdeviceptr">acc.getdeviceptr</a></li>
+    <li><a class="toc-link" href="#acc-global-ctor">acc.global_ctor</a></li>
+    <li><a class="toc-link" href="#acc-global-dtor">acc.global_dtor</a></li>
+    <li><a class="toc-link" href="#acc-gpu-shared-memory">acc.gpu_shared_memory</a></li>
+    <li><a class="toc-link" href="#acc-host-data">acc.host_data</a></li>
+    <li><a class="toc-link" href="#acc-init">acc.init</a></li>
+    <li><a class="toc-link" href="#acc-kernel-environment">acc.kernel_environment</a></li>
+    <li><a class="toc-link" href="#acc-kernels">acc.kernels</a></li>
+    <li><a class="toc-link" href="#acc-loop">acc.loop</a></li>
+    <li><a class="toc-link" href="#acc-map-info">acc.map_info</a></li>
+    <li><a class="toc-link" href="#acc-nocreate">acc.nocreate</a></li>
+    <li><a class="toc-link" href="#acc-on-device">acc.on_device</a></li>
+    <li><a class="toc-link" href="#acc-par-width">acc.par_width</a></li>
+    <li><a class="toc-link" href="#acc-parallel">acc.parallel</a></li>
+    <li><a class="toc-link" href="#acc-predicate-region">acc.predicate_region</a></li>
+    <li><a class="toc-link" href="#acc-present">acc.present</a></li>
+    <li><a class="toc-link" href="#acc-private">acc.private</a></li>
+    <li><a class="toc-link" href="#acc-private-recipe">acc.private.recipe</a></li>
+    <li><a class="toc-link" href="#acc-private-local">acc.private_local</a></li>
+    <li><a class="toc-link" href="#acc-privatize">acc.privatize</a></li>
+    <li><a class="toc-link" href="#acc-reduction">acc.reduction</a></li>
+    <li><a class="toc-link" href="#acc-reduction-recipe">acc.reduction.recipe</a></li>
+    <li><a class="toc-link" href="#acc-reduction-accumulate">acc.reduction_accumulate</a></li>
+    <li><a class="toc-link" href="#acc-reduction-accumulate-array">acc.reduction_accumulate_array</a></li>
+    <li><a class="toc-link" href="#acc-reduction-combine">acc.reduction_combine</a></li>
+    <li><a class="toc-link" href="#acc-reduction-combine-region">acc.reduction_combine_region</a></li>
+    <li><a class="toc-link" href="#acc-reduction-init">acc.reduction_init</a></li>
+    <li><a class="toc-link" href="#acc-routine">acc.routine</a></li>
+    <li><a class="toc-link" href="#acc-serial">acc.serial</a></li>
+    <li><a class="toc-link" href="#acc-set">acc.set</a></li>
+    <li><a class="toc-link" href="#acc-shutdown">acc.shutdown</a></li>
+    <li><a class="toc-link" href="#acc-terminator">acc.terminator</a></li>
+    <li><a class="toc-link" href="#acc-unwrap-private">acc.unwrap_private</a></li>
+    <li><a class="toc-link" href="#acc-update">acc.update</a></li>
+    <li><a class="toc-link" href="#acc-update-device">acc.update_device</a></li>
+    <li><a class="toc-link" href="#acc-update-host">acc.update_host</a></li>
+    <li><a class="toc-link" href="#acc-use-device">acc.use_device</a></li>
+    <li><a class="toc-link" href="#acc-wait">acc.wait</a></li>
+    <li><a class="toc-link" href="#acc-yield">acc.yield</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

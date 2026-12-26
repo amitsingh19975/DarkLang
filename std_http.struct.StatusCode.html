@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.http.StatusCode — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_http.html">http</a><span class="crumb-sep">/</span><span class="crumb-current">StatusCode</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_http.html">← std.http</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>StatusCode</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-code"><span class="nav-link-name">code</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">28</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-ok-6841"><span class="nav-link-name">ok</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-created-6842"><span class="nav-link-name">created</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-accepted-6843"><span class="nav-link-name">accepted</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-noContent-6844"><span class="nav-link-name">noContent</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-movedPermanently-6845"><span class="nav-link-name">movedPermanently</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-found-6846"><span class="nav-link-name">found</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-notModified-6847"><span class="nav-link-name">notModified</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-temporaryRedirect-6848"><span class="nav-link-name">temporaryRedirect</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-permanentRedirect-6849"><span class="nav-link-name">permanentRedirect</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-badRequest-6850"><span class="nav-link-name">badRequest</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-unauthorized-6851"><span class="nav-link-name">unauthorized</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-forbidden-6852"><span class="nav-link-name">forbidden</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-notFound-6853"><span class="nav-link-name">notFound</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-methodNotAllowed-6854"><span class="nav-link-name">methodNotAllowed</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-conflict-6855"><span class="nav-link-name">conflict</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-payloadTooLarge-6856"><span class="nav-link-name">payloadTooLarge</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-tooManyRequests-6857"><span class="nav-link-name">tooManyRequests</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-internalServerError-6858"><span class="nav-link-name">internalServerError</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-notImplemented-6859"><span class="nav-link-name">notImplemented</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-badGateway-6860"><span class="nav-link-name">badGateway</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-serviceUnavailable-6861"><span class="nav-link-name">serviceUnavailable</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-new-6862"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isInformational-6863"><span class="nav-link-name">isInformational</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isSuccess-6864"><span class="nav-link-name">isSuccess</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isRedirection-6865"><span class="nav-link-name">isRedirection</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isClientError-6866"><span class="nav-link-name">isClientError</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isServerError-6867"><span class="nav-link-name">isServerError</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-reasonPhrase-6868"><span class="nav-link-name">reasonPhrase</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-6838"><span class="nav-link-name">PartialEq</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-6838"><span class="nav-link-name">Eq</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.http</span><span class="nav-group-count">18</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_http.html#const-MAX_HEADER_BYTES-6823"><span class="nav-link-name">MAX_HEADER_BYTES</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_http.html#const-MAX_HEADERS-6824"><span class="nav-link-name">MAX_HEADERS</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_http.html#const-MAX_BODY_BYTES-6825"><span class="nav-link-name">MAX_BODY_BYTES</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_http.enum.HttpError.html"><span class="nav-link-name">HttpError</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_http.enum.Method.html"><span class="nav-link-name">Method</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link is-current" href="std_http.struct.StatusCode.html"><span class="nav-link-name">StatusCode</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_http.struct.Header.html"><span class="nav-link-name">Header</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_http.struct.Headers.html"><span class="nav-link-name">Headers</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_http.struct.Url.html"><span class="nav-link-name">Url</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_http.struct.Request.html"><span class="nav-link-name">Request</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_http.struct.Response.html"><span class="nav-link-name">Response</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_http.html#fn-serializeRequest-6911"><span class="nav-link-name">serializeRequest</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_http.html#fn-serializeResponse-6912"><span class="nav-link-name">serializeResponse</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_http.html#fn-send-70799"><span class="nav-link-name">send</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_http.html#fn-get-70800"><span class="nav-link-name">get</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_http.html#fn-post-70801"><span class="nav-link-name">post</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_http.struct.Client.html"><span class="nav-link-name">Client</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_http.struct.Server.html"><span class="nav-link-name">Server</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_http.html">std.http</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>StatusCode</code></h1><a class="src-link" href="src/std_http.html#L187-L190" title="Jump to source (L187)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">StatusCode</span> :: <span class="tok-kw">struct</span> {
+    code: <span class="tok-type">u16</span>,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Three-digit HTTP status code (e.g. <code>200 OK</code>, <code>404 Not Found</code>).</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="field-code"><td class="col-name"><code>code</code></td><td class="col-type"><code><span class="tok-type">u16</span></code></td><td class="col-desc">Numeric HTTP status code (<code>100..=599</code>).</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-6840">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">StatusCode</span></code><a class="anchor-link" href="#extend-6840" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-ok-6841">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>ok</code><a class="anchor-link" href="#fn-ok-6841" aria-label="Link to ok">#</a></h4><a class="src-link" href="src/std_http.html#L199-L200" title="Jump to source (L199)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">ok</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>200 OK</code></p>
+  </div>
+</section>
+<section class="item method-item" id="fn-created-6842">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>created</code><a class="anchor-link" href="#fn-created-6842" aria-label="Link to created">#</a></h4><a class="src-link" href="src/std_http.html#L202-L203" title="Jump to source (L202)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">created</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>201 Created</code></p>
+  </div>
+</section>
+<section class="item method-item" id="fn-accepted-6843">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>accepted</code><a class="anchor-link" href="#fn-accepted-6843" aria-label="Link to accepted">#</a></h4><a class="src-link" href="src/std_http.html#L205-L206" title="Jump to source (L205)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">accepted</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>202 Accepted</code></p>
+  </div>
+</section>
+<section class="item method-item" id="fn-noContent-6844">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>noContent</code><a class="anchor-link" href="#fn-noContent-6844" aria-label="Link to noContent">#</a></h4><a class="src-link" href="src/std_http.html#L208-L209" title="Jump to source (L208)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">noContent</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>204 No Content</code></p>
+  </div>
+</section>
+<section class="item method-item" id="fn-movedPermanently-6845">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>movedPermanently</code><a class="anchor-link" href="#fn-movedPermanently-6845" aria-label="Link to movedPermanently">#</a></h4><a class="src-link" href="src/std_http.html#L211-L212" title="Jump to source (L211)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">movedPermanently</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>301 Moved Permanently</code></p>
+  </div>
+</section>
+<section class="item method-item" id="fn-found-6846">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>found</code><a class="anchor-link" href="#fn-found-6846" aria-label="Link to found">#</a></h4><a class="src-link" href="src/std_http.html#L214-L215" title="Jump to source (L214)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">found</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>302 Found</code></p>
+  </div>
+</section>
+<section class="item method-item" id="fn-notModified-6847">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>notModified</code><a class="anchor-link" href="#fn-notModified-6847" aria-label="Link to notModified">#</a></h4><a class="src-link" href="src/std_http.html#L217-L218" title="Jump to source (L217)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">notModified</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>304 Not Modified</code></p>
+  </div>
+</section>
+<section class="item method-item" id="fn-temporaryRedirect-6848">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>temporaryRedirect</code><a class="anchor-link" href="#fn-temporaryRedirect-6848" aria-label="Link to temporaryRedirect">#</a></h4><a class="src-link" href="src/std_http.html#L220-L221" title="Jump to source (L220)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">temporaryRedirect</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>307 Temporary Redirect</code></p>
+  </div>
+</section>
+<section class="item method-item" id="fn-permanentRedirect-6849">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>permanentRedirect</code><a class="anchor-link" href="#fn-permanentRedirect-6849" aria-label="Link to permanentRedirect">#</a></h4><a class="src-link" href="src/std_http.html#L223-L224" title="Jump to source (L223)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">permanentRedirect</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>308 Permanent Redirect</code></p>
+  </div>
+</section>
+<section class="item method-item" id="fn-badRequest-6850">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>badRequest</code><a class="anchor-link" href="#fn-badRequest-6850" aria-label="Link to badRequest">#</a></h4><a class="src-link" href="src/std_http.html#L226-L227" title="Jump to source (L226)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">badRequest</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>400 Bad Request</code></p>
+  </div>
+</section>
+<section class="item method-item" id="fn-unauthorized-6851">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>unauthorized</code><a class="anchor-link" href="#fn-unauthorized-6851" aria-label="Link to unauthorized">#</a></h4><a class="src-link" href="src/std_http.html#L229-L230" title="Jump to source (L229)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">unauthorized</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>401 Unauthorized</code></p>
+  </div>
+</section>
+<section class="item method-item" id="fn-forbidden-6852">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>forbidden</code><a class="anchor-link" href="#fn-forbidden-6852" aria-label="Link to forbidden">#</a></h4><a class="src-link" href="src/std_http.html#L232-L233" title="Jump to source (L232)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">forbidden</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>403 Forbidden</code></p>
+  </div>
+</section>
+<section class="item method-item" id="fn-notFound-6853">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>notFound</code><a class="anchor-link" href="#fn-notFound-6853" aria-label="Link to notFound">#</a></h4><a class="src-link" href="src/std_http.html#L235-L236" title="Jump to source (L235)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">notFound</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>404 Not Found</code></p>
+  </div>
+</section>
+<section class="item method-item" id="fn-methodNotAllowed-6854">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>methodNotAllowed</code><a class="anchor-link" href="#fn-methodNotAllowed-6854" aria-label="Link to methodNotAllowed">#</a></h4><a class="src-link" href="src/std_http.html#L238-L239" title="Jump to source (L238)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">methodNotAllowed</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>405 Method Not Allowed</code></p>
+  </div>
+</section>
+<section class="item method-item" id="fn-conflict-6855">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>conflict</code><a class="anchor-link" href="#fn-conflict-6855" aria-label="Link to conflict">#</a></h4><a class="src-link" href="src/std_http.html#L241-L242" title="Jump to source (L241)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">conflict</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>409 Conflict</code></p>
+  </div>
+</section>
+<section class="item method-item" id="fn-payloadTooLarge-6856">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>payloadTooLarge</code><a class="anchor-link" href="#fn-payloadTooLarge-6856" aria-label="Link to payloadTooLarge">#</a></h4><a class="src-link" href="src/std_http.html#L244-L245" title="Jump to source (L244)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">payloadTooLarge</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>413 Payload Too Large</code></p>
+  </div>
+</section>
+<section class="item method-item" id="fn-tooManyRequests-6857">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tooManyRequests</code><a class="anchor-link" href="#fn-tooManyRequests-6857" aria-label="Link to tooManyRequests">#</a></h4><a class="src-link" href="src/std_http.html#L247-L248" title="Jump to source (L247)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tooManyRequests</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>429 Too Many Requests</code></p>
+  </div>
+</section>
+<section class="item method-item" id="fn-internalServerError-6858">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>internalServerError</code><a class="anchor-link" href="#fn-internalServerError-6858" aria-label="Link to internalServerError">#</a></h4><a class="src-link" href="src/std_http.html#L250-L251" title="Jump to source (L250)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">internalServerError</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>500 Internal Server Error</code></p>
+  </div>
+</section>
+<section class="item method-item" id="fn-notImplemented-6859">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>notImplemented</code><a class="anchor-link" href="#fn-notImplemented-6859" aria-label="Link to notImplemented">#</a></h4><a class="src-link" href="src/std_http.html#L253-L254" title="Jump to source (L253)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">notImplemented</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>501 Not Implemented</code></p>
+  </div>
+</section>
+<section class="item method-item" id="fn-badGateway-6860">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>badGateway</code><a class="anchor-link" href="#fn-badGateway-6860" aria-label="Link to badGateway">#</a></h4><a class="src-link" href="src/std_http.html#L256-L257" title="Jump to source (L256)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">badGateway</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>502 Bad Gateway</code></p>
+  </div>
+</section>
+<section class="item method-item" id="fn-serviceUnavailable-6861">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>serviceUnavailable</code><a class="anchor-link" href="#fn-serviceUnavailable-6861" aria-label="Link to serviceUnavailable">#</a></h4><a class="src-link" href="src/std_http.html#L259-L260" title="Jump to source (L259)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">serviceUnavailable</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>503 Service Unavailable</code></p>
+  </div>
+</section>
+<section class="item method-item" id="fn-new-6862">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-6862" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_http.html#L263-L264" title="Jump to source (L263)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>(code: <span class="tok-type">u16</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs a <a href="#main-content"><code>StatusCode</code></a> from a raw numeric status <code>code</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isInformational-6863">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isInformational</code><a class="anchor-link" href="#fn-isInformational-6863" aria-label="Link to isInformational">#</a></h4><a class="src-link" href="src/std_http.html#L267-L268" title="Jump to source (L267)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isInformational</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> for <code>1xx</code> informational status codes.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isSuccess-6864">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isSuccess</code><a class="anchor-link" href="#fn-isSuccess-6864" aria-label="Link to isSuccess">#</a></h4><a class="src-link" href="src/std_http.html#L271-L272" title="Jump to source (L271)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isSuccess</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> for <code>2xx</code> success status codes.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isRedirection-6865">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isRedirection</code><a class="anchor-link" href="#fn-isRedirection-6865" aria-label="Link to isRedirection">#</a></h4><a class="src-link" href="src/std_http.html#L275-L276" title="Jump to source (L275)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isRedirection</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> for <code>3xx</code> redirection status codes.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isClientError-6866">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isClientError</code><a class="anchor-link" href="#fn-isClientError-6866" aria-label="Link to isClientError">#</a></h4><a class="src-link" href="src/std_http.html#L279-L280" title="Jump to source (L279)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isClientError</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> for <code>4xx</code> client error status codes.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isServerError-6867">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isServerError</code><a class="anchor-link" href="#fn-isServerError-6867" aria-label="Link to isServerError">#</a></h4><a class="src-link" href="src/std_http.html#L283-L284" title="Jump to source (L283)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isServerError</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> for <code>5xx</code> server error status codes.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-reasonPhrase-6868">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>reasonPhrase</code><a class="anchor-link" href="#fn-reasonPhrase-6868" aria-label="Link to reasonPhrase">#</a></h4><a class="src-link" href="src/std_http.html#L287-L310" title="Jump to source (L287)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">reasonPhrase</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the standard HTTP/1.1 reason phrase for this status code.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-6838">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">StatusCode</span>: <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>, <a class="tok-type tok-link" href="std_core_cmp.trait.Eq.html">Eq</a></code> <a class="origin-pill is-trait" href="std_core_cmp.trait.PartialEq.html">trait PartialEq</a><a class="anchor-link" href="#extend-6838" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-eq-6839">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>eq</code><a class="anchor-link" href="#fn-eq-6839" aria-label="Link to eq">#</a></h4><a class="src-link" href="src/std_http.html#L193-L194" title="Jump to source (L193)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">eq</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-6838">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">StatusCode</span>: <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>, <a class="tok-type tok-link" href="std_core_cmp.trait.Eq.html">Eq</a></code> <a class="origin-pill is-trait" href="std_core_cmp.trait.Eq.html">trait Eq</a><a class="anchor-link" href="#extend-6838" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-eq-6839">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>eq</code><a class="anchor-link" href="#fn-eq-6839" aria-label="Link to eq">#</a></h4><a class="src-link" href="src/std_http.html#L193-L194" title="Jump to source (L193)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">eq</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

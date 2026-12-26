@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.tensor.StepRangeIndex — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_core_tensor.html">core.tensor</a><span class="crumb-sep">/</span><span class="crumb-current">StepRangeIndex</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_core_tensor.html">← std.core.tensor</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="trait">trait</span><code>StepRangeIndex</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Members</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#member-StepOutput"><span class="nav-link-name">StepOutput</span><span class="nav-link-count">required</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#member-sliceStep"><span class="nav-link-name">sliceStep</span><span class="nav-link-count">required</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Implementors</span><span class="nav-group-count">5</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_collections_vec.struct.Vec.html"><span class="nav-link-name">Vec</span></a></li>
+    <li><a class="nav-link" href="std_core_tensor.struct.TensorView.html"><span class="nav-link-name">TensorView</span></a></li>
+    <li><a class="nav-link" href="std_core_slice.struct.Slice.html"><span class="nav-link-name">Slice</span></a></li>
+    <li><a class="nav-link" href="std_core_array.struct.FixedArray.html"><span class="nav-link-name">FixedArray</span></a></li>
+    <li><a class="nav-link" href="std_tensor.struct.Tensor.html"><span class="nav-link-name">Tensor</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.core.tensor</span><span class="nav-group-count">12</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_core_tensor.html#const-DYN-4899"><span class="nav-link-name">DYN</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_core_tensor.html#fn-dynCount-4900"><span class="nav-link-name">dynCount</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_tensor.html#fn-makeMemrefView-4901"><span class="nav-link-name">makeMemrefView</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_tensor.html#fn-countElems-4902"><span class="nav-link-name">countElems</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_tensor.struct.TensorView.html"><span class="nav-link-name">TensorView</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_core_tensor.trait.StepRangeIndex.html"><span class="nav-link-name">StepRangeIndex</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_core_tensor.html#fn-__-4980"><span class="nav-link-name">[]</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_tensor.html#fn-__-4981"><span class="nav-link-name">[]</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_tensor.html#fn-__-4982"><span class="nav-link-name">[]</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_tensor.html#fn-__-4983"><span class="nav-link-name">[]</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_tensor.html#fn-__-4984"><span class="nav-link-name">[]</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_tensor.html#fn-__-4985"><span class="nav-link-name">[]</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Trait <a href="std_core_tensor.html">std.core.tensor</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="trait">trait</span><code>StepRangeIndex</code></h1><a class="src-link" href="src/std_core_tensor.html#L624-L630" title="Jump to source (L624)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">StepRangeIndex</span> :: <span class="tok-kw">trait</span> {
+    <span class="tok-type">StepOutput</span>: <span class="tok-kw">type</span>
+
+    <span class="tok-fn">sliceStep</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, ax: <a class="tok-type tok-link" href="std_core_range.struct.AxisSlice.html">AxisSlice</a>) -&gt; <span class="tok-kw">Self</span>.<span class="tok-type">StepOutput</span>
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>1D stepped slicing (<code>arr[..:2]</code>, <code>arr[1..6:2]</code>, <code>vec[..:2]</code>, <code>tv1d[..:2]</code>) returning unified <code>TensorView(T, [-1])</code>.</p>
+</div>
+<section id="trait-members">
+  <h3 class="sub-heading">Trait Members</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Signature</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="member-StepOutput"><td class="col-name"><code>StepOutput</code><span class="trait-tag">required</span></td><td class="col-type"><code><span class="tok-type">StepOutput</span>: <span class="tok-kw">type</span></code></td><td class="col-desc">View type returned by 1D stepped slicing.</td></tr>
+    <tr id="member-sliceStep"><td class="col-name"><code>sliceStep</code><span class="trait-tag">required</span></td><td class="col-type"><code><span class="tok-fn">sliceStep</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, ax: <a class="tok-type tok-link" href="std_core_range.struct.AxisSlice.html">AxisSlice</a>) -&gt; <span class="tok-kw">Self</span>.<span class="tok-type">StepOutput</span></code></td><td class="col-desc">Returns a zero-copy 1D <code>TensorView</code> for <code>ax</code>.</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="implementors">Implementors</div>
+<div class="item-dir">
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_collections_vec.struct.Vec.html">std.collections.vec.Vec</a></span><span class="item-dir-meta">extend Vec($T): StepRangeIndex</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_tensor.struct.TensorView.html">std.core.tensor.TensorView</a></span><span class="item-dir-meta">extend TensorView($T, [$D0]): StepRangeIndex</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_slice.struct.Slice.html">std.core.slice.Slice</a></span><span class="item-dir-meta">extend Slice($T): StepRangeIndex</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_array.struct.FixedArray.html">std.core.array.FixedArray</a></span><span class="item-dir-meta">extend FixedArray($T, $N): StepRangeIndex</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_tensor.struct.Tensor.html">std.tensor.Tensor</a></span><span class="item-dir-meta">extend Tensor($T, [$D0]): StepRangeIndex</span></div>
+  </div>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

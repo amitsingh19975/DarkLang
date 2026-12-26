@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.build.workspace.RawFlag — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_build_workspace.html">build.workspace</a><span class="crumb-sep">/</span><span class="crumb-current">RawFlag</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_build_workspace.html">← std.build.workspace</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>RawFlag</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-text"><span class="nav-link-name">text</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.build.workspace</span><span class="nav-group-count">29</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_build_workspace.enum.DefineValue.html"><span class="nav-link-name">DefineValue</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.Constant.html"><span class="nav-link-name">Constant</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.TargetQuery.html"><span class="nav-link-name">TargetQuery</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.CompileOptions.html"><span class="nav-link-name">CompileOptions</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.ArtifactSpec.html"><span class="nav-link-name">ArtifactSpec</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.Artifact.html"><span class="nav-link-name">Artifact</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.ArtifactId.html"><span class="nav-link-name">ArtifactId</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_build_workspace.struct.RawFlag.html"><span class="nav-link-name">RawFlag</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.trait.Plugin.html"><span class="nav-link-name">Plugin</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.CommandContext.html"><span class="nav-link-name">CommandContext</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.CommandEntry.html"><span class="nav-link-name">CommandEntry</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.EventHook.html"><span class="nav-link-name">EventHook</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.BuildFlags.html"><span class="nav-link-name">BuildFlags</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.SourceMount.html"><span class="nav-link-name">SourceMount</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-opt-1100"><span class="nav-link-name">opt</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-opt-1101"><span class="nav-link-name">opt</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-opt-1102"><span class="nav-link-name">opt</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.PackageSpec.html"><span class="nav-link-name">PackageSpec</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.struct.Workspace.html"><span class="nav-link-name">Workspace</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-compileArtifact-1199"><span class="nav-link-name">compileArtifact</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-compileArtifactWithPkg-1208"><span class="nav-link-name">compileArtifactWithPkg</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-runTestSuite-1209"><span class="nav-link-name">runTestSuite</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-startCompile-1210"><span class="nav-link-name">startCompile</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-runBinary-1211"><span class="nav-link-name">runBinary</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-defaultPackages-1212"><span class="nav-link-name">defaultPackages</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-findArtifact-1213"><span class="nav-link-name">findArtifact</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-resolveOutPath-1214"><span class="nav-link-name">resolveOutPath</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-unknownArtifactMessage-1215"><span class="nav-link-name">unknownArtifactMessage</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html#fn-fileStem-1216"><span class="nav-link-name">fileStem</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_build_workspace.html">std.build.workspace</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>RawFlag</code></h1><a class="src-link" href="src/std_build_workspace.html#L289-L291" title="Jump to source (L289)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">RawFlag</span> :: <span class="tok-kw">struct</span> {
+    text: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Raw string flag wrapper (used for linker/LLVM escape-hatch lists).</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th></tr></thead><tbody>
+    <tr id="field-text"><td class="col-name"><code>text</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></td></tr>
+  </tbody></table></div>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

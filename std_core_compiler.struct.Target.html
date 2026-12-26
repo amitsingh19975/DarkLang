@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.compiler.Target — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_core_compiler.html">core.compiler</a><span class="crumb-sep">/</span><span class="crumb-current">Target</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_core_compiler.html">← std.core.compiler</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Target</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">8</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-arch"><span class="nav-link-name">arch</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-os"><span class="nav-link-name">os</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-env"><span class="nav-link-name">env</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-abi"><span class="nav-link-name">abi</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-endian"><span class="nav-link-name">endian</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-pointerWidth"><span class="nav-link-name">pointerWidth</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-cacheLineSize"><span class="nav-link-name">cacheLineSize</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-triple"><span class="nav-link-name">triple</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">12</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-family-2369"><span class="nav-link-name">family</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isUnix-2370"><span class="nav-link-name">isUnix</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isApple-2371"><span class="nav-link-name">isApple</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isBsd-2372"><span class="nav-link-name">isBsd</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isWindows-2373"><span class="nav-link-name">isWindows</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isWasm-2374"><span class="nav-link-name">isWasm</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isGpu-2375"><span class="nav-link-name">isGpu</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-requiresLibc-2376"><span class="nav-link-name">requiresLibc</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isLittleEndian-2377"><span class="nav-link-name">isLittleEndian</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-hasFeature-2378"><span class="nav-link-name">hasFeature</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-simdLanes-2379"><span class="nav-link-name">simdLanes</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-hasNativeFloat-2380"><span class="nav-link-name">hasNativeFloat</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Functions (UCS)</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-target-2390"><span class="nav-link-name">target</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-host-2391"><span class="nav-link-name">host</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.core.compiler</span><span class="nav-group-count">63</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_core_compiler.enum.InfoLevel.html"><span class="nav-link-name">InfoLevel</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.Libs.html"><span class="nav-link-name">Libs</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.BuildMode.html"><span class="nav-link-name">BuildMode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.OptLevel.html"><span class="nav-link-name">OptLevel</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.OutputKind.html"><span class="nav-link-name">OutputKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.GpuBackend.html"><span class="nav-link-name">GpuBackend</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.Arch.html"><span class="nav-link-name">Arch</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.Os.html"><span class="nav-link-name">Os</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.OsFamily.html"><span class="nav-link-name">OsFamily</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.Env.html"><span class="nav-link-name">Env</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.Abi.html"><span class="nav-link-name">Abi</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.Endian.html"><span class="nav-link-name">Endian</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link is-current" href="std_core_compiler.struct.Target.html"><span class="nav-link-name">Target</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.html#fn-NativeSimd-2381"><span class="nav-link-name">NativeSimd</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.FastMath.html"><span class="nav-link-name">FastMath</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.BuildPermissions.html"><span class="nav-link-name">BuildPermissions</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.BuildInfo.html"><span class="nav-link-name">BuildInfo</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.html#fn-target-2390"><span class="nav-link-name">target</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.html#fn-host-2391"><span class="nav-link-name">host</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.html#fn-info-2392"><span class="nav-link-name">info</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.html#fn-isStripped-2393"><span class="nav-link-name">isStripped</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.html#fn-inComptime-2394"><span class="nav-link-name">inComptime</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.html#fn-define-2395"><span class="nav-link-name">define</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.TestOptions.html"><span class="nav-link-name">TestOptions</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.FmtOptions.html"><span class="nav-link-name">FmtOptions</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.DocFormat.html"><span class="nav-link-name">DocFormat</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.DocOptions.html"><span class="nav-link-name">DocOptions</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.SafetyMode.html"><span class="nav-link-name">SafetyMode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.VerifyMode.html"><span class="nav-link-name">VerifyMode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.UnprovenMode.html"><span class="nav-link-name">UnprovenMode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.LtoMode.html"><span class="nav-link-name">LtoMode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.CodeModel.html"><span class="nav-link-name">CodeModel</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.RelocModel.html"><span class="nav-link-name">RelocModel</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.FramePointerMode.html"><span class="nav-link-name">FramePointerMode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.DebugInfoLevel.html"><span class="nav-link-name">DebugInfoLevel</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.FastMathSpec.html"><span class="nav-link-name">FastMathSpec</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.LlvmConfig.html"><span class="nav-link-name">LlvmConfig</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.Backend.html"><span class="nav-link-name">Backend</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.GitSource.html"><span class="nav-link-name">GitSource</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.DepSource.html"><span class="nav-link-name">DepSource</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.PackageOption.html"><span class="nav-link-name">PackageOption</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.DepSpec.html"><span class="nav-link-name">DepSpec</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.Permission.html"><span class="nav-link-name">Permission</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.CLibConfig.html"><span class="nav-link-name">CLibConfig</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.SwiftLibConfig.html"><span class="nav-link-name">SwiftLibConfig</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.Linker.html"><span class="nav-link-name">Linker</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.LinkKind.html"><span class="nav-link-name">LinkKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.LinkSpec.html"><span class="nav-link-name">LinkSpec</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.LinkOptions.html"><span class="nav-link-name">LinkOptions</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.BuildPhase.html"><span class="nav-link-name">BuildPhase</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.DeclKind.html"><span class="nav-link-name">DeclKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.EventKind.html"><span class="nav-link-name">EventKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.Change.html"><span class="nav-link-name">Change</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.Event.html"><span class="nav-link-name">Event</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.Job.html"><span class="nav-link-name">Job</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.Command.html"><span class="nav-link-name">Command</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.html#fn-projectRoot-2498"><span class="nav-link-name">projectRoot</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.html#fn-fail-2499"><span class="nav-link-name">fail</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.Package.html"><span class="nav-link-name">Package</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.Args.html"><span class="nav-link-name">Args</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.BuildResult.html"><span class="nav-link-name">BuildResult</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.Artifact.html"><span class="nav-link-name">Artifact</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.Runnable.html"><span class="nav-link-name">Runnable</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_core_compiler.html">std.core.compiler</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Target</code></h1><a class="src-link" href="src/std_core_compiler.html#L310-L327" title="Jump to source (L310)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Target</span> :: <span class="tok-kw">struct</span> {
+    arch: <a class="tok-type tok-link" href="std_core_compiler.enum.Arch.html">Arch</a>,
+    os: <a class="tok-type tok-link" href="std_core_compiler.enum.Os.html">Os</a>,
+    env: <a class="tok-type tok-link" href="std_core_compiler.enum.Env.html">Env</a>,
+    abi: <a class="tok-type tok-link" href="std_core_compiler.enum.Abi.html">Abi</a>,
+    endian: <a class="tok-type tok-link" href="std_core_compiler.enum.Endian.html">Endian</a>,
+    pointerWidth: <span class="tok-type">u16</span>,
+    cacheLineSize: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    triple: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Complete compile-time description of a compilation target (or host machine).</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">mac := <span class="tok-type">Target</span>.{
+    arch = .aarch64,
+    os = .macos,
+    env = .none,
+    abi = .aapcs,
+    endian = .little,
+    pointerWidth = <span class="tok-num">64</span>,
+    cacheLineSize = <span class="tok-num">128</span>,
+    triple = <span class="tok-str">&quot;aarch64-apple-darwin&quot;</span>,
+}
+assert(mac.isUnix())
+assert(mac.isApple())
+assert(mac.requiresLibc())
+assert(!mac.isWindows())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="field-arch"><td class="col-name"><code>arch</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_compiler.enum.Arch.html">Arch</a></code></td><td class="col-desc">Target instruction set architecture.</td></tr>
+    <tr id="field-os"><td class="col-name"><code>os</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_compiler.enum.Os.html">Os</a></code></td><td class="col-desc">Target operating system or compute runtime.</td></tr>
+    <tr id="field-env"><td class="col-name"><code>env</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_compiler.enum.Env.html">Env</a></code></td><td class="col-desc">Toolchain / C-library flavor.</td></tr>
+    <tr id="field-abi"><td class="col-name"><code>abi</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_compiler.enum.Abi.html">Abi</a></code></td><td class="col-desc">Platform calling convention ABI.</td></tr>
+    <tr id="field-endian"><td class="col-name"><code>endian</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_compiler.enum.Endian.html">Endian</a></code></td><td class="col-desc">Memory byte order.</td></tr>
+    <tr id="field-pointerWidth"><td class="col-name"><code>pointerWidth</code></td><td class="col-type"><code><span class="tok-type">u16</span></code></td><td class="col-desc">Pointer width in bits (<code>32</code> or <code>64</code>).</td></tr>
+    <tr id="field-cacheLineSize"><td class="col-name"><code>cacheLineSize</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></td><td class="col-desc">Data cache line size in bytes (e.g. <code>64</code> on x86-64, <code>128</code> on Apple Silicon).</td></tr>
+    <tr id="field-triple"><td class="col-name"><code>triple</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></td><td class="col-desc">Canonical target triple string (e.g. <code>&quot;aarch64-apple-darwin&quot;</code>).</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-2368">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Target</span></code><a class="anchor-link" href="#extend-2368" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-family-2369">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>family</code><a class="anchor-link" href="#fn-family-2369" aria-label="Link to family">#</a></h4><a class="src-link" href="src/std_core_compiler.html#L365-L370" title="Jump to source (L365)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">family</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_compiler.enum.OsFamily.html">OsFamily</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the coarse <a href="std_core_compiler.enum.OsFamily.html"><code>OsFamily</code></a> of this target (treating freestanding <code>wasm32</code>/<code>wasm64</code> as <a href="std_core_compiler.enum.OsFamily.html#variant-wasm"><code>OsFamily.wasm</code></a>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isUnix-2370">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isUnix</code><a class="anchor-link" href="#fn-isUnix-2370" aria-label="Link to isUnix">#</a></h4><a class="src-link" href="src/std_core_compiler.html#L373" title="Jump to source (L373)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isUnix</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> for Unix-like operating systems (Linux, macOS/iOS, Android, *BSD, Solaris, etc.).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isApple-2371">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isApple</code><a class="anchor-link" href="#fn-isApple-2371" aria-label="Link to isApple">#</a></h4><a class="src-link" href="src/std_core_compiler.html#L376-L379" title="Jump to source (L376)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isApple</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> for Apple platforms (macOS, Darwin, iOS, tvOS, watchOS, visionOS).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isBsd-2372">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isBsd</code><a class="anchor-link" href="#fn-isBsd-2372" aria-label="Link to isBsd">#</a></h4><a class="src-link" href="src/std_core_compiler.html#L382-L385" title="Jump to source (L382)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isBsd</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> for BSD-family operating systems (FreeBSD, OpenBSD, NetBSD, DragonFly).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isWindows-2373">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isWindows</code><a class="anchor-link" href="#fn-isWindows-2373" aria-label="Link to isWindows">#</a></h4><a class="src-link" href="src/std_core_compiler.html#L388" title="Jump to source (L388)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isWindows</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when targeting Microsoft Windows.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isWasm-2374">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isWasm</code><a class="anchor-link" href="#fn-isWasm-2374" aria-label="Link to isWasm">#</a></h4><a class="src-link" href="src/std_core_compiler.html#L391-L394" title="Jump to source (L391)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isWasm</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when targeting WebAssembly (<code>wasm32</code> or <code>wasm64</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isGpu-2375">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isGpu</code><a class="anchor-link" href="#fn-isGpu-2375" aria-label="Link to isGpu">#</a></h4><a class="src-link" href="src/std_core_compiler.html#L397" title="Jump to source (L397)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isGpu</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when targeting a GPU compute backend (<code>cuda</code>, <code>amdHsa</code>, <code>vulkan</code>, <code>openCl</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-requiresLibc-2376">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>requiresLibc</code><a class="anchor-link" href="#fn-requiresLibc-2376" aria-label="Link to requiresLibc">#</a></h4><a class="src-link" href="src/std_core_compiler.html#L401-L404" title="Jump to source (L401)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">requiresLibc</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when the platform requires linking the system C library (for example, macOS/iOS <code>libSystem</code>, OpenBSD, or Android Bionic, where raw kernel syscalls are not a stable ABI).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isLittleEndian-2377">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isLittleEndian</code><a class="anchor-link" href="#fn-isLittleEndian-2377" aria-label="Link to isLittleEndian">#</a></h4><a class="src-link" href="src/std_core_compiler.html#L407" title="Jump to source (L407)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isLittleEndian</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when this target stores multi-byte integers in little-endian byte order.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-hasFeature-2378">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>hasFeature</code><a class="anchor-link" href="#fn-hasFeature-2378" aria-label="Link to hasFeature">#</a></h4><a class="src-link" href="src/std_core_compiler.html#L410-L411" title="Jump to source (L410)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">hasFeature</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Queries whether CPU feature <code>name</code> (e.g. <code>&quot;avx2&quot;</code>, <code>&quot;neon&quot;</code>, <code>&quot;simd128&quot;</code>) is enabled on this target.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-simdLanes-2379">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>simdLanes</code><a class="anchor-link" href="#fn-simdLanes-2379" aria-label="Link to simdLanes">#</a></h4><a class="src-link" href="src/std_core_compiler.html#L414-L415" title="Jump to source (L414)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">simdLanes</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, <span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the recommended SIMD vector lane count for scalar element type <code>T</code> on this target.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-hasNativeFloat-2380">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>hasNativeFloat</code><a class="anchor-link" href="#fn-hasNativeFloat-2380" aria-label="Link to hasNativeFloat">#</a></h4><a class="src-link" href="src/std_core_compiler.html#L419-L439" title="Jump to source (L419)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">hasNativeFloat</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, <span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when this target natively executes arithmetic on floating-point type <code>T</code> without needing software emulation (<a href="std_core_softfloat.html"><code>std.core.softfloat</code></a>).</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="ucs-functions">Functions (Universal Call &amp; Related)</div>
+<div class="ext-block ucs-block">
+<section class="item method-item ucs-item" id="ucs-fn-target-2390">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>target</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_core_compiler.html#fn-target-2390">std.core.compiler</a><a class="anchor-link" href="#ucs-fn-target-2390" aria-label="Link to target">#</a></h4><a class="src-link" href="src/std_core_compiler.html#L558-L559" title="Jump to source (L558)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">target</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">Target</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the active compilation <a href="#main-content"><code>Target</code></a> (the machine the emitted binary runs on).</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">t := target()
+assert(t.pointerWidth == <span class="tok-num">64</span> || t.pointerWidth == <span class="tok-num">32</span>)
+assert(t.simdLanes(<a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) &gt;= <span class="tok-num">1</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-host-2391">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>host</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_core_compiler.html#fn-host-2391">std.core.compiler</a><a class="anchor-link" href="#ucs-fn-host-2391" aria-label="Link to host">#</a></h4><a class="src-link" href="src/std_core_compiler.html#L570-L571" title="Jump to source (L570)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">host</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">Target</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the host machine <a href="#main-content"><code>Target</code></a> running the compiler and compile-time VM.</p>
+<p>Differs from <a href="std_core_compiler.html#fn-target-2390"><code>target</code></a> when cross-compiling.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">assert(host().pointerWidth == <span class="tok-num">64</span> || host().pointerWidth == <span class="tok-num">32</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

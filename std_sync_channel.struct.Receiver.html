@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.sync.channel.Receiver — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_sync_channel.html">sync.channel</a><span class="crumb-sep">/</span><span class="crumb-current">Receiver</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_sync_channel.html">← std.sync.channel</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Receiver</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">9</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-tryRecv-8436"><span class="nav-link-name">tryRecv</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-recv-8437"><span class="nav-link-name">recv</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-recvTimeout-8438"><span class="nav-link-name">recvTimeout</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-close-8439"><span class="nav-link-name">close</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isClosed-8440"><span class="nav-link-name">isClosed</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-capacity-8441"><span class="nav-link-name">capacity</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-len-8442"><span class="nav-link-name">len</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-clone-8443"><span class="nav-link-name">clone</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-drop-8444"><span class="nav-link-name">drop</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-8445"><span class="nav-link-name">Iterator</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.sync.channel</span><span class="nav-group-count">11</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_sync_channel.struct.SendError.html"><span class="nav-link-name">SendError</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_sync_channel.enum.TrySendError.html"><span class="nav-link-name">TrySendError</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_sync_channel.enum.RecvError.html"><span class="nav-link-name">RecvError</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_sync_channel.enum.TryRecvError.html"><span class="nav-link-name">TryRecvError</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_sync_channel.enum.RecvTimeoutError.html"><span class="nav-link-name">RecvTimeoutError</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_sync_channel.struct.Sender.html"><span class="nav-link-name">Sender</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_sync_channel.struct.Receiver.html"><span class="nav-link-name">Receiver</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_sync_channel.html#fn-bounded-8425"><span class="nav-link-name">bounded</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_sync_channel.struct.UnboundedSender.html"><span class="nav-link-name">UnboundedSender</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_sync_channel.struct.UnboundedReceiver.html"><span class="nav-link-name">UnboundedReceiver</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_sync_channel.html#fn-unbounded-8457"><span class="nav-link-name">unbounded</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_sync_channel.html">std.sync.channel</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Receiver</code> <span class="badge" data-badge="info">@drop</span></h1><a class="src-link" href="src/std_sync_channel.html#L255-L260" title="Jump to source (L255)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Receiver</span> :: <span class="tok-kw">struct</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Receiving half of a bounded lock-free MPMC channel created by <a href="std_sync_channel.html#fn-bounded-8425"><code>bounded</code></a>.</p>
+<p>Cloneable via <a href="#fn-clone-8443"><code>Receiver.clone</code></a> for multi-consumer work distribution, and implements <a href="std_core_iter.trait.Iterator.html"><code>Iterator</code></a> so <code>for msg in rx { ... }</code> drains until disconnected.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-8435">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Receiver</span>(<span class="tok-type">$T</span>)</code><a class="anchor-link" href="#extend-8435" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-tryRecv-8436">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tryRecv</code><a class="anchor-link" href="#fn-tryRecv-8436" aria-label="Link to tryRecv">#</a></h4><a class="src-link" href="src/std_sync_channel.html#L463-L500" title="Jump to source (L463)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tryRecv</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-kw">move</span> <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-type">T</span>, <a class="tok-type tok-link" href="std_sync_channel.enum.TryRecvError.html">TryRecvError</a>)
+<span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Move-131">Move</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Attempts to receive a message without blocking.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-recv-8437">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>recv</code><a class="anchor-link" href="#fn-recv-8437" aria-label="Link to recv">#</a></h4><a class="src-link" href="src/std_sync_channel.html#L503-L546" title="Jump to source (L503)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">recv</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-kw">move</span> <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-type">T</span>, <a class="tok-type tok-link" href="std_sync_channel.enum.RecvError.html">RecvError</a>)
+<span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Move-131">Move</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Blocks until a message is available or all senders disconnect.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-recvTimeout-8438">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>recvTimeout</code><a class="anchor-link" href="#fn-recvTimeout-8438" aria-label="Link to recvTimeout">#</a></h4><a class="src-link" href="src/std_sync_channel.html#L549-L586" title="Jump to source (L549)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">recvTimeout</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    timeout: <a class="tok-type tok-link" href="std_core_time.struct.Duration.html">Duration</a>,
+) -&gt; <span class="tok-kw">move</span> <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-type">T</span>, <a class="tok-type tok-link" href="std_sync_channel.enum.RecvTimeoutError.html">RecvTimeoutError</a>)
+<span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Move-131">Move</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Blocks until a message arrives, the channel closes, or <code>timeout</code> elapses.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-close-8439">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>close</code><a class="anchor-link" href="#fn-close-8439" aria-label="Link to close">#</a></h4><a class="src-link" href="src/std_sync_channel.html#L589-L599" title="Jump to source (L589)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">close</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Explicitly closes the channel, waking all parked senders and receivers.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isClosed-8440">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isClosed</code><a class="anchor-link" href="#fn-isClosed-8440" aria-label="Link to isClosed">#</a></h4><a class="src-link" href="src/std_sync_channel.html#L602-L604" title="Jump to source (L602)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isClosed</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if the channel is closed or all senders have been dropped.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-capacity-8441">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>capacity</code><a class="anchor-link" href="#fn-capacity-8441" aria-label="Link to capacity">#</a></h4><a class="src-link" href="src/std_sync_channel.html#L607-L608" title="Jump to source (L607)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">capacity</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the ring-buffer capacity of this channel.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-len-8442">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>len</code><a class="anchor-link" href="#fn-len-8442" aria-label="Link to len">#</a></h4><a class="src-link" href="src/std_sync_channel.html#L611-L616" title="Jump to source (L611)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">len</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the approximate number of buffered messages currently in the channel.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-clone-8443">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>clone</code><a class="anchor-link" href="#fn-clone-8443" aria-label="Link to clone">#</a></h4><a class="src-link" href="src/std_sync_channel.html#L619-L626" title="Jump to source (L619)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">clone</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Clones this <a href="#main-content"><code>Receiver</code></a> handle for another consumer thread.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-drop-8444">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>drop</code> <span class="badge" data-badge="info">@drop</span><a class="anchor-link" href="#fn-drop-8444" aria-label="Link to drop">#</a></h4><a class="src-link" href="src/std_sync_channel.html#L628-L637" title="Jump to source (L628)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@drop</span>
+<span class="tok-fn">drop</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-8445">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Receiver</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_iter.trait.Iterator.html">Iterator</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Move-131">Move</a>(<span class="tok-type">T</span>)</code> <a class="origin-pill is-trait" href="std_core_iter.trait.Iterator.html">trait Iterator</a><a class="anchor-link" href="#extend-8445" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="const-Item-8446">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>Item</code><a class="anchor-link" href="#const-Item-8446" aria-label="Link to Item">#</a></h4><a class="src-link" href="src/std_sync_channel.html#L641" title="Jump to source (L641)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Item</span> :: <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-next-8447">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>next</code><a class="anchor-link" href="#fn-next-8447" aria-label="Link to next">#</a></h4><a class="src-link" href="src/std_sync_channel.html#L644-L648" title="Jump to source (L644)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">next</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Receives the next message, returning <code>.none</code> once the channel is closed and empty.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

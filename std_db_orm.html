@@ -1,0 +1,690 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.db.orm — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-module">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><span class="crumb-current">db.orm</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><span>std</span><span class="nav-group-count">189</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_allocator.html"><span class="nav-link-name">allocator</span><span class="nav-link-count">56</span></a></li>
+    <li><a class="nav-link" href="std_any.html"><span class="nav-link-name">any</span><span class="nav-link-count">35</span></a></li>
+    <li><a class="nav-link" href="std_arena.html"><span class="nav-link-name">arena</span><span class="nav-link-count">25</span></a></li>
+    <li><a class="nav-link" href="std_async.html"><span class="nav-link-name">async</span><span class="nav-link-count">47</span></a></li>
+    <li><a class="nav-link" href="std_box.html"><span class="nav-link-name">box</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_build.html"><span class="nav-link-name">build</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.html"><span class="nav-link-name">build.plugin</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html"><span class="nav-link-name">build.workspace</span><span class="nav-link-count">134</span></a></li>
+    <li><a class="nav-link" href="std_cli.html"><span class="nav-link-name">cli</span><span class="nav-link-count">115</span></a></li>
+    <li><a class="nav-link" href="std_collections.html"><span class="nav-link-name">collections</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_collections_binary_heap.html"><span class="nav-link-name">collections.binary_heap</span><span class="nav-link-count">19</span></a></li>
+    <li><a class="nav-link" href="std_collections_deque.html"><span class="nav-link-name">collections.deque</span><span class="nav-link-count">39</span></a></li>
+    <li><a class="nav-link" href="std_collections_dict.html"><span class="nav-link-name">collections.dict</span><span class="nav-link-count">30</span></a></li>
+    <li><a class="nav-link" href="std_collections_set.html"><span class="nav-link-name">collections.set</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_collections_vec.html"><span class="nav-link-name">collections.vec</span><span class="nav-link-count">64</span></a></li>
+    <li><a class="nav-link" href="std_context.html"><span class="nav-link-name">context</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_core_algo.html"><span class="nav-link-name">core.algo</span><span class="nav-link-count">107</span></a></li>
+    <li><a class="nav-link" href="std_core_arith.html"><span class="nav-link-name">core.arith</span><span class="nav-link-count">36</span></a></li>
+    <li><a class="nav-link" href="std_core_array.html"><span class="nav-link-name">core.array</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_core_ascii.html"><span class="nav-link-name">core.ascii</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_core_assert.html"><span class="nav-link-name">core.assert</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_core_atomic.html"><span class="nav-link-name">core.atomic</span><span class="nav-link-count">31</span></a></li>
+    <li><a class="nav-link" href="std_core_base.html"><span class="nav-link-name">core.base</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_core_char.html"><span class="nav-link-name">core.char</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_cmp.html"><span class="nav-link-name">core.cmp</span><span class="nav-link-count">27</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.html"><span class="nav-link-name">core.compiler</span><span class="nav-link-count">168</span></a></li>
+    <li><a class="nav-link" href="std_core_convert.html"><span class="nav-link-name">core.convert</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_core_cstr.html"><span class="nav-link-name">core.cstr</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_core_default.html"><span class="nav-link-name">core.default</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_core_deref.html"><span class="nav-link-name">core.deref</span><span class="nav-link-count">1</span></a></li>
+    <li><a class="nav-link" href="std_core_diag.html"><span class="nav-link-name">core.diag</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_core_dyn.html"><span class="nav-link-name">core.dyn</span><span class="nav-link-count">21</span></a></li>
+    <li><a class="nav-link" href="std_core_enum.html"><span class="nav-link-name">core.enum</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_core_error.html"><span class="nav-link-name">core.error</span><span class="nav-link-count">4</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html"><span class="nav-link-name">core.float</span><span class="nav-link-count">52</span></a></li>
+    <li><a class="nav-link" href="std_core_fmt.html"><span class="nav-link-name">core.fmt</span><span class="nav-link-count">44</span></a></li>
+    <li><a class="nav-link" href="std_core_geom.html"><span class="nav-link-name">core.geom</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_angle.html"><span class="nav-link-name">core.geom.angle</span><span class="nav-link-count">30</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_mat.html"><span class="nav-link-name">core.geom.mat</span><span class="nav-link-count">74</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_rect.html"><span class="nav-link-name">core.geom.rect</span><span class="nav-link-count">65</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_vec.html"><span class="nav-link-name">core.geom.vec</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_index.html"><span class="nav-link-name">core.index</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_core_int.html"><span class="nav-link-name">core.int</span><span class="nav-link-count">194</span></a></li>
+    <li><a class="nav-link" href="std_core_io.html"><span class="nav-link-name">core.io</span><span class="nav-link-count">45</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.html"><span class="nav-link-name">core.iter</span><span class="nav-link-count">198</span></a></li>
+    <li><a class="nav-link" href="std_core_keypath.html"><span class="nav-link-name">core.keypath</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_core_literal.html"><span class="nav-link-name">core.literal</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_core_loc.html"><span class="nav-link-name">core.loc</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_core_loop.html"><span class="nav-link-name">core.loop</span><span class="nav-link-count">3</span></a></li>
+    <li><a class="nav-link" href="std_core_marker.html"><span class="nav-link-name">core.marker</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_core_math.html"><span class="nav-link-name">core.math</span><span class="nav-link-count">68</span></a></li>
+    <li><a class="nav-link" href="std_core_mem.html"><span class="nav-link-name">core.mem</span><span class="nav-link-count">83</span></a></li>
+    <li><a class="nav-link" href="std_core_meta.html"><span class="nav-link-name">core.meta</span><span class="nav-link-count">154</span></a></li>
+    <li><a class="nav-link" href="std_core_num.html"><span class="nav-link-name">core.num</span><span class="nav-link-count">31</span></a></li>
+    <li><a class="nav-link" href="std_core_ops.html"><span class="nav-link-name">core.ops</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_option.html"><span class="nav-link-name">core.option</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_core_prelude.html"><span class="nav-link-name">core.prelude</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_core_ptr.html"><span class="nav-link-name">core.ptr</span><span class="nav-link-count">21</span></a></li>
+    <li><a class="nav-link" href="std_core_range.html"><span class="nav-link-name">core.range</span><span class="nav-link-count">40</span></a></li>
+    <li><a class="nav-link" href="std_core_reflection.html"><span class="nav-link-name">core.reflection</span><span class="nav-link-count">37</span></a></li>
+    <li><a class="nav-link" href="std_core_result.html"><span class="nav-link-name">core.result</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_core_schema.html"><span class="nav-link-name">core.schema</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_simd.html"><span class="nav-link-name">core.simd</span><span class="nav-link-count">91</span></a></li>
+    <li><a class="nav-link" href="std_core_slice.html"><span class="nav-link-name">core.slice</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_core_softfloat.html"><span class="nav-link-name">core.softfloat</span><span class="nav-link-count">60</span></a></li>
+    <li><a class="nav-link" href="std_core_str.html"><span class="nav-link-name">core.str</span><span class="nav-link-count">83</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.html"><span class="nav-link-name">core.syntax</span><span class="nav-link-count">103</span></a></li>
+    <li><a class="nav-link" href="std_core_tensor.html"><span class="nav-link-name">core.tensor</span><span class="nav-link-count">75</span></a></li>
+    <li><a class="nav-link" href="std_core_test.html"><span class="nav-link-name">core.test</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_core_time.html"><span class="nav-link-name">core.time</span><span class="nav-link-count">80</span></a></li>
+    <li><a class="nav-link" href="std_core_trait.html"><span class="nav-link-name">core.trait</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_core_unicode.html"><span class="nav-link-name">core.unicode</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_core_view.html"><span class="nav-link-name">core.view</span><span class="nav-link-count">1</span></a></li>
+    <li><a class="nav-link" href="std_coro.html"><span class="nav-link-name">coro</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_crypto.html"><span class="nav-link-name">crypto</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_crypto_cipher.html"><span class="nav-link-name">crypto.cipher</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_crypto_digest.html"><span class="nav-link-name">crypto.digest</span><span class="nav-link-count">36</span></a></li>
+    <li><a class="nav-link" href="std_crypto_ec.html"><span class="nav-link-name">crypto.ec</span><span class="nav-link-count">6</span></a></li>
+    <li><a class="nav-link" href="std_crypto_encoding.html"><span class="nav-link-name">crypto.encoding</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_db.html"><span class="nav-link-name">db</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link is-active" href="std_db_orm.html"><span class="nav-link-name">db.orm</span><span class="nav-link-count">74</span></a></li>
+    <li><a class="nav-link" href="std_db_prefs.html"><span class="nav-link-name">db.prefs</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_db_secure.html"><span class="nav-link-name">db.secure</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_db_sqlite.html"><span class="nav-link-name">db.sqlite</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_env.html"><span class="nav-link-name">env</span><span class="nav-link-count">25</span></a></li>
+    <li><a class="nav-link" href="std_fs.html"><span class="nav-link-name">fs</span><span class="nav-link-count">52</span></a></li>
+    <li><a class="nav-link" href="std_fs_watch.html"><span class="nav-link-name">fs_watch</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_gfx.html"><span class="nav-link-name">gfx</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_gfx_backend.html"><span class="nav-link-name">gfx.backend</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.html"><span class="nav-link-name">gfx.color</span><span class="nav-link-count">156</span></a></li>
+    <li><a class="nav-link" href="std_gfx_display_list.html"><span class="nav-link-name">gfx.display_list</span><span class="nav-link-count">32</span></a></li>
+    <li><a class="nav-link" href="std_gfx_image.html"><span class="nav-link-name">gfx.image</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_gfx_layout.html"><span class="nav-link-name">gfx.layout</span><span class="nav-link-count">31</span></a></li>
+    <li><a class="nav-link" href="std_gfx_path.html"><span class="nav-link-name">gfx.path</span><span class="nav-link-count">23</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform.html"><span class="nav-link-name">gfx.platform</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform_apple_coretext.html"><span class="nav-link-name">gfx.platform.apple.coretext</span><span class="nav-link-count">4</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform_apple_metal.html"><span class="nav-link-name">gfx.platform.apple.metal</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform_apple_renderer.html"><span class="nav-link-name">gfx.platform.apple.renderer</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_gfx_software.html"><span class="nav-link-name">gfx.software</span><span class="nav-link-count">16</span></a></li>
+    <li><a class="nav-link" href="std_gfx_svg.html"><span class="nav-link-name">gfx.svg</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_gfx_text.html"><span class="nav-link-name">gfx.text</span><span class="nav-link-count">72</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html"><span class="nav-link-name">gpu</span><span class="nav-link-count">82</span></a></li>
+    <li><a class="nav-link" href="std_gpu_rt.html"><span class="nav-link-name">gpu.rt</span><span class="nav-link-count">24</span></a></li>
+    <li><a class="nav-link" href="std_hash.html"><span class="nav-link-name">hash</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_http.html"><span class="nav-link-name">http</span><span class="nav-link-count">93</span></a></li>
+    <li><a class="nav-link" href="std_io.html"><span class="nav-link-name">io</span><span class="nav-link-count">40</span></a></li>
+    <li><a class="nav-link" href="std_json.html"><span class="nav-link-name">json</span><span class="nav-link-count">53</span></a></li>
+    <li><a class="nav-link" href="std_logger.html"><span class="nav-link-name">logger</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_markdown.html"><span class="nav-link-name">markdown</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_net.html"><span class="nav-link-name">net</span><span class="nav-link-count">68</span></a></li>
+    <li><a class="nav-link" href="std_os.html"><span class="nav-link-name">os</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_os_error.html"><span class="nav-link-name">os.error</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_os_fd.html"><span class="nav-link-name">os.fd</span><span class="nav-link-count">45</span></a></li>
+    <li><a class="nav-link" href="std_os_fs.html"><span class="nav-link-name">os.fs</span><span class="nav-link-count">28</span></a></li>
+    <li><a class="nav-link" href="std_os_raw.html"><span class="nav-link-name">os.raw</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html"><span class="nav-link-name">os.raw.apple</span><span class="nav-link-count">93</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_bsd.html"><span class="nav-link-name">os.raw.bsd</span><span class="nav-link-count">87</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html"><span class="nav-link-name">os.raw.linux</span><span class="nav-link-count">93</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html"><span class="nav-link-name">os.raw.posix</span><span class="nav-link-count">139</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_wasi.html"><span class="nav-link-name">os.raw.wasi</span><span class="nav-link-count">83</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html"><span class="nav-link-name">os.raw.windows</span><span class="nav-link-count">47</span></a></li>
+    <li><a class="nav-link" href="std_path.html"><span class="nav-link-name">path</span><span class="nav-link-count">62</span></a></li>
+    <li><a class="nav-link" href="std_prelude.html"><span class="nav-link-name">prelude</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_process.html"><span class="nav-link-name">process</span><span class="nav-link-count">37</span></a></li>
+    <li><a class="nav-link" href="std_rand.html"><span class="nav-link-name">rand</span><span class="nav-link-count">34</span></a></li>
+    <li><a class="nav-link" href="std_semver.html"><span class="nav-link-name">semver</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_start.html"><span class="nav-link-name">start</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_string.html"><span class="nav-link-name">string</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_sync.html"><span class="nav-link-name">sync</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_sync_arc.html"><span class="nav-link-name">sync.arc</span><span class="nav-link-count">20</span></a></li>
+    <li><a class="nav-link" href="std_sync_barrier.html"><span class="nav-link-name">sync.barrier</span><span class="nav-link-count">5</span></a></li>
+    <li><a class="nav-link" href="std_sync_channel.html"><span class="nav-link-name">sync.channel</span><span class="nav-link-count">50</span></a></li>
+    <li><a class="nav-link" href="std_sync_condvar.html"><span class="nav-link-name">sync.condvar</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_sync_futex.html"><span class="nav-link-name">sync.futex</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_sync_latch.html"><span class="nav-link-name">sync.latch</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_sync_mpmc.html"><span class="nav-link-name">sync.mpmc</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_sync_mpsc.html"><span class="nav-link-name">sync.mpsc</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_sync_mutex.html"><span class="nav-link-name">sync.mutex</span><span class="nav-link-count">20</span></a></li>
+    <li><a class="nav-link" href="std_sync_once.html"><span class="nav-link-name">sync.once</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_sync_rc.html"><span class="nav-link-name">sync.rc</span><span class="nav-link-count">18</span></a></li>
+    <li><a class="nav-link" href="std_sync_rwlock.html"><span class="nav-link-name">sync.rwlock</span><span class="nav-link-count">25</span></a></li>
+    <li><a class="nav-link" href="std_sync_semaphore.html"><span class="nav-link-name">sync.semaphore</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_sync_signal_tree.html"><span class="nav-link-name">sync.signal_tree</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_sync_spsc.html"><span class="nav-link-name">sync.spsc</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_sync_stack.html"><span class="nav-link-name">sync.stack</span><span class="nav-link-count">16</span></a></li>
+    <li><a class="nav-link" href="std_sync_work_steal.html"><span class="nav-link-name">sync.work_steal</span><span class="nav-link-count">18</span></a></li>
+    <li><a class="nav-link" href="std_tensor.html"><span class="nav-link-name">tensor</span><span class="nav-link-count">57</span></a></li>
+    <li><a class="nav-link" href="std_term.html"><span class="nav-link-name">term</span><span class="nav-link-count">44</span></a></li>
+    <li><a class="nav-link" href="std_testing.html"><span class="nav-link-name">testing</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_thread.html"><span class="nav-link-name">thread</span><span class="nav-link-count">19</span></a></li>
+    <li><a class="nav-link" href="std_time.html"><span class="nav-link-name">time</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_ui.html"><span class="nav-link-name">ui</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_ui_a11y.html"><span class="nav-link-name">ui.a11y</span><span class="nav-link-count">24</span></a></li>
+    <li><a class="nav-link" href="std_ui_anim.html"><span class="nav-link-name">ui.anim</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_ui_annotated.html"><span class="nav-link-name">ui.annotated</span><span class="nav-link-count">43</span></a></li>
+    <li><a class="nav-link" href="std_ui_components.html"><span class="nav-link-name">ui.components</span><span class="nav-link-count">51</span></a></li>
+    <li><a class="nav-link" href="std_ui_doc.html"><span class="nav-link-name">ui.doc</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_ui_gesture.html"><span class="nav-link-name">ui.gesture</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_ui_inspector.html"><span class="nav-link-name">ui.inspector</span><span class="nav-link-count">23</span></a></li>
+    <li><a class="nav-link" href="std_ui_lifecycle.html"><span class="nav-link-name">ui.lifecycle</span><span class="nav-link-count">5</span></a></li>
+    <li><a class="nav-link" href="std_ui_navigation.html"><span class="nav-link-name">ui.navigation</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_ui_panel.html"><span class="nav-link-name">ui.panel</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform.html"><span class="nav-link-name">ui.platform</span><span class="nav-link-count">5</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_apple_a11y.html"><span class="nav-link-name">ui.platform.apple.a11y</span><span class="nav-link-count">4</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_apple_clipboard.html"><span class="nav-link-name">ui.platform.apple.clipboard</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_ios_clipboard.html"><span class="nav-link-name">ui.platform.ios.clipboard</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_windows_clipboard.html"><span class="nav-link-name">ui.platform.windows.clipboard</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_ui_preview.html"><span class="nav-link-name">ui.preview</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_ui_responsive.html"><span class="nav-link-name">ui.responsive</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.html"><span class="nav-link-name">ui.runtime</span><span class="nav-link-count">44</span></a></li>
+    <li><a class="nav-link" href="std_ui_shell.html"><span class="nav-link-name">ui.shell</span><span class="nav-link-count">33</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html"><span class="nav-link-name">ui.state</span><span class="nav-link-count">90</span></a></li>
+    <li><a class="nav-link" href="std_ui_storage.html"><span class="nav-link-name">ui.storage</span><span class="nav-link-count">3</span></a></li>
+    <li><a class="nav-link" href="std_ui_style.html"><span class="nav-link-name">ui.style</span><span class="nav-link-count">3</span></a></li>
+    <li><a class="nav-link" href="std_ui_task.html"><span class="nav-link-name">ui.task</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_ui_theme.html"><span class="nav-link-name">ui.theme</span><span class="nav-link-count">27</span></a></li>
+    <li><a class="nav-link" href="std_ui_virtual_list.html"><span class="nav-link-name">ui.virtual_list</span><span class="nav-link-count">28</span></a></li>
+    <li><a class="nav-link" href="std_ui_widgets.html"><span class="nav-link-name">ui.widgets</span><span class="nav-link-count">43</span></a></li>
+    <li><a class="nav-link" href="std_uuid.html"><span class="nav-link-name">uuid</span><span class="nav-link-count">41</span></a></li>
+    <li><a class="nav-link" href="std_window.html"><span class="nav-link-name">window</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_window_platform.html"><span class="nav-link-name">window.platform</span><span class="nav-link-count">1</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_android.html"><span class="nav-link-name">window.platform.android</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_apple.html"><span class="nav-link-name">window.platform.apple</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_ios.html"><span class="nav-link-name">window.platform.ios</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_linux.html"><span class="nav-link-name">window.platform.linux</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_web.html"><span class="nav-link-name">window.platform.web</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_windows.html"><span class="nav-link-name">window.platform.windows</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_types.html"><span class="nav-link-name">window.types</span><span class="nav-link-count">18</span></a></li>
+    <li><a class="nav-link" href="std_xml.html"><span class="nav-link-name">xml</span><span class="nav-link-count">62</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Package std</div>
+<div class="module-head-row"><h1><code>std.db.orm</code></h1><a class="src-link" href="src/std_db_orm.html" title="View full source file">source</a></div>
+<div class="lead">
+<p><code>std.cli</code>-style compile-time struct decorators, <a href="std_db_orm.trait.SqlField.html"><code>SqlField</code></a> trait, auto-migrations, and typed SQLite CRUD (<code>std.db.orm</code>).</p>
+<h3 class="sub-heading">Example</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">db</span> :: <span class="tok-kw">use</span> std.db
+<span class="tok-kw">use</span> std.uuid.{ <a class="tok-type tok-link" href="std_uuid.struct.Uuid.html">Uuid</a> }
+
+#[db.table(name = <span class="tok-str">&quot;notes&quot;</span>)]
+<span class="tok-type">Note</span> :: <span class="tok-kw">struct</span> {
+    #[db.col(pk = <span class="tok-kw">true</span>)]
+    id: <a class="tok-type tok-link" href="std_uuid.struct.Uuid.html">Uuid</a> = <a class="tok-type tok-link" href="std_uuid.struct.Uuid.html">Uuid</a>.v7(),
+    #[db.col(index = <span class="tok-kw">true</span>)]
+    title: <a class="tok-type tok-link" href="std_string.struct.String.html">String</a>,
+    body: <a class="tok-type tok-link" href="std_string.struct.String.html">String</a>,
+    pinned: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    #[db.ignore]
+    dirty: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</div>
+<section class="dir-section" id="sec-structs">
+  <div class="section-divider">Structs</div>
+  <div class="item-dir">
+    <div class="item-dir-row">
+      <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_db_orm.struct.Table.html">Table</a></span><span class="item-dir-meta">1 field</span></div>
+      <div class="item-dir-summary">Table configuration attached via <code>#[db.table(name = &quot;notes&quot;)]</code>.</div>
+    </div>
+    <div class="item-dir-row">
+      <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_db_orm.struct.Col.html">Col</a></span><span class="item-dir-meta">5 fields</span></div>
+      <div class="item-dir-summary">Column configuration attached via <code>#[db.col(pk = true, auto = true, unique = true, index = true, name = &quot;...&quot;)]</code>.</div>
+    </div>
+    <div class="item-dir-row">
+      <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_db_orm.struct.Ignore.html">Ignore</a></span><span class="item-dir-meta">1 field</span></div>
+      <div class="item-dir-summary">Excludes a struct field from SQLite persistence and Shared Preferences (<code>#[db.ignore]</code>).</div>
+    </div>
+  </div>
+</section>
+<section class="dir-section" id="sec-traits">
+  <div class="section-divider">Traits</div>
+  <div class="item-dir">
+    <div class="item-dir-row">
+      <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="trait">trait</span><a class="item-dir-name" href="std_db_orm.trait.SqlField.html">SqlField</a></span><span class="item-dir-meta">5 members · 4 implementors</span></div>
+      <div class="item-dir-summary">Implemented by any type that can be bound to and read from a SQLite column.</div>
+    </div>
+  </div>
+</section>
+<div class="section-divider" id="sec-functions">Functions</div>
+<section class="item" id="fn-snakeName-5407">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>snakeName</code><a class="anchor-link" href="#fn-snakeName-5407" aria-label="Link to snakeName">#</a></h2><a class="src-link" href="src/std_db_orm.html#L234-L249" title="Jump to source (L234)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">snakeName</span> :: <span class="tok-kw">fn</span>(name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_string.struct.String.html">String</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Safe <code>camelCase</code> / <code>PascalCase</code> -&gt; <code>snake_case</code> converter (zero <code>unsafe</code>).</p>
+  </div>
+</section>
+<section class="item" id="fn-tableNameOf-5408">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>tableNameOf</code><a class="anchor-link" href="#fn-tableNameOf-5408" aria-label="Link to tableNameOf">#</a></h2><a class="src-link" href="src/std_db_orm.html#L252" title="Jump to source (L252)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tableNameOf</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <a class="tok-type tok-link" href="std_string.struct.String.html">String</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Resolves the SQL table name for struct <code>T</code> (snake_case of <code>T.Info.name</code>, e.g. <code>UserNote</code> -&gt; <code>user_note</code>).</p>
+  </div>
+</section>
+<section class="item" id="fn-initModel-5409">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>initModel</code><a class="anchor-link" href="#fn-initModel-5409" aria-label="Link to initModel">#</a></h2><a class="src-link" href="src/std_db_orm.html#L255-L272" title="Jump to source (L255)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">initModel</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Initializes a <code>T</code> value from field defaults or <code>SqlField.empty()</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-readModel-5410">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>readModel</code><a class="anchor-link" href="#fn-readModel-5410" aria-label="Link to readModel">#</a></h2><a class="src-link" href="src/std_db_orm.html#L275-L286" title="Jump to source (L275)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">readModel</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>, row: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Row.html">Row</a>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-type">T</span>, <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reads all persisted columns of <code>T</code> from <code>row</code> into a new <code>T</code> instance.</p>
+  </div>
+</section>
+<section class="item" id="fn-migrate-5416">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>migrate</code><a class="anchor-link" href="#fn-migrate-5416" aria-label="Link to migrate">#</a></h2><a class="src-link" href="src/std_db_orm.html#L310-L393" title="Jump to source (L310)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">migrate</span> :: <span class="tok-kw">fn</span>(db: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Database.html">Database</a>, <span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates the table for <code>T</code> if missing, auto-adds any new columns via <code>ALTER TABLE ADD COLUMN</code>, and creates indexes for <code>#[db.col(index = true)]</code> fields.</p>
+  </div>
+</section>
+<section class="item" id="fn-insert-5417">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>insert</code><a class="anchor-link" href="#fn-insert-5417" aria-label="Link to insert">#</a></h2><a class="src-link" href="src/std_db_orm.html#L396-L397" title="Jump to source (L396)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">insert</span> :: <span class="tok-kw">fn</span>(db: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Database.html">Database</a>, <span class="tok-kw">in</span> record: <span class="tok-type">$T</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-type">i64</span>, <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Inserts <code>record</code> into its table and returns the SQLite <code>last_insert_rowid()</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-upsert-5418">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>upsert</code><a class="anchor-link" href="#fn-upsert-5418" aria-label="Link to upsert">#</a></h2><a class="src-link" href="src/std_db_orm.html#L400-L403" title="Jump to source (L400)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">upsert</span> :: <span class="tok-kw">fn</span>(db: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Database.html">Database</a>, <span class="tok-kw">in</span> record: <span class="tok-type">$T</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Inserts or replaces <code>record</code> (<code>INSERT OR REPLACE INTO ...</code>).</p>
+  </div>
+</section>
+<section class="item" id="fn-all-5420">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>all</code><a class="anchor-link" href="#fn-all-5420" aria-label="Link to all">#</a></h2><a class="src-link" href="src/std_db_orm.html#L468-L481" title="Jump to source (L468)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">all</span> :: <span class="tok-kw">fn</span>(db: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Database.html">Database</a>, <span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">T</span>), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Selects all rows from the table for <code>T</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-findById-5421">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>findById</code><a class="anchor-link" href="#fn-findById-5421" aria-label="Link to findById">#</a></h2><a class="src-link" href="src/std_db_orm.html#L484-L522" title="Jump to source (L484)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">findById</span> :: <span class="tok-kw">fn</span>(
+    db: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Database.html">Database</a>,
+    <span class="tok-type">$T</span>: <span class="tok-kw">type</span>,
+    <span class="tok-kw">in</span> id: <span class="tok-type">$K</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_db_orm.trait.SqlField.html">SqlField</a>(<span class="tok-type">K</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Looks up a single row by its <code>#[db.col(pk = true)]</code> primary key column.</p>
+  </div>
+</section>
+<section class="item" id="fn-whereEq-5422">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>whereEq</code><a class="anchor-link" href="#fn-whereEq-5422" aria-label="Link to whereEq">#</a></h2><a class="src-link" href="src/std_db_orm.html#L525-L542" title="Jump to source (L525)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">whereEq</span> :: <span class="tok-kw">fn</span>(
+    db: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Database.html">Database</a>,
+    <span class="tok-type">$T</span>: <span class="tok-kw">type</span>,
+    column: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    <span class="tok-kw">in</span> val: <span class="tok-type">$V</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">T</span>), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_db_orm.trait.SqlField.html">SqlField</a>(<span class="tok-type">V</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Selects all rows of <code>T</code> where <code>column = val</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-deleteById-5423">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>deleteById</code><a class="anchor-link" href="#fn-deleteById-5423" aria-label="Link to deleteById">#</a></h2><a class="src-link" href="src/std_db_orm.html#L545-L573" title="Jump to source (L545)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">deleteById</span> :: <span class="tok-kw">fn</span>(
+    db: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Database.html">Database</a>,
+    <span class="tok-type">$T</span>: <span class="tok-kw">type</span>,
+    <span class="tok-kw">in</span> id: <span class="tok-type">$K</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-type">i64</span>, <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_db_orm.trait.SqlField.html">SqlField</a>(<span class="tok-type">K</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Deletes the row of <code>T</code> matching its <code>#[db.col(pk = true)]</code> primary key and returns rows deleted.</p>
+  </div>
+</section>
+<section class="item" id="fn-count-5424">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>count</code><a class="anchor-link" href="#fn-count-5424" aria-label="Link to count">#</a></h2><a class="src-link" href="src/std_db_orm.html#L576-L589" title="Jump to source (L576)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">count</span> :: <span class="tok-kw">fn</span>(db: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Database.html">Database</a>, <span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-type">i64</span>, <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the total number of rows in the table for <code>T</code>.</p>
+  </div>
+</section>
+<div class="section-divider" id="sec-constants">Constants &amp; Types</div>
+<section class="item" id="const-table-5333">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>table</code><a class="anchor-link" href="#const-table-5333" aria-label="Link to table">#</a></h2><a class="src-link" href="src/std_db_orm.html#L43" title="Jump to source (L43)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">table</span> :: tag(<a class="tok-type tok-link" href="std_db_orm.struct.Table.html">Table</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item" id="const-col-5335">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>col</code><a class="anchor-link" href="#const-col-5335" aria-label="Link to col">#</a></h2><a class="src-link" href="src/std_db_orm.html#L58" title="Jump to source (L58)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">col</span> :: tag(<a class="tok-type tok-link" href="std_db_orm.struct.Col.html">Col</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item" id="const-ignore-5337">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>ignore</code><a class="anchor-link" href="#const-ignore-5337" aria-label="Link to ignore">#</a></h2><a class="src-link" href="src/std_db_orm.html#L65" title="Jump to source (L65)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">ignore</span> :: tag(<a class="tok-type tok-link" href="std_db_orm.struct.Ignore.html">Ignore</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<div class="section-divider" id="sec-implementations">Blanket &amp; Primitive Implementations</div>
+<section class="ext-block" id="extend-5339">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>: <a class="tok-type tok-link" href="std_db_orm.trait.SqlField.html">SqlField</a></code><a class="anchor-link" href="#extend-5339" aria-label="Link to extension">#</a></span></h3>
+<section class="item method-item" id="fn-empty-5340">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>empty</code><a class="anchor-link" href="#fn-empty-5340" aria-label="Link to empty">#</a></h4><a class="src-link" href="src/std_db_orm.html#L84" title="Jump to source (L84)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">empty</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sqlType-5341">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sqlType</code><a class="anchor-link" href="#fn-sqlType-5341" aria-label="Link to sqlType">#</a></h4><a class="src-link" href="src/std_db_orm.html#L85" title="Jump to source (L85)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sqlType</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-nullable-5342">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>nullable</code><a class="anchor-link" href="#fn-nullable-5342" aria-label="Link to nullable">#</a></h4><a class="src-link" href="src/std_db_orm.html#L86" title="Jump to source (L86)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">nullable</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-bind-5343">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>bind</code><a class="anchor-link" href="#fn-bind-5343" aria-label="Link to bind">#</a></h4><a class="src-link" href="src/std_db_orm.html#L87-L88" title="Jump to source (L87)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">bind</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, stmt: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Stmt.html">Stmt</a>, idx: <span class="tok-type">i32</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-readInto-5344">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>readInto</code><a class="anchor-link" href="#fn-readInto-5344" aria-label="Link to readInto">#</a></h4><a class="src-link" href="src/std_db_orm.html#L89-L92" title="Jump to source (L89)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">readInto</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, row: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Row.html">Row</a>, idx: <span class="tok-type">i32</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-5345">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">i32</span>: <a class="tok-type tok-link" href="std_db_orm.trait.SqlField.html">SqlField</a></code><a class="anchor-link" href="#extend-5345" aria-label="Link to extension">#</a></span></h3>
+<section class="item method-item" id="fn-empty-5346">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>empty</code><a class="anchor-link" href="#fn-empty-5346" aria-label="Link to empty">#</a></h4><a class="src-link" href="src/std_db_orm.html#L96" title="Jump to source (L96)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">empty</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sqlType-5347">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sqlType</code><a class="anchor-link" href="#fn-sqlType-5347" aria-label="Link to sqlType">#</a></h4><a class="src-link" href="src/std_db_orm.html#L97" title="Jump to source (L97)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sqlType</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-nullable-5348">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>nullable</code><a class="anchor-link" href="#fn-nullable-5348" aria-label="Link to nullable">#</a></h4><a class="src-link" href="src/std_db_orm.html#L98" title="Jump to source (L98)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">nullable</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-bind-5349">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>bind</code><a class="anchor-link" href="#fn-bind-5349" aria-label="Link to bind">#</a></h4><a class="src-link" href="src/std_db_orm.html#L99" title="Jump to source (L99)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">bind</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, stmt: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Stmt.html">Stmt</a>, idx: <span class="tok-type">i32</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-readInto-5350">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>readInto</code><a class="anchor-link" href="#fn-readInto-5350" aria-label="Link to readInto">#</a></h4><a class="src-link" href="src/std_db_orm.html#L100-L103" title="Jump to source (L100)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">readInto</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, row: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Row.html">Row</a>, idx: <span class="tok-type">i32</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-5351">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">i64</span>: <a class="tok-type tok-link" href="std_db_orm.trait.SqlField.html">SqlField</a></code><a class="anchor-link" href="#extend-5351" aria-label="Link to extension">#</a></span></h3>
+<section class="item method-item" id="fn-empty-5352">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>empty</code><a class="anchor-link" href="#fn-empty-5352" aria-label="Link to empty">#</a></h4><a class="src-link" href="src/std_db_orm.html#L107" title="Jump to source (L107)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">empty</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sqlType-5353">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sqlType</code><a class="anchor-link" href="#fn-sqlType-5353" aria-label="Link to sqlType">#</a></h4><a class="src-link" href="src/std_db_orm.html#L108" title="Jump to source (L108)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sqlType</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-nullable-5354">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>nullable</code><a class="anchor-link" href="#fn-nullable-5354" aria-label="Link to nullable">#</a></h4><a class="src-link" href="src/std_db_orm.html#L109" title="Jump to source (L109)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">nullable</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-bind-5355">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>bind</code><a class="anchor-link" href="#fn-bind-5355" aria-label="Link to bind">#</a></h4><a class="src-link" href="src/std_db_orm.html#L110" title="Jump to source (L110)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">bind</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, stmt: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Stmt.html">Stmt</a>, idx: <span class="tok-type">i32</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-readInto-5356">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>readInto</code><a class="anchor-link" href="#fn-readInto-5356" aria-label="Link to readInto">#</a></h4><a class="src-link" href="src/std_db_orm.html#L111-L114" title="Jump to source (L111)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">readInto</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, row: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Row.html">Row</a>, idx: <span class="tok-type">i32</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-5357">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">u32</span>: <a class="tok-type tok-link" href="std_db_orm.trait.SqlField.html">SqlField</a></code><a class="anchor-link" href="#extend-5357" aria-label="Link to extension">#</a></span></h3>
+<section class="item method-item" id="fn-empty-5358">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>empty</code><a class="anchor-link" href="#fn-empty-5358" aria-label="Link to empty">#</a></h4><a class="src-link" href="src/std_db_orm.html#L118" title="Jump to source (L118)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">empty</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sqlType-5359">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sqlType</code><a class="anchor-link" href="#fn-sqlType-5359" aria-label="Link to sqlType">#</a></h4><a class="src-link" href="src/std_db_orm.html#L119" title="Jump to source (L119)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sqlType</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-nullable-5360">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>nullable</code><a class="anchor-link" href="#fn-nullable-5360" aria-label="Link to nullable">#</a></h4><a class="src-link" href="src/std_db_orm.html#L120" title="Jump to source (L120)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">nullable</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-bind-5361">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>bind</code><a class="anchor-link" href="#fn-bind-5361" aria-label="Link to bind">#</a></h4><a class="src-link" href="src/std_db_orm.html#L121" title="Jump to source (L121)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">bind</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, stmt: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Stmt.html">Stmt</a>, idx: <span class="tok-type">i32</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-readInto-5362">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>readInto</code><a class="anchor-link" href="#fn-readInto-5362" aria-label="Link to readInto">#</a></h4><a class="src-link" href="src/std_db_orm.html#L122-L125" title="Jump to source (L122)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">readInto</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, row: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Row.html">Row</a>, idx: <span class="tok-type">i32</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-5363">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">u64</span>: <a class="tok-type tok-link" href="std_db_orm.trait.SqlField.html">SqlField</a></code><a class="anchor-link" href="#extend-5363" aria-label="Link to extension">#</a></span></h3>
+<section class="item method-item" id="fn-empty-5364">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>empty</code><a class="anchor-link" href="#fn-empty-5364" aria-label="Link to empty">#</a></h4><a class="src-link" href="src/std_db_orm.html#L129" title="Jump to source (L129)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">empty</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sqlType-5365">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sqlType</code><a class="anchor-link" href="#fn-sqlType-5365" aria-label="Link to sqlType">#</a></h4><a class="src-link" href="src/std_db_orm.html#L130" title="Jump to source (L130)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sqlType</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-nullable-5366">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>nullable</code><a class="anchor-link" href="#fn-nullable-5366" aria-label="Link to nullable">#</a></h4><a class="src-link" href="src/std_db_orm.html#L131" title="Jump to source (L131)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">nullable</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-bind-5367">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>bind</code><a class="anchor-link" href="#fn-bind-5367" aria-label="Link to bind">#</a></h4><a class="src-link" href="src/std_db_orm.html#L132" title="Jump to source (L132)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">bind</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, stmt: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Stmt.html">Stmt</a>, idx: <span class="tok-type">i32</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-readInto-5368">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>readInto</code><a class="anchor-link" href="#fn-readInto-5368" aria-label="Link to readInto">#</a></h4><a class="src-link" href="src/std_db_orm.html#L133-L136" title="Jump to source (L133)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">readInto</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, row: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Row.html">Row</a>, idx: <span class="tok-type">i32</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-5369">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>: <a class="tok-type tok-link" href="std_db_orm.trait.SqlField.html">SqlField</a></code><a class="anchor-link" href="#extend-5369" aria-label="Link to extension">#</a></span></h3>
+<section class="item method-item" id="fn-empty-5370">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>empty</code><a class="anchor-link" href="#fn-empty-5370" aria-label="Link to empty">#</a></h4><a class="src-link" href="src/std_db_orm.html#L140" title="Jump to source (L140)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">empty</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sqlType-5371">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sqlType</code><a class="anchor-link" href="#fn-sqlType-5371" aria-label="Link to sqlType">#</a></h4><a class="src-link" href="src/std_db_orm.html#L141" title="Jump to source (L141)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sqlType</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-nullable-5372">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>nullable</code><a class="anchor-link" href="#fn-nullable-5372" aria-label="Link to nullable">#</a></h4><a class="src-link" href="src/std_db_orm.html#L142" title="Jump to source (L142)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">nullable</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-bind-5373">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>bind</code><a class="anchor-link" href="#fn-bind-5373" aria-label="Link to bind">#</a></h4><a class="src-link" href="src/std_db_orm.html#L143" title="Jump to source (L143)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">bind</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, stmt: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Stmt.html">Stmt</a>, idx: <span class="tok-type">i32</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-readInto-5374">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>readInto</code><a class="anchor-link" href="#fn-readInto-5374" aria-label="Link to readInto">#</a></h4><a class="src-link" href="src/std_db_orm.html#L144-L147" title="Jump to source (L144)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">readInto</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, row: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Row.html">Row</a>, idx: <span class="tok-type">i32</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-5375">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <a class="tok-type tok-link" href="std_core_float.html#const-f64-2718">f64</a>: <a class="tok-type tok-link" href="std_db_orm.trait.SqlField.html">SqlField</a></code><a class="anchor-link" href="#extend-5375" aria-label="Link to extension">#</a></span></h3>
+<section class="item method-item" id="fn-empty-5376">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>empty</code><a class="anchor-link" href="#fn-empty-5376" aria-label="Link to empty">#</a></h4><a class="src-link" href="src/std_db_orm.html#L151" title="Jump to source (L151)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">empty</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sqlType-5377">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sqlType</code><a class="anchor-link" href="#fn-sqlType-5377" aria-label="Link to sqlType">#</a></h4><a class="src-link" href="src/std_db_orm.html#L152" title="Jump to source (L152)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sqlType</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-nullable-5378">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>nullable</code><a class="anchor-link" href="#fn-nullable-5378" aria-label="Link to nullable">#</a></h4><a class="src-link" href="src/std_db_orm.html#L153" title="Jump to source (L153)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">nullable</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-bind-5379">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>bind</code><a class="anchor-link" href="#fn-bind-5379" aria-label="Link to bind">#</a></h4><a class="src-link" href="src/std_db_orm.html#L154" title="Jump to source (L154)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">bind</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, stmt: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Stmt.html">Stmt</a>, idx: <span class="tok-type">i32</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-readInto-5380">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>readInto</code><a class="anchor-link" href="#fn-readInto-5380" aria-label="Link to readInto">#</a></h4><a class="src-link" href="src/std_db_orm.html#L155-L158" title="Jump to source (L155)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">readInto</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, row: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Row.html">Row</a>, idx: <span class="tok-type">i32</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+
+      </article>
+      <nav class="prev-next" aria-label="Module pagination">
+  <a class="pager-card" href="std_db.html"><span class="pager-dir">← Previous</span><span class="pager-label">std.db</span></a>
+  <a class="pager-card is-next" href="std_db_prefs.html"><span class="pager-dir">Next →</span><span class="pager-label">std.db.prefs</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#sec-structs">Structs</a></li>
+    <li><a class="toc-link" href="#sec-traits">Traits</a></li>
+    <li><a class="toc-link" href="#sec-functions">Functions</a></li>
+    <li><a class="toc-link is-sub" href="#fn-snakeName-5407">snakeName</a></li>
+    <li><a class="toc-link is-sub" href="#fn-tableNameOf-5408">tableNameOf</a></li>
+    <li><a class="toc-link is-sub" href="#fn-initModel-5409">initModel</a></li>
+    <li><a class="toc-link is-sub" href="#fn-readModel-5410">readModel</a></li>
+    <li><a class="toc-link is-sub" href="#fn-migrate-5416">migrate</a></li>
+    <li><a class="toc-link is-sub" href="#fn-insert-5417">insert</a></li>
+    <li><a class="toc-link is-sub" href="#fn-upsert-5418">upsert</a></li>
+    <li><a class="toc-link is-sub" href="#fn-all-5420">all</a></li>
+    <li><a class="toc-link is-sub" href="#fn-findById-5421">findById</a></li>
+    <li><a class="toc-link is-sub" href="#fn-whereEq-5422">whereEq</a></li>
+    <li><a class="toc-link is-sub" href="#fn-deleteById-5423">deleteById</a></li>
+    <li><a class="toc-link is-sub" href="#fn-count-5424">count</a></li>
+    <li><a class="toc-link" href="#sec-constants">Constants &amp; Types</a></li>
+    <li><a class="toc-link is-sub" href="#const-table-5333">table</a></li>
+    <li><a class="toc-link is-sub" href="#const-col-5335">col</a></li>
+    <li><a class="toc-link is-sub" href="#const-ignore-5337">ignore</a></li>
+    <li><a class="toc-link" href="#sec-implementations">Blanket &amp; Primitive Implementations</a></li>
+    <li><a class="toc-link" href="#extend-5339">extend bool: SqlField</a></li>
+    <li><a class="toc-link is-sub" href="#fn-empty-5340">empty</a></li>
+    <li><a class="toc-link is-sub" href="#fn-sqlType-5341">sqlType</a></li>
+    <li><a class="toc-link is-sub" href="#fn-nullable-5342">nullable</a></li>
+    <li><a class="toc-link is-sub" href="#fn-bind-5343">bind</a></li>
+    <li><a class="toc-link is-sub" href="#fn-readInto-5344">readInto</a></li>
+    <li><a class="toc-link" href="#extend-5345">extend i32: SqlField</a></li>
+    <li><a class="toc-link is-sub" href="#fn-empty-5346">empty</a></li>
+    <li><a class="toc-link is-sub" href="#fn-sqlType-5347">sqlType</a></li>
+    <li><a class="toc-link is-sub" href="#fn-nullable-5348">nullable</a></li>
+    <li><a class="toc-link is-sub" href="#fn-bind-5349">bind</a></li>
+    <li><a class="toc-link is-sub" href="#fn-readInto-5350">readInto</a></li>
+    <li><a class="toc-link" href="#extend-5351">extend i64: SqlField</a></li>
+    <li><a class="toc-link is-sub" href="#fn-empty-5352">empty</a></li>
+    <li><a class="toc-link is-sub" href="#fn-sqlType-5353">sqlType</a></li>
+    <li><a class="toc-link is-sub" href="#fn-nullable-5354">nullable</a></li>
+    <li><a class="toc-link is-sub" href="#fn-bind-5355">bind</a></li>
+    <li><a class="toc-link is-sub" href="#fn-readInto-5356">readInto</a></li>
+    <li><a class="toc-link" href="#extend-5357">extend u32: SqlField</a></li>
+    <li><a class="toc-link is-sub" href="#fn-empty-5358">empty</a></li>
+    <li><a class="toc-link is-sub" href="#fn-sqlType-5359">sqlType</a></li>
+    <li><a class="toc-link is-sub" href="#fn-nullable-5360">nullable</a></li>
+    <li><a class="toc-link is-sub" href="#fn-bind-5361">bind</a></li>
+    <li><a class="toc-link is-sub" href="#fn-readInto-5362">readInto</a></li>
+    <li><a class="toc-link" href="#extend-5363">extend u64: SqlField</a></li>
+    <li><a class="toc-link is-sub" href="#fn-empty-5364">empty</a></li>
+    <li><a class="toc-link is-sub" href="#fn-sqlType-5365">sqlType</a></li>
+    <li><a class="toc-link is-sub" href="#fn-nullable-5366">nullable</a></li>
+    <li><a class="toc-link is-sub" href="#fn-bind-5367">bind</a></li>
+    <li><a class="toc-link is-sub" href="#fn-readInto-5368">readInto</a></li>
+    <li><a class="toc-link" href="#extend-5369">extend f32: SqlField</a></li>
+    <li><a class="toc-link is-sub" href="#fn-empty-5370">empty</a></li>
+    <li><a class="toc-link is-sub" href="#fn-sqlType-5371">sqlType</a></li>
+    <li><a class="toc-link is-sub" href="#fn-nullable-5372">nullable</a></li>
+    <li><a class="toc-link is-sub" href="#fn-bind-5373">bind</a></li>
+    <li><a class="toc-link is-sub" href="#fn-readInto-5374">readInto</a></li>
+    <li><a class="toc-link" href="#extend-5375">extend f64: SqlField</a></li>
+    <li><a class="toc-link is-sub" href="#fn-empty-5376">empty</a></li>
+    <li><a class="toc-link is-sub" href="#fn-sqlType-5377">sqlType</a></li>
+    <li><a class="toc-link is-sub" href="#fn-nullable-5378">nullable</a></li>
+    <li><a class="toc-link is-sub" href="#fn-bind-5379">bind</a></li>
+    <li><a class="toc-link is-sub" href="#fn-readInto-5380">readInto</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

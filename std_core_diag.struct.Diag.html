@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.diag.Diag — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_core_diag.html">core.diag</a><span class="crumb-sep">/</span><span class="crumb-current">Diag</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_core_diag.html">← std.core.diag</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Diag</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">12</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-2652"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-error-2653"><span class="nav-link-name">error</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-warning-2654"><span class="nav-link-name">warning</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-note-2655"><span class="nav-link-name">note</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-help-2656"><span class="nav-link-name">help</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-at-2657"><span class="nav-link-name">at</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-code-2658"><span class="nav-link-name">code</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-label-2659"><span class="nav-link-name">label</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-note-2660"><span class="nav-link-name">note</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-help-2661"><span class="nav-link-name">help</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fix-2662"><span class="nav-link-name">fix</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-emit-2663"><span class="nav-link-name">emit</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.core.diag</span><span class="nav-group-count">5</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_core_diag.enum.Level.html"><span class="nav-link-name">Level</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link is-current" href="std_core_diag.struct.Diag.html"><span class="nav-link-name">Diag</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_diag.html#fn-error-2664"><span class="nav-link-name">error</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_diag.html#fn-warn-2665"><span class="nav-link-name">warn</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_diag.html#fn-note-2666"><span class="nav-link-name">note</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_core_diag.html">std.core.diag</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Diag</code></h1><a class="src-link" href="src/std_core_diag.html#L41" title="Jump to source (L41)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Diag</span> :: <span class="tok-kw">struct</span>.<span class="tok-kw">comptime</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Compile-time diagnostic builder emitted through the compiler and LSP.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-2651">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Diag</span></code><a class="anchor-link" href="#extend-2651" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-new-2652">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-2652" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_core_diag.html#L45-L46" title="Jump to source (L45)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>(level: <a class="tok-type tok-link" href="std_core_diag.enum.Level.html">Level</a>, msg: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-type">Diag</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Starts a compile-time diagnostic at <code>level</code> with <code>msg</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-error-2653">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>error</code><a class="anchor-link" href="#fn-error-2653" aria-label="Link to error">#</a></h4><a class="src-link" href="src/std_core_diag.html#L49" title="Jump to source (L49)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">error</span> :: <span class="tok-kw">fn</span>(msg: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-type">Diag</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Starts a compile-time error diagnostic.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-warning-2654">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>warning</code><a class="anchor-link" href="#fn-warning-2654" aria-label="Link to warning">#</a></h4><a class="src-link" href="src/std_core_diag.html#L52" title="Jump to source (L52)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">warning</span> :: <span class="tok-kw">fn</span>(msg: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-type">Diag</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Starts a compile-time warning diagnostic.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-note-2655">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>note</code><a class="anchor-link" href="#fn-note-2655" aria-label="Link to note">#</a></h4><a class="src-link" href="src/std_core_diag.html#L55" title="Jump to source (L55)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">note</span> :: <span class="tok-kw">fn</span>(msg: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-type">Diag</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Starts a compile-time note diagnostic.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-help-2656">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>help</code><a class="anchor-link" href="#fn-help-2656" aria-label="Link to help">#</a></h4><a class="src-link" href="src/std_core_diag.html#L58" title="Jump to source (L58)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">help</span> :: <span class="tok-kw">fn</span>(msg: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-type">Diag</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Starts a compile-time help diagnostic.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-at-2657">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>at</code><a class="anchor-link" href="#fn-at-2657" aria-label="Link to at">#</a></h4><a class="src-link" href="src/std_core_diag.html#L61-L62" title="Jump to source (L61)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">at</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, span: <a class="tok-type tok-link" href="std_core_syntax.struct.Span.html">Span</a>) -&gt; <span class="tok-type">Diag</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sets the primary source <code>span</code> (defaults to the active macro / comptime call site).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-code-2658">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>code</code><a class="anchor-link" href="#fn-code-2658" aria-label="Link to code">#</a></h4><a class="src-link" href="src/std_core_diag.html#L65-L66" title="Jump to source (L65)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">code</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, code: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-type">Diag</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Attaches an optional diagnostic code (e.g. <code>&quot;CPP001&quot;</code>, <code>&quot;SQL012&quot;</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-label-2659">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>label</code><a class="anchor-link" href="#fn-label-2659" aria-label="Link to label">#</a></h4><a class="src-link" href="src/std_core_diag.html#L69-L70" title="Jump to source (L69)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">label</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, span: <a class="tok-type tok-link" href="std_core_syntax.struct.Span.html">Span</a>, text: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-type">Diag</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Attaches a secondary source-annotated label at <code>span</code> with <code>text</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-note-2660">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>note</code><a class="anchor-link" href="#fn-note-2660" aria-label="Link to note">#</a></h4><a class="src-link" href="src/std_core_diag.html#L73-L74" title="Jump to source (L73)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">note</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, text: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-type">Diag</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends a note line under the diagnostic.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-help-2661">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>help</code><a class="anchor-link" href="#fn-help-2661" aria-label="Link to help">#</a></h4><a class="src-link" href="src/std_core_diag.html#L77-L78" title="Jump to source (L77)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">help</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, text: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-type">Diag</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends a help box/line under the diagnostic.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fix-2662">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fix</code><a class="anchor-link" href="#fn-fix-2662" aria-label="Link to fix">#</a></h4><a class="src-link" href="src/std_core_diag.html#L81-L82" title="Jump to source (L81)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fix</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, span: <a class="tok-type tok-link" href="std_core_syntax.struct.Span.html">Span</a>, replacement: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, message: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>) -&gt; <span class="tok-type">Diag</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Attaches a compiler fix-it / LSP quick-fix replacing <code>span</code> with <code>replacement</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-emit-2663">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>emit</code><a class="anchor-link" href="#fn-emit-2663" aria-label="Link to emit">#</a></h4><a class="src-link" href="src/std_core_diag.html#L85-L86" title="Jump to source (L85)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">emit</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Emits this diagnostic to the compiler and LSP without aborting further compile-time checks.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

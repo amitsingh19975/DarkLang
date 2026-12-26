@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.sync.work_steal.WorkStealDeque — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_sync_work_steal.html">sync.work_steal</a><span class="crumb-sep">/</span><span class="crumb-current">WorkStealDeque</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_sync_work_steal.html">← std.sync.work_steal</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>WorkStealDeque</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">15</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-8997"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-new-8999"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-capacity-9001"><span class="nav-link-name">capacity</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-len-9002"><span class="nav-link-name">len</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isEmpty-9003"><span class="nav-link-name">isEmpty</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isFull-9004"><span class="nav-link-name">isFull</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-tryPush-9005"><span class="nav-link-name">tryPush</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-tryPop-9006"><span class="nav-link-name">tryPop</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-trySteal-9007"><span class="nav-link-name">trySteal</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-steal-9008"><span class="nav-link-name">steal</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-clear-9009"><span class="nav-link-name">clear</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-drop-9011"><span class="nav-link-name">drop</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pushBatch-9013"><span class="nav-link-name">pushBatch</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-popBatch-9014"><span class="nav-link-name">popBatch</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-stealBatch-9015"><span class="nav-link-name">stealBatch</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.sync.work_steal</span><span class="nav-group-count">3</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_sync_work_steal.enum.Steal.html"><span class="nav-link-name">Steal</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_sync_work_steal.html#fn-WorkStealValid-8992"><span class="nav-link-name">WorkStealValid</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link is-current" href="std_sync_work_steal.struct.WorkStealDeque.html"><span class="nav-link-name">WorkStealDeque</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_sync_work_steal.html">std.sync.work_steal</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>WorkStealDeque</code> <span class="badge" data-badge="info">@drop</span></h1><a class="src-link" href="src/std_sync_work_steal.html#L86-L103" title="Jump to source (L86)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">WorkStealDeque</span> :: <span class="tok-kw">struct</span>(
+    <span class="tok-type">$T</span>: <span class="tok-kw">type</span>,
+    <span class="tok-type">$Cap</span>: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> = <span class="tok-num">0usize</span>,
+    <span class="tok-type">$Padded</span>: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">true</span>,
+): ~<a class="tok-type tok-link" href="std_core_marker.html#fn-Move-131">Move</a> { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Bounded Chase-Lev lock-free work-stealing deque.</p>
+<p>Address-stable (<code>: ~Move</code>) so the owner thread and any number of thief threads can share references safely (<code>in self</code> or via <a href="std_sync_arc.struct.Arc.html"><code>std.sync.Arc</code></a>).</p>
+<div class="callout callout-important"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg><strong>IMPORTANT</strong><p>At most one owner thread may call <a href="#fn-tryPush-9005"><code>WorkStealDeque.tryPush</code></a> and <a href="#fn-tryPop-9006"><code>WorkStealDeque.tryPop</code></a>.
+Any number of thief threads may concurrently call <a href="#fn-trySteal-9007"><code>WorkStealDeque.trySteal</code></a> and
+<a href="#fn-steal-9008"><code>WorkStealDeque.steal</code></a>.</p></div>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-8996">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">WorkStealDeque</span>(<span class="tok-type">$T</span>, <span class="tok-type">$Cap</span>, <span class="tok-type">$Padded</span>) <span class="tok-kw">where</span> <span class="tok-type">Cap</span> &gt; <span class="tok-num">0usize</span> &amp;&amp; <a class="tok-type tok-link" href="std_sync_work_steal.html#fn-WorkStealValid-8992">WorkStealValid</a>(<span class="tok-type">Cap</span>)</code><a class="anchor-link" href="#extend-8996" aria-label="Link to implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Inline fixed-capacity constructor (<code>Cap &gt; 0</code>, zero heap allocation).</p>
+</div>
+<section class="item method-item" id="fn-new-8997">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-8997" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_sync_work_steal.html#L111-L114" title="Jump to source (L111)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>()
+-&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates a new inline zero-allocation <a href="#main-content"><code>WorkStealDeque</code></a> with compile-time capacity <code>Cap</code>.</p>
+  </div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>An empty inline <a href="#main-content"><code>WorkStealDeque</code></a>.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-8998">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">WorkStealDeque</span>(<span class="tok-type">$T</span>, <span class="tok-type">$Cap</span>, <span class="tok-type">$Padded</span>) <span class="tok-kw">where</span> <span class="tok-type">Cap</span> == <span class="tok-num">0usize</span></code><a class="anchor-link" href="#extend-8998" aria-label="Link to implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Heap-backed constructor (<code>Cap == 0</code>, runtime power-of-two capacity).</p>
+</div>
+<section class="item method-item" id="fn-new-8999">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-8999" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_sync_work_steal.html#L121-L150" title="Jump to source (L121)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>(
+    capacity: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    at: <a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a> = <span class="tok-attr">#loc</span>,
+)
+-&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates a new heap-backed <a href="#main-content"><code>WorkStealDeque</code></a> with capacity at least <code>capacity</code> (rounded up to a power of two, minimum <code>2</code>), allocated from <code>context.allocator</code>.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>capacity</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></td><td class="col-desc">Minimum number of elements the deque can hold.</td></tr>
+    <tr><td class="col-name"><code>at</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a></code></td><td class="col-desc">Caller source location for allocation diagnostics.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>An empty heap-backed <a href="#main-content"><code>WorkStealDeque</code></a>.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-9000">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">WorkStealDeque</span>(<span class="tok-type">$T</span>, <span class="tok-type">$Cap</span>, <span class="tok-type">$Padded</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_sync_work_steal.html#fn-WorkStealValid-8992">WorkStealValid</a>(<span class="tok-type">Cap</span>)</code><a class="anchor-link" href="#extend-9000" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-capacity-9001">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>capacity</code><a class="anchor-link" href="#fn-capacity-9001" aria-label="Link to capacity">#</a></h4><a class="src-link" href="src/std_sync_work_steal.html#L155-L167" title="Jump to source (L155)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">capacity</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the fixed ring-buffer capacity of this deque.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the deque.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Maximum number of elements that can be held simultaneously.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-len-9002">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>len</code><a class="anchor-link" href="#fn-len-9002" aria-label="Link to len">#</a></h4><a class="src-link" href="src/std_sync_work_steal.html#L170-L181" title="Jump to source (L170)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">len</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the approximate number of elements currently in the deque.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the deque.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Approximate element count (<code>max(bottom - top, 0)</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isEmpty-9003">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isEmpty</code><a class="anchor-link" href="#fn-isEmpty-9003" aria-label="Link to isEmpty">#</a></h4><a class="src-link" href="src/std_sync_work_steal.html#L184-L190" title="Jump to source (L184)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isEmpty</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if the deque currently appears empty.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the deque.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p><code>true</code> when <code>bottom &lt;= top</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isFull-9004">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isFull</code><a class="anchor-link" href="#fn-isFull-9004" aria-label="Link to isFull">#</a></h4><a class="src-link" href="src/std_sync_work_steal.html#L193-L199" title="Jump to source (L193)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isFull</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if the deque currently appears full.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the deque.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p><code>true</code> when <code>len() &gt;= capacity()</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-tryPush-9005">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tryPush</code><a class="anchor-link" href="#fn-tryPush-9005" aria-label="Link to tryPush">#</a></h4><a class="src-link" href="src/std_sync_work_steal.html#L202-L223" title="Jump to source (L202)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tryPush</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    value: <span class="tok-kw">move</span> <span class="tok-type">T</span>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Pushes <code>value</code> onto the bottom of the deque (owner-only).</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc">Shared reference to the deque.</td></tr>
+    <tr><td class="col-name"><code>value</code></td><td class="col-type"><code><span class="tok-kw">move</span> <span class="tok-type">T</span></code></td><td class="col-desc">Element to push; returned inside <code>.err(value)</code> if the deque is full.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p><code>.ok(())</code> on success, or <code>.err(value)</code> if the deque is full.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-tryPop-9006">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tryPop</code><a class="anchor-link" href="#fn-tryPop-9006" aria-label="Link to tryPop">#</a></h4><a class="src-link" href="src/std_sync_work_steal.html#L226-L260" title="Jump to source (L226)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tryPop</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Pops the most recently pushed element from the bottom of the deque (owner-only, LIFO).</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the deque.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p><code>.some(value)</code> on success, or <code>.none</code> if the deque is empty.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-trySteal-9007">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>trySteal</code><a class="anchor-link" href="#fn-trySteal-9007" aria-label="Link to trySteal">#</a></h4><a class="src-link" href="src/std_sync_work_steal.html#L265-L287" title="Jump to source (L265)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">trySteal</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)
+-&gt; <a class="tok-type tok-link" href="std_sync_work_steal.enum.Steal.html">Steal</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Performs a single non-blocking steal attempt from the top of the deque (FIFO, any thread).</p>
+<p>Returns <code>.success(value)</code>, <code>.empty</code>, or <code>.retry</code> if another thread raced on the top slot.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the deque.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>A <code>Steal</code> outcome indicating success, emptiness, or contention retry.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-steal-9008">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>steal</code><a class="anchor-link" href="#fn-steal-9008" aria-label="Link to steal">#</a></h4><a class="src-link" href="src/std_sync_work_steal.html#L291-L305" title="Jump to source (L291)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">steal</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Steals the oldest element from the top of the deque (FIFO, any thread), retrying on transient contention until an element is stolen or the deque is observed empty.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the deque.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p><code>.some(value)</code> on success, or <code>.none</code> if the deque is empty.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-clear-9009">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>clear</code><a class="anchor-link" href="#fn-clear-9009" aria-label="Link to clear">#</a></h4><a class="src-link" href="src/std_sync_work_steal.html#L308-L313" title="Jump to source (L308)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">clear</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Drains and drops all elements from the deque (owner-only).</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Shared reference to the deque.</td></tr>
+  </tbody></table></div>
+</section>
+<section class="item method-item" id="fn-drop-9011">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>drop</code> <span class="badge" data-badge="info">@drop</span><a class="anchor-link" href="#fn-drop-9011" aria-label="Link to drop">#</a></h4><a class="src-link" href="src/std_sync_work_steal.html#L325-L350" title="Jump to source (L325)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@drop</span>
+<span class="tok-fn">drop</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-9012">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">WorkStealDeque</span>(<span class="tok-type">$T</span>, <span class="tok-type">$Cap</span>, <span class="tok-type">$Padded</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>) &amp;&amp; <a class="tok-type tok-link" href="std_sync_work_steal.html#fn-WorkStealValid-8992">WorkStealValid</a>(<span class="tok-type">Cap</span>)</code><a class="anchor-link" href="#extend-9012" aria-label="Link to implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Batch transfer helpers for <code>Copy</code> elements.</p>
+</div>
+<section class="item method-item" id="fn-pushBatch-9013">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pushBatch</code><a class="anchor-link" href="#fn-pushBatch-9013" aria-label="Link to pushBatch">#</a></h4><a class="src-link" href="src/std_sync_work_steal.html#L356-L372" title="Jump to source (L356)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pushBatch</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    items: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>),
+)
+-&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Pushes elements from <code>items</code> onto the bottom of the deque (owner-only).</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc">Shared reference to the deque.</td></tr>
+    <tr><td class="col-name"><code>items</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>)</code></td><td class="col-desc">Slice of elements to push.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Number of elements actually pushed (<code>0..=items.len()</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-popBatch-9014">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>popBatch</code><a class="anchor-link" href="#fn-popBatch-9014" aria-label="Link to popBatch">#</a></h4><a class="src-link" href="src/std_sync_work_steal.html#L375-L394" title="Jump to source (L375)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">popBatch</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    dst: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>),
+)
+-&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Pops up to <code>dst.len()</code> elements from the bottom of the deque (owner-only, LIFO).</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc">Shared reference to the deque.</td></tr>
+    <tr><td class="col-name"><code>dst</code></td><td class="col-type"><code><span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>)</code></td><td class="col-desc">Destination slice to fill with popped elements.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Number of elements actually popped (<code>0..=dst.len()</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-stealBatch-9015">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>stealBatch</code><a class="anchor-link" href="#fn-stealBatch-9015" aria-label="Link to stealBatch">#</a></h4><a class="src-link" href="src/std_sync_work_steal.html#L397-L416" title="Jump to source (L397)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">stealBatch</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    dst: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>),
+)
+-&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Steals up to <code>dst.len()</code> elements from the top of the deque into <code>dst</code> (FIFO, any thread).</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc">Shared reference to the deque.</td></tr>
+    <tr><td class="col-name"><code>dst</code></td><td class="col-type"><code><span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>)</code></td><td class="col-desc">Destination slice to fill with stolen elements.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Number of elements actually stolen (<code>0..=dst.len()</code>).</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

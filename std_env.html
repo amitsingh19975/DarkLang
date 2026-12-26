@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.env — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-module">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><span class="crumb-current">env</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><span>std</span><span class="nav-group-count">189</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_allocator.html"><span class="nav-link-name">allocator</span><span class="nav-link-count">56</span></a></li>
+    <li><a class="nav-link" href="std_any.html"><span class="nav-link-name">any</span><span class="nav-link-count">35</span></a></li>
+    <li><a class="nav-link" href="std_arena.html"><span class="nav-link-name">arena</span><span class="nav-link-count">25</span></a></li>
+    <li><a class="nav-link" href="std_async.html"><span class="nav-link-name">async</span><span class="nav-link-count">47</span></a></li>
+    <li><a class="nav-link" href="std_box.html"><span class="nav-link-name">box</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_build.html"><span class="nav-link-name">build</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.html"><span class="nav-link-name">build.plugin</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html"><span class="nav-link-name">build.workspace</span><span class="nav-link-count">134</span></a></li>
+    <li><a class="nav-link" href="std_cli.html"><span class="nav-link-name">cli</span><span class="nav-link-count">115</span></a></li>
+    <li><a class="nav-link" href="std_collections.html"><span class="nav-link-name">collections</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_collections_binary_heap.html"><span class="nav-link-name">collections.binary_heap</span><span class="nav-link-count">19</span></a></li>
+    <li><a class="nav-link" href="std_collections_deque.html"><span class="nav-link-name">collections.deque</span><span class="nav-link-count">39</span></a></li>
+    <li><a class="nav-link" href="std_collections_dict.html"><span class="nav-link-name">collections.dict</span><span class="nav-link-count">30</span></a></li>
+    <li><a class="nav-link" href="std_collections_set.html"><span class="nav-link-name">collections.set</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_collections_vec.html"><span class="nav-link-name">collections.vec</span><span class="nav-link-count">64</span></a></li>
+    <li><a class="nav-link" href="std_context.html"><span class="nav-link-name">context</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_core_algo.html"><span class="nav-link-name">core.algo</span><span class="nav-link-count">107</span></a></li>
+    <li><a class="nav-link" href="std_core_arith.html"><span class="nav-link-name">core.arith</span><span class="nav-link-count">36</span></a></li>
+    <li><a class="nav-link" href="std_core_array.html"><span class="nav-link-name">core.array</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_core_ascii.html"><span class="nav-link-name">core.ascii</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_core_assert.html"><span class="nav-link-name">core.assert</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_core_atomic.html"><span class="nav-link-name">core.atomic</span><span class="nav-link-count">31</span></a></li>
+    <li><a class="nav-link" href="std_core_base.html"><span class="nav-link-name">core.base</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_core_char.html"><span class="nav-link-name">core.char</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_cmp.html"><span class="nav-link-name">core.cmp</span><span class="nav-link-count">27</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.html"><span class="nav-link-name">core.compiler</span><span class="nav-link-count">168</span></a></li>
+    <li><a class="nav-link" href="std_core_convert.html"><span class="nav-link-name">core.convert</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_core_cstr.html"><span class="nav-link-name">core.cstr</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_core_default.html"><span class="nav-link-name">core.default</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_core_deref.html"><span class="nav-link-name">core.deref</span><span class="nav-link-count">1</span></a></li>
+    <li><a class="nav-link" href="std_core_diag.html"><span class="nav-link-name">core.diag</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_core_dyn.html"><span class="nav-link-name">core.dyn</span><span class="nav-link-count">21</span></a></li>
+    <li><a class="nav-link" href="std_core_enum.html"><span class="nav-link-name">core.enum</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_core_error.html"><span class="nav-link-name">core.error</span><span class="nav-link-count">4</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html"><span class="nav-link-name">core.float</span><span class="nav-link-count">52</span></a></li>
+    <li><a class="nav-link" href="std_core_fmt.html"><span class="nav-link-name">core.fmt</span><span class="nav-link-count">44</span></a></li>
+    <li><a class="nav-link" href="std_core_geom.html"><span class="nav-link-name">core.geom</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_angle.html"><span class="nav-link-name">core.geom.angle</span><span class="nav-link-count">30</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_mat.html"><span class="nav-link-name">core.geom.mat</span><span class="nav-link-count">74</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_rect.html"><span class="nav-link-name">core.geom.rect</span><span class="nav-link-count">65</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_vec.html"><span class="nav-link-name">core.geom.vec</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_index.html"><span class="nav-link-name">core.index</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_core_int.html"><span class="nav-link-name">core.int</span><span class="nav-link-count">194</span></a></li>
+    <li><a class="nav-link" href="std_core_io.html"><span class="nav-link-name">core.io</span><span class="nav-link-count">45</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.html"><span class="nav-link-name">core.iter</span><span class="nav-link-count">198</span></a></li>
+    <li><a class="nav-link" href="std_core_keypath.html"><span class="nav-link-name">core.keypath</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_core_literal.html"><span class="nav-link-name">core.literal</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_core_loc.html"><span class="nav-link-name">core.loc</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_core_loop.html"><span class="nav-link-name">core.loop</span><span class="nav-link-count">3</span></a></li>
+    <li><a class="nav-link" href="std_core_marker.html"><span class="nav-link-name">core.marker</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_core_math.html"><span class="nav-link-name">core.math</span><span class="nav-link-count">68</span></a></li>
+    <li><a class="nav-link" href="std_core_mem.html"><span class="nav-link-name">core.mem</span><span class="nav-link-count">83</span></a></li>
+    <li><a class="nav-link" href="std_core_meta.html"><span class="nav-link-name">core.meta</span><span class="nav-link-count">154</span></a></li>
+    <li><a class="nav-link" href="std_core_num.html"><span class="nav-link-name">core.num</span><span class="nav-link-count">31</span></a></li>
+    <li><a class="nav-link" href="std_core_ops.html"><span class="nav-link-name">core.ops</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_option.html"><span class="nav-link-name">core.option</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_core_prelude.html"><span class="nav-link-name">core.prelude</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_core_ptr.html"><span class="nav-link-name">core.ptr</span><span class="nav-link-count">21</span></a></li>
+    <li><a class="nav-link" href="std_core_range.html"><span class="nav-link-name">core.range</span><span class="nav-link-count">40</span></a></li>
+    <li><a class="nav-link" href="std_core_reflection.html"><span class="nav-link-name">core.reflection</span><span class="nav-link-count">37</span></a></li>
+    <li><a class="nav-link" href="std_core_result.html"><span class="nav-link-name">core.result</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_core_schema.html"><span class="nav-link-name">core.schema</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_simd.html"><span class="nav-link-name">core.simd</span><span class="nav-link-count">91</span></a></li>
+    <li><a class="nav-link" href="std_core_slice.html"><span class="nav-link-name">core.slice</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_core_softfloat.html"><span class="nav-link-name">core.softfloat</span><span class="nav-link-count">60</span></a></li>
+    <li><a class="nav-link" href="std_core_str.html"><span class="nav-link-name">core.str</span><span class="nav-link-count">83</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.html"><span class="nav-link-name">core.syntax</span><span class="nav-link-count">103</span></a></li>
+    <li><a class="nav-link" href="std_core_tensor.html"><span class="nav-link-name">core.tensor</span><span class="nav-link-count">75</span></a></li>
+    <li><a class="nav-link" href="std_core_test.html"><span class="nav-link-name">core.test</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_core_time.html"><span class="nav-link-name">core.time</span><span class="nav-link-count">80</span></a></li>
+    <li><a class="nav-link" href="std_core_trait.html"><span class="nav-link-name">core.trait</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_core_unicode.html"><span class="nav-link-name">core.unicode</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_core_view.html"><span class="nav-link-name">core.view</span><span class="nav-link-count">1</span></a></li>
+    <li><a class="nav-link" href="std_coro.html"><span class="nav-link-name">coro</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_crypto.html"><span class="nav-link-name">crypto</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_crypto_cipher.html"><span class="nav-link-name">crypto.cipher</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_crypto_digest.html"><span class="nav-link-name">crypto.digest</span><span class="nav-link-count">36</span></a></li>
+    <li><a class="nav-link" href="std_crypto_ec.html"><span class="nav-link-name">crypto.ec</span><span class="nav-link-count">6</span></a></li>
+    <li><a class="nav-link" href="std_crypto_encoding.html"><span class="nav-link-name">crypto.encoding</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_db.html"><span class="nav-link-name">db</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_db_orm.html"><span class="nav-link-name">db.orm</span><span class="nav-link-count">74</span></a></li>
+    <li><a class="nav-link" href="std_db_prefs.html"><span class="nav-link-name">db.prefs</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_db_secure.html"><span class="nav-link-name">db.secure</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_db_sqlite.html"><span class="nav-link-name">db.sqlite</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link is-active" href="std_env.html"><span class="nav-link-name">env</span><span class="nav-link-count">25</span></a></li>
+    <li><a class="nav-link" href="std_fs.html"><span class="nav-link-name">fs</span><span class="nav-link-count">52</span></a></li>
+    <li><a class="nav-link" href="std_fs_watch.html"><span class="nav-link-name">fs_watch</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_gfx.html"><span class="nav-link-name">gfx</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_gfx_backend.html"><span class="nav-link-name">gfx.backend</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.html"><span class="nav-link-name">gfx.color</span><span class="nav-link-count">156</span></a></li>
+    <li><a class="nav-link" href="std_gfx_display_list.html"><span class="nav-link-name">gfx.display_list</span><span class="nav-link-count">32</span></a></li>
+    <li><a class="nav-link" href="std_gfx_image.html"><span class="nav-link-name">gfx.image</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_gfx_layout.html"><span class="nav-link-name">gfx.layout</span><span class="nav-link-count">31</span></a></li>
+    <li><a class="nav-link" href="std_gfx_path.html"><span class="nav-link-name">gfx.path</span><span class="nav-link-count">23</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform.html"><span class="nav-link-name">gfx.platform</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform_apple_coretext.html"><span class="nav-link-name">gfx.platform.apple.coretext</span><span class="nav-link-count">4</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform_apple_metal.html"><span class="nav-link-name">gfx.platform.apple.metal</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform_apple_renderer.html"><span class="nav-link-name">gfx.platform.apple.renderer</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_gfx_software.html"><span class="nav-link-name">gfx.software</span><span class="nav-link-count">16</span></a></li>
+    <li><a class="nav-link" href="std_gfx_svg.html"><span class="nav-link-name">gfx.svg</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_gfx_text.html"><span class="nav-link-name">gfx.text</span><span class="nav-link-count">72</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html"><span class="nav-link-name">gpu</span><span class="nav-link-count">82</span></a></li>
+    <li><a class="nav-link" href="std_gpu_rt.html"><span class="nav-link-name">gpu.rt</span><span class="nav-link-count">24</span></a></li>
+    <li><a class="nav-link" href="std_hash.html"><span class="nav-link-name">hash</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_http.html"><span class="nav-link-name">http</span><span class="nav-link-count">93</span></a></li>
+    <li><a class="nav-link" href="std_io.html"><span class="nav-link-name">io</span><span class="nav-link-count">40</span></a></li>
+    <li><a class="nav-link" href="std_json.html"><span class="nav-link-name">json</span><span class="nav-link-count">53</span></a></li>
+    <li><a class="nav-link" href="std_logger.html"><span class="nav-link-name">logger</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_markdown.html"><span class="nav-link-name">markdown</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_net.html"><span class="nav-link-name">net</span><span class="nav-link-count">68</span></a></li>
+    <li><a class="nav-link" href="std_os.html"><span class="nav-link-name">os</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_os_error.html"><span class="nav-link-name">os.error</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_os_fd.html"><span class="nav-link-name">os.fd</span><span class="nav-link-count">45</span></a></li>
+    <li><a class="nav-link" href="std_os_fs.html"><span class="nav-link-name">os.fs</span><span class="nav-link-count">28</span></a></li>
+    <li><a class="nav-link" href="std_os_raw.html"><span class="nav-link-name">os.raw</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html"><span class="nav-link-name">os.raw.apple</span><span class="nav-link-count">93</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_bsd.html"><span class="nav-link-name">os.raw.bsd</span><span class="nav-link-count">87</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html"><span class="nav-link-name">os.raw.linux</span><span class="nav-link-count">93</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html"><span class="nav-link-name">os.raw.posix</span><span class="nav-link-count">139</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_wasi.html"><span class="nav-link-name">os.raw.wasi</span><span class="nav-link-count">83</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html"><span class="nav-link-name">os.raw.windows</span><span class="nav-link-count">47</span></a></li>
+    <li><a class="nav-link" href="std_path.html"><span class="nav-link-name">path</span><span class="nav-link-count">62</span></a></li>
+    <li><a class="nav-link" href="std_prelude.html"><span class="nav-link-name">prelude</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_process.html"><span class="nav-link-name">process</span><span class="nav-link-count">37</span></a></li>
+    <li><a class="nav-link" href="std_rand.html"><span class="nav-link-name">rand</span><span class="nav-link-count">34</span></a></li>
+    <li><a class="nav-link" href="std_semver.html"><span class="nav-link-name">semver</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_start.html"><span class="nav-link-name">start</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_string.html"><span class="nav-link-name">string</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_sync.html"><span class="nav-link-name">sync</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_sync_arc.html"><span class="nav-link-name">sync.arc</span><span class="nav-link-count">20</span></a></li>
+    <li><a class="nav-link" href="std_sync_barrier.html"><span class="nav-link-name">sync.barrier</span><span class="nav-link-count">5</span></a></li>
+    <li><a class="nav-link" href="std_sync_channel.html"><span class="nav-link-name">sync.channel</span><span class="nav-link-count">50</span></a></li>
+    <li><a class="nav-link" href="std_sync_condvar.html"><span class="nav-link-name">sync.condvar</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_sync_futex.html"><span class="nav-link-name">sync.futex</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_sync_latch.html"><span class="nav-link-name">sync.latch</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_sync_mpmc.html"><span class="nav-link-name">sync.mpmc</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_sync_mpsc.html"><span class="nav-link-name">sync.mpsc</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_sync_mutex.html"><span class="nav-link-name">sync.mutex</span><span class="nav-link-count">20</span></a></li>
+    <li><a class="nav-link" href="std_sync_once.html"><span class="nav-link-name">sync.once</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_sync_rc.html"><span class="nav-link-name">sync.rc</span><span class="nav-link-count">18</span></a></li>
+    <li><a class="nav-link" href="std_sync_rwlock.html"><span class="nav-link-name">sync.rwlock</span><span class="nav-link-count">25</span></a></li>
+    <li><a class="nav-link" href="std_sync_semaphore.html"><span class="nav-link-name">sync.semaphore</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_sync_signal_tree.html"><span class="nav-link-name">sync.signal_tree</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_sync_spsc.html"><span class="nav-link-name">sync.spsc</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_sync_stack.html"><span class="nav-link-name">sync.stack</span><span class="nav-link-count">16</span></a></li>
+    <li><a class="nav-link" href="std_sync_work_steal.html"><span class="nav-link-name">sync.work_steal</span><span class="nav-link-count">18</span></a></li>
+    <li><a class="nav-link" href="std_tensor.html"><span class="nav-link-name">tensor</span><span class="nav-link-count">57</span></a></li>
+    <li><a class="nav-link" href="std_term.html"><span class="nav-link-name">term</span><span class="nav-link-count">44</span></a></li>
+    <li><a class="nav-link" href="std_testing.html"><span class="nav-link-name">testing</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_thread.html"><span class="nav-link-name">thread</span><span class="nav-link-count">19</span></a></li>
+    <li><a class="nav-link" href="std_time.html"><span class="nav-link-name">time</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_ui.html"><span class="nav-link-name">ui</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_ui_a11y.html"><span class="nav-link-name">ui.a11y</span><span class="nav-link-count">24</span></a></li>
+    <li><a class="nav-link" href="std_ui_anim.html"><span class="nav-link-name">ui.anim</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_ui_annotated.html"><span class="nav-link-name">ui.annotated</span><span class="nav-link-count">43</span></a></li>
+    <li><a class="nav-link" href="std_ui_components.html"><span class="nav-link-name">ui.components</span><span class="nav-link-count">51</span></a></li>
+    <li><a class="nav-link" href="std_ui_doc.html"><span class="nav-link-name">ui.doc</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_ui_gesture.html"><span class="nav-link-name">ui.gesture</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_ui_inspector.html"><span class="nav-link-name">ui.inspector</span><span class="nav-link-count">23</span></a></li>
+    <li><a class="nav-link" href="std_ui_lifecycle.html"><span class="nav-link-name">ui.lifecycle</span><span class="nav-link-count">5</span></a></li>
+    <li><a class="nav-link" href="std_ui_navigation.html"><span class="nav-link-name">ui.navigation</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_ui_panel.html"><span class="nav-link-name">ui.panel</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform.html"><span class="nav-link-name">ui.platform</span><span class="nav-link-count">5</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_apple_a11y.html"><span class="nav-link-name">ui.platform.apple.a11y</span><span class="nav-link-count">4</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_apple_clipboard.html"><span class="nav-link-name">ui.platform.apple.clipboard</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_ios_clipboard.html"><span class="nav-link-name">ui.platform.ios.clipboard</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_windows_clipboard.html"><span class="nav-link-name">ui.platform.windows.clipboard</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_ui_preview.html"><span class="nav-link-name">ui.preview</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_ui_responsive.html"><span class="nav-link-name">ui.responsive</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.html"><span class="nav-link-name">ui.runtime</span><span class="nav-link-count">44</span></a></li>
+    <li><a class="nav-link" href="std_ui_shell.html"><span class="nav-link-name">ui.shell</span><span class="nav-link-count">33</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html"><span class="nav-link-name">ui.state</span><span class="nav-link-count">90</span></a></li>
+    <li><a class="nav-link" href="std_ui_storage.html"><span class="nav-link-name">ui.storage</span><span class="nav-link-count">3</span></a></li>
+    <li><a class="nav-link" href="std_ui_style.html"><span class="nav-link-name">ui.style</span><span class="nav-link-count">3</span></a></li>
+    <li><a class="nav-link" href="std_ui_task.html"><span class="nav-link-name">ui.task</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_ui_theme.html"><span class="nav-link-name">ui.theme</span><span class="nav-link-count">27</span></a></li>
+    <li><a class="nav-link" href="std_ui_virtual_list.html"><span class="nav-link-name">ui.virtual_list</span><span class="nav-link-count">28</span></a></li>
+    <li><a class="nav-link" href="std_ui_widgets.html"><span class="nav-link-name">ui.widgets</span><span class="nav-link-count">43</span></a></li>
+    <li><a class="nav-link" href="std_uuid.html"><span class="nav-link-name">uuid</span><span class="nav-link-count">41</span></a></li>
+    <li><a class="nav-link" href="std_window.html"><span class="nav-link-name">window</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_window_platform.html"><span class="nav-link-name">window.platform</span><span class="nav-link-count">1</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_android.html"><span class="nav-link-name">window.platform.android</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_apple.html"><span class="nav-link-name">window.platform.apple</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_ios.html"><span class="nav-link-name">window.platform.ios</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_linux.html"><span class="nav-link-name">window.platform.linux</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_web.html"><span class="nav-link-name">window.platform.web</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_windows.html"><span class="nav-link-name">window.platform.windows</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_types.html"><span class="nav-link-name">window.types</span><span class="nav-link-count">18</span></a></li>
+    <li><a class="nav-link" href="std_xml.html"><span class="nav-link-name">xml</span><span class="nav-link-count">62</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Package std</div>
+<div class="module-head-row"><h1><code>std.env</code></h1><a class="src-link" href="src/std_env.html" title="View full source file">source</a></div>
+<div class="lead">
+<p>Process environment inspection and manipulation: <a href="#fn-var-70703"><code>var</code></a>, <a href="#fn-varOr-70704"><code>varOr</code></a>, <a href="#fn-varBytes-70705"><code>varBytes</code></a>, <a href="#fn-hasVar-70706"><code>hasVar</code></a>, <a href="#fn-setVar-70707"><code>setVar</code></a>, <a href="#fn-removeVar-70708"><code>removeVar</code></a>, <a href="#fn-vars-70712"><code>vars</code></a>, <a href="#fn-currentDir-70713"><code>currentDir</code></a>, <a href="#fn-setCurrentDir-70714"><code>setCurrentDir</code></a>, <a href="#fn-currentExe-70717"><code>currentExe</code></a>, <a href="#fn-tempDir-70715"><code>tempDir</code></a>, <a href="#fn-homeDir-70716"><code>homeDir</code></a>, and compile-time target constants (<a href="#const-OS-5637"><code>OS</code></a>, <a href="#const-ARCH-5638"><code>ARCH</code></a>, <a href="#const-FAMILY-5639"><code>FAMILY</code></a>, <a href="#const-EXE_EXTENSION-5640"><code>EXE_EXTENSION</code></a>, <a href="#const-DLL_PREFIX-5641"><code>DLL_PREFIX</code></a>, <a href="#const-DLL_EXTENSION-5642"><code>DLL_EXTENSION</code></a>).</p>
+<p>Built directly on <code>std.core.cstr</code>, <code>std.fs</code>, and <code>std.os.raw</code> with:</p>
+<ul>
+  <li>Zero-allocation stack NUL-termination for environment lookups.</li>
+  <li><code>@unsafe</code> on <a href="#fn-setVar-70707"><code>setVar</code></a> and <a href="#fn-removeVar-70708"><code>removeVar</code></a> because POSIX <code>setenv</code>/<code>unsetenv</code> are not</li>
+</ul>
+<p>thread-safe if other threads concurrently read the environment.</p>
+</div>
+<section class="dir-section" id="sec-structs">
+  <div class="section-divider">Structs</div>
+  <div class="item-dir">
+    <div class="item-dir-row">
+      <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_env.struct.EnvVar.html">EnvVar</a></span><span class="item-dir-meta">2 fields</span></div>
+      <div class="item-dir-summary">A <code>(key, value)</code> environment variable pair yielded by <a href="std_env.struct.Vars.html"><code>Vars</code></a>.</div>
+    </div>
+    <div class="item-dir-row">
+      <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_env.struct.Vars.html">Vars</a></span><span class="item-dir-meta">1 trait · 1 fn</span></div>
+      <div class="item-dir-summary">Iterator over UTF-8 environment variables of the current process returned by <a href="#fn-vars-70712"><code>vars</code></a>.</div>
+    </div>
+  </div>
+</section>
+<section class="dir-section" id="sec-enums">
+  <div class="section-divider">Enums</div>
+  <div class="item-dir">
+    <div class="item-dir-row">
+      <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="enum">enum</span><a class="item-dir-name" href="std_env.enum.VarError.html">VarError</a></span><span class="item-dir-meta">2 variants · 3 traits</span></div>
+      <div class="item-dir-summary">Error returned by <a href="#fn-var-70703"><code>var</code></a> when an environment variable is missing or not valid UTF-8.</div>
+    </div>
+  </div>
+</section>
+<div class="section-divider" id="sec-functions">Functions</div>
+<section class="item" id="fn-var-70703">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>var</code><a class="anchor-link" href="#fn-var-70703" aria-label="Link to var">#</a></h2><a class="src-link" href="src/std_env.html#L161-L179" title="Jump to source (L161)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">var</span> :: <span class="tok-kw">fn</span>(key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_string.struct.String.html">String</a>, <a class="tok-type tok-link" href="std_env.enum.VarError.html">VarError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Looks up environment variable <code>key</code> and returns its UTF-8 value as a <a href="std_string.struct.String.html"><code>String</code></a>.</p>
+  </div>
+</section>
+<section class="item" id="fn-varOr-70704">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>varOr</code><a class="anchor-link" href="#fn-varOr-70704" aria-label="Link to varOr">#</a></h2><a class="src-link" href="src/std_env.html#L182-L187" title="Jump to source (L182)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">varOr</span> :: <span class="tok-kw">fn</span>(key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, default: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_string.struct.String.html">String</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Looks up environment variable <code>key</code>, returning <code>default</code> if missing or invalid UTF-8.</p>
+  </div>
+</section>
+<section class="item" id="fn-varBytes-70705">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>varBytes</code><a class="anchor-link" href="#fn-varBytes-70705" aria-label="Link to varBytes">#</a></h2><a class="src-link" href="src/std_env.html#L190-L208" title="Jump to source (L190)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">varBytes</span> :: <span class="tok-kw">fn</span>(key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">u8</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Looks up environment variable <code>key</code> and returns its raw bytes without requiring UTF-8.</p>
+  </div>
+</section>
+<section class="item" id="fn-hasVar-70706">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>hasVar</code><a class="anchor-link" href="#fn-hasVar-70706" aria-label="Link to hasVar">#</a></h2><a class="src-link" href="src/std_env.html#L211-L222" title="Jump to source (L211)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">hasVar</span> :: <span class="tok-kw">fn</span>(key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if environment variable <code>key</code> is currently set (zero heap allocations).</p>
+  </div>
+</section>
+<section class="item" id="fn-setVar-70707">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>setVar</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-setVar-70707" aria-label="Link to setVar">#</a></h2><a class="src-link" href="src/std_env.html#L229-L250" title="Jump to source (L229)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-fn">setVar</span> :: <span class="tok-kw">fn</span>(key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, value: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_core_io.struct.IoError.html">IoError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sets environment variable <code>key</code> to <code>value</code> for the current process (<code>setenv</code>).</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>Mutating the process environment is not thread-safe on POSIX if any other thread may
+concurrently call <code>getenv</code>, <code>setenv</code>, <code>unsetenv</code>, or iterate <code>environ</code>.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-removeVar-70708">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>removeVar</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-removeVar-70708" aria-label="Link to removeVar">#</a></h2><a class="src-link" href="src/std_env.html#L257-L273" title="Jump to source (L257)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-fn">removeVar</span> :: <span class="tok-kw">fn</span>(key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_core_io.struct.IoError.html">IoError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Removes environment variable <code>key</code> from the current process (<code>unsetenv</code>).</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>Mutating the process environment is not thread-safe on POSIX if any other thread may
+concurrently call <code>getenv</code>, <code>setenv</code>, <code>unsetenv</code>, or iterate <code>environ</code>.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-vars-70712">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>vars</code><a class="anchor-link" href="#fn-vars-70712" aria-label="Link to vars">#</a></h2><a class="src-link" href="src/std_env.html#L305-L317" title="Jump to source (L305)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">vars</span> :: <span class="tok-kw">fn</span>() -&gt; <a class="tok-type tok-link" href="std_env.struct.Vars.html">Vars</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns an iterator over all UTF-8 <code>(key, value)</code> environment variables of the current process.</p>
+  </div>
+</section>
+<section class="item" id="fn-currentDir-70713">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>currentDir</code><a class="anchor-link" href="#fn-currentDir-70713" aria-label="Link to currentDir">#</a></h2><a class="src-link" href="src/std_env.html#L320-L321" title="Jump to source (L320)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">currentDir</span> :: <span class="tok-kw">fn</span>() -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_string.struct.String.html">String</a>, <a class="tok-type tok-link" href="std_core_io.struct.IoError.html">IoError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the current working directory as an owned <a href="std_string.struct.String.html"><code>String</code></a>.</p>
+  </div>
+</section>
+<section class="item" id="fn-setCurrentDir-70714">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>setCurrentDir</code><a class="anchor-link" href="#fn-setCurrentDir-70714" aria-label="Link to setCurrentDir">#</a></h2><a class="src-link" href="src/std_env.html#L324-L325" title="Jump to source (L324)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">setCurrentDir</span> :: <span class="tok-kw">fn</span>(path: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_core_io.struct.IoError.html">IoError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Changes the current working directory to <code>path</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-tempDir-70715">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>tempDir</code><a class="anchor-link" href="#fn-tempDir-70715" aria-label="Link to tempDir">#</a></h2><a class="src-link" href="src/std_env.html#L328-L335" title="Jump to source (L328)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tempDir</span> :: <span class="tok-kw">fn</span>() -&gt; <a class="tok-type tok-link" href="std_string.struct.String.html">String</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the path of the system temporary directory (<code>$TMPDIR</code> if set and non-empty, else <code>&quot;/tmp&quot;</code>).</p>
+  </div>
+</section>
+<section class="item" id="fn-homeDir-70716">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>homeDir</code><a class="anchor-link" href="#fn-homeDir-70716" aria-label="Link to homeDir">#</a></h2><a class="src-link" href="src/std_env.html#L338-L345" title="Jump to source (L338)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">homeDir</span> :: <span class="tok-kw">fn</span>() -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_string.struct.String.html">String</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the current user's home directory (<code>$HOME</code>) if set and non-empty.</p>
+  </div>
+</section>
+<section class="item" id="fn-currentExe-70717">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>currentExe</code><a class="anchor-link" href="#fn-currentExe-70717" aria-label="Link to currentExe">#</a></h2><a class="src-link" href="src/std_env.html#L348-L365" title="Jump to source (L348)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">currentExe</span> :: <span class="tok-kw">fn</span>() -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_string.struct.String.html">String</a>, <a class="tok-type tok-link" href="std_core_io.struct.IoError.html">IoError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the canonical filesystem path of the currently running executable.</p>
+  </div>
+</section>
+<div class="section-divider" id="sec-constants">Constants &amp; Types</div>
+<section class="item" id="const-OS-5637">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>OS</code><a class="anchor-link" href="#const-OS-5637" aria-label="Link to OS">#</a></h2><a class="src-link" href="src/std_env.html#L37-L57" title="Jump to source (L37)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">OS</span> :: <span class="tok-attr">#if</span> target().os == .macos || target().os == .darwin {
+    <span class="tok-str">&quot;macos&quot;</span>
+} <span class="tok-kw">else</span> <span class="tok-attr">#if</span> target().os == .linux {
+    <span class="tok-str">&quot;linux&quot;</span>
+} <span class="tok-kw">else</span> <span class="tok-attr">#if</span> target().os == .android {
+    <span class="tok-str">&quot;android&quot;</span>
+} <span class="tok-kw">else</span> <span class="tok-attr">#if</span> target().os == .windows {
+    <span class="tok-str">&quot;windows&quot;</span>
+} <span class="tok-kw">else</span> <span class="tok-attr">#if</span> target().os == .freebsd {
+    <span class="tok-str">&quot;freebsd&quot;</span>
+} <span class="tok-kw">else</span> <span class="tok-attr">#if</span> target().os == .openbsd {
+    <span class="tok-str">&quot;openbsd&quot;</span>
+} <span class="tok-kw">else</span> <span class="tok-attr">#if</span> target().os == .netbsd {
+    <span class="tok-str">&quot;netbsd&quot;</span>
+} <span class="tok-kw">else</span> <span class="tok-attr">#if</span> target().os == .ios {
+    <span class="tok-str">&quot;ios&quot;</span>
+} <span class="tok-kw">else</span> <span class="tok-attr">#if</span> target().os == .wasi {
+    <span class="tok-str">&quot;wasi&quot;</span>
+} <span class="tok-kw">else</span> {
+    <span class="tok-str">&quot;unknown&quot;</span>
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Canonical operating system name for the current compilation target (e.g. <code>&quot;macos&quot;</code>, <code>&quot;linux&quot;</code>, <code>&quot;windows&quot;</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-ARCH-5638">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>ARCH</code><a class="anchor-link" href="#const-ARCH-5638" aria-label="Link to ARCH">#</a></h2><a class="src-link" href="src/std_env.html#L60-L76" title="Jump to source (L60)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">ARCH</span> :: <span class="tok-attr">#if</span> target().arch == .aarch64 {
+    <span class="tok-str">&quot;aarch64&quot;</span>
+} <span class="tok-kw">else</span> <span class="tok-attr">#if</span> target().arch == .x86_64 {
+    <span class="tok-str">&quot;x86_64&quot;</span>
+} <span class="tok-kw">else</span> <span class="tok-attr">#if</span> target().arch == .riscv64 {
+    <span class="tok-str">&quot;riscv64&quot;</span>
+} <span class="tok-kw">else</span> <span class="tok-attr">#if</span> target().arch == .wasm32 {
+    <span class="tok-str">&quot;wasm32&quot;</span>
+} <span class="tok-kw">else</span> <span class="tok-attr">#if</span> target().arch == .wasm64 {
+    <span class="tok-str">&quot;wasm64&quot;</span>
+} <span class="tok-kw">else</span> <span class="tok-attr">#if</span> target().arch == .x86 {
+    <span class="tok-str">&quot;x86&quot;</span>
+} <span class="tok-kw">else</span> <span class="tok-attr">#if</span> target().arch == .aarch32 {
+    <span class="tok-str">&quot;arm&quot;</span>
+} <span class="tok-kw">else</span> {
+    <span class="tok-str">&quot;unknown&quot;</span>
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Canonical CPU architecture name for the current compilation target (e.g. <code>&quot;aarch64&quot;</code>, <code>&quot;x86_64&quot;</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-FAMILY-5639">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>FAMILY</code><a class="anchor-link" href="#const-FAMILY-5639" aria-label="Link to FAMILY">#</a></h2><a class="src-link" href="src/std_env.html#L79-L87" title="Jump to source (L79)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">FAMILY</span> :: <span class="tok-attr">#if</span> target().isUnix() {
+    <span class="tok-str">&quot;unix&quot;</span>
+} <span class="tok-kw">else</span> <span class="tok-attr">#if</span> target().isWindows() {
+    <span class="tok-str">&quot;windows&quot;</span>
+} <span class="tok-kw">else</span> <span class="tok-attr">#if</span> target().os == .wasi || target().os == .emscripten {
+    <span class="tok-str">&quot;wasm&quot;</span>
+} <span class="tok-kw">else</span> {
+    <span class="tok-str">&quot;other&quot;</span>
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Operating system family for the current compilation target (<code>&quot;unix&quot;</code>, <code>&quot;windows&quot;</code>, <code>&quot;wasm&quot;</code>, or <code>&quot;other&quot;</code>).</p>
+  </div>
+</section>
+<section class="item" id="const-EXE_EXTENSION-5640">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>EXE_EXTENSION</code><a class="anchor-link" href="#const-EXE_EXTENSION-5640" aria-label="Link to EXE_EXTENSION">#</a></h2><a class="src-link" href="src/std_env.html#L90" title="Jump to source (L90)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">EXE_EXTENSION</span> :: <span class="tok-attr">#if</span> target().isWindows() { <span class="tok-str">&quot;.exe&quot;</span> } <span class="tok-kw">else</span> { <span class="tok-str">&quot;&quot;</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Standard executable file suffix for the target (<code>&quot;.exe&quot;</code> on Windows, <code>&quot;&quot;</code> on Unix).</p>
+  </div>
+</section>
+<section class="item" id="const-DLL_PREFIX-5641">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>DLL_PREFIX</code><a class="anchor-link" href="#const-DLL_PREFIX-5641" aria-label="Link to DLL_PREFIX">#</a></h2><a class="src-link" href="src/std_env.html#L93" title="Jump to source (L93)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">DLL_PREFIX</span> :: <span class="tok-attr">#if</span> target().isWindows() { <span class="tok-str">&quot;&quot;</span> } <span class="tok-kw">else</span> { <span class="tok-str">&quot;lib&quot;</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Standard dynamic library filename prefix for the target (<code>&quot;lib&quot;</code> on Unix, <code>&quot;&quot;</code> on Windows).</p>
+  </div>
+</section>
+<section class="item" id="const-DLL_EXTENSION-5642">
+  <div class="item-head"><h2><span class="kind" data-kind="const">const</span><code>DLL_EXTENSION</code><a class="anchor-link" href="#const-DLL_EXTENSION-5642" aria-label="Link to DLL_EXTENSION">#</a></h2><a class="src-link" href="src/std_env.html#L96-L102" title="Jump to source (L96)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">DLL_EXTENSION</span> :: <span class="tok-attr">#if</span> target().isApple() {
+    <span class="tok-str">&quot;.dylib&quot;</span>
+} <span class="tok-kw">else</span> <span class="tok-attr">#if</span> target().isWindows() {
+    <span class="tok-str">&quot;.dll&quot;</span>
+} <span class="tok-kw">else</span> {
+    <span class="tok-str">&quot;.so&quot;</span>
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Standard dynamic library file suffix for the target (<code>&quot;.dylib&quot;</code> on Apple, <code>&quot;.dll&quot;</code> on Windows, <code>&quot;.so&quot;</code> elsewhere).</p>
+  </div>
+</section>
+
+      </article>
+      <nav class="prev-next" aria-label="Module pagination">
+  <a class="pager-card" href="std_db_sqlite.html"><span class="pager-dir">← Previous</span><span class="pager-label">std.db.sqlite</span></a>
+  <a class="pager-card is-next" href="std_fs.html"><span class="pager-dir">Next →</span><span class="pager-label">std.fs</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#sec-structs">Structs</a></li>
+    <li><a class="toc-link" href="#sec-enums">Enums</a></li>
+    <li><a class="toc-link" href="#sec-functions">Functions</a></li>
+    <li><a class="toc-link is-sub" href="#fn-var-70703">var</a></li>
+    <li><a class="toc-link is-sub" href="#fn-varOr-70704">varOr</a></li>
+    <li><a class="toc-link is-sub" href="#fn-varBytes-70705">varBytes</a></li>
+    <li><a class="toc-link is-sub" href="#fn-hasVar-70706">hasVar</a></li>
+    <li><a class="toc-link is-sub" href="#fn-setVar-70707">setVar</a></li>
+    <li><a class="toc-link is-sub" href="#fn-removeVar-70708">removeVar</a></li>
+    <li><a class="toc-link is-sub" href="#fn-vars-70712">vars</a></li>
+    <li><a class="toc-link is-sub" href="#fn-currentDir-70713">currentDir</a></li>
+    <li><a class="toc-link is-sub" href="#fn-setCurrentDir-70714">setCurrentDir</a></li>
+    <li><a class="toc-link is-sub" href="#fn-tempDir-70715">tempDir</a></li>
+    <li><a class="toc-link is-sub" href="#fn-homeDir-70716">homeDir</a></li>
+    <li><a class="toc-link is-sub" href="#fn-currentExe-70717">currentExe</a></li>
+    <li><a class="toc-link" href="#sec-constants">Constants &amp; Types</a></li>
+    <li><a class="toc-link is-sub" href="#const-OS-5637">OS</a></li>
+    <li><a class="toc-link is-sub" href="#const-ARCH-5638">ARCH</a></li>
+    <li><a class="toc-link is-sub" href="#const-FAMILY-5639">FAMILY</a></li>
+    <li><a class="toc-link is-sub" href="#const-EXE_EXTENSION-5640">EXE_EXTENSION</a></li>
+    <li><a class="toc-link is-sub" href="#const-DLL_PREFIX-5641">DLL_PREFIX</a></li>
+    <li><a class="toc-link is-sub" href="#const-DLL_EXTENSION-5642">DLL_EXTENSION</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

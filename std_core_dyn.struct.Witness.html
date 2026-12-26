@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.dyn.Witness — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_core_dyn.html">core.dyn</a><span class="crumb-sep">/</span><span class="crumb-current">Witness</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_core_dyn.html">← std.core.dyn</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Witness</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">6</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-vtable-56"><span class="nav-link-name">vtable</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-method-57"><span class="nav-link-name">method</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fieldOffset-58"><span class="nav-link-name">fieldOffset</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-size-59"><span class="nav-link-name">size</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-align-60"><span class="nav-link-name">align</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-dropFn-61"><span class="nav-link-name">dropFn</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.core.dyn</span><span class="nav-group-count">6</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_core_dyn.struct.VTable.html"><span class="nav-link-name">VTable</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_core_dyn.struct.Witness.html"><span class="nav-link-name">Witness</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_dyn.trait.FromDyn.html"><span class="nav-link-name">FromDyn</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_core_dyn.trait.FromDynOwned.html"><span class="nav-link-name">FromDynOwned</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_core_dyn.trait.DynDispatch.html"><span class="nav-link-name">DynDispatch</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_core_dyn.struct.Dyn.html"><span class="nav-link-name">Dyn</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_core_dyn.html">std.core.dyn</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Witness</code></h1><a class="src-link" href="src/std_core_dyn.html#L38" title="Jump to source (L38)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Witness</span> :: <span class="tok-kw">struct</span>.<span class="tok-kw">opaque</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>, <span class="tok-type">$Tr</span>: <span class="tok-kw">type</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Compile-time witness handed to <a href="std_core_dyn.trait.FromDyn.html"><code>FromDyn</code></a> and <a href="std_core_dyn.trait.FromDynOwned.html"><code>FromDynOwned</code></a> hooks when concrete <code>T</code> satisfies <code>Tr</code>.</p>
+<p>All queries fold completely at compile time and use typed key paths (<code>\.method</code>, <code>\.field</code>) rather than string names.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-55">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Witness</span>(<span class="tok-type">$T</span>, <span class="tok-type">$Tr</span>)</code><a class="anchor-link" href="#extend-55" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-vtable-56">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>vtable</code><a class="anchor-link" href="#fn-vtable-56" aria-label="Link to vtable">#</a></h4><a class="src-link" href="src/std_core_dyn.html#L42-L43" title="Jump to source (L42)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">vtable</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_core_dyn.struct.VTable.html">VTable</a>(<span class="tok-type">Tr</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a pointer to the deduplicated static constant <a href="std_core_dyn.struct.VTable.html"><code>VTable</code></a> for <code>(T, Tr)</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-method-57">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>method</code><a class="anchor-link" href="#fn-method-57" aria-label="Link to method">#</a></h4><a class="src-link" href="src/std_core_dyn.html#L46-L47" title="Jump to source (L46)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">method</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, <span class="tok-type">$m</span>: <a class="tok-type tok-link" href="std_core_keypath.struct.MemberPath.html">MemberPath</a>(<span class="tok-type">Tr</span>, <span class="tok-type">$Sig</span>)) -&gt; <span class="tok-type">Sig</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the erased function pointer thunk for trait method <code>m</code> (<code>Self</code> erased to <code>Ptr(u8)</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fieldOffset-58">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fieldOffset</code><a class="anchor-link" href="#fn-fieldOffset-58" aria-label="Link to fieldOffset">#</a></h4><a class="src-link" href="src/std_core_dyn.html#L50-L51" title="Jump to source (L50)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fieldOffset</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, <span class="tok-type">$f</span>: <a class="tok-type tok-link" href="std_core_keypath.struct.KeyPath.html">KeyPath</a>(<span class="tok-type">Tr</span>, <span class="tok-type">$V</span>)) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the compile-time byte offset of required trait field <code>f</code> inside <code>T</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-size-59">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>size</code><a class="anchor-link" href="#fn-size-59" aria-label="Link to size">#</a></h4><a class="src-link" href="src/std_core_dyn.html#L54-L55" title="Jump to source (L54)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">size</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the runtime size in bytes of concrete type <code>T</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-align-60">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>align</code><a class="anchor-link" href="#fn-align-60" aria-label="Link to align">#</a></h4><a class="src-link" href="src/std_core_dyn.html#L58-L59" title="Jump to source (L58)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">align</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the runtime alignment in bytes of concrete type <code>T</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-dropFn-61">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>dropFn</code><a class="anchor-link" href="#fn-dropFn-61" aria-label="Link to dropFn">#</a></h4><a class="src-link" href="src/std_core_dyn.html#L62-L63" title="Jump to source (L62)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">dropFn</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-kw">fn</span>(_: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>)) -&gt; ())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the erased drop thunk for <code>T</code> if <code>T</code> defines <code>@drop</code>, else <code>.none</code>.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

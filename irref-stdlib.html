@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The first dialects: `arith` and `func` — IR reference</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-book">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="irref.html">IR reference</a><span class="crumb-sep">/</span><span class="crumb-current">The first dialects: `arith` and `func`</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><a href="ir.html">The IR guide</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="ir-getting-started.html"><span class="nav-link-name">Getting started with DIL</span></a></li>
+    <li><a class="nav-link" href="ir-syntax.html"><span class="nav-link-name">The two syntaxes</span></a></li>
+    <li><a class="nav-link" href="ir-values-and-types.html"><span class="nav-link-name">Values and types</span></a></li>
+    <li><a class="nav-link" href="ir-control-flow.html"><span class="nav-link-name">Control flow</span></a></li>
+    <li><a class="nav-link" href="ir-memory.html"><span class="nav-link-name">Memory</span></a></li>
+    <li><a class="nav-link" href="ir-attributes.html"><span class="nav-link-name">Attributes with a meaning</span></a></li>
+    <li><a class="nav-link" href="ir-passes.html"><span class="nav-link-name">Passes and pipelines</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="irref.html">IR reference</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="irref-overview.html"><span class="nav-link-name">DIL language reference</span></a></li>
+    <li><a class="nav-link" href="irref-lexical.html"><span class="nav-link-name">Lexical structure</span></a></li>
+    <li><a class="nav-link" href="irref-types.html"><span class="nav-link-name">Types</span></a></li>
+    <li><a class="nav-link" href="irref-attributes.html"><span class="nav-link-name">Attributes</span></a></li>
+    <li><a class="nav-link" href="irref-aliases.html"><span class="nav-link-name">Aliases</span></a></li>
+    <li><a class="nav-link" href="irref-operations.html"><span class="nav-link-name">Operations</span></a></li>
+    <li><a class="nav-link" href="irref-grammar.html"><span class="nav-link-name">Grammar</span></a></li>
+    <li><a class="nav-link" href="irref-affine.html"><span class="nav-link-name">Affine maps and sets</span></a></li>
+    <li><a class="nav-link" href="irref-panics.html"><span class="nav-link-name">Panics, format strings and capture tables</span></a></li>
+    <li><a class="nav-link" href="irref-generics.html"><span class="nav-link-name">Generics (rewrite)</span></a></li>
+    <li><a class="nav-link" href="irref-asm.html"><span class="nav-link-name">Inline assembly</span></a></li>
+    <li><a class="nav-link" href="irref-gpu.html"><span class="nav-link-name">GPU kernels</span></a></li>
+    <li><a class="nav-link is-active" href="irref-stdlib.html"><span class="nav-link-name">The first dialects: <code>arith</code> and <code>func</code></span></a></li>
+    <li><a class="nav-link" href="irref-verify.html"><span class="nav-link-name">Checking and the standard pipeline</span></a></li>
+    <li><a class="nav-link" href="irref-verification.html"><span class="nav-link-name">Verification (design; phases 0 to 2 built, phase 3 started)</span></a></li>
+    <li><a class="nav-link" href="irref-declarative.html"><span class="nav-link-name">Declarative op descriptions</span></a></li>
+    <li><a class="nav-link" href="irref-dialects.html"><span class="nav-link-name">Writing a dialect</span></a></li>
+    <li><a class="nav-link" href="irref-builder.html"><span class="nav-link-name">The builder</span></a></li>
+    <li><a class="nav-link" href="irref-converter.html"><span class="nav-link-name">From text to IR: the converter</span></a></li>
+    <li><a class="nav-link" href="irref-recovery.html"><span class="nav-link-name">Error recovery</span></a></li>
+    <li><a class="nav-link" href="irref-testing.html"><span class="nav-link-name">Testing</span></a></li>
+    <li><a class="nav-link" href="irref-vm.html"><span class="nav-link-name">The VM</span></a></li>
+    <li><a class="nav-link" href="irref-jit.html"><span class="nav-link-name">The JIT</span></a></li>
+    <li><a class="nav-link" href="irref-differences.html"><span class="nav-link-name">Differences from MLIR, planned work, limits</span></a></li>
+    <li><a class="nav-link" href="irref-leftovers.html"><span class="nav-link-name">Leftovers: known limitations and caveats</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="ops.html">IR operations</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="op-acc.html"><span class="nav-link-name">acc</span></a></li>
+    <li><a class="nav-link" href="op-affine.html"><span class="nav-link-name">affine</span></a></li>
+    <li><a class="nav-link" href="op-amdgpu.html"><span class="nav-link-name">amdgpu</span></a></li>
+    <li><a class="nav-link" href="op-arith.html"><span class="nav-link-name">arith</span></a></li>
+    <li><a class="nav-link" href="op-arm_neon.html"><span class="nav-link-name">arm_neon</span></a></li>
+    <li><a class="nav-link" href="op-arm_sme.html"><span class="nav-link-name">arm_sme</span></a></li>
+    <li><a class="nav-link" href="op-arm_sve.html"><span class="nav-link-name">arm_sve</span></a></li>
+    <li><a class="nav-link" href="op-array.html"><span class="nav-link-name">array</span></a></li>
+    <li><a class="nav-link" href="op-asm.html"><span class="nav-link-name">asm</span></a></li>
+    <li><a class="nav-link" href="op-async.html"><span class="nav-link-name">async</span></a></li>
+    <li><a class="nav-link" href="op-bufferization.html"><span class="nav-link-name">bufferization</span></a></li>
+    <li><a class="nav-link" href="op-builtin.html"><span class="nav-link-name">builtin</span></a></li>
+    <li><a class="nav-link" href="op-cf.html"><span class="nav-link-name">cf</span></a></li>
+    <li><a class="nav-link" href="op-complex.html"><span class="nav-link-name">complex</span></a></li>
+    <li><a class="nav-link" href="op-contract.html"><span class="nav-link-name">contract</span></a></li>
+    <li><a class="nav-link" href="op-coro.html"><span class="nav-link-name">coro</span></a></li>
+    <li><a class="nav-link" href="op-dyn.html"><span class="nav-link-name">dyn</span></a></li>
+    <li><a class="nav-link" href="op-emitc.html"><span class="nav-link-name">emitc</span></a></li>
+    <li><a class="nav-link" href="op-func.html"><span class="nav-link-name">func</span></a></li>
+    <li><a class="nav-link" href="op-gen.html"><span class="nav-link-name">gen</span></a></li>
+    <li><a class="nav-link" href="op-gpu.html"><span class="nav-link-name">gpu</span></a></li>
+    <li><a class="nav-link" href="op-index.html"><span class="nav-link-name">index</span></a></li>
+    <li><a class="nav-link" href="op-irdl.html"><span class="nav-link-name">irdl</span></a></li>
+    <li><a class="nav-link" href="op-layout.html"><span class="nav-link-name">layout</span></a></li>
+    <li><a class="nav-link" href="op-linalg.html"><span class="nav-link-name">linalg</span></a></li>
+    <li><a class="nav-link" href="op-llvm.html"><span class="nav-link-name">llvm</span></a></li>
+    <li><a class="nav-link" href="op-math.html"><span class="nav-link-name">math</span></a></li>
+    <li><a class="nav-link" href="op-memref.html"><span class="nav-link-name">memref</span></a></li>
+    <li><a class="nav-link" href="op-mpi.html"><span class="nav-link-name">mpi</span></a></li>
+    <li><a class="nav-link" href="op-nvgpu.html"><span class="nav-link-name">nvgpu</span></a></li>
+    <li><a class="nav-link" href="op-nvvm.html"><span class="nav-link-name">nvvm</span></a></li>
+    <li><a class="nav-link" href="op-omp.html"><span class="nav-link-name">omp</span></a></li>
+    <li><a class="nav-link" href="op-pdl.html"><span class="nav-link-name">pdl</span></a></li>
+    <li><a class="nav-link" href="op-pdl_interp.html"><span class="nav-link-name">pdl_interp</span></a></li>
+    <li><a class="nav-link" href="op-quant.html"><span class="nav-link-name">quant</span></a></li>
+    <li><a class="nav-link" href="op-rewrite.html"><span class="nav-link-name">rewrite</span></a></li>
+    <li><a class="nav-link" href="op-rocdl.html"><span class="nav-link-name">rocdl</span></a></li>
+    <li><a class="nav-link" href="op-scf.html"><span class="nav-link-name">scf</span></a></li>
+    <li><a class="nav-link" href="op-shape.html"><span class="nav-link-name">shape</span></a></li>
+    <li><a class="nav-link" href="op-shard.html"><span class="nav-link-name">shard</span></a></li>
+    <li><a class="nav-link" href="op-smt.html"><span class="nav-link-name">smt</span></a></li>
+    <li><a class="nav-link" href="op-sparse_tensor.html"><span class="nav-link-name">sparse_tensor</span></a></li>
+    <li><a class="nav-link" href="op-spirv.html"><span class="nav-link-name">spirv</span></a></li>
+    <li><a class="nav-link" href="op-struct.html"><span class="nav-link-name">struct</span></a></li>
+    <li><a class="nav-link" href="op-target.html"><span class="nav-link-name">target</span></a></li>
+    <li><a class="nav-link" href="op-tensor.html"><span class="nav-link-name">tensor</span></a></li>
+    <li><a class="nav-link" href="op-tosa.html"><span class="nav-link-name">tosa</span></a></li>
+    <li><a class="nav-link" href="op-transform.html"><span class="nav-link-name">transform</span></a></li>
+    <li><a class="nav-link" href="op-type.html"><span class="nav-link-name">type</span></a></li>
+    <li><a class="nav-link" href="op-ub.html"><span class="nav-link-name">ub</span></a></li>
+    <li><a class="nav-link" href="op-vcix.html"><span class="nav-link-name">vcix</span></a></li>
+    <li><a class="nav-link" href="op-vector.html"><span class="nav-link-name">vector</span></a></li>
+    <li><a class="nav-link" href="op-wasmssa.html"><span class="nav-link-name">wasmssa</span></a></li>
+    <li><a class="nav-link" href="op-x86.html"><span class="nav-link-name">x86</span></a></li>
+    <li><a class="nav-link" href="op-xegpu.html"><span class="nav-link-name">xegpu</span></a></li>
+    <li><a class="nav-link" href="op-xevm.html"><span class="nav-link-name">xevm</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="book.html">The language →</a></div>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">IR reference</div>
+<h1>The first dialects: <code>arith</code> and <code>func</code></h1>
+<p>Both have a parser, a converter and a printer, so <code>dump(convert(src))</code> is written in the same custom syntax it was read from (and parses back to the same IR).</p>
+<h2 class="book-heading" id="func"><code>func</code></h2>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">func.func</span> <span class="tok-fn">@add</span>(%a: <span class="tok-type">i32</span>, %b: <span class="tok-type">i32</span>) -&gt; <span class="tok-type">i32</span> {        a definition
+  %r = <span class="tok-kw">arith.addi</span> %a, %b : <span class="tok-type">i32</span>
+  <span class="tok-kw">func.return</span> %r : <span class="tok-type">i32</span>
+}
+<span class="tok-kw">func.func</span> private <span class="tok-fn">@ext</span>(<span class="tok-type">i32</span>, <span class="tok-type">f32</span>) -&gt; (<span class="tok-type">i32</span>, <span class="tok-type">f32</span>)    a declaration: types only, no body
+%r = <span class="tok-kw">func.call</span> <span class="tok-fn">@add</span>(%x, %y) : (<span class="tok-type">i32</span>, <span class="tok-type">i32</span>) -&gt; <span class="tok-type">i32</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+<ul>
+  <li><code>func.func</code> <strong>defines the symbol</strong> <code>@name</code> (<code>SYMBOL</code>), is <strong>isolated from above</strong> (it cannot use</li>
+</ul>
+<p>values of the enclosing region: <code>E054</code>) and keeps its type in the <code>function_type</code> attribute, its name in <code>sym_name</code>, and <code>private</code>/<code>nested</code> in <code>sym_visibility</code>. Parameters are the entry block's arguments. <code>attributes {…}</code> adds more.</p>
+<ul>
+  <li><code>func.call</code> stores the callee as the <code>callee</code> attribute, so symbol resolution checks it (<code>E063</code>,</li>
+</ul>
+<p>with a suggestion), forward references and recursion work, and <code>@lib::@helper</code> reaches into modules. The call's own signature is checked against its operands and results (<code>E052</code>, <code>E051</code>, <code>E085</code>).</p>
+<ul>
+  <li><code>func.return</code> is a terminator. Its operands are checked against the enclosing function's results</li>
+</ul>
+<p>(<code>E058</code> count, <code>E051</code> and <code>E057</code> types).</p>
+<h2 class="book-heading" id="generic-functions">Generic functions</h2>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-type">!T</span> = <span class="tok-type">!gen.t</span>&lt;<span class="tok-num">0</span>: integer&gt;                             the type parameter at position <span class="tok-num">0</span>, named once by an alias
+<span class="tok-kw">func.func</span> <span class="tok-fn">@double</span>(%a: <span class="tok-type">!T</span>) -&gt; <span class="tok-type">!T</span> {                   no header: the signature's parameters are the function's
+  %r = <span class="tok-kw">gen.add</span> %a, %a : <span class="tok-type">!T</span>                           a gen op: <span class="tok-kw">arith.addi</span> once <span class="tok-type">!T</span> is <span class="tok-type">i32</span>, legal because the bound is integer
+  <span class="tok-kw">func.return</span> %r : <span class="tok-type">!T</span>
+}
+<span class="tok-kw">func.func</span> <span class="tok-fn">@fill</span>(%a: <span class="tok-type">tensor</span>&lt;<span class="tok-attr">#gen.v</span>&lt;<span class="tok-num">1</span>&gt;x<span class="tok-type">!gen.t</span>&lt;<span class="tok-num">0</span>&gt;&gt;) -&gt; <span class="tok-type">tensor</span>&lt;<span class="tok-attr">#gen.v</span>&lt;<span class="tok-num">1</span>&gt;x<span class="tok-type">!gen.t</span>&lt;<span class="tok-num">0</span>&gt;&gt; { … }
+
+%x = <span class="tok-kw">func.call</span> <span class="tok-fn">@double</span>&lt;<span class="tok-type">i32</span>&gt;(%a) : (<span class="tok-type">i32</span>) -&gt; <span class="tok-type">i32</span>       explicit arguments
+%y = <span class="tok-kw">func.call</span> <span class="tok-fn">@double</span>(%b) : (<span class="tok-type">i64</span>) -&gt; <span class="tok-type">i64</span>            or inferred from the types at the call</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<ul>
+  <li><strong>Parameters.</strong> Written where they are used, as in MLIR: <code>!gen.t&lt;i: trait&gt;</code> is the type parameter at</li>
+</ul>
+<p>position <code>i</code> (<code>!gen.t&lt;i&gt;</code> is bounded by <code>type</code>), <code>#gen.v&lt;i&gt;</code> a *value* parameter (an <code>index</code>; <code>#gen.v&lt;i: i32&gt;</code> for another integer). Every use carries the bound (<code>E246</code> if two differ), so an alias names it once. Traits: <code>type</code> (a bound that promises nothing), <code>integer</code>, <code>float</code>, <code>number</code> (integer or float), and the ones <code>gen.trait</code> defines. Value parameters are dimensions: <code>tensor&lt;#gen.v&lt;1&gt;x!T&gt;</code>, <code>tensor&lt;#gen.v&lt;1&gt;x4x!T&gt;</code>. A function's parameters are the ones its signature uses.</p>
+<ul>
+  <li><strong>Checked once.</strong> A body works on a parameter with <code>gen</code> ops, and the bound is all it may use (as in</li>
+</ul>
+<p>Rust): <code>!gen.t&lt;0: integer&gt;</code> gives <code>gen.and</code>, <code>!gen.t&lt;0: float&gt;</code> does not (<code>E241</code>). A concrete op on a parameter is <code>E244</code>. The declarations live in the op's <code>generics</code> attribute and types mention them as <code>Type::Generic</code> (a position, printed by name). See <a href="irref-generics.html"><code>generics</code></a> and <a href="irref-verify.html"><code>verify</code></a>.</p>
+<ul>
+  <li><strong>Calls.</strong> After symbols are resolved, every <code>func.call</code> is checked against its callee (the</li>
+</ul>
+<p>dialect's <code>finish</code> hook): argument and result counts (<code>E065</code>), types (<code>E066</code>), the number of generic arguments (<code>E102</code>), a type outside its constraint (<code>E103</code>), a parameter nothing determines (<code>E060</code>). Inference unifies the callee's signature with the call's types (<code>unify</code>): <code>T</code> must be one type everywhere, <code>N</code> comes from the shape. A caller's own parameter satisfies a constraint it implies (<code>U: integer</code> satisfies <code>number</code>).</p>
+<ul>
+  <li><strong>Instances.</strong> The <code>specialize</code> pass copies a generic function for each set of types a call gives it</li>
+</ul>
+<p>(<code>mix$i32</code>), applying the bindings with <code>types::subst</code> and lowering its <code>gen</code> ops; see <a href="irref-verify.html"><code>verify</code></a>.</p>
+<h2 class="book-heading" id="llvm-memory"><code>llvm</code> memory</h2>
+<p>The address type is <code>!llvm.ptr</code> and the memory ops are those of MLIR's <code>llvm</code> dialect, in MLIR's syntax (the <code>llvm</code> dialect is the one place the IR has a pointer):</p>
+<div class="code-wrap"><pre><code class="lang-dil">%z = <span class="tok-kw">llvm.mlir.zero</span> : <span class="tok-type">!llvm.ptr</span>                  a null address
+%i = <span class="tok-kw">llvm.ptrtoint</span> %p : <span class="tok-type">!llvm.ptr</span> to <span class="tok-type">i64</span>         %p = <span class="tok-kw">llvm.inttoptr</span> %i : <span class="tok-type">i64</span> to <span class="tok-type">!llvm.ptr</span>
+%v = <span class="tok-kw">llvm.load</span> %p : <span class="tok-type">!llvm.ptr</span> -&gt; <span class="tok-type">i32</span>             <span class="tok-kw">llvm.store</span> %v, %p : <span class="tok-type">i32</span>, <span class="tok-type">!llvm.ptr</span>
+%q = <span class="tok-kw">llvm.getelementptr</span> %p[%n] : (<span class="tok-type">!llvm.ptr</span>, <span class="tok-type">index</span>) -&gt; <span class="tok-type">!llvm.ptr</span>, <span class="tok-type">i32</span>      %n values of <span class="tok-type">i32</span> further on
+%f = <span class="tok-kw">llvm.getelementptr</span> %p[<span class="tok-num">0</span>, <span class="tok-num">1</span>] : (<span class="tok-type">!llvm.ptr</span>) -&gt; <span class="tok-type">!llvm.ptr</span>, <span class="tok-type">!llvm.struct</span>&lt;(<span class="tok-type">i8</span>, <span class="tok-type">i32</span>)&gt;    the address of field <span class="tok-num">1</span>
+%s = <span class="tok-kw">llvm.alloca</span> %n x <span class="tok-type">i32</span> : (<span class="tok-type">index</span>) -&gt; <span class="tok-type">!llvm.ptr</span>                              stack memory, freed when the function returns
+%a = <span class="tok-kw">memref.extract_aligned_pointer_as_index</span> %m : <span class="tok-type">memref</span>&lt;<span class="tok-num">4xi32</span>&gt;               a buffer's first address, as an <span class="tok-type">index</span>
+%p = <span class="tok-kw">llvm.inttoptr</span> %a : <span class="tok-type">index</span> to <span class="tok-type">!llvm.ptr</span>
+%q = <span class="tok-kw">memref.as_ptr</span> %m : <span class="tok-type">memref</span>&lt;?xi64&gt;                                          direct aligned base `<span class="tok-type">!llvm.ptr</span>` of a buffer
+%v = <span class="tok-kw">memref.from_ptr</span> %q, %n : <span class="tok-type">memref</span>&lt;?xi64&gt;                                    wrap a `<span class="tok-type">!llvm.ptr</span>` and `<span class="tok-type">index</span>` length as a contiguous <span class="tok-num">1D</span> `<span class="tok-type">memref</span>`</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>An address says where, not what, so the type an op reads, writes or steps over is written on the op: <code>llvm.load</code> and <code>llvm.store</code> take it from the value, <code>llvm.getelementptr</code> and <code>llvm.alloca</code> name an element type (<code>elem_type</code>). <code>llvm.getelementptr</code> moves by <code>%n</code> values of that type; its indices may be <code>index</code> (they are cast to an integer of the address width when the op goes to MLIR). Arithmetic and comparisons on an address go through <code>llvm.ptrtoint</code>. <code>{alignment = N}</code> on a load, a store or an atomic says the address is a multiple of <code>N</code> bytes. <code>llvm.atomicrmw</code> and <code>llvm.cmpxchg</code> are the atomics (<code>llvm.atomicrmw add %p, %v seq_cst : !llvm.ptr, i32</code>), and <code>llvm.mlir.global</code> with <code>llvm.mlir.addressof</code> is static data (see <code>asm</code>). <code>E162</code> is a type an address cannot lead to (a function type).</p>
+<p><code>llvm.alloca</code> is what <code>memref.alloca</code> lowers to, but a program may write it. Heap memory is made, resized, and freed by <code>memref</code> (<code>alloc</code>, <code>realloc</code>, <code>dealloc</code>), and a buffer's aligned base address comes from <code>memref.as_ptr</code> (directly as <code>!llvm.ptr</code>) or <code>memref.extract_aligned_pointer_as_index</code> (as <code>index</code>); a byte buffer is <code>memref&lt;?xi8&gt;</code>. <code>memref.from_ptr %ptr, %len : memref&lt;?xT&gt;</code> bridges a raw <code>!llvm.ptr</code> and element count back into a contiguous 1D <code>memref&lt;?xT&gt;</code> view (treated as a non-owning <code>Alias</code> by the ownership pass, lowered to a 5-word descriptor for the VM and to an <code>!llvm.struct</code> + <code>builtin.unrealized_conversion_cast</code> for MLIR). The <code>lower</code> pass does the lowering of a <code>memref</code> to <code>!llvm.ptr</code> plus index arithmetic (see <code>verify.md</code>; <code>alloc</code>, <code>realloc</code>, <code>dealloc</code> and <code>copy</code> call the program's <code>@malloc</code>, <code>@realloc</code>, <code>@free</code> and <code>@memcpy</code>).</p>
+<h2 class="book-heading" id="values-that-carry-their-type">Values that carry their type</h2>
+<p>There is no <code>any</code> type or dialect. A value with its type kept beside it is something a front end builds from <code>struct</code>, <code>!llvm.ptr</code> and <code>memref</code> (a type identity and either the value or a <code>!llvm.ptr</code> to it), as Rust builds <code>dyn Any</code>, and the IR does not choose where the payload lives or how a type is identified, as LLVM and MLIR do not.</p>
+<p>Allocation is the same: <code>memref.alloc</code> takes no allocator and the op is policy-free. Lowering turns an allocation into a call to a pair of symbols (<code>@malloc</code> and <code>@free</code> by default, renamed by a lowering option), the way MLIR's lowering picks <code>malloc</code> and <code>free</code>. A front end that wants arenas or a context allocator emits ordinary <code>func.call</code>s and passes the allocator as a normal parameter; the IR has no allocator concept.</p>
+<h2 class="book-heading" id="ub"><code>ub</code></h2>
+<div class="code-wrap"><pre><code class="lang-dil">%p = <span class="tok-kw">ub.poison</span> : <span class="tok-type">i32</span>        a value of that type that nothing says anything about</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>A load of memory nothing was stored to reads one (<code>mem2reg</code> makes it where the slot was). Anything computed from it may be anything. The op is pure, and not a constant: two of them are not known to be equal.</p>
+<h2 class="book-heading" id="arith"><code>arith</code></h2>
+<div class="code-wrap"><pre><code class="lang-dil">%c = <span class="tok-kw">arith.constant</span> <span class="tok-num">42</span> : <span class="tok-type">i32</span>       %d = <span class="tok-kw">arith.constant</span> <span class="tok-num">1.5</span> : <span class="tok-type">f32</span>       %e = <span class="tok-kw">arith.constant</span> true
+%g = <span class="tok-kw">arith.constant</span> dense&lt;[<span class="tok-num">1</span>, <span class="tok-num">2</span>]&gt; : <span class="tok-type">tensor</span>&lt;<span class="tok-num">2xi32</span>&gt;
+%r = <span class="tok-kw">arith.addi</span> %a, %b : <span class="tok-type">i32</span>       (addi subi muli divsi divui remsi remui ceildivsi floordivsi
+                                    andi ori xori shli shrsi shrui maxsi maxui minsi minui)
+%r = <span class="tok-kw">arith.addf</span> %x, %y : <span class="tok-type">f32</span>       (addf subf mulf divf remf maximumf minimumf maxnumf minnumf; negf)
+%c = <span class="tok-kw">arith.cmpi</span> slt, %a, %b : <span class="tok-type">i32</span>  (eq ne slt sle sgt sge ult ule ugt uge)   -&gt; <span class="tok-type">i1</span>
+%c = <span class="tok-kw">arith.cmpf</span> olt, %x, %y : <span class="tok-type">f32</span>  (oeq ogt oge olt ole one ord ueq ugt uge ult ule une uno)
+%s = <span class="tok-kw">arith.select</span> %c, %a, %b : <span class="tok-type">i32</span>
+%w = <span class="tok-kw">arith.extsi</span> %a : <span class="tok-type">i32</span> to <span class="tok-type">i64</span>   (extsi extui trunci extf truncf sitofp uitofp fptosi fptoui
+                                    index_cast index_castui bitcast)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<ul>
+  <li>Operands may be scalars or <code>vector</code>/<code>tensor</code> of them; a comparison of shaped values is a shaped</li>
+</ul>
+<p><code>i1</code>, and <code>select</code> takes an <code>i1</code> (or shaped <code>i1</code>) condition.</p>
+<ul>
+  <li>Integer ops reject floats and the reverse (<code>E051</code>), casts check kinds and widths (<code>E059</code>), a</li>
+</ul>
+<p>constant must fit its type (<code>E089</code>) and needs one (<code>E060</code>), an unknown predicate lists the valid ones (<code>E101</code>). Every op accepts <code>{attrs}</code> before its type.</p>
+<ul>
+  <li>The dialect says what each op is through <code>op_flags</code>: constants are <code>PURE | IS_CONST</code>, <code>addi</code></li>
+</ul>
+<p><code>mulf</code> and friends are also <code>COMMUTATIVE</code>, divisions and remainders may trap, so they are not pure.</p>
+<h2 class="book-heading" id="writing-the-next-dialect">Writing the next dialect</h2>
+<p>Copy the shape: <code>mod.rs</code> (the <code>IrDialect</code>: name, match rules, <code>op_flags</code>, hooks), <code>cst_parser.rs</code> (<code>IrCstParser</code>), <code>convert.rs</code> (<code>IrConverter</code>), <code>dump.rs</code> (<code>IrDialect::dump</code>, returning <code>None</code> for an op that lacks the shape its syntax needs so it prints generically). The test dialect (<code>testing/dialect.rs</code>) shows the smallest version of all three.</p>
+<h2 class="book-heading" id="cf"><code>cf</code></h2>
+<div class="code-wrap"><pre><code class="lang-text">cf.br ^bb1(%x : i32)
+cf.cond_br %c, ^then(%a : i32), ^else
+cf.switch %flag : i32, [default: ^other, 0: ^zero, 7: ^seven(%a : i32)]</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Terminators. The values passed to a block must match its arguments (<code>E068</code> count, <code>E069</code> types); omitted types are taken from the target block, so a branch may use a value defined later.</p>
+<h2 class="book-heading" id="contract"><code>contract</code></h2>
+<div class="code-wrap"><pre><code class="lang-text">contract.requires %ok, &quot;what was wrong&quot;
+contract.ensures %ok, f&quot;got {%n}&quot;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>A function's <code>pre</code> and <code>post</code> clauses, apart from the asserts it writes itself, so a verifier can tell what a caller owes (<code>requires</code>, at the top of the function) from what the function owes (<code>ensures</code>, before each return). Each is written, printed, verified and run as <code>cf.assert</code> is: <code>%ok</code> is an <code>i1</code>, the message may be a format string with labels, the VM traps on false, and <code>lower-asserts</code> makes it the branch to a <code>cf.panic</code> that MLIR is given. Passes that look for an assert take all three (<code>dialects::cf::is_assert</code>), so an optimizer may remove one it can prove. A check is made in every build until a verifier has proved it; none exists yet.</p>
+<h2 class="book-heading" id="scf"><code>scf</code></h2>
+<div class="code-wrap"><pre><code class="lang-dil">%s = <span class="tok-kw">scf.for</span> %i = %lb to %ub step %st iter_args(%acc = %init) -&gt; (<span class="tok-type">f32</span>) { <span class="tok-kw">scf.yield</span> %next : <span class="tok-type">f32</span> }
+<span class="tok-kw">scf.for</span> %i = %lb to %ub step %st : <span class="tok-type">i32</span> { … }
+%w = <span class="tok-kw">scf.while</span> (%a = %x) : (<span class="tok-type">i32</span>) -&gt; <span class="tok-type">i32</span> { <span class="tok-kw">scf.condition</span>(%go) %a : <span class="tok-type">i32</span> } do { <span class="tok-kw">^bb0</span>(%b: <span class="tok-type">i32</span>): <span class="tok-kw">scf.yield</span> %b : <span class="tok-type">i32</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>A region without results may omit <code>scf.yield</code>; conversion adds it. What is yielded must match what the op produces (<code>E087</code>, <code>E088</code>); results need an <code>else</code> (<code>E104</code>).</p>
+<h2 class="book-heading" id="memref-tensor"><code>memref</code>, <code>tensor</code></h2>
+<div class="code-wrap"><pre><code class="lang-dil">%m = <span class="tok-kw">memref.alloc</span>(%n) : <span class="tok-type">memref</span>&lt;?x4xf32&gt;      <span class="tok-kw">memref.dealloc</span> %m : <span class="tok-type">memref</span>&lt;?x4xf32&gt;
+%v = <span class="tok-kw">memref.load</span> %m[%i, %j] : <span class="tok-type">memref</span>&lt;?x4xf32&gt;  <span class="tok-kw">memref.store</span> %v, %m[%i, %j] : <span class="tok-type">memref</span>&lt;?x4xf32&gt;
+%d = <span class="tok-kw">memref.dim</span> %m, %c0 : <span class="tok-type">memref</span>&lt;?x4xf32&gt;    <span class="tok-kw">memref.cast</span> / <span class="tok-kw">memref.copy</span> : S to D
+%m = <span class="tok-kw">memref.from_ptr</span> %p, %n : <span class="tok-type">memref</span>&lt;?xi64&gt;  %p = <span class="tok-kw">memref.as_ptr</span> %m : <span class="tok-type">memref</span>&lt;?xi64&gt;
+%r = <span class="tok-kw">memref.realloc</span> %m(%n) {unchecked} : <span class="tok-type">memref</span>&lt;?xi64&gt; to <span class="tok-type">memref</span>&lt;?xi64&gt;
+%t = <span class="tok-kw">tensor.empty</span>(%n) : <span class="tok-type">tensor</span>&lt;?xf32&gt;        <span class="tok-kw">tensor.extract</span> / insert / splat / from_elements / dim / cast</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>One index per dimension (<code>E052</code>), indices are <code>index</code> (<code>E051</code>), an allocation is given one size per <code>?</code>, a cast may only forget or fix dimensions (<code>E059</code>).</p>
+<h2 class="book-heading" id="vector"><code>vector</code></h2>
+<div class="code-wrap"><pre><code class="lang-dil">%v = <span class="tok-kw">vector.from_elements</span> %a, %b : <span class="tok-type">vector</span>&lt;<span class="tok-num">2xf32</span>&gt;    <span class="tok-kw">vector.splat</span> / broadcast / extract / insert / shuffle / swizzle / bitcast
+%s = <span class="tok-kw">vector.extract_strided_slice</span> %v {offsets = [<span class="tok-num">1</span>], sizes = [<span class="tok-num">2</span>], strides = [<span class="tok-num">1</span>]} : <span class="tok-type">vector</span>&lt;<span class="tok-num">4xf32</span>&gt; to <span class="tok-type">vector</span>&lt;<span class="tok-num">2xf32</span>&gt;
+<span class="tok-kw">vector.insert_strided_slice</span>, interleave, deinterleave, step, vscale, flat_transpose, matrix_multiply
+<span class="tok-kw">vector.reduction</span> &lt;add&gt;, %v : <span class="tok-type">vector</span>&lt;<span class="tok-num">4xf32</span>&gt; into <span class="tok-type">f32</span>     multi_reduction, scan, outerproduct, contract
+<span class="tok-kw">vector.load</span> / store / maskedload / maskedstore / expandload / compressstore / gather / scatter, transfer_read / write
+<span class="tok-kw">vector.mask</span> %m { op } : <span class="tok-type">vector</span>&lt;<span class="tok-num">4xi1</span>&gt; -&gt; T            create_mask, constant_mask</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Same ops as MLIR, verified by <code>E202</code>. Not done: <code>warp_execute_on_lane_0</code>, scalable extract/insert.</p>
+<h2 class="book-heading" id="struct"><code>struct</code></h2>
+<div class="code-wrap"><pre><code class="lang-dil">%p = <span class="tok-kw">struct.make</span> %a, %b : struct&lt;x: <span class="tok-type">f32</span>, y: <span class="tok-type">f32</span>&gt;          one operand per field, in the order written
+%x = <span class="tok-kw">struct.extract</span> %p, x : struct&lt;x: <span class="tok-type">f32</span>, y: <span class="tok-type">f32</span>&gt;
+%q = <span class="tok-kw">struct.insert</span> %v into %p, x : struct&lt;x: <span class="tok-type">f32</span>, y: <span class="tok-type">f32</span>&gt;
+%a, %b = <span class="tok-kw">struct.unpack</span> %p : struct&lt;x: <span class="tok-type">f32</span>, y: <span class="tok-type">f32</span>&gt;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>The field is a bare name kept in the <code>field</code> attribute. A wrong operand count is <code>E052</code>, a wrong operand or aggregate kind <code>E051</code>, and a field the type does not have <code>E071</code>, marked on the field. The ops take the fields in the order written whatever the layout (<code>reorder</code> and <code>packed</code> only move where they are in memory).</p>
+<p>A sum type needs no op of its own, and the IR has no union: a front end writes an enum as a <code>struct</code> of a tag and the payloads' storage (an integer or <code>array&lt;N x iA&gt;</code>, a field stored into a slot of it and loaded back), or, for a generic one, a field per payload; a <code>type.def</code> over type parameters makes it generic.</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">type.def</span> <span class="tok-fn">@Option</span> = struct&lt;tag: <span class="tok-type">i1</span>, some: <span class="tok-type">!gen.t</span>&lt;<span class="tok-num">0</span>&gt;&gt;
+<span class="tok-kw">type.def</span> <span class="tok-fn">@Result</span> = struct&lt;tag: <span class="tok-type">i1</span>, ok: <span class="tok-type">!gen.t</span>&lt;<span class="tok-num">0</span>&gt;, err: <span class="tok-type">!gen.t</span>&lt;<span class="tok-num">1</span>&gt;&gt;
+
+<span class="tok-type">!T</span> = <span class="tok-type">!gen.t</span>&lt;<span class="tok-num">0</span>&gt;
+%o = <span class="tok-kw">struct.make</span> %t, %x : <span class="tok-fn">@Option</span>&lt;<span class="tok-type">!T</span>&gt;                 construct: the tag and the payload
+%tag = <span class="tok-kw">struct.extract</span> %o, tag : <span class="tok-fn">@Option</span>&lt;<span class="tok-type">!T</span>&gt;           match: branch on the tag, then read that variant
+<span class="tok-kw">cf.cond_br</span> %tag, <span class="tok-kw">^yes</span>, <span class="tok-kw">^no</span>
+<span class="tok-kw">^yes</span>:
+  %v = <span class="tok-kw">struct.extract</span> %o, some : <span class="tok-fn">@Option</span>&lt;<span class="tok-type">!T</span>&gt;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Reading a variant the tag does not name is not checked: that is the front end's job, as it is for a MIR enum (a discriminant and a downcast). Generic functions over these types are specialized like any others (<code>some$i32</code>).</p>
+<h2 class="book-heading" id="affine"><code>affine</code></h2>
+<p><code>#affine.map&lt;(d0)[s0] -&gt; (d0 + s0)&gt;</code> and <code>#affine.set&lt;…&gt;</code> attributes are elaborated into the affine store (names are numbered by position, equal maps are one attribute, errors are <code>E105</code>), and the dialect has <code>affine.apply #map(%dims)[%symbols]</code> and <code>affine.for %i = 0 to 10 step 2 { … }</code> (bounds are integer literals or <code>index</code> values, the step a literal).</p>
+<h2 class="book-heading" id="type"><code>type</code></h2>
+<div class="code-wrap"><pre><code class="lang-text">type.def @pair = tuple&lt;!gen.t&lt;0&gt;, !gen.t&lt;0&gt;&gt;             @pair&lt;i32&gt; in a type is tuple&lt;i32, i32&gt;
+type.def @list = tuple&lt;!gen.t&lt;0&gt;, @list&lt;!gen.t&lt;0&gt;&gt;&gt;     recursive: stays nominal
+type.trait @numeric = integer, float          a trait: the union of others</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Definitions may be used before they are written, also inside <code>module</code>s (<code>@lib::@pair&lt;i32&gt;</code>). A trait is a set of kinds of type: <code>!gen.t&lt;0: numeric&gt;</code> accepts integers and floats, and a parameter bounded by <code>integer</code> may be used where <code>numeric</code> is required. A definition's parameters are the ones its body uses.</p>
+<h2 class="book-heading" id="naming-types-where">Naming types: <code>where</code></h2>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">func.func</span> <span class="tok-fn">@f</span>(%a: M) -&gt; M where M = <span class="tok-type">tensor</span>&lt;<span class="tok-num">4x</span><span class="tok-type">!gen.t</span>&lt;<span class="tok-num">0</span>&gt;&gt; { … }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Names for types, in scope in the signature and the body of that function only.</p>
+<h2 class="book-heading" id="dyn"><code>dyn</code></h2>
+<p>Structured dynamic dispatch over constant trait vtables (<code>dialects/dyn_</code>):</p>
+<div class="code-wrap"><pre><code class="lang-dil">%sz = <span class="tok-kw">dyn.slot_word</span> %vt, <span class="tok-str">&quot;Writer&quot;</span>[<span class="tok-num">0</span>] : <span class="tok-type">index</span>
+%r  = <span class="tok-kw">dyn.call</span> %data, %vt, <span class="tok-str">&quot;Writer&quot;</span>[<span class="tok-num">2</span>](%buf, %len) : (<span class="tok-type">!llvm.ptr</span>, <span class="tok-type">index</span>) -&gt; <span class="tok-type">i64</span>
+<span class="tok-kw">dyn.call</span> %data, %vt, <span class="tok-str">&quot;Writer&quot;</span>[<span class="tok-num">2</span>](%slice_ptr) : (<span class="tok-type">!llvm.ptr</span>) -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<ul>
+  <li><code>dyn.slot_word %vt, &quot;Trait&quot;[slot] : index</code> (<code>PURE</code>) reads a pointer-sized word (<code>size</code>, <code>align</code>, or a required trait field's byte offset) at logical word index <code>slot</code> from vtable pointer <code>%vt : !llvm.ptr</code>.</li>
+  <li><code>dyn.call %data, %vt, &quot;Trait&quot;[slot](%args...) : (T...) -&gt; R</code> (<code>CALL</code>) loads the function pointer at word index <code>slot</code> of <code>%vt : !llvm.ptr</code> and calls it with <code>(%data, %args...)</code>, returning <code>R</code>. The type after <code>:</code> lists the extra argument types after <code>%data</code> and <code>%vt</code>.</li>
+  <li>Constant trait vtable globals are ordinary <code>llvm.mlir.global private constant</code> definitions tagged with <code>vtable_trait = &quot;Trait&quot;</code> and <code>relocs = [{offset = ..., symbol = @thunk, addend = 0 : i64}]</code>.</li>
+  <li><strong>Execution and lowering:</strong> The VM interprets both ops directly (<code>vm_exec</code>), <code>lower</code> / <code>lower-dyn</code> lowers them to <code>llvm.getelementptr</code> + <code>llvm.load</code> + (<code>arith.index_cast</code> or <code>builtin.unrealized_conversion_cast</code> + <code>func.call_indirect</code>), and MLIR receives the same sequence directly through <code>mlir_convert</code> (with zero fallback copy).</li>
+  <li><strong>Optimizations:</strong></li>
+  <li><code>devirtualize</code> folds known-vtable <code>dyn.slot_word</code> ops into <code>arith.constant</code> and <code>dyn.call</code> ops into direct <code>func.call</code>s (via local SSA/alloca/wrapper tracing and, for closed-world traits with a single live vtable, whole-program RTA; <code>devirtualize-local</code> runs local SSA resolution only for library builds).</li>
+  <li><code>compact-vtables</code> shrinks closed-world vtables to only the slots accessed across the module and drops unused method relocations so <code>symbol-dce</code> eliminates dead thunks, concrete methods, and unreferenced private vtables.</li>
+  <li><code>dedup-vtables</code> performs identical-code folding on <code>private</code> vtable target functions and merges byte-for-byte identical closed-world vtables of the same trait (which can collapse a multi-implementor trait down to one vtable for a subsequent <code>devirtualize</code> pass).</li>
+  <li><code>speculate-devirt</code> (<code>speculate-devirt-3</code> for up to 3 targets, and <code>speculate-devirt-loops</code> for hot loops only) rewrites closed-world traits with 2..=<code>max_targets</code> live vtables into:</li>
+  <li><strong>Hot-loop versioning</strong> when a structured loop (<code>scf.for</code>, <code>affine.for</code>, <code>scf.while</code>) dispatches on a loop-invariant <code>%vt</code> — hoisting the vtable check outside the loop and cloning specialized direct-call loops so <code>inline</code> can inline the virtual callees flat inside each hot loop body with zero per-iteration branches.</li>
+  <li>Branchless <code>arith.select</code> / <code>arith.constant</code> for <code>dyn.slot_word</code>, and guarded direct-call diamonds (<code>cf.cond_br</code>, or <code>scf.execute_region</code> inside single-block loops for loop-variant <code>%vt</code>) for <code>dyn.call</code>.</li>
+  <li><code>licm</code> hoists loop-invariant <code>dyn.slot_word</code> reads (already <code>PURE</code>) as well as loop-invariant <code>dyn.call</code> vtable slot lookups (<code>llvm.getelementptr</code> + <code>llvm.load</code> + <code>builtin.unrealized_conversion_cast</code>) out of <code>scf.for</code> / <code>affine.for</code> loops, deduplicating identical <code>(vtable, slot, fn_type)</code> lookups per loop and replacing the in-loop <code>dyn.call</code> with <code>func.call_indirect</code>.</li>
+  <li><code>dead-fields</code> removes never-extracted fields and empty-struct tag fields from non-escaping compiler-laid-out (<code>reorder</code>, non-<code>packed</code>) structs across SSA values, CFG edges, <code>scf.*</code>, and <code>private</code> function signatures while pinning C-layout, packed, public/extern/address-taken ABI, nested, and pointer/memory-touched structs.</li>
+  <li><code>elim-empty-structs</code> removes zero-field tag structs (<code>struct&lt;&gt;</code>, <code>struct&lt;reorder&gt;</code>, etc.) from <code>private</code> non-address-taken function parameters/results and their <code>func.call</code>s, CFG block arguments, <code>scf.for</code> <code>iter_args</code>, <code>scf.execute_region</code> results, <code>arith.select</code>, and unused <code>struct.make</code>/<code>ub.poison</code> ops (materializing a local <code>struct.make</code> on demand only if a remaining ABI boundary needs one).</li>
+</ul>
+<h2 class="book-heading" id="rewrite"><code>rewrite</code></h2>
+<p>High-level algebraic rewrite rules and e-class lattice facts (<code>dialects/rewrite.rs</code>), consumed by the Stage 1 e-graph pass (<code>hl-egraph</code>):</p>
+<div class="code-wrap"><pre><code class="lang-text">&quot;rewrite.fact&quot;() {name = &quot;Sorted&quot;, join = &quot;or&quot;} : () -&gt; ()
+&quot;rewrite.rule&quot;() {fact = &quot;Sorted&quot;, lhs = &quot;(@sort ?xs)&quot;, value = &quot;true&quot;} : () -&gt; ()
+&quot;rewrite.rule&quot;() {name = &quot;sort_idem&quot;, lhs = &quot;(@sort ?xs)&quot;, rhs = &quot;?xs&quot;, guard = &quot;(Sorted ?xs)&quot;} : () -&gt; ()
+&quot;rewrite.rule&quot;() {name = &quot;rev_map&quot;, lhs = &quot;(@rev (@map ?xs ?f))&quot;, rhs = &quot;(@map (@rev ?xs) ?f)&quot;, dir = &quot;&lt;-&gt;&quot;} : () -&gt; ()
+&quot;rewrite.rule&quot;() {
+  name = &quot;sincos_join&quot;,
+  lhs = [&quot;(@sin ?x)&quot;, &quot;(@cos ?x)&quot;],
+  rhs = [&quot;(struct.extract (@sincos ?x) 0)&quot;, &quot;(struct.extract (@sincos ?x) 1)&quot;]
+} : () -&gt; ()</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<ul>
+  <li><code>&quot;rewrite.fact&quot;() {name = &quot;...&quot;, join = &quot;or&quot; | &quot;and&quot; | &quot;agree&quot; | &quot;intersect&quot;} : () -&gt; ()</code> declares a lattice fact propagated over e-classes during <code>hl-egraph</code> saturation (<code>or</code> = boolean OR, <code>and</code> = boolean AND, <code>agree</code> = flat equality, <code>intersect</code> = integer interval intersection).</li>
+  <li><code>&quot;rewrite.rule&quot;() { ... } : () -&gt; ()</code> comes in three forms:</li>
+  <li><strong>Fact propagation</strong>: <code>{fact = &quot;Name&quot;, lhs = &quot;(...)&quot;, value = &quot;true&quot; | &quot;false&quot; | &quot;(Name ?v)&quot;}</code> attaches or copies a lattice fact whenever <code>lhs</code> matches.</li>
+  <li><strong>Single-pattern algebraic rewrite</strong>: <code>{name = &quot;...&quot;, lhs = &quot;(...)&quot;, rhs = &quot;(...)&quot;, dir = &quot;-&gt;&quot; | &quot;&lt;-&gt;&quot;, guard = &quot;(...)&quot;}</code> applies directed (<code>-&gt;</code>) or bidirectional (<code>&lt;-&gt;</code>) equality saturation subject to an optional <code>guard</code>.</li>
+  <li><strong>Multi-pattern join</strong>: <code>{name = &quot;...&quot;, lhs = [&quot;(...)&quot;, ...], rhs = [&quot;(...)&quot;, ...], guard = &quot;...&quot;}</code> matches multiple co-occurring patterns sharing pattern variables (e.g. <code>sin(x)</code> + <code>cos(x)</code>) and rewrites them jointly into a shared DAG (<code>sincos(x)</code> + <code>struct.extract</code>).</li>
+  <li><strong>Built-in guard facts:</strong> <code>Pure</code>, <code>Unique</code> (enforces strict linearity: at most 1 reference in the extracted DAG and 0 external SSA uses), <code>Const</code>, and <code>Range.lo</code> / <code>Range.hi</code> (seeded from <code>lo</code>/<code>hi</code>/<code>range</code> parameter &amp; return attributes, constants, and identity wrappers).</li>
+  <li><strong>Cost model (<code>cost</code> on <code>func.func</code>, optional — auto-inferred only when omitted):</strong> Functions may carry <code>attributes {cost = {alloc = 0, work = &quot;logN&quot;, cycles = 18}}</code> (<code>work</code> in <code>const &lt; logN &lt; linear &lt; nLogN &lt; quad</code>). When <code>cost</code> is present on a function, it is used as-is with zero body analysis (avoiding compile-time cost). Only rewrite-referenced functions lacking <code>cost</code> (and their unannotated transitive callees) have <code>(alloc, work, cycles)</code> inferred from their IR bodies (heap allocation ops/allocators for <code>alloc</code>, loop nesting &amp; halving-loop detection for <code>work</code>, and weighted op/callee latency for <code>cycles</code>). <code>hl-egraph</code> extracts the globally minimum DAG under lexicographic <code>(allocs, work, cycles)</code> cost with shared-node refinement.</li>
+  <li><strong>Execution and MLIR lowering:</strong> Both <code>rewrite.rule</code> and <code>rewrite.fact</code> are top-level compile-time metadata (<code>OpFlags::empty()</code>, so <code>simplify</code> DCE preserves them across rounds). The VM ignores them at runtime, <code>RewriteDialect::mlir_convert</code> erases them cleanly (<code>emit.replace_with(&amp;[])</code>), and <code>func/mlir.rs</code> strips <code>cost</code> attributes before MLIR translation. <code>hl-egraph</code> runs in <code>OPT</code>, <code>OPT_SPECULATE</code>, and <code>FOR_MLIR</code> (O(1) no-op when no <code>rewrite.rule</code> is present).</li>
+</ul>
+<h2 class="book-heading" id="coro"><code>coro</code></h2>
+<p>Stackless coroutine lowering dialect (<code>coro.suspend</code>, <code>coro.yield</code>, <code>coro.resume</code>, <code>coro.done</code>, <code>coro.destroy</code>) powering Dark's <code>yield</code> generators (<code>-&gt; Coroutine(Y)</code>) and zero-color <code>std.async</code> tasks:</p>
+<ul>
+  <li><strong>Cached suspension metadata (<code>SuspendKind</code>)</strong>: each <code>func.func</code> records <code>SuspendKind</code> (<code>Never</code>, <code>Direct</code>, <code>Transitive</code>) in <code>FuncFlags</code> and binary <code>.dilm</code> modules so downstream passes skip non-suspending functions in O(1) without rescanning bodies.</li>
+  <li><strong><code>CoroSplitPass</code></strong>: splits suspending functions at <code>coro.suspend</code>/<code>coro.yield</code> points into a state-machine dispatch function (<code>resume</code>) and a compact spill frame holding only values live across suspension points, with a fast sync-stack path for non-suspending callees and slab-pooled task frames for <code>std.async</code>.</li>
+  <li><strong>Universal execution</strong>: lowered before MLIR/LLVM and VM execution, so coroutines and <code>std.async</code> execute identically in the DIL VM (<code>--no-jit</code>), ORC JIT (<code>--jit-eager</code>), and AOT native/WASM binaries.</li>
+</ul>
+<h2 class="book-heading" id="asm"><code>asm</code></h2>
+<p><code>asm.block</code> converts to an op whose inputs are operands and outputs results, with a region of kind <code>Asm</code> holding <code>asm.inst</code>, <code>asm.label</code>, <code>asm.directive</code> and <code>asm.raw</code> ops; operand lists live in <code>Module::asm_operands</code>. Dumping reproduces the source (the whole <code>asm_reference.dil</code> example round-trips).</p>
+<h2 class="book-heading" id="llvm"><code>llvm</code></h2>
+<p>MLIR's <code>llvm</code> dialect, which the front end of the JIT builds (<code>dialects/llvm</code>) and a program may also write. The table of its ops (<code>tables::LLVM_TABLE</code>) says which exist and how many operands and results they take. The memory ops (<code>load</code>, <code>store</code>, <code>getelementptr</code>, <code>alloca</code>, <code>ptrtoint</code>, <code>inttoptr</code>, <code>mlir.zero</code>, <code>atomicrmw</code>, <code>cmpxchg</code>, <code>mlir.global</code>, <code>mlir.addressof</code>) are described above and are run by the VM on real memory by the layout of the type (<code>llvm/memory.rs</code>, <code>llvm/vm.rs</code>). <code>llvm.func</code> is read as a <code>func.func</code>. <code>llvm.inline_asm</code>, <code>llvm.mlir.undef</code>, <code>llvm.insertvalue</code> and <code>llvm.extractvalue</code> are what <code>asm.block</code> and <code>struct</code> become for MLIR; the types are <code>!llvm.ptr</code>, <code>!llvm.struct&lt;(…)&gt;</code> (the struct with the fields <code>0</code>, <code>1</code>, … in order) and <code>!llvm.array&lt;N x T&gt;</code>. The ops that mean something to the VM are lowered by <code>llvm/lower.rs</code>: arithmetic, comparisons, conversions, <code>select</code> and constants to <code>arith</code>, vector element ops to <code>vector</code>, <code>br</code>, <code>cond_br</code> and <code>return</code> to <code>cf</code> and <code>func</code>, <code>call</code> to <code>func.call</code>, and the intrinsics that are math (<code>llvm.intr.sqrt</code>, <code>fma</code>, <code>ctlz</code>, <code>smax</code>, …), <code>memcpy</code>, <code>memset</code>, the integer vector reductions, <code>assume</code> and <code>lifetime</code>. The JIT takes all of them as they are. Not lowered for the VM: <code>switch</code>, <code>invoke</code>, <code>landingpad</code>, <code>resume</code>, <code>indirectbr</code>, <code>va_arg</code>, <code>blockaddress</code>, aliases, metadata, calls through a pointer, and the intrinsics that name an instruction or a debug record.</p>
+<h2 class="book-heading" id="dialects-from-mlir-that-are-tables">Dialects from MLIR that are tables</h2>
+<p><code>amdgpu arm_neon arm_sme arm_sve async bufferization emitc irdl linalg mpi nvgpu nvvm acc omp pdl_interp pdl quant rocdl smt spirv shape shard sparse_tensor tosa transform vcix wasmssa x86 xegpu xevm</code> (<code>parser/dialects/tables</code>, made by <code>tools/gen_mlir_dialects.py</code> from the pages of mlir.llvm.org; run it again to follow MLIR). They are written in the generic form, which MLIR takes as it is. The dialect knows which ops exist, that an op has no more operands or results than its definition names, and which ops are pure or end a block; the ops cross to MLIR unchanged. An op of one of them that is not listed below has no meaning here: it is known and checked, and the VM refuses it (<code>E161</code>). <code>ml_program</code> is not included (it is in active development). What runs of each (the header of its file in <code>tables</code> has the details, and its <code>*_tests.rs</code> the programs):</p>
+<ul>
+  <li><code>linalg</code> on memrefs, as loop nests of <code>scf.for</code> over the iteration space (<code>linalg/lower.rs</code>): <code>fill</code>, <code>copy</code>, <code>broadcast</code>, <code>transpose</code>, <code>elementwise</code> (unary, binary and <code>select</code> kinds), the matrix products</li>
+</ul>
+<p>(<code>matmul</code>, <code>matvec</code>, <code>vecmat</code>, <code>dot</code>, the <code>batch_*</code> ones, <code>batch_reduce_matmul</code>, <code>mmt4d</code>, <code>batch_mmt4d</code>, <code>quantized_matmul</code>, <code>quantized_batch_matmul</code>), <code>contract</code> and <code>scaled_contract</code> (by <code>indexing_maps</code>), every convolution (<code>conv_1d</code> to <code>conv_3d</code> in all layouts, grouped, <code>depthwise_*</code>, and the <code>_q</code> ones with zero points) and pooling, <code>softmax</code>, and the region ops <code>generic</code>, <code>map</code> and <code>reduce</code>. <code>linalg.pack</code> and <code>unpack</code> on tensors are <code>tensor.pack</code> and <code>tensor.unpack</code>. Not run: <code>fill_rng_2d</code>, the <code>winograd_*</code> transforms, <code>pack</code> and <code>unpack</code> on buffers, and any other op on tensors.</p>
+<ul>
+  <li><code>tosa</code> on tensors, as <code>tensor.generate</code> whose body reads the elements each output comes from (a dimension of size 1 is broadcast): the elementwise ops, comparisons, <code>clamp</code>, <code>cast</code>, <code>select</code>, <code>matmul</code>, <code>reduce_*</code>,</li>
+</ul>
+<p><code>transpose</code>, <code>const</code>, and in <code>tosa_more</code> <code>conv2d</code>, <code>conv3d</code>, <code>depthwise_conv2d</code>, <code>transpose_conv2d</code>, the pools, <code>resize</code>, <code>rescale</code>, <code>table</code>, <code>scatter</code>, <code>fft2d</code>, <code>rfft2d</code>, <code>clz</code>, <code>reshape</code>, <code>concat</code>, the shape ops (a shape is a <code>tensor&lt;Nxindex&gt;</code>), the variables (a <code>memref.global</code>) and <code>cond_if</code> and <code>while_loop</code> (as <code>scf.index_switch</code> and <code>scf.while</code>). Zero points and shifts are taken as 0 where TOSA lets them be absent, and the rounding follows TOSA's pseudocode. Known, not lowered: the block-scaled ops, <code>matmul_t</code>, <code>row_gather</code>, the <code>*_adaptive</code> pools, <code>custom</code>. It runs before <code>bufferize</code>.</p>
+<ul>
+  <li><code>shape</code>: <code>!shape.size</code> is <code>index</code>, <code>!shape.shape</code> a <code>tensor&lt;?xindex&gt;</code> and <code>!shape.witness</code> an <code>i1</code>, so a shape is data, lowered to <code>tensor</code>, <code>arith</code> and <code>scf</code> before <code>bufferize</code>. The ops that take shapes apart</li>
+</ul>
+<p>(<code>broadcast</code>, <code>concat</code>, <code>split_at</code>, <code>is_broadcastable</code>, <code>shape_eq</code>, <code>cstr_eq</code>, <code>cstr_broadcastable</code>, <code>min</code>, <code>max</code>, <code>num_elements</code>) work on shapes whose length is known when they are lowered and, by <code>shape_dynamic</code>, on shapes whose length is not (loops over <code>tensor.dim</code>). A witness is a value; <code>assuming</code> runs its region where it stands. <code>function_library</code> is dropped.</p>
+<ul>
+  <li><code>async</code> in sequence: <code>execute</code> runs where it stands, a token is <code>true</code>, <code>!async.value&lt;T&gt;</code> is <code>T</code>, and <code>await</code>, <code>await_all</code>, the groups, <code>async.func</code> and <code>async.call</code> follow. The coroutine ops (<code>async.coro.*</code>, <code>runtime.resume</code>,</li>
+</ul>
+<p><code>await_and_resume</code>, <code>create</code>, <code>store</code>, <code>set_error</code>) run in the schedule that never leaves the frame: a <code>coro.suspend</code> branches to its resume block, <code>runtime.store</code> gives a created value its contents, <code>set_error</code> makes a later <code>is_error</code> of the token <code>true</code>. They are read in the generic form.</p>
+<ul>
+  <li><code>bufferization</code>: <code>alloc_tensor</code>, <code>clone</code>, <code>dealloc_tensor</code>, <code>materialize_in_destination</code>, <code>dealloc</code> (with its conditions and <code>retain</code>), <code>to_tensor</code>, <code>to_buffer</code>.</li>
+  <li><code>quant</code>: a quantized type is its storage integer (<code>!quant.uniform&lt;i8:f32, 0.5:10&gt;</code> is an <code>i8</code>; per layer, per axis and sub-channel forms), <code>qcast</code> is <code>clamp(round(x / scale) + zero_point)</code>, <code>dcast</code> is</li>
+</ul>
+<p><code>(q - zero_point) * scale</code>, <code>scast</code> is nothing.</p>
+<ul>
+  <li><code>emitc</code> as the C it describes: expressions as <code>arith</code>, a variable as a <code>memref</code> of no dimensions (<code>!emitc.lvalue&lt;T&gt;</code>; <code>!emitc.ptr&lt;T&gt;</code> is the same buffer), arrays as <code>memref</code>, <code>if</code>, <code>for</code>, <code>do … while</code>, <code>switch</code>, <code>func</code>,</li>
+</ul>
+<p><code>call</code>, <code>call_opaque</code> of the C math functions, <code>literal</code>, <code>global</code> and <code>get_global</code>, <code>pre_</code>/<code>post_</code> <code>increment</code> and <code>decrement</code>, <code>address_of</code> and <code>dereference</code> of a variable. Not run: pointer arithmetic, <code>member</code>, <code>class</code>, <code>field</code>, <code>get_field</code>, <code>member_call_opaque</code> and the opaque types, which need the memory model of C.</p>
+<ul>
+  <li><code>mpi</code> with one process (rank 0 of 1): collectives are copies, <code>send</code> and <code>recv</code> pair up by tag in one block (a nonblocking receive may come before its send), <code>comm_split</code> gives the one-rank communicator.</li>
+  <li><code>shard</code> on one device: every collective gives its input back, <code>process_linear_index</code> is 0, <code>process_multi_index</code> zeros, <code>grid_shape</code> ones, <code>neighbors_linear_indices</code> -1, <code>shard_shape</code> the whole shape.</li>
+  <li><code>omp</code> and <code>acc</code> in sequence on one thread (<code>sequential.rs</code>): a region op runs once where it stands, a loop (<code>omp.loop_nest</code>, <code>acc.loop</code>) is nested <code>scf.for</code>s, barriers and the like do nothing, atomics are loads and stores, and the clauses</li>
+</ul>
+<p>that hand a variable to the body (<code>reduction</code>, <code>private</code>, <code>map_entries</code>, <code>copyin</code>, …) give the variable itself, so a <code>private</code> variable is not a fresh copy.</p>
+<ul>
+  <li><code>smt</code> with a decision procedure (<code>smt_solver.rs</code>: bit-blasting to a CDCL SAT solver): an <code>smt.solver</code> with straight-line contents is decided when the program is lowered and becomes the concrete ops of the region the</li>
+</ul>
+<p>answer chooses at each <code>smt.check</code>. Booleans, bit-vectors of any width, uninterpreted functions, arrays, quantifiers over small domains and <code>Int</code> are decided; what is not is answered <code>unknown</code>.</p>
+<ul>
+  <li><code>sparse_tensor</code>: the encoding (<code>#sparse_tensor.encoding&lt;{ map = …, … }&gt;</code>) and its storage (positions, coordinates and values per level; <code>dense</code>, <code>compressed</code>, <code>loose_compressed</code>, <code>singleton</code>, <code>structured[n, m]</code>),</li>
+</ul>
+<p>and the ops that expose it (<code>assemble</code>, <code>disassemble</code>, <code>positions</code>, <code>coordinates</code>, <code>values</code>, <code>number_of_entries</code>, <code>lvl</code>, <code>convert</code>, <code>reinterpret_map</code>, <code>foreach</code>) when the contents are known where the program is lowered. A sparse tensor is otherwise carried as the dense tensor of its shape. Known, not run: <code>new</code>, <code>out</code>, <code>print</code>, <code>push_back</code>, <code>sort</code>, <code>expand</code>, <code>compress</code>, the iteration-space ops, <code>slice.*</code> and <code>storage_specifier.*</code>.</p>
+<ul>
+  <li><code>spirv</code>: the expression ops (arithmetic, bit, comparison, conversion, <code>Select</code>, <code>Constant</code>, <code>GL</code> and <code>CL</code> math) as <code>arith</code> and <code>math</code>, the composite ops (<code>CompositeConstruct</code>, <code>CompositeExtract</code>, <code>Dot</code>, matrices) as <code>struct</code>, <code>array</code></li>
+</ul>
+<p>and <code>vector</code>, and the structure (<code>spirv.module</code>, <code>spirv.func</code>, function-storage <code>Variable</code>, <code>Load</code>, <code>Store</code>, <code>AccessChain</code>, <code>mlir.selection</code> and <code>mlir.loop</code>) as <code>func</code>, <code>llvm</code> memory ops and <code>cf</code>. Not run: <code>GlobalVariable</code>, <code>Switch</code>, storage classes other than <code>Function</code>, images, groups, cooperative matrices, atomics and the vendor extensions.</p>
+<ul>
+  <li><code>wasmssa</code>: the numeric instructions as <code>arith</code> and <code>math</code> (in <code>wasmssa.add %a %b : i32</code> syntax too), locals as buffers of one element, globals as <code>memref.global</code>, and <code>block</code>, <code>loop</code>, <code>if</code>, <code>branch_if</code> and <code>return</code> as <code>cf</code>. Not run:</li>
+</ul>
+<p>imports, <code>table</code>, and the memory instructions (<code>wasmssa.memory</code> is only declared).</p>
+<p>Target dependent dialects (<code>x86</code>, <code>arm_neon</code>, <code>arm_sve</code>, <code>arm_sme</code>, <code>vcix</code>, <code>nvvm</code>, <code>nvgpu</code>, <code>rocdl</code>, <code>amdgpu</code>, <code>xegpu</code>, <code>xevm</code>) are not emulated: their ops run on the target they are for. <code>verify-target-ops</code> (<code>E203</code>) wants such an op in a *context* for that target: the taken arm of a <code>target.if {gpu = &quot;nvidia&quot;}</code>, a function with <code>attributes {target = {gpu = &quot;nvidia&quot;}}</code>, or the body of a <code>gpu.launch device(&quot;nvidia&quot;)</code>; with no context it is allowed only when the module's target is what the dialect is for. A call of a function that has a <code>target</code> follows the same rule (the caller's context has to be at least as specific). They are written in the generic form (<code>&quot;x86.avx.rsqrt&quot;(%a) : …</code>) and cross to MLIR as they are.</p>
+
+      </article>
+      <nav class="prev-next" aria-label="Chapter pagination">
+  <a class="pager-card" href="irref-gpu.html"><span class="pager-dir">← Previous</span><span class="pager-label">GPU kernels</span></a>
+  <a class="pager-card is-next" href="irref-verify.html"><span class="pager-dir">Next →</span><span class="pager-label">Checking and the standard pipeline</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#func">`func`</a></li>
+    <li><a class="toc-link" href="#generic-functions">Generic functions</a></li>
+    <li><a class="toc-link" href="#llvm-memory">`llvm` memory</a></li>
+    <li><a class="toc-link" href="#values-that-carry-their-type">Values that carry their type</a></li>
+    <li><a class="toc-link" href="#ub">`ub`</a></li>
+    <li><a class="toc-link" href="#arith">`arith`</a></li>
+    <li><a class="toc-link" href="#writing-the-next-dialect">Writing the next dialect</a></li>
+    <li><a class="toc-link" href="#cf">`cf`</a></li>
+    <li><a class="toc-link" href="#contract">`contract`</a></li>
+    <li><a class="toc-link" href="#scf">`scf`</a></li>
+    <li><a class="toc-link" href="#memref-tensor">`memref`, `tensor`</a></li>
+    <li><a class="toc-link" href="#vector">`vector`</a></li>
+    <li><a class="toc-link" href="#struct">`struct`</a></li>
+    <li><a class="toc-link" href="#affine">`affine`</a></li>
+    <li><a class="toc-link" href="#type">`type`</a></li>
+    <li><a class="toc-link" href="#naming-types-where">Naming types: `where`</a></li>
+    <li><a class="toc-link" href="#dyn">`dyn`</a></li>
+    <li><a class="toc-link" href="#rewrite">`rewrite`</a></li>
+    <li><a class="toc-link" href="#coro">`coro`</a></li>
+    <li><a class="toc-link" href="#asm">`asm`</a></li>
+    <li><a class="toc-link" href="#llvm">`llvm`</a></li>
+    <li><a class="toc-link" href="#dialects-from-mlir-that-are-tables">Dialects from MLIR that are tables</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

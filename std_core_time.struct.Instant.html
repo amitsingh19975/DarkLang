@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.time.Instant — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_core_time.html">core.time</a><span class="crumb-sep">/</span><span class="crumb-current">Instant</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_core_time.html">← std.core.time</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Instant</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-ticksNanos"><span class="nav-link-name">ticksNanos</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">7</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-fromRawNanos-5077"><span class="nav-link-name">fromRawNanos</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-rawNanos-5078"><span class="nav-link-name">rawNanos</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-durationSince-5079"><span class="nav-link-name">durationSince</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-checkedDurationSince-5080"><span class="nav-link-name">checkedDurationSince</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-cmp-5081"><span class="nav-link-name">cmp</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-now-9343"><span class="nav-link-name">now</span><span class="nav-link-count">time</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-elapsed-9344"><span class="nav-link-name">elapsed</span><span class="nav-link-count">time</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">4</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-5082"><span class="nav-link-name">Add</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-5085"><span class="nav-link-name">Sub</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-5088"><span class="nav-link-name">PartialEq</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-5091"><span class="nav-link-name">PartialOrd</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.core.time</span><span class="nav-group-count">22</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_core_time.html#const-NANOS_PER_MICRO-5003"><span class="nav-link-name">NANOS_PER_MICRO</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_core_time.html#const-NANOS_PER_MILLI-5004"><span class="nav-link-name">NANOS_PER_MILLI</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_core_time.html#const-NANOS_PER_SEC-5005"><span class="nav-link-name">NANOS_PER_SEC</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_core_time.html#const-NANOS_PER_MIN-5006"><span class="nav-link-name">NANOS_PER_MIN</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_core_time.html#const-NANOS_PER_HOUR-5007"><span class="nav-link-name">NANOS_PER_HOUR</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_core_time.html#const-NANOS_PER_DAY-5008"><span class="nav-link-name">NANOS_PER_DAY</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_core_time.struct.Duration.html"><span class="nav-link-name">Duration</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_time.html#fn-ns-5063"><span class="nav-link-name">ns</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_time.html#fn-us-5064"><span class="nav-link-name">us</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_time.html#fn-us-5065"><span class="nav-link-name">us</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_time.html#fn-ms-5066"><span class="nav-link-name">ms</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_time.html#fn-ms-5067"><span class="nav-link-name">ms</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_time.html#fn-s-5068"><span class="nav-link-name">s</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_time.html#fn-s-5069"><span class="nav-link-name">s</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_time.html#fn-min-5070"><span class="nav-link-name">min</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_time.html#fn-min-5071"><span class="nav-link-name">min</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_time.html#fn-h-5072"><span class="nav-link-name">h</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_time.html#fn-h-5073"><span class="nav-link-name">h</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_time.html#fn-d-5074"><span class="nav-link-name">d</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link is-current" href="std_core_time.struct.Instant.html"><span class="nav-link-name">Instant</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_time.trait.Clock.html"><span class="nav-link-name">Clock</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_core_time.struct.ManualClock.html"><span class="nav-link-name">ManualClock</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_core_time.html">std.core.time</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Instant</code></h1><a class="src-link" href="src/std_core_time.html#L359-L363" title="Jump to source (L359)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@repr</span>(<span class="tok-kw">transparent</span>)
+<span class="tok-type">Instant</span> :: <span class="tok-kw">struct</span> {
+    ticksNanos: <span class="tok-type">u128</span>,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>A measurement of a monotonically non-decreasing clock.</p>
+<p>Opaque timestamp value: only meaningful when compared against or subtracted from another <a href="#main-content"><code>Instant</code></a> taken from the same clock.</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="field-ticksNanos"><td class="col-name"><code>ticksNanos</code></td><td class="col-type"><code><span class="tok-type">u128</span></code></td><td class="col-desc">Monotonic nanoseconds from an arbitrary clock epoch.</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-5076">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Instant</span></code><a class="anchor-link" href="#extend-5076" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-fromRawNanos-5077">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromRawNanos</code><a class="anchor-link" href="#fn-fromRawNanos-5077" aria-label="Link to fromRawNanos">#</a></h4><a class="src-link" href="src/std_core_time.html#L367-L368" title="Jump to source (L367)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromRawNanos</span> :: <span class="tok-kw">fn</span>(nanos: <span class="tok-type">u128</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates an <a href="#main-content"><code>Instant</code></a> from raw monotonic nanosecond ticks (for custom <a href="std_core_time.trait.Clock.html"><code>Clock</code></a> implementations).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-rawNanos-5078">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>rawNanos</code><a class="anchor-link" href="#fn-rawNanos-5078" aria-label="Link to rawNanos">#</a></h4><a class="src-link" href="src/std_core_time.html#L371-L372" title="Jump to source (L371)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">rawNanos</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">u128</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the raw monotonic nanosecond tick count.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-durationSince-5079">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>durationSince</code><a class="anchor-link" href="#fn-durationSince-5079" aria-label="Link to durationSince">#</a></h4><a class="src-link" href="src/std_core_time.html#L375-L378" title="Jump to source (L375)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">durationSince</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, earlier: <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_time.struct.Duration.html">Duration</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the elapsed <a href="std_core_time.struct.Duration.html"><code>Duration</code></a> since <code>earlier</code>, saturating at <a href="std_core_time.struct.Duration.html#fn-zero-5011"><code>Duration.zero</code></a> if <code>earlier &gt; self</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-checkedDurationSince-5080">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>checkedDurationSince</code><a class="anchor-link" href="#fn-checkedDurationSince-5080" aria-label="Link to checkedDurationSince">#</a></h4><a class="src-link" href="src/std_core_time.html#L381-L387" title="Jump to source (L381)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">checkedDurationSince</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, earlier: <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_time.struct.Duration.html">Duration</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the elapsed <a href="std_core_time.struct.Duration.html"><code>Duration</code></a> since <code>earlier</code>, or <code>.none</code> if <code>earlier &gt; self</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-cmp-5081">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>cmp</code><a class="anchor-link" href="#fn-cmp-5081" aria-label="Link to cmp">#</a></h4><a class="src-link" href="src/std_core_time.html#L390-L395" title="Jump to source (L390)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">cmp</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <span class="tok-type">Ordering</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Compares <code>self</code> and <code>other</code>, returning an <a href="std_core_cmp.enum.Ordering.html"><code>Ordering</code></a>.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-9342">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Instant</span></code> <a class="origin-pill" href="std_time.html">from std.time</a><a class="anchor-link" href="#extend-9342" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-now-9343">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>now</code><a class="anchor-link" href="#fn-now-9343" aria-label="Link to now">#</a></h4><a class="src-link" href="src/std_time.html#L30-L61" title="Jump to source (L30)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">now</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the current monotonic timestamp from the operating system's monotonic clock.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-elapsed-9344">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>elapsed</code><a class="anchor-link" href="#fn-elapsed-9344" aria-label="Link to elapsed">#</a></h4><a class="src-link" href="src/std_time.html#L64-L65" title="Jump to source (L64)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">elapsed</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_time.struct.Duration.html">Duration</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the <a href="std_core_time.struct.Duration.html"><code>Duration</code></a> elapsed since this <a href="#main-content"><code>Instant</code></a> was captured.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-5082">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Instant</span>: <a class="tok-type tok-link" href="std_core_arith.trait.Add.html">Add</a>(<a class="tok-type tok-link" href="std_core_time.struct.Duration.html">Duration</a>)</code> <a class="origin-pill is-trait" href="std_core_arith.trait.Add.html">trait Add</a><a class="anchor-link" href="#extend-5082" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="const-Output-5083">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>Output</code><a class="anchor-link" href="#const-Output-5083" aria-label="Link to Output">#</a></h4><a class="src-link" href="src/std_core_time.html#L399" title="Jump to source (L399)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Output</span> :: <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-add-5084">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>add</code><a class="anchor-link" href="#fn-add-5084" aria-label="Link to add">#</a></h4><a class="src-link" href="src/std_core_time.html#L400" title="Jump to source (L400)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">add</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, rhs: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_core_time.struct.Duration.html">Duration</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-5085">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Instant</span>: <a class="tok-type tok-link" href="std_core_arith.trait.Sub.html">Sub</a>(<a class="tok-type tok-link" href="std_core_time.struct.Duration.html">Duration</a>)</code> <a class="origin-pill is-trait" href="std_core_arith.trait.Sub.html">trait Sub</a><a class="anchor-link" href="#extend-5085" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="const-Output-5086">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>Output</code><a class="anchor-link" href="#const-Output-5086" aria-label="Link to Output">#</a></h4><a class="src-link" href="src/std_core_time.html#L404" title="Jump to source (L404)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Output</span> :: <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sub-5087">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sub</code><a class="anchor-link" href="#fn-sub-5087" aria-label="Link to sub">#</a></h4><a class="src-link" href="src/std_core_time.html#L405" title="Jump to source (L405)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sub</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, rhs: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_core_time.struct.Duration.html">Duration</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-5088">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Instant</span>: <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a></code> <a class="origin-pill is-trait" href="std_core_cmp.trait.PartialEq.html">trait PartialEq</a><a class="anchor-link" href="#extend-5088" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-eq-5089">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>eq</code><a class="anchor-link" href="#fn-eq-5089" aria-label="Link to eq">#</a></h4><a class="src-link" href="src/std_core_time.html#L409-L410" title="Jump to source (L409)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">eq</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-5091">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Instant</span>: <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a></code> <a class="origin-pill is-trait" href="std_core_cmp.trait.PartialOrd.html">trait PartialOrd</a><a class="anchor-link" href="#extend-5091" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-partialCmp-5092">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>partialCmp</code><a class="anchor-link" href="#fn-partialCmp-5092" aria-label="Link to partialCmp">#</a></h4><a class="src-link" href="src/std_core_time.html#L416-L417" title="Jump to source (L416)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">partialCmp</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Ordering</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

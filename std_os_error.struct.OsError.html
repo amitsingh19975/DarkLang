@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.os.error.OsError — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_os_error.html">os.error</a><span class="crumb-sep">/</span><span class="crumb-current">OsError</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_os_error.html">← std.os.error</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>OsError</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">7</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-kind-7301"><span class="nav-link-name">kind</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-rawCode-7302"><span class="nav-link-name">rawCode</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isRetryable-7303"><span class="nav-link-name">isRetryable</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-ofKind-7304"><span class="nav-link-name">ofKind</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-invalidPath-7305"><span class="nav-link-name">invalidPath</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fromRaw-70880"><span class="nav-link-name">fromRaw</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-last-70881"><span class="nav-link-name">last</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">3</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-7296"><span class="nav-link-name">PartialEq</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-7296"><span class="nav-link-name">Eq</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-7298"><span class="nav-link-name">Error</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.os.error</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_os_error.enum.OsErrorKind.html"><span class="nav-link-name">OsErrorKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link is-current" href="std_os_error.struct.OsError.html"><span class="nav-link-name">OsError</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_os_error.html">std.os.error</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>OsError</code></h1><a class="src-link" href="src/std_os_error.html#L104-L109" title="Jump to source (L104)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">OsError</span> :: <span class="tok-kw">struct</span> { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>An operating system error pairing a portable <a href="std_os_error.enum.OsErrorKind.html"><code>OsErrorKind</code></a> with the raw platform error code.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-7300">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">OsError</span></code><a class="anchor-link" href="#extend-7300" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-kind-7301">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>kind</code><a class="anchor-link" href="#fn-kind-7301" aria-label="Link to kind">#</a></h4><a class="src-link" href="src/std_os_error.html#L134-L135" title="Jump to source (L134)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">kind</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_os_error.enum.OsErrorKind.html">OsErrorKind</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the portable <a href="std_os_error.enum.OsErrorKind.html"><code>OsErrorKind</code></a> category of this error.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-rawCode-7302">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>rawCode</code><a class="anchor-link" href="#fn-rawCode-7302" aria-label="Link to rawCode">#</a></h4><a class="src-link" href="src/std_os_error.html#L138-L139" title="Jump to source (L138)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">rawCode</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-type">i32</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the raw platform error code (<code>errno</code> on Unix, <code>GetLastError</code> on Windows), or <code>0</code> for synthetic errors.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isRetryable-7303">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isRetryable</code><a class="anchor-link" href="#fn-isRetryable-7303" aria-label="Link to isRetryable">#</a></h4><a class="src-link" href="src/std_os_error.html#L142-L143" title="Jump to source (L142)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isRetryable</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if the operation may succeed if retried (<code>wouldBlock</code> or <code>interrupted</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-ofKind-7304">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>ofKind</code><a class="anchor-link" href="#fn-ofKind-7304" aria-label="Link to ofKind">#</a></h4><a class="src-link" href="src/std_os_error.html#L146-L147" title="Jump to source (L146)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">ofKind</span> :: <span class="tok-kw">fn</span>(kind: <a class="tok-type tok-link" href="std_os_error.enum.OsErrorKind.html">OsErrorKind</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs a synthetic <a href="#main-content"><code>OsError</code></a> with <code>kind</code> and raw code <code>0</code> (for pre-syscall validation errors).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-invalidPath-7305">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>invalidPath</code><a class="anchor-link" href="#fn-invalidPath-7305" aria-label="Link to invalidPath">#</a></h4><a class="src-link" href="src/std_os_error.html#L150-L151" title="Jump to source (L150)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">invalidPath</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs an <a href="#main-content"><code>OsError</code></a> representing an invalid path (for example containing an interior NUL byte).</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-70879">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">OsError</span></code><a class="anchor-link" href="#extend-70879" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-fromRaw-70880">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromRaw</code><a class="anchor-link" href="#fn-fromRaw-70880" aria-label="Link to fromRaw">#</a></h4><a class="src-link" href="src/std_os_error.html#L209-L216" title="Jump to source (L209)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromRaw</span> :: <span class="tok-kw">fn</span>(code: <span class="tok-type">i32</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Wraps a raw POSIX <code>errno</code> value <code>code</code> into a structured <a href="#main-content"><code>OsError</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-last-70881">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>last</code><a class="anchor-link" href="#fn-last-70881" aria-label="Link to last">#</a></h4><a class="src-link" href="src/std_os_error.html#L219-L220" title="Jump to source (L219)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">last</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Captures the calling thread's current POSIX <code>errno</code> as an <a href="#main-content"><code>OsError</code></a>.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-7296">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">OsError</span>: <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>, <a class="tok-type tok-link" href="std_core_cmp.trait.Eq.html">Eq</a></code> <a class="origin-pill is-trait" href="std_core_cmp.trait.PartialEq.html">trait PartialEq</a><a class="anchor-link" href="#extend-7296" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-eq-7297">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>eq</code><a class="anchor-link" href="#fn-eq-7297" aria-label="Link to eq">#</a></h4><a class="src-link" href="src/std_os_error.html#L113-L117" title="Jump to source (L113)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">eq</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when both errors have the same kind and raw OS error code.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-7296">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">OsError</span>: <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>, <a class="tok-type tok-link" href="std_core_cmp.trait.Eq.html">Eq</a></code> <a class="origin-pill is-trait" href="std_core_cmp.trait.Eq.html">trait Eq</a><a class="anchor-link" href="#extend-7296" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-eq-7297">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>eq</code><a class="anchor-link" href="#fn-eq-7297" aria-label="Link to eq">#</a></h4><a class="src-link" href="src/std_os_error.html#L113-L117" title="Jump to source (L113)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">eq</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when both errors have the same kind and raw OS error code.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-7298">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">OsError</span>: <span class="tok-type">Error</span></code> <a class="origin-pill is-trait" href="std_core_error.trait.Error.html">trait Error</a><a class="anchor-link" href="#extend-7298" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-writeError-7299">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>writeError</code><a class="anchor-link" href="#fn-writeError-7299" aria-label="Link to writeError">#</a></h4><a class="src-link" href="src/std_os_error.html#L122-L129" title="Jump to source (L122)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">writeError</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, w: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_dyn.struct.Dyn.html">Dyn</a>(<span class="tok-type">Writer</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Streams a human-readable error message (including the raw OS error code when present) into <code>w</code>.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

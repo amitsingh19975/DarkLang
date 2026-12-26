@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.ui.panel.PanelHandle — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_ui_panel.html">ui.panel</a><span class="crumb-sep">/</span><span class="crumb-current">PanelHandle</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_ui_panel.html">← std.ui.panel</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>PanelHandle</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-id"><span class="nav-link-name">id</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-state"><span class="nav-link-name">state</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">8</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-mode-9933"><span class="nav-link-name">mode</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isVisible-9934"><span class="nav-link-name">isVisible</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-dock-9935"><span class="nav-link-name">dock</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-floatAt-9936"><span class="nav-link-name">floatAt</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-detach-9937"><span class="nav-link-name">detach</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-attach-9938"><span class="nav-link-name">attach</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-show-9939"><span class="nav-link-name">show</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-hide-9940"><span class="nav-link-name">hide</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Functions (UCS)</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-usePanel-9941"><span class="nav-link-name">usePanel</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-panel-9950"><span class="nav-link-name">panel</span><span class="nav-link-count">ucs</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.ui.panel</span><span class="nav-group-count">8</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_ui_panel.enum.DockSlot.html"><span class="nav-link-name">DockSlot</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_panel.enum.PanelMode.html"><span class="nav-link-name">PanelMode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_panel.struct.PanelConfig.html"><span class="nav-link-name">PanelConfig</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_ui_panel.struct.PanelHandle.html"><span class="nav-link-name">PanelHandle</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_panel.html#fn-usePanel-9941"><span class="nav-link-name">usePanel</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_panel.html#fn-dockSpace-9947"><span class="nav-link-name">dockSpace</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_panel.html#fn-workspace-9948"><span class="nav-link-name">workspace</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_panel.html#fn-panel-9950"><span class="nav-link-name">panel</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_ui_panel.html">std.ui.panel</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>PanelHandle</code></h1><a class="src-link" href="src/std_ui_panel.html#L84-L89" title="Jump to source (L84)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">PanelHandle</span> :: <span class="tok-kw">struct</span> {
+    id: <a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>,
+    state: <a class="tok-type tok-link" href="std_ui_state.struct.State.html">State</a>(<a class="tok-type tok-link" href="std_ui_panel.struct.PanelConfig.html">PanelConfig</a>),
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Lightweight handle returned by <a href="std_ui_panel.html#fn-usePanel-9941"><code>usePanel</code></a> for querying or controlling a <a href="std_ui_panel.html#fn-panel-9950"><code>panel</code></a> from anywhere in the view.</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="field-id"><td class="col-name"><code>id</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a></code></td><td class="col-desc">Stable deterministic panel identifier (shared across main &amp; detached OS windows).</td></tr>
+    <tr id="field-state"><td class="col-name"><code>state</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_state.struct.State.html">State</a>(<a class="tok-type tok-link" href="std_ui_panel.struct.PanelConfig.html">PanelConfig</a>)</code></td><td class="col-desc">Session-persisted <code>PanelConfig</code> state cell.</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-9932">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">PanelHandle</span></code><a class="anchor-link" href="#extend-9932" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-mode-9933">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>mode</code><a class="anchor-link" href="#fn-mode-9933" aria-label="Link to mode">#</a></h4><a class="src-link" href="src/std_ui_panel.html#L93" title="Jump to source (L93)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">mode</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_ui_panel.enum.PanelMode.html">PanelMode</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the panel's current <a href="std_ui_panel.enum.PanelMode.html"><code>PanelMode</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isVisible-9934">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isVisible</code><a class="anchor-link" href="#fn-isVisible-9934" aria-label="Link to isVisible">#</a></h4><a class="src-link" href="src/std_ui_panel.html#L96" title="Jump to source (L96)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isVisible</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when the panel is visible.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-dock-9935">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>dock</code><a class="anchor-link" href="#fn-dock-9935" aria-label="Link to dock">#</a></h4><a class="src-link" href="src/std_ui_panel.html#L99-L105" title="Jump to source (L99)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">dock</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, slot: <a class="tok-type tok-link" href="std_ui_panel.enum.DockSlot.html">DockSlot</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Docks the panel into <code>slot</code> and makes it visible.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-floatAt-9936">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>floatAt</code><a class="anchor-link" href="#fn-floatAt-9936" aria-label="Link to floatAt">#</a></h4><a class="src-link" href="src/std_ui_panel.html#L108-L114" title="Jump to source (L108)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">floatAt</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, rect: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Undocks the panel into a floating window-within-a-window at <code>rect</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-detach-9937">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>detach</code><a class="anchor-link" href="#fn-detach-9937" aria-label="Link to detach">#</a></h4><a class="src-link" href="src/std_ui_panel.html#L117-L124" title="Jump to source (L117)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">detach</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Detaches the panel into a native OS window (desktop) or floating window (mobile/web).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-attach-9938">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>attach</code><a class="anchor-link" href="#fn-attach-9938" aria-label="Link to attach">#</a></h4><a class="src-link" href="src/std_ui_panel.html#L127-L130" title="Jump to source (L127)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">attach</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Re-attaches the panel back into its last <a href="std_ui_panel.enum.DockSlot.html"><code>DockSlot</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-show-9939">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>show</code><a class="anchor-link" href="#fn-show-9939" aria-label="Link to show">#</a></h4><a class="src-link" href="src/std_ui_panel.html#L133-L135" title="Jump to source (L133)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">show</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Shows the panel.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-hide-9940">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>hide</code><a class="anchor-link" href="#fn-hide-9940" aria-label="Link to hide">#</a></h4><a class="src-link" href="src/std_ui_panel.html#L138-L140" title="Jump to source (L138)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">hide</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Hides the panel.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="ucs-functions">Functions (Universal Call &amp; Related)</div>
+<div class="ext-block ucs-block">
+<section class="item method-item ucs-item" id="ucs-fn-usePanel-9941">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>usePanel</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_ui_panel.html#fn-usePanel-9941">std.ui.panel</a><a class="anchor-link" href="#ucs-fn-usePanel-9941" aria-label="Link to usePanel">#</a></h4><a class="src-link" href="src/std_ui_panel.html#L144-L192" title="Jump to source (L144)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">usePanel</span> :: <span class="tok-kw">fn</span>(
+    title: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    initial: <a class="tok-type tok-link" href="std_ui_panel.enum.PanelMode.html">PanelMode</a> = .docked(.right),
+    dockSize: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">260</span>.<span class="tok-num">0</span>,
+    floatRect: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a> = <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>.new(<span class="tok-num">120</span>.<span class="tok-num">0</span>, <span class="tok-num">90</span>.<span class="tok-num">0</span>, <span class="tok-num">320</span>.<span class="tok-num">0</span>, <span class="tok-num">340</span>.<span class="tok-num">0</span>),
+    detachable: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">true</span>,
+    dockable: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">true</span>,
+    floatable: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">true</span>,
+    closable: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">true</span>,
+    resizable: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">true</span>,
+    visible: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">true</span>,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+)
+-&gt; <span class="tok-type">PanelHandle</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Declares a view-local, attachable/detachable <a href="#main-content"><code>PanelHandle</code></a> persisted in <code>UiSession</code>.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>title</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></td><td class="col-desc">Title shown in the panel's header bar, tab strip, and detached OS window title bar.</td></tr>
+    <tr><td class="col-name"><code>initial</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_panel.enum.PanelMode.html">PanelMode</a></code></td><td class="col-desc">Initial placement (<code>.docked(.right)</code>, <code>.floating(rect)</code>, or <code>.detached(rect)</code>).</td></tr>
+    <tr><td class="col-name"><code>dockSize</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Width (for left/right dock) or height (for top/bottom dock) in logical pixels.</td></tr>
+    <tr><td class="col-name"><code>floatRect</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a></code></td><td class="col-desc">Default floating / detached window bounds.</td></tr>
+    <tr><td class="col-name"><code>detachable</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">Whether the user can pop this panel out into a separate native OS window.</td></tr>
+    <tr><td class="col-name"><code>dockable</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">Whether the user can dock this panel into edge slots.</td></tr>
+    <tr><td class="col-name"><code>floatable</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">Whether the user can undock this panel into an in-window floating window.</td></tr>
+    <tr><td class="col-name"><code>closable</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">Whether the user can hide/close this panel from its title bar.</td></tr>
+    <tr><td class="col-name"><code>resizable</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">Whether the floating window can be resized from its corner grip.</td></tr>
+    <tr><td class="col-name"><code>visible</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">Initial visibility.</td></tr>
+    <tr><td class="col-name"><code>key</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></td><td class="col-desc">Optional stable key for dynamic panels.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Persisted <a href="#main-content"><code>PanelHandle</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-panel-9950">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>panel</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_panel.html#fn-panel-9950">std.ui.panel</a><a class="anchor-link" href="#ucs-fn-panel-9950" aria-label="Link to panel">#</a></h4><a class="src-link" href="src/std_ui_panel.html#L409-L727" title="Jump to source (L409)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">panel</span> :: <span class="tok-kw">fn</span>(
+    handle: <span class="tok-type">PanelHandle</span>,
+    body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Attachable and detachable sub-window inside a <a href="std_ui_panel.html#fn-dockSpace-9947"><code>dockSpace</code></a>.</p>
+<p>Automatically supports:</p>
+<ul>
+  <li><strong>Tabbed docking</strong> when 2+ panels share the same <a href="std_ui_panel.enum.DockSlot.html"><code>DockSlot</code></a></li>
+  <li><strong>Floating window-within-a-window</strong> with draggable title bar, corner resize grip, and edge dock preview</li>
+  <li><strong>Detached native OS window</strong> on desktop (<code>macOS</code> / <code>Windows</code> / <code>Linux</code>) with live shared <code>useState</code></li>
+</ul>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>handle</code></td><td class="col-type"><code><span class="tok-type">PanelHandle</span></code></td><td class="col-desc">Handle created via <code>usePanel</code>.</td></tr>
+    <tr><td class="col-name"><code>body</code></td><td class="col-type"><code><span class="tok-kw">inout</span> <span class="tok-kw">fn</span>()</code></td><td class="col-desc">Declarative content rendered inside the panel (preserves all <code>useState</code> across dock/float/detach!).</td></tr>
+  </tbody></table></div>
+</section>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

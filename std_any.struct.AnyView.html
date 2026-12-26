@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.any.AnyView — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_any.html">any</a><span class="crumb-sep">/</span><span class="crumb-current">AnyView</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_any.html">← std.any</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>AnyView</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">6</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-of-595"><span class="nav-link-name">of</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-typeInfo-596"><span class="nav-link-name">typeInfo</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-dataPtr-597"><span class="nav-link-name">dataPtr</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-is-598"><span class="nav-link-name">is</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-asPtr-599"><span class="nav-link-name">asPtr</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-get-600"><span class="nav-link-name">get</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Functions (UCS)</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-stringifyAny-7083"><span class="nav-link-name">stringifyAny</span><span class="nav-link-count">ucs</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.any</span><span class="nav-group-count">3</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link is-current" href="std_any.struct.AnyView.html"><span class="nav-link-name">AnyView</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_any.struct.Any.html"><span class="nav-link-name">Any</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_any.struct.OwnedDyn.html"><span class="nav-link-name">OwnedDyn</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_any.html">std.any</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>AnyView</code></h1><a class="src-link" href="src/std_any.html#L73-L81" title="Jump to source (L73)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">AnyView</span> :: <span class="tok-kw">struct</span> { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Non-owning, <code>Copy</code>, zero-allocation dynamically typed borrowed view.</p>
+<p>Created from any runtime value via <a href="#fn-of-595"><code>AnyView.of</code></a> or <a href="std_any.struct.Any.html#fn-view-603"><code>Any.view</code></a> (including <code>~Copy</code>, <code>~Move</code>, and <code>@drop(.explicit)</code> values), or implicitly borrowed from an owned <a href="std_any.struct.Any.html"><code>Any</code></a> via <a href="std_core_view.trait.View.html"><code>View</code></a>. Cannot escape the scope of a local or temporary it borrows from.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-594">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">AnyView</span></code><a class="anchor-link" href="#extend-594" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-of-595">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>of</code><a class="anchor-link" href="#fn-of-595" aria-label="Link to of">#</a></h4><a class="src-link" href="src/std_any.html#L85-L92" title="Jump to source (L85)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">of</span> :: <span class="tok-kw">fn</span>(x: <span class="tok-kw">in</span> <span class="tok-type">$T</span>) -&gt; <span class="tok-type">AnyView</span>
+<span class="tok-kw">where</span> !<span class="tok-type">T</span>.<span class="tok-type">Info</span>.flags.comptimeOnly</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates a borrowed <a href="#main-content"><code>AnyView</code></a> referencing <code>x</code> without allocating or moving <code>x</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-typeInfo-596">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>typeInfo</code><a class="anchor-link" href="#fn-typeInfo-596" aria-label="Link to typeInfo">#</a></h4><a class="src-link" href="src/std_any.html#L95-L96" title="Jump to source (L95)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">typeInfo</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_core_reflection.struct.TypeInfo.html">TypeInfo</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the pointer to the erased value's static <a href="std_core_reflection.struct.TypeInfo.html"><code>TypeInfo</code></a> record.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-dataPtr-597">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>dataPtr</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-dataPtr-597" aria-label="Link to dataPtr">#</a></h4><a class="src-link" href="src/std_any.html#L103-L105" title="Jump to source (L103)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-fn">dataPtr</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the raw type-erased data pointer of this view.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>The returned pointer is valid only while the borrowed value remains alive and unmoved,
+and must only be accessed according to the type described by <a href="#fn-typeInfo-596"><code>AnyView.typeInfo</code></a>.</p></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-is-598">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>is</code><a class="anchor-link" href="#fn-is-598" aria-label="Link to is">#</a></h4><a class="src-link" href="src/std_any.html#L108-L109" title="Jump to source (L108)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-kw">is</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, <span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if the erased value has concrete type <code>T</code> (single pointer comparison).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-asPtr-599">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asPtr</code><a class="anchor-link" href="#fn-asPtr-599" aria-label="Link to asPtr">#</a></h4><a class="src-link" href="src/std_any.html#L112-L116" title="Jump to source (L112)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asPtr</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, <span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">T</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Downcasts <code>self</code> to a typed raw pointer <code>Ptr(T)</code> if its dynamic type is <code>T</code>, else <code>.none</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-get-600">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>get</code><a class="anchor-link" href="#fn-get-600" aria-label="Link to get">#</a></h4><a class="src-link" href="src/std_any.html#L119-L124" title="Jump to source (L119)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">get</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, <span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>)
+<span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Copies out the erased value as <code>T</code> if its dynamic type is <code>T</code> and <code>T</code> is <code>Copy</code>, else <code>.none</code>.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="ucs-functions">Functions (Universal Call &amp; Related)</div>
+<div class="ext-block ucs-block">
+<section class="item method-item ucs-item" id="ucs-fn-stringifyAny-7083">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>stringifyAny</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_json.html#fn-stringifyAny-7083">std.json</a><a class="anchor-link" href="#ucs-fn-stringifyAny-7083" aria-label="Link to stringifyAny">#</a></h4><a class="src-link" href="src/std_json.html#L1571-L1575" title="Jump to source (L1571)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">stringifyAny</span> :: <span class="tok-kw">fn</span>(view: <span class="tok-type">AnyView</span>) -&gt; <a class="tok-type tok-link" href="std_string.struct.String.html">String</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Serializes any dynamically typed <a href="#main-content"><code>AnyView</code></a> value into a compact JSON <a href="std_string.struct.String.html"><code>String</code></a>.</p>
+  </div>
+</section>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

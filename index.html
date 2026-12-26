@@ -1,0 +1,1104 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dark Stdlib — Dark Documentation</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-index">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><span class="crumb-current">Overview</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><span>std</span><span class="nav-group-count">189</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_allocator.html"><span class="nav-link-name">allocator</span><span class="nav-link-count">56</span></a></li>
+    <li><a class="nav-link" href="std_any.html"><span class="nav-link-name">any</span><span class="nav-link-count">35</span></a></li>
+    <li><a class="nav-link" href="std_arena.html"><span class="nav-link-name">arena</span><span class="nav-link-count">25</span></a></li>
+    <li><a class="nav-link" href="std_async.html"><span class="nav-link-name">async</span><span class="nav-link-count">47</span></a></li>
+    <li><a class="nav-link" href="std_box.html"><span class="nav-link-name">box</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_build.html"><span class="nav-link-name">build</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.html"><span class="nav-link-name">build.plugin</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html"><span class="nav-link-name">build.workspace</span><span class="nav-link-count">134</span></a></li>
+    <li><a class="nav-link" href="std_cli.html"><span class="nav-link-name">cli</span><span class="nav-link-count">115</span></a></li>
+    <li><a class="nav-link" href="std_collections.html"><span class="nav-link-name">collections</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_collections_binary_heap.html"><span class="nav-link-name">collections.binary_heap</span><span class="nav-link-count">19</span></a></li>
+    <li><a class="nav-link" href="std_collections_deque.html"><span class="nav-link-name">collections.deque</span><span class="nav-link-count">39</span></a></li>
+    <li><a class="nav-link" href="std_collections_dict.html"><span class="nav-link-name">collections.dict</span><span class="nav-link-count">30</span></a></li>
+    <li><a class="nav-link" href="std_collections_set.html"><span class="nav-link-name">collections.set</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_collections_vec.html"><span class="nav-link-name">collections.vec</span><span class="nav-link-count">64</span></a></li>
+    <li><a class="nav-link" href="std_context.html"><span class="nav-link-name">context</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_core_algo.html"><span class="nav-link-name">core.algo</span><span class="nav-link-count">107</span></a></li>
+    <li><a class="nav-link" href="std_core_arith.html"><span class="nav-link-name">core.arith</span><span class="nav-link-count">36</span></a></li>
+    <li><a class="nav-link" href="std_core_array.html"><span class="nav-link-name">core.array</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_core_ascii.html"><span class="nav-link-name">core.ascii</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_core_assert.html"><span class="nav-link-name">core.assert</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_core_atomic.html"><span class="nav-link-name">core.atomic</span><span class="nav-link-count">31</span></a></li>
+    <li><a class="nav-link" href="std_core_base.html"><span class="nav-link-name">core.base</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_core_char.html"><span class="nav-link-name">core.char</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_cmp.html"><span class="nav-link-name">core.cmp</span><span class="nav-link-count">27</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.html"><span class="nav-link-name">core.compiler</span><span class="nav-link-count">168</span></a></li>
+    <li><a class="nav-link" href="std_core_convert.html"><span class="nav-link-name">core.convert</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_core_cstr.html"><span class="nav-link-name">core.cstr</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_core_default.html"><span class="nav-link-name">core.default</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_core_deref.html"><span class="nav-link-name">core.deref</span><span class="nav-link-count">1</span></a></li>
+    <li><a class="nav-link" href="std_core_diag.html"><span class="nav-link-name">core.diag</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_core_dyn.html"><span class="nav-link-name">core.dyn</span><span class="nav-link-count">21</span></a></li>
+    <li><a class="nav-link" href="std_core_enum.html"><span class="nav-link-name">core.enum</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_core_error.html"><span class="nav-link-name">core.error</span><span class="nav-link-count">4</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html"><span class="nav-link-name">core.float</span><span class="nav-link-count">52</span></a></li>
+    <li><a class="nav-link" href="std_core_fmt.html"><span class="nav-link-name">core.fmt</span><span class="nav-link-count">44</span></a></li>
+    <li><a class="nav-link" href="std_core_geom.html"><span class="nav-link-name">core.geom</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_angle.html"><span class="nav-link-name">core.geom.angle</span><span class="nav-link-count">30</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_mat.html"><span class="nav-link-name">core.geom.mat</span><span class="nav-link-count">74</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_rect.html"><span class="nav-link-name">core.geom.rect</span><span class="nav-link-count">65</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_vec.html"><span class="nav-link-name">core.geom.vec</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_index.html"><span class="nav-link-name">core.index</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_core_int.html"><span class="nav-link-name">core.int</span><span class="nav-link-count">194</span></a></li>
+    <li><a class="nav-link" href="std_core_io.html"><span class="nav-link-name">core.io</span><span class="nav-link-count">45</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.html"><span class="nav-link-name">core.iter</span><span class="nav-link-count">198</span></a></li>
+    <li><a class="nav-link" href="std_core_keypath.html"><span class="nav-link-name">core.keypath</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_core_literal.html"><span class="nav-link-name">core.literal</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_core_loc.html"><span class="nav-link-name">core.loc</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_core_loop.html"><span class="nav-link-name">core.loop</span><span class="nav-link-count">3</span></a></li>
+    <li><a class="nav-link" href="std_core_marker.html"><span class="nav-link-name">core.marker</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_core_math.html"><span class="nav-link-name">core.math</span><span class="nav-link-count">68</span></a></li>
+    <li><a class="nav-link" href="std_core_mem.html"><span class="nav-link-name">core.mem</span><span class="nav-link-count">83</span></a></li>
+    <li><a class="nav-link" href="std_core_meta.html"><span class="nav-link-name">core.meta</span><span class="nav-link-count">154</span></a></li>
+    <li><a class="nav-link" href="std_core_num.html"><span class="nav-link-name">core.num</span><span class="nav-link-count">31</span></a></li>
+    <li><a class="nav-link" href="std_core_ops.html"><span class="nav-link-name">core.ops</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_option.html"><span class="nav-link-name">core.option</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_core_prelude.html"><span class="nav-link-name">core.prelude</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_core_ptr.html"><span class="nav-link-name">core.ptr</span><span class="nav-link-count">21</span></a></li>
+    <li><a class="nav-link" href="std_core_range.html"><span class="nav-link-name">core.range</span><span class="nav-link-count">40</span></a></li>
+    <li><a class="nav-link" href="std_core_reflection.html"><span class="nav-link-name">core.reflection</span><span class="nav-link-count">37</span></a></li>
+    <li><a class="nav-link" href="std_core_result.html"><span class="nav-link-name">core.result</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_core_schema.html"><span class="nav-link-name">core.schema</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_simd.html"><span class="nav-link-name">core.simd</span><span class="nav-link-count">91</span></a></li>
+    <li><a class="nav-link" href="std_core_slice.html"><span class="nav-link-name">core.slice</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_core_softfloat.html"><span class="nav-link-name">core.softfloat</span><span class="nav-link-count">60</span></a></li>
+    <li><a class="nav-link" href="std_core_str.html"><span class="nav-link-name">core.str</span><span class="nav-link-count">83</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.html"><span class="nav-link-name">core.syntax</span><span class="nav-link-count">103</span></a></li>
+    <li><a class="nav-link" href="std_core_tensor.html"><span class="nav-link-name">core.tensor</span><span class="nav-link-count">75</span></a></li>
+    <li><a class="nav-link" href="std_core_test.html"><span class="nav-link-name">core.test</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_core_time.html"><span class="nav-link-name">core.time</span><span class="nav-link-count">80</span></a></li>
+    <li><a class="nav-link" href="std_core_trait.html"><span class="nav-link-name">core.trait</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_core_unicode.html"><span class="nav-link-name">core.unicode</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_core_view.html"><span class="nav-link-name">core.view</span><span class="nav-link-count">1</span></a></li>
+    <li><a class="nav-link" href="std_coro.html"><span class="nav-link-name">coro</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_crypto.html"><span class="nav-link-name">crypto</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_crypto_cipher.html"><span class="nav-link-name">crypto.cipher</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_crypto_digest.html"><span class="nav-link-name">crypto.digest</span><span class="nav-link-count">36</span></a></li>
+    <li><a class="nav-link" href="std_crypto_ec.html"><span class="nav-link-name">crypto.ec</span><span class="nav-link-count">6</span></a></li>
+    <li><a class="nav-link" href="std_crypto_encoding.html"><span class="nav-link-name">crypto.encoding</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_db.html"><span class="nav-link-name">db</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_db_orm.html"><span class="nav-link-name">db.orm</span><span class="nav-link-count">74</span></a></li>
+    <li><a class="nav-link" href="std_db_prefs.html"><span class="nav-link-name">db.prefs</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_db_secure.html"><span class="nav-link-name">db.secure</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_db_sqlite.html"><span class="nav-link-name">db.sqlite</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_env.html"><span class="nav-link-name">env</span><span class="nav-link-count">25</span></a></li>
+    <li><a class="nav-link" href="std_fs.html"><span class="nav-link-name">fs</span><span class="nav-link-count">52</span></a></li>
+    <li><a class="nav-link" href="std_fs_watch.html"><span class="nav-link-name">fs_watch</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_gfx.html"><span class="nav-link-name">gfx</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_gfx_backend.html"><span class="nav-link-name">gfx.backend</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.html"><span class="nav-link-name">gfx.color</span><span class="nav-link-count">156</span></a></li>
+    <li><a class="nav-link" href="std_gfx_display_list.html"><span class="nav-link-name">gfx.display_list</span><span class="nav-link-count">32</span></a></li>
+    <li><a class="nav-link" href="std_gfx_image.html"><span class="nav-link-name">gfx.image</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_gfx_layout.html"><span class="nav-link-name">gfx.layout</span><span class="nav-link-count">31</span></a></li>
+    <li><a class="nav-link" href="std_gfx_path.html"><span class="nav-link-name">gfx.path</span><span class="nav-link-count">23</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform.html"><span class="nav-link-name">gfx.platform</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform_apple_coretext.html"><span class="nav-link-name">gfx.platform.apple.coretext</span><span class="nav-link-count">4</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform_apple_metal.html"><span class="nav-link-name">gfx.platform.apple.metal</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform_apple_renderer.html"><span class="nav-link-name">gfx.platform.apple.renderer</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_gfx_software.html"><span class="nav-link-name">gfx.software</span><span class="nav-link-count">16</span></a></li>
+    <li><a class="nav-link" href="std_gfx_svg.html"><span class="nav-link-name">gfx.svg</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_gfx_text.html"><span class="nav-link-name">gfx.text</span><span class="nav-link-count">72</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html"><span class="nav-link-name">gpu</span><span class="nav-link-count">82</span></a></li>
+    <li><a class="nav-link" href="std_gpu_rt.html"><span class="nav-link-name">gpu.rt</span><span class="nav-link-count">24</span></a></li>
+    <li><a class="nav-link" href="std_hash.html"><span class="nav-link-name">hash</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_http.html"><span class="nav-link-name">http</span><span class="nav-link-count">93</span></a></li>
+    <li><a class="nav-link" href="std_io.html"><span class="nav-link-name">io</span><span class="nav-link-count">40</span></a></li>
+    <li><a class="nav-link" href="std_json.html"><span class="nav-link-name">json</span><span class="nav-link-count">53</span></a></li>
+    <li><a class="nav-link" href="std_logger.html"><span class="nav-link-name">logger</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_markdown.html"><span class="nav-link-name">markdown</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_net.html"><span class="nav-link-name">net</span><span class="nav-link-count">68</span></a></li>
+    <li><a class="nav-link" href="std_os.html"><span class="nav-link-name">os</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_os_error.html"><span class="nav-link-name">os.error</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_os_fd.html"><span class="nav-link-name">os.fd</span><span class="nav-link-count">45</span></a></li>
+    <li><a class="nav-link" href="std_os_fs.html"><span class="nav-link-name">os.fs</span><span class="nav-link-count">28</span></a></li>
+    <li><a class="nav-link" href="std_os_raw.html"><span class="nav-link-name">os.raw</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html"><span class="nav-link-name">os.raw.apple</span><span class="nav-link-count">93</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_bsd.html"><span class="nav-link-name">os.raw.bsd</span><span class="nav-link-count">87</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html"><span class="nav-link-name">os.raw.linux</span><span class="nav-link-count">93</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html"><span class="nav-link-name">os.raw.posix</span><span class="nav-link-count">139</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_wasi.html"><span class="nav-link-name">os.raw.wasi</span><span class="nav-link-count">83</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html"><span class="nav-link-name">os.raw.windows</span><span class="nav-link-count">47</span></a></li>
+    <li><a class="nav-link" href="std_path.html"><span class="nav-link-name">path</span><span class="nav-link-count">62</span></a></li>
+    <li><a class="nav-link" href="std_prelude.html"><span class="nav-link-name">prelude</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_process.html"><span class="nav-link-name">process</span><span class="nav-link-count">37</span></a></li>
+    <li><a class="nav-link" href="std_rand.html"><span class="nav-link-name">rand</span><span class="nav-link-count">34</span></a></li>
+    <li><a class="nav-link" href="std_semver.html"><span class="nav-link-name">semver</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_start.html"><span class="nav-link-name">start</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_string.html"><span class="nav-link-name">string</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_sync.html"><span class="nav-link-name">sync</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_sync_arc.html"><span class="nav-link-name">sync.arc</span><span class="nav-link-count">20</span></a></li>
+    <li><a class="nav-link" href="std_sync_barrier.html"><span class="nav-link-name">sync.barrier</span><span class="nav-link-count">5</span></a></li>
+    <li><a class="nav-link" href="std_sync_channel.html"><span class="nav-link-name">sync.channel</span><span class="nav-link-count">50</span></a></li>
+    <li><a class="nav-link" href="std_sync_condvar.html"><span class="nav-link-name">sync.condvar</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_sync_futex.html"><span class="nav-link-name">sync.futex</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_sync_latch.html"><span class="nav-link-name">sync.latch</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_sync_mpmc.html"><span class="nav-link-name">sync.mpmc</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_sync_mpsc.html"><span class="nav-link-name">sync.mpsc</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_sync_mutex.html"><span class="nav-link-name">sync.mutex</span><span class="nav-link-count">20</span></a></li>
+    <li><a class="nav-link" href="std_sync_once.html"><span class="nav-link-name">sync.once</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_sync_rc.html"><span class="nav-link-name">sync.rc</span><span class="nav-link-count">18</span></a></li>
+    <li><a class="nav-link" href="std_sync_rwlock.html"><span class="nav-link-name">sync.rwlock</span><span class="nav-link-count">25</span></a></li>
+    <li><a class="nav-link" href="std_sync_semaphore.html"><span class="nav-link-name">sync.semaphore</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_sync_signal_tree.html"><span class="nav-link-name">sync.signal_tree</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_sync_spsc.html"><span class="nav-link-name">sync.spsc</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_sync_stack.html"><span class="nav-link-name">sync.stack</span><span class="nav-link-count">16</span></a></li>
+    <li><a class="nav-link" href="std_sync_work_steal.html"><span class="nav-link-name">sync.work_steal</span><span class="nav-link-count">18</span></a></li>
+    <li><a class="nav-link" href="std_tensor.html"><span class="nav-link-name">tensor</span><span class="nav-link-count">57</span></a></li>
+    <li><a class="nav-link" href="std_term.html"><span class="nav-link-name">term</span><span class="nav-link-count">44</span></a></li>
+    <li><a class="nav-link" href="std_testing.html"><span class="nav-link-name">testing</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_thread.html"><span class="nav-link-name">thread</span><span class="nav-link-count">19</span></a></li>
+    <li><a class="nav-link" href="std_time.html"><span class="nav-link-name">time</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_ui.html"><span class="nav-link-name">ui</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_ui_a11y.html"><span class="nav-link-name">ui.a11y</span><span class="nav-link-count">24</span></a></li>
+    <li><a class="nav-link" href="std_ui_anim.html"><span class="nav-link-name">ui.anim</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_ui_annotated.html"><span class="nav-link-name">ui.annotated</span><span class="nav-link-count">43</span></a></li>
+    <li><a class="nav-link" href="std_ui_components.html"><span class="nav-link-name">ui.components</span><span class="nav-link-count">51</span></a></li>
+    <li><a class="nav-link" href="std_ui_doc.html"><span class="nav-link-name">ui.doc</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_ui_gesture.html"><span class="nav-link-name">ui.gesture</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_ui_inspector.html"><span class="nav-link-name">ui.inspector</span><span class="nav-link-count">23</span></a></li>
+    <li><a class="nav-link" href="std_ui_lifecycle.html"><span class="nav-link-name">ui.lifecycle</span><span class="nav-link-count">5</span></a></li>
+    <li><a class="nav-link" href="std_ui_navigation.html"><span class="nav-link-name">ui.navigation</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_ui_panel.html"><span class="nav-link-name">ui.panel</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform.html"><span class="nav-link-name">ui.platform</span><span class="nav-link-count">5</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_apple_a11y.html"><span class="nav-link-name">ui.platform.apple.a11y</span><span class="nav-link-count">4</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_apple_clipboard.html"><span class="nav-link-name">ui.platform.apple.clipboard</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_ios_clipboard.html"><span class="nav-link-name">ui.platform.ios.clipboard</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_windows_clipboard.html"><span class="nav-link-name">ui.platform.windows.clipboard</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_ui_preview.html"><span class="nav-link-name">ui.preview</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_ui_responsive.html"><span class="nav-link-name">ui.responsive</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.html"><span class="nav-link-name">ui.runtime</span><span class="nav-link-count">44</span></a></li>
+    <li><a class="nav-link" href="std_ui_shell.html"><span class="nav-link-name">ui.shell</span><span class="nav-link-count">33</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html"><span class="nav-link-name">ui.state</span><span class="nav-link-count">90</span></a></li>
+    <li><a class="nav-link" href="std_ui_storage.html"><span class="nav-link-name">ui.storage</span><span class="nav-link-count">3</span></a></li>
+    <li><a class="nav-link" href="std_ui_style.html"><span class="nav-link-name">ui.style</span><span class="nav-link-count">3</span></a></li>
+    <li><a class="nav-link" href="std_ui_task.html"><span class="nav-link-name">ui.task</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_ui_theme.html"><span class="nav-link-name">ui.theme</span><span class="nav-link-count">27</span></a></li>
+    <li><a class="nav-link" href="std_ui_virtual_list.html"><span class="nav-link-name">ui.virtual_list</span><span class="nav-link-count">28</span></a></li>
+    <li><a class="nav-link" href="std_ui_widgets.html"><span class="nav-link-name">ui.widgets</span><span class="nav-link-count">43</span></a></li>
+    <li><a class="nav-link" href="std_uuid.html"><span class="nav-link-name">uuid</span><span class="nav-link-count">41</span></a></li>
+    <li><a class="nav-link" href="std_window.html"><span class="nav-link-name">window</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_window_platform.html"><span class="nav-link-name">window.platform</span><span class="nav-link-count">1</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_android.html"><span class="nav-link-name">window.platform.android</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_apple.html"><span class="nav-link-name">window.platform.apple</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_ios.html"><span class="nav-link-name">window.platform.ios</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_linux.html"><span class="nav-link-name">window.platform.linux</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_web.html"><span class="nav-link-name">window.platform.web</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_windows.html"><span class="nav-link-name">window.platform.windows</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_types.html"><span class="nav-link-name">window.types</span><span class="nav-link-count">18</span></a></li>
+    <li><a class="nav-link" href="std_xml.html"><span class="nav-link-name">xml</span><span class="nav-link-count">62</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <section class="hero">
+  <div class="page-eyebrow">API Reference</div>
+  <h1>Dark Stdlib Documentation</h1>
+  <div class="lead"><p>Browse every package, module, type, trait, operator, and extension method. Click any struct, enum, union, or trait to explore its fields, methods, trait implementations, and universal-call functions. Use <kbd>⌘K</kbd> or <kbd>/</kbd> anywhere to jump straight to a symbol.</p></div>
+  <div class="hero-stats"><div class="stat-pill"><strong>1</strong> packages</div><div class="stat-pill"><strong>189</strong> modules</div><div class="stat-pill"><strong>2373</strong> declarations</div><div class="stat-pill"><strong>3865</strong> extension methods</div></div>
+</section>
+<section class="pkg-section">
+  <div class="pkg-section-head"><h2>Learn Dark</h2></div>
+  <div class="module-grid">
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="book.html">The Dark Guide</a></div>
+      <p class="module-card-summary">The language, one topic at a time: from the first program to ownership, generics and concurrency.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="comptime.html">Compile time</a></div>
+      <p class="module-card-summary">Run code while compiling, inspect types, and build code: #run, #if, #for, #code and #insert.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="project.html">Projects and packages</a></div>
+      <p class="module-card-summary">Configure a build with build.dk and share code with pkg.dk.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="tutorial.html">Tutorial</a></div>
+      <p class="module-card-summary">Build a small to-do list step by step.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="reference.html">Reference</a></div>
+      <p class="module-card-summary">A cheat sheet, the commands, and where to find things in the standard library.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="ir.html">The IR guide</a></div>
+      <p class="module-card-summary">DIL, the compiler's intermediate representation: write it, check it and run it.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="irref.html">IR reference</a></div>
+      <p class="module-card-summary">The syntax, the verifier, the passes, the VM and the JIT, and how to write a dialect.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="ops.html">IR operations</a></div>
+      <p class="module-card-summary">Every operation of every dialect, taken from the dialects themselves.</p>
+    </div>
+  </div>
+</section>
+<section class="pkg-section">
+  <div class="pkg-section-head"><h2><code>std</code></h2><p class="pkg-section-desc">Core primitives, arithmetic, control-flow forms, reflection, metaprogramming, allocators, collections, and standard I/O.</p></div>
+  <div class="module-grid">
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_allocator.html">allocator</a><span class="module-card-meta">56 symbols</span></div>
+      <p class="module-card-summary">Memory alignment (<a href="std_core_mem.struct.Align.html"><code>Align</code></a>), custom allocator interface (<a href="std_allocator.trait.Allocator.html"><code>Allocator</code></a>), and the global <a href="std_allocator.html#const-heap-520"><code>heap</code></a> allocator.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_any.html">any</a><span class="module-card-meta">35 symbols</span></div>
+      <p class="module-card-summary">Dynamically typed owned (<a href="std_any.struct.Any.html"><code>Any</code></a>) and borrowed (<a href="std_any.struct.AnyView.html"><code>AnyView</code></a>) values.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_arena.html">arena</a><span class="module-card-meta">25 symbols</span></div>
+      <p class="module-card-summary">Fast bump/scratch arena allocators (<a href="std_arena.struct.Arena.html"><code>Arena</code></a> and <a href="std_arena.struct.FixedBufferArena.html"><code>FixedBufferArena</code></a>) plus a lazy thread-local scratch arena (<a href="std_arena.html#fn-tempAllocator-691"><code>tempAllocator</code></a>, <a href="std_arena.html#fn-tempReset-692"><code>tempReset</code></a>, <a href="std_context.html#fn-tempScope-1914"><code>tempScope</code></a>) backed by <a href="std_thread.struct.ThreadLocal.html"><code>std.thread.ThreadLocal</code></a>.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_async.html">async</a><span class="module-card-meta">47 symbols</span></div>
+      <p class="module-card-summary">Universal stackless async coroutines, timers, OS-native I/O reactor, structured concurrency, and hybrid lock-free worker pools (<a href="std_async.html#fn-run-799"><code>run</code></a>, <a href="std_async.html#fn-runMulti-848"><code>runMulti</code></a>, <a href="std_async.html#fn-runShards-849"><code>runShards</code></a>, <a href="std_async.html#fn-scope-815"><code>scope</code></a>, <a href="std_async.struct.Scope.html"><code>Scope</code></a>, <a href="std_async.struct.Task.html"><code>Task</code></a>, <a href="std_async.struct.Pool.html"><code>Pool</code></a>, <a href="std_async.struct.PoolHandle.html"><code>PoolHandle</code></a>, <a href="std_async.html#fn-currentPool-838"><code>currentPool</code></a>, <a href="std_async.html#fn-spawnBlocking-822"><code>spawnBlocking</code></a>, <a href="std_async.html#fn-isActive-788"><code>isActive</code></a>, <a href="std_async.html#fn-yieldNow-789"><code>yieldNow</code></a>, <a href="std_async.html#fn-isCancelled-790"><code>isCancelled</code></a>, <a href="std_async.html#fn-sleep-791"><code>sleep</code></a>, <a href="std_async.html#fn-timeout-819"><code>timeout</code></a>, <a href="std_async.html#fn-waitReadable-792"><code>waitReadable</code></a>, <a href="std_async.html#fn-waitWritable-793"><code>waitWritable</code></a>, <a href="std_async.html#fn-all-816"><code>all</code></a>, <a href="std_async.html#fn-tryAll-817"><code>tryAll</code></a>, <a href="std_async.html#fn-race-818"><code>race</code></a>, <a href="std_async.html#fn-tryMap-820"><code>tryMap</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_box.html">box</a><span class="module-card-meta">14 symbols</span></div>
+      <p class="module-card-summary">Heap-allocated single-value smart pointer (<a href="std_box.struct.Box.html"><code>Box</code></a>) backed by the allocator it was made with.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_build.html">build</a><span class="module-card-meta">10 symbols</span></div>
+      <p class="module-card-summary">Unified, type-checked, plugin-driven build system API (<code>std.build</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_build_plugin.html">build.plugin</a><span class="module-card-meta">42 symbols</span></div>
+      <p class="module-card-summary">Built-in composable build plugins (<code>std.build.plugin</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_build_workspace.html">build.workspace</a><span class="module-card-meta">134 symbols</span></div>
+      <p class="module-card-summary">Core workspace, artifact, plugin, command, event-hook, and execution primitives for <code>std.build</code>.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_cli.html">cli</a><span class="module-card-meta">115 symbols</span></div>
+      <p class="module-card-summary">Command Line Parser: a struct's fields are the program's options, read by <a href="std_cli.html#fn-parse-1498"><code>parse</code></a>.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_collections.html">collections</a><span class="module-card-meta">0 symbols</span></div>
+      <p class="module-card-summary">Heap-allocated standard collection types (<a href="std_collections_vec.struct.Vec.html"><code>Vec</code></a>, <a href="std_collections_dict.struct.Dict.html"><code>Dict</code></a>, <a href="std_collections_set.struct.Set.html"><code>Set</code></a>, <a href="std_collections_deque.struct.Deque.html"><code>Deque</code></a>, <a href="std_collections_binary_heap.struct.BinaryHeap.html"><code>BinaryHeap</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_collections_binary_heap.html">collections.binary_heap</a><span class="module-card-meta">19 symbols</span></div>
+      <p class="module-card-summary">Priority queue implemented with a binary max-heap (<a href="std_collections_binary_heap.struct.BinaryHeap.html"><code>BinaryHeap</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_collections_deque.html">collections.deque</a><span class="module-card-meta">39 symbols</span></div>
+      <p class="module-card-summary">Growable double-ended queue (<a href="std_collections_deque.struct.Deque.html"><code>Deque</code></a>) implemented as a power-of-2 ring buffer.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_collections_dict.html">collections.dict</a><span class="module-card-meta">30 symbols</span></div>
+      <p class="module-card-summary">Key-value dictionary (<a href="std_collections_dict.struct.Dict.html"><code>Dict</code></a>) mapping keys of type <code>K</code> to values of type <code>V</code>.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_collections_set.html">collections.set</a><span class="module-card-meta">22 symbols</span></div>
+      <p class="module-card-summary">Hash set (<a href="std_collections_set.struct.Set.html"><code>Set</code></a>) backed by SwissTable <a href="std_collections_dict.struct.Dict.html"><code>Dict</code></a> with zero value-array overhead.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_collections_vec.html">collections.vec</a><span class="module-card-meta">64 symbols</span></div>
+      <p class="module-card-summary">Owned, growable contiguous array (<a href="std_collections_vec.struct.Vec.html"><code>Vec</code></a>) allocated through the allocator it was made with.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_context.html">context</a><span class="module-card-meta">15 symbols</span></div>
+      <p class="module-card-summary">The context: what every Dark function is given without writing it, and what <code>context</code> names.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_algo.html">core.algo</a><span class="module-card-meta">107 symbols</span></div>
+      <p class="module-card-summary">Comprehensive, zero-allocation sequence algorithms inspired by C++ <code>&lt;algorithm&gt;</code> / <code>&lt;numeric&gt;</code> and Rust's slice algorithms, designed natively for Dark.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_arith.html">core.arith</a><span class="module-card-meta">36 symbols</span></div>
+      <p class="module-card-summary">Operator traits (<a href="std_core_arith.trait.Add.html"><code>Add</code></a>, <a href="std_core_arith.trait.Sub.html"><code>Sub</code></a>, <a href="std_core_arith.trait.Mul.html"><code>Mul</code></a>, <a href="std_core_arith.trait.Div.html"><code>Div</code></a>, <a href="std_core_arith.trait.Rem.html"><code>Rem</code></a>, <a href="std_core_arith.trait.Neg.html"><code>Neg</code></a>, <a href="std_core_arith.trait.BitAnd.html"><code>BitAnd</code></a>, <a href="std_core_arith.trait.BitOr.html"><code>BitOr</code></a>, <a href="std_core_arith.trait.BitXor.html"><code>BitXor</code></a>, <a href="std_core_arith.trait.BitNot.html"><code>BitNot</code></a>, <a href="std_core_arith.trait.Shl.html"><code>Shl</code></a>, <a href="std_core_arith.trait.Shr.html"><code>Shr</code></a>) and compile-time operator introspection (<a href="std_core_arith.html#fn-hasOp-3"><code>hasOp</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_array.html">core.array</a><span class="module-card-meta">22 symbols</span></div>
+      <p class="module-card-summary">Fixed-size inline arrays (<a href="std_core_array.struct.FixedArray.html"><code>FixedArray</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_ascii.html">core.ascii</a><span class="module-card-meta">17 symbols</span></div>
+      <p class="module-card-summary">ASCII byte classification, case conversion, and radix digit helpers.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_assert.html">core.assert</a><span class="module-card-meta">7 symbols</span></div>
+      <p class="module-card-summary">Runtime and compile-time assertions, unrecoverable panics, and unreachable hints.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_atomic.html">core.atomic</a><span class="module-card-meta">31 symbols</span></div>
+      <p class="module-card-summary">Lock-free atomic types (<a href="std_core_atomic.struct.Atomic.html"><code>Atomic</code></a>) and memory fences (<a href="std_core_atomic.html#fn-fence-2204"><code>fence</code></a>, <a href="std_core_atomic.html#fn-compilerFence-2205"><code>compilerFence</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_base.html">core.base</a><span class="module-card-meta">13 symbols</span></div>
+      <p class="module-card-summary">Fundamental primitive types (<code>bool</code>, <code>never</code>, <code>Mask</code>, and calling conventions), boolean/mask operators, and re-exported integer and floating-point primitives.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_char.html">core.char</a><span class="module-card-meta">46 symbols</span></div>
+      <p class="module-card-summary">Unicode scalar value type (<a href="std_core_char.struct.char.html"><code>char</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_cmp.html">core.cmp</a><span class="module-card-meta">27 symbols</span></div>
+      <p class="module-card-summary">Equality and ordering comparison traits (<a href="std_core_cmp.trait.PartialEq.html"><code>PartialEq</code></a>, <a href="std_core_cmp.trait.Eq.html"><code>Eq</code></a>, <a href="std_core_cmp.enum.Ordering.html"><code>Ordering</code></a>, <a href="std_core_cmp.trait.PartialOrd.html"><code>PartialOrd</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_compiler.html">core.compiler</a><span class="module-card-meta">168 symbols</span></div>
+      <p class="module-card-summary">Unified compiler, target, build-job, and event-stream API (<code>std.core.compiler</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_convert.html">core.convert</a><span class="module-card-meta">14 symbols</span></div>
+      <p class="module-card-summary">Value-preserving and fallible conversions (<a href="std_core_convert.trait.From.html"><code>From</code></a>, <a href="std_core_convert.html#fn-To-2553"><code>To</code></a>, <a href="std_core_convert.trait.TryFrom.html"><code>TryFrom</code></a>, <a href="std_core_convert.html#fn-TryTo-2560"><code>TryTo</code></a>, <a href="std_core_convert.struct.RangeError.html"><code>RangeError</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_cstr.html">core.cstr</a><span class="module-card-meta">7 symbols</span></div>
+      <p class="module-card-summary">Zero-allocation NUL-terminated C string helpers (<code>cstrLen</code>, <code>cstrToBytes</code>, <code>cstrToStr</code>, <code>writeCStr</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_default.html">core.default</a><span class="module-card-meta">11 symbols</span></div>
+      <p class="module-card-summary">Default value construction (<code>Default</code> trait) with automatic structural synthesis and <code>memset(0)</code> fast path.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_deref.html">core.deref</a><span class="module-card-meta">1 symbol</span></div>
+      <p class="module-card-summary">Explicit, mode-polymorphic place indirection (<a href="std_core_deref.trait.Deref.html"><code>Deref</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_diag.html">core.diag</a><span class="module-card-meta">17 symbols</span></div>
+      <p class="module-card-summary">General compile-time diagnostic reporting API (<a href="std_core_diag.struct.Diag.html"><code>Diag</code></a>, <a href="std_core_diag.enum.Level.html"><code>Level</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_dyn.html">core.dyn</a><span class="module-card-meta">21 symbols</span></div>
+      <p class="module-card-summary">Extensible dynamic dispatch (<a href="std_core_dyn.struct.Dyn.html"><code>Dyn</code></a>, <a href="std_core_dyn.struct.Witness.html"><code>Witness</code></a>, <a href="std_core_dyn.struct.VTable.html"><code>VTable</code></a>, <a href="std_core_dyn.trait.FromDyn.html"><code>FromDyn</code></a>, <a href="std_core_dyn.trait.FromDynOwned.html"><code>FromDynOwned</code></a>, <a href="std_core_dyn.trait.DynDispatch.html"><code>DynDispatch</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_enum.html">core.enum</a><span class="module-card-meta">13 symbols</span></div>
+      <p class="module-card-summary">What every <code>enum</code> has: its tag; and for a plain one (no variant holds a payload) its value and the way back from a value.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_error.html">core.error</a><span class="module-card-meta">4 symbols</span></div>
+      <p class="module-card-summary">Standard error trait (<a href="std_core_error.trait.Error.html"><code>Error</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_float.html">core.float</a><span class="module-card-meta">52 symbols</span></div>
+      <p class="module-card-summary">Scalar and SIMD floating-point types, descriptors, strict IEEE 754 operators, and floating-point methods.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_fmt.html">core.fmt</a><span class="module-card-meta">44 symbols</span></div>
+      <p class="module-card-summary">Zero-allocation formatting, string interpolation, and display/debug traits.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_geom.html">core.geom</a><span class="module-card-meta">0 symbols</span></div>
+      <p class="module-card-summary">Geometry for graphics, layout and physics: SIMD vector extensions, sizes, rectangles, transforms and angles.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_geom_angle.html">core.geom.angle</a><span class="module-card-meta">30 symbols</span></div>
+      <p class="module-card-summary">An angle that knows its unit (<a href="std_core_geom_angle.struct.Angle.html"><code>Angle</code></a>): <code>Angle.deg(90)</code> and <code>Angle.rad(x)</code> can't be mixed up.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_geom_mat.html">core.geom.mat</a><span class="module-card-meta">74 symbols</span></div>
+      <p class="module-card-summary">Transforms and small fixed matrices: <a href="std_core_geom_mat.struct.Affine2.html"><code>Affine2</code></a> for compact 2D transforms and <a href="std_core_geom_mat.struct.Mat.html"><code>Mat</code></a> (<a href="std_core_geom_mat.html#const-Mat2-2964"><code>Mat2</code></a>, <a href="std_core_geom_mat.html#const-Mat3-2965"><code>Mat3</code></a>, <a href="std_core_geom_mat.html#const-Mat4-2966"><code>Mat4</code></a>) for column-major SIMD-backed linear algebra and 3D projections.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_geom_rect.html">core.geom.rect</a><span class="module-card-meta">65 symbols</span></div>
+      <p class="module-card-summary">Extents and axis-aligned rectangles (<a href="std_core_geom_rect.struct.Size.html"><code>Size</code></a>, <a href="std_core_geom_rect.struct.Rect.html"><code>Rect</code></a>, <a href="std_core_geom_rect.struct.Insets.html"><code>Insets</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_geom_vec.html">core.geom.vec</a><span class="module-card-meta">46 symbols</span></div>
+      <p class="module-card-summary">Geometry extensions and compile-time checked swizzles for fixed 2..=4-lane SIMD vectors (<code>f32x2</code>, <code>f32x3</code>, <code>f32x4</code>, <code>i32x2</code>, <code>f64x4</code>, and <code>Simd(T, .fixed(D))</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_index.html">core.index</a><span class="module-card-meta">12 symbols</span></div>
+      <p class="module-card-summary">Mode-polymorphic positional indexing (<a href="std_core_index.trait.Index.html"><code>Index</code></a>) and the subscript operator (<code>[]</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_int.html">core.int</a><span class="module-card-meta">194 symbols</span></div>
+      <p class="module-card-summary">Scalar and SIMD integer types, restricted integer ranges (<code>within</code>), conversions, bit manipulation, and checked/wrapping/saturating integer arithmetic.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_io.html">core.io</a><span class="module-card-meta">45 symbols</span></div>
+      <p class="module-card-summary">Freestanding, buffered-by-design byte I/O streams (<a href="std_core_io.struct.Writer.html"><code>Writer</code></a>, <a href="std_core_io.struct.Reader.html"><code>Reader</code></a>, <a href="std_core_io.struct.IoError.html"><code>IoError</code></a>, <a href="std_core_io.enum.IoErrorKind.html"><code>IoErrorKind</code></a>, <a href="std_core_io.struct.CountingWriter.html"><code>CountingWriter</code></a>, and <a href="std_core_io.html#fn-copy-3522"><code>copy</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_iter.html">core.iter</a><span class="module-card-meta">198 symbols</span></div>
+      <p class="module-card-summary">Iteration traits (<a href="std_core_iter.trait.Iterator.html"><code>Iterator</code></a>, <a href="std_core_iter.trait.Shaped.html"><code>Shaped</code></a>, <a href="std_core_iter.trait.IndexedIterator.html"><code>IndexedIterator</code></a>, <a href="std_core_iter.trait.Iterable.html"><code>Iterable</code></a>), rank-preserving adapters (<a href="std_core_iter.struct.Indices.html"><code>Indices</code></a>, <a href="std_core_iter.struct.Enumerate.html"><code>Enumerate</code></a>, <a href="std_core_iter.struct.Zip.html"><code>Zip</code></a>, <a href="std_core_iter.struct.Rev.html"><code>Rev</code></a>, <a href="std_core_iter.struct.Map.html"><code>Map</code></a>, <a href="std_core_iter.struct.Take.html"><code>Take</code></a>, <a href="std_core_iter.struct.Skip.html"><code>Skip</code></a>, <a href="std_core_iter.struct.StepBy.html"><code>StepBy</code></a>, <a href="std_core_iter.struct.Chain.html"><code>Chain</code></a>), pull-based adapters (<a href="std_core_iter.struct.Filter.html"><code>Filter</code></a>, <a href="std_core_iter.struct.FilterMap.html"><code>FilterMap</code></a>, <a href="std_core_iter.struct.IterMap.html"><code>IterMap</code></a>, <a href="std_core_iter.struct.IterTake.html"><code>IterTake</code></a>, <a href="std_core_iter.struct.IterSkip.html"><code>IterSkip</code></a>, <a href="std_core_iter.struct.IterStepBy.html"><code>IterStepBy</code></a>, <a href="std_core_iter.struct.TakeWhile.html"><code>TakeWhile</code></a>, <a href="std_core_iter.struct.SkipWhile.html"><code>SkipWhile</code></a>, <a href="std_core_iter.struct.IterEnumerate.html"><code>IterEnumerate</code></a>, <a href="std_core_iter.struct.IterZip.html"><code>IterZip</code></a>, <a href="std_core_iter.struct.IterChain.html"><code>IterChain</code></a>), and fused consumers (<code>.fold</code>, <code>.forEach</code>, <code>.any</code>, <code>.all</code>, <code>.find</code>, <code>.count</code>, <code>.sum</code>, <code>.product</code>, <code>.min</code>, <code>.max</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_keypath.html">core.keypath</a><span class="module-card-meta">22 symbols</span></div>
+      <p class="module-card-summary">Zero-allocation typed key paths (<a href="std_core_keypath.struct.KeyPath.html"><code>KeyPath</code></a>), method paths (<a href="std_core_keypath.struct.MemberPath.html"><code>MemberPath</code></a>), and enum case paths (<a href="std_core_keypath.struct.CasePath.html"><code>CasePath</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_literal.html">core.literal</a><span class="module-card-meta">2 symbols</span></div>
+      <p class="module-card-summary">Literal conversion protocols for string and block literals.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_loc.html">core.loc</a><span class="module-card-meta">8 symbols</span></div>
+      <p class="module-card-summary">Runtime source locations (<a href="std_core_loc.struct.Loc.html"><code>Loc</code></a>) and diagnostic labels (<a href="std_core_loc.struct.Label.html"><code>Label</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_loop.html">core.loop</a><span class="module-card-meta">3 symbols</span></div>
+      <p class="module-card-summary">Loop optimization and parallel execution options (<code>with .{ ... }</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_marker.html">core.marker</a><span class="module-card-meta">11 symbols</span></div>
+      <p class="module-card-summary">Marker and duplication traits for compile-time type properties (<a href="std_core_marker.html#fn-Sized-129"><code>Sized</code></a>, <a href="std_core_marker.html#fn-Copy-130"><code>Copy</code></a>, <a href="std_core_marker.html#fn-Move-131"><code>Move</code></a>, <a href="std_core_marker.trait.Send.html"><code>Send</code></a>, <a href="std_core_marker.trait.Sync.html"><code>Sync</code></a>, <a href="std_core_marker.html#fn-NeedsDrop-134"><code>NeedsDrop</code></a>, <a href="std_core_marker.html#fn-Pod-135"><code>Pod</code></a>, <a href="std_core_marker.html#fn-Zst-136"><code>Zst</code></a>, <a href="std_core_marker.trait.Clone.html"><code>Clone</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_math.html">core.math</a><span class="module-card-meta">68 symbols</span></div>
+      <p class="module-card-summary">Math functions and constants for integers and floating-point numbers.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_mem.html">core.mem</a><span class="module-card-meta">83 symbols</span></div>
+      <p class="module-card-summary">Low-level raw memory operations, compile-time layout predicates, alignment/layout types, uninitialized buffers, safe zero-copy casting, volatile/security primitives, and target-native SIMD byte/subslice search.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_meta.html">core.meta</a><span class="module-card-meta">154 symbols</span></div>
+      <p class="module-card-summary">Compile-time metaprogramming: tags, compiler pipeline events, typed AST nodes, inferred function facts, and <a href="std_core_meta.enum.Change.html"><code>Change</code></a> responses.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_num.html">core.num</a><span class="module-card-meta">31 symbols</span></div>
+      <p class="module-card-summary">Pure-Dark, zero-allocation numeric parsing and buffer formatting.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_ops.html">core.ops</a><span class="module-card-meta">46 symbols</span></div>
+      <p class="module-card-summary">Built-in operator fixities, precedence groups, and short-circuiting rules.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_option.html">core.option</a><span class="module-card-meta">9 symbols</span></div>
+      <p class="module-card-summary">Optional values (<a href="std_core_option.enum.Option.html"><code>Option</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_prelude.html">core.prelude</a><span class="module-card-meta">0 symbols</span></div>
+      <p class="module-card-summary">Standard core prelude automatically imported into every Dark file outside <code>core</code>.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_ptr.html">core.ptr</a><span class="module-card-meta">21 symbols</span></div>
+      <p class="module-card-summary">Raw non-null pointers (<a href="std_core_ptr.struct.Ptr.html"><code>Ptr</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_range.html">core.range</a><span class="module-card-meta">40 symbols</span></div>
+      <p class="module-card-summary">Half-open (<a href="std_core_range.struct.Range.html"><code>Range</code></a>) and inclusive (<a href="std_core_range.struct.RangeInclusive.html"><code>RangeInclusive</code></a>) integer ranges.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_reflection.html">core.reflection</a><span class="module-card-meta">37 symbols</span></div>
+      <p class="module-card-summary">Runtime and compile-time type reflection metadata (<a href="std_core_reflection.struct.TypeInfo.html"><code>TypeInfo</code></a>, <a href="std_core_reflection.enum.TypeKind.html"><code>TypeKind</code></a>, <a href="std_core_reflection.struct.TypeFlags.html"><code>TypeFlags</code></a>, <a href="std_core_reflection.enum.TypeDetail.html"><code>TypeDetail</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_result.html">core.result</a><span class="module-card-meta">7 symbols</span></div>
+      <p class="module-card-summary">Recoverable error results (<a href="std_core_result.enum.Result.html"><code>Result</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_schema.html">core.schema</a><span class="module-card-meta">46 symbols</span></div>
+      <p class="module-card-summary">Compile-time field and parameter schemas (<a href="std_core_schema.struct.Schema.html"><code>Schema</code></a>, <a href="std_core_schema.struct.FieldSpec.html"><code>FieldSpec</code></a>, <a href="std_core_schema.enum.Default.html"><code>Default</code></a>, <a href="std_core_schema.enum.Visibility.html"><code>Visibility</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_simd.html">core.simd</a><span class="module-card-meta">91 symbols</span></div>
+      <p class="module-card-summary">Portable SIMD vector and mask operations (<a href="std_core_simd.html#fn-Simd-4499"><code>Simd</code></a>, <a href="std_core_simd.enum.SimdLanes.html"><code>SimdLanes</code></a>, <a href="std_core_simd.html#fn-SimdType-4500"><code>SimdType</code></a>, <a href="std_core_simd.html#fn-FixedSimd-4502"><code>FixedSimd</code></a>, <a href="std_core_simd.html#fn-ScalableSimd-4501"><code>ScalableSimd</code></a>, <a href="std_core_simd.html#fn-SimdElem-4505"><code>SimdElem</code></a>, <a href="std_core_simd.html#fn-SimdMask-4508"><code>SimdMask</code></a>, <a href="std_core_simd.html#fn-simdLanes-4507"><code>simdLanes</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_slice.html">core.slice</a><span class="module-card-meta">42 symbols</span></div>
+      <p class="module-card-summary">Borrowed contiguous sequence views (<a href="std_core_slice.struct.Slice.html"><code>Slice</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_softfloat.html">core.softfloat</a><span class="module-card-meta">60 symbols</span></div>
+      <p class="module-card-summary">Pure-Dark IEEE 754 software floating-point fallback for <code>f128</code>, <code>f16</code>, and <code>bf16</code>.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_str.html">core.str</a><span class="module-card-meta">83 symbols</span></div>
+      <p class="module-card-summary">Borrowed UTF-8 string slices (<a href="std_core_str.struct.str.html"><code>str</code></a>), UTF-8 validation (<a href="std_core_str.struct.Utf8Error.html"><code>Utf8Error</code></a>), and zero-allocation string iterators (<a href="std_core_str.struct.Chars.html"><code>Chars</code></a>, <a href="std_core_str.struct.CharIndices.html"><code>CharIndices</code></a>, <a href="std_core_str.struct.Lines.html"><code>Lines</code></a>, <a href="std_core_str.struct.Split.html"><code>Split</code></a>, <a href="std_core_str.struct.SplitAsciiWhitespace.html"><code>SplitAsciiWhitespace</code></a>, <a href="std_core_str.struct.SplitWhitespace.html"><code>SplitWhitespace</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_syntax.html">core.syntax</a><span class="module-card-meta">103 symbols</span></div>
+      <p class="module-card-summary">Extensible syntax forms, quoted <a href="std_core_syntax.struct.Code.html"><code>Code</code></a> manipulation, and Dark's built-in control-flow grammar.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_tensor.html">core.tensor</a><span class="module-card-meta">75 symbols</span></div>
+      <p class="module-card-summary">Non-owning multi-dimensional tensor views (<a href="std_core_tensor.struct.TensorView.html"><code>TensorView</code></a>) and shape helpers.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_test.html">core.test</a><span class="module-card-meta">2 symbols</span></div>
+      <p class="module-card-summary">Core <code>#[test]</code> tag declaration shared by <code>std.core</code> and <code>std.testing</code>.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_time.html">core.time</a><span class="module-card-meta">80 symbols</span></div>
+      <p class="module-card-summary">Freestanding nanosecond-resolution time primitives (<a href="std_core_time.struct.Duration.html"><code>Duration</code></a>, <a href="std_core_time.struct.Instant.html"><code>Instant</code></a>, <a href="std_core_time.trait.Clock.html"><code>Clock</code></a>, <a href="std_core_time.struct.ManualClock.html"><code>ManualClock</code></a>) and zero-cost duration literal suffixes (<code>ns</code>, <code>us</code>, <code>ms</code>, <code>s</code>, <code>min</code>, <code>h</code>, <code>d</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_trait.html">core.trait</a><span class="module-card-meta">12 symbols</span></div>
+      <p class="module-card-summary">Compile-time trait requirement builder (<a href="std_core_trait.struct.Requires.html"><code>Requires</code></a>) and shared mode/safety parameters (<a href="std_core_trait.enum.Access.html"><code>Access</code></a>, <a href="std_core_trait.enum.Safety.html"><code>Safety</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_unicode.html">core.unicode</a><span class="module-card-meta">9 symbols</span></div>
+      <p class="module-card-summary">Unicode character property predicates and simple 1-to-1 case mappings.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_core_view.html">core.view</a><span class="module-card-meta">1 symbol</span></div>
+      <p class="module-card-summary">Mode-polymorphic implicit view coercion (<a href="std_core_view.trait.View.html"><code>View</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_coro.html">coro</a><span class="module-card-meta">7 symbols</span></div>
+      <p class="module-card-summary">Stackless coroutines and zero-allocation generators (<a href="std_coro.struct.Coroutine.html"><code>Coroutine</code></a>, <a href="std_coro.html#fn-suspend-5123"><code>suspend</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_crypto.html">crypto</a><span class="module-card-meta">0 symbols</span></div>
+      <p class="module-card-summary">Cross-platform cryptographic standard library (<code>std.crypto</code>) backed by native OS crypto libraries (Apple <code>CommonCrypto</code> on macOS/iOS, Windows CNG <code>bcrypt</code>, OpenSSL/BoringSSL <code>libcrypto</code> on Linux/Android/BSD) with pure-Dark fallbacks for WASM / WASI / freestanding.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_crypto_cipher.html">crypto.cipher</a><span class="module-card-meta">7 symbols</span></div>
+      <p class="module-card-summary">Symmetric &amp; Authenticated Encryption (<code>std.crypto.cipher</code>): - <strong>AES-256-GCM</strong> (NIST SP 800-38D AEAD): OS hardware AES (<code>CommonCrypto</code> on macOS/iOS, Windows CNG <code>bcrypt</code>, OpenSSL/BoringSSL <code>EVP_aes_256_gcm()</code> on Linux/Android/BSD). - <strong>AES-256-CBC</strong> (PKCS#7 padding): OS hardware AES (<code>CCCrypt</code> / CNG / OpenSSL). - <strong>ChaCha20-Poly1305</strong> (RFC 8439 AEAD): cross-platform constant-time implementation working identically on macOS, iOS, Android, Windows, Linux, and WASM.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_crypto_digest.html">crypto.digest</a><span class="module-card-meta">36 symbols</span></div>
+      <p class="module-card-summary">OS-backed cryptographic digests, HMAC, PBKDF2, HKDF, and BLAKE2b (<code>std.crypto.digest</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_crypto_ec.html">crypto.ec</a><span class="module-card-meta">6 symbols</span></div>
+      <p class="module-card-summary">Elliptic-curve Diffie-Hellman key exchange: <strong>X25519</strong> (RFC 7748) (<code>std.crypto.ec</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_crypto_encoding.html">crypto.encoding</a><span class="module-card-meta">10 symbols</span></div>
+      <p class="module-card-summary">Cryptographic encoding, CSPRNG randomness, and constant-time comparison (<code>std.crypto.encoding</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_db.html">db</a><span class="module-card-meta">10 symbols</span></div>
+      <p class="module-card-summary">Embedded SQLite3 database, <code>std.cli</code>-style struct ORM decorators, and Shared Preferences (<code>std.db</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_db_orm.html">db.orm</a><span class="module-card-meta">74 symbols</span></div>
+      <p class="module-card-summary"><code>std.cli</code>-style compile-time struct decorators, <a href="std_db_orm.trait.SqlField.html"><code>SqlField</code></a> trait, auto-migrations, and typed SQLite CRUD (<code>std.db.orm</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_db_prefs.html">db.prefs</a><span class="module-card-meta">22 symbols</span></div>
+      <p class="module-card-summary">Cross-platform typed Shared Preferences (<code>std.db.prefs</code>) backed by an atomic SQLite <code>_prefs</code> table.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_db_secure.html">db.secure</a><span class="module-card-meta">8 symbols</span></div>
+      <p class="module-card-summary">Cross-platform OS-backed secret storage (<code>std.db.secure</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_db_sqlite.html">db.sqlite</a><span class="module-card-meta">42 symbols</span></div>
+      <p class="module-card-summary">Safe cross-platform SQLite3 wrapper (<code>std.db.sqlite</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_env.html">env</a><span class="module-card-meta">25 symbols</span></div>
+      <p class="module-card-summary">Process environment inspection and manipulation: <a href="std_env.html#fn-var-70703"><code>var</code></a>, <a href="std_env.html#fn-varOr-70704"><code>varOr</code></a>, <a href="std_env.html#fn-varBytes-70705"><code>varBytes</code></a>, <a href="std_env.html#fn-hasVar-70706"><code>hasVar</code></a>, <a href="std_env.html#fn-setVar-70707"><code>setVar</code></a>, <a href="std_env.html#fn-removeVar-70708"><code>removeVar</code></a>, <a href="std_env.html#fn-vars-70712"><code>vars</code></a>, <a href="std_env.html#fn-currentDir-70713"><code>currentDir</code></a>, <a href="std_env.html#fn-setCurrentDir-70714"><code>setCurrentDir</code></a>, <a href="std_env.html#fn-currentExe-70717"><code>currentExe</code></a>, <a href="std_env.html#fn-tempDir-70715"><code>tempDir</code></a>, <a href="std_env.html#fn-homeDir-70716"><code>homeDir</code></a>, and compile-time target constants (<a href="std_env.html#const-OS-5637"><code>OS</code></a>, <a href="std_env.html#const-ARCH-5638"><code>ARCH</code></a>, <a href="std_env.html#const-FAMILY-5639"><code>FAMILY</code></a>, <a href="std_env.html#const-EXE_EXTENSION-5640"><code>EXE_EXTENSION</code></a>, <a href="std_env.html#const-DLL_PREFIX-5641"><code>DLL_PREFIX</code></a>, <a href="std_env.html#const-DLL_EXTENSION-5642"><code>DLL_EXTENSION</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_fs.html">fs</a><span class="module-card-meta">52 symbols</span></div>
+      <p class="module-card-summary">High-level filesystem operations: <a href="std_io.struct.File.html"><code>File</code></a>, <a href="std_fs.struct.Metadata.html"><code>Metadata</code></a>, <a href="std_fs.enum.FileType.html"><code>FileType</code></a>, <a href="std_fs.struct.Permissions.html"><code>Permissions</code></a>, <a href="std_fs.struct.ReadDir.html"><code>ReadDir</code></a>, <a href="std_fs.struct.DirEntry.html"><code>DirEntry</code></a>, whole-file helpers (<a href="std_fs.html#fn-read-70742"><code>read</code></a>, <a href="std_fs.html#fn-readToString-70743"><code>readToString</code></a>, <code>write</code>, <code>append</code>, <a href="std_fs.html#fn-copy-70748"><code>copy</code></a>), and directory/link management (<a href="std_fs.html#fn-createDir-70737"><code>createDir</code></a>, <a href="std_fs.html#fn-createDirAll-70738"><code>createDirAll</code></a>, <a href="std_fs.html#fn-removeDir-70739"><code>removeDir</code></a>, <a href="std_fs.html#fn-removeDirAll-70759"><code>removeDirAll</code></a>, <a href="std_fs.html#fn-removeFile-70735"><code>removeFile</code></a>, <a href="std_fs.html#fn-rename-70736"><code>rename</code></a>, <a href="std_fs.html#fn-hardLink-70731"><code>hardLink</code></a>, <a href="std_fs.html#fn-symlink-70732"><code>symlink</code></a>, <a href="std_fs.html#fn-readLink-70733"><code>readLink</code></a>, <a href="std_fs.html#fn-canonicalize-70734"><code>canonicalize</code></a>, <a href="std_fs.html#fn-currentDir-70740"><code>currentDir</code></a>, <a href="std_fs.html#fn-setCurrentDir-70741"><code>setCurrentDir</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_fs_watch.html">fs_watch</a><span class="module-card-meta">11 symbols</span></div>
+      <p class="module-card-summary">Cross-platform filesystem watcher (<code>std.fs_watch</code>, re-exported by <code>std.fs</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_gfx.html">gfx</a><span class="module-card-meta">0 symbols</span></div>
+      <p class="module-card-summary">2D graphics, layout, and text engine (<code>std.gfx</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_gfx_backend.html">gfx.backend</a><span class="module-card-meta">13 symbols</span></div>
+      <p class="module-card-summary">Pluggable renderer traits: - <a href="std_gfx_backend.trait.DisplayBackend.html"><code>DisplayBackend</code></a>: high-level backends that consume <a href="std_gfx_display_list.struct.DisplayList.html"><code>DisplayList</code></a> directly (CPU, Metal SDF, CoreGraphics, SVG). - <a href="std_gfx_backend.trait.MeshBackend.html"><code>MeshBackend</code></a> + <a href="std_gfx_backend.html#fn-lowerToMesh-5774"><code>lowerToMesh</code></a>: low-level triangle-batch interface for Metal, Vulkan, WebGPU, OpenGL, or game engines.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_gfx_color.html">gfx.color</a><span class="module-card-meta">156 symbols</span></div>
+      <p class="module-card-summary">Multi-space color system with fast SIMD conversions, HDR/wide-gamut pixel formats, and styling primitives.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_gfx_display_list.html">gfx.display_list</a><span class="module-card-meta">32 symbols</span></div>
+      <p class="module-card-summary">Backend-agnostic <a href="std_gfx_display_list.struct.DisplayList.html"><code>DisplayList</code></a> command buffer and ergonomic <a href="std_gfx_display_list.struct.Canvas.html"><code>Canvas</code></a> builder.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_gfx_image.html">gfx.image</a><span class="module-card-meta">14 symbols</span></div>
+      <p class="module-card-summary">CPU pixel <a href="std_gfx_image.struct.Image.html"><code>Image</code></a> buffers and <a href="std_gfx_image.struct.ImageStore.html"><code>ImageStore</code></a> texture registry for <code>DrawCmd.drawImage</code>.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_gfx_layout.html">gfx.layout</a><span class="module-card-meta">31 symbols</span></div>
+      <p class="module-card-summary">Standalone flat-tree Flexbox + Absolute layout engine.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_gfx_path.html">gfx.path</a><span class="module-card-meta">23 symbols</span></div>
+      <p class="module-card-summary">2D vector <a href="std_gfx_path.struct.Path.html"><code>Path</code></a> with curve flattening for both vector and triangle-mesh backends.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_gfx_platform.html">gfx.platform</a><span class="module-card-meta">2 symbols</span></div>
+      <p class="module-card-summary">Platform-specific native text and GPU backends for <code>std.gfx</code>.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_gfx_platform_apple_coretext.html">gfx.platform.apple.coretext</a><span class="module-card-meta">4 symbols</span></div>
+      <p class="module-card-summary">macOS native CoreText + CoreGraphics <a href="std_gfx_text.trait.TextBackend.html"><code>TextBackend</code></a> using direct <code>use @objc(...)</code> interop.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_gfx_platform_apple_metal.html">gfx.platform.apple.metal</a><span class="module-card-meta">7 symbols</span></div>
+      <p class="module-card-summary">macOS Apple Metal GPU <a href="std_gfx_backend.trait.MeshBackend.html"><code>MeshBackend</code></a> using direct <code>use @objc(...)</code> interop.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_gfx_platform_apple_renderer.html">gfx.platform.apple.renderer</a><span class="module-card-meta">9 symbols</span></div>
+      <p class="module-card-summary">Metal GPU renderer for a <a href="std_gfx_display_list.struct.DisplayList.html"><code>DisplayList</code></a>.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_gfx_software.html">gfx.software</a><span class="module-card-meta">16 symbols</span></div>
+      <p class="module-card-summary">Zero-dependency CPU software <a href="std_gfx_backend.trait.DisplayBackend.html"><code>DisplayBackend</code></a> with a linear premultiplied <code>f32x4</code> HDR framebuffer.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_gfx_svg.html">gfx.svg</a><span class="module-card-meta">8 symbols</span></div>
+      <p class="module-card-summary">Cross-platform SVG path &amp; document renderer (<code>std.gfx.svg</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_gfx_text.html">gfx.text</a><span class="module-card-meta">72 symbols</span></div>
+      <p class="module-card-summary">Text engine: <a href="std_gfx_text.struct.TextStyle.html"><code>TextStyle</code></a>, <a href="std_gfx_text.struct.TextLayout.html"><code>TextLayout</code></a>, <a href="std_gfx_text.struct.PositionedGlyph.html"><code>PositionedGlyph</code></a>, <a href="std_gfx_text.struct.GlyphAtlas.html"><code>GlyphAtlas</code></a>, and pluggable <a href="std_gfx_text.trait.TextBackend.html"><code>TextBackend</code></a>.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_gpu.html">gpu</a><span class="module-card-meta">82 symbols</span></div>
+      <p class="module-card-summary">GPU compute kernels, device discovery, memory buffers, and synchronization.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_gpu_rt.html">gpu.rt</a><span class="module-card-meta">24 symbols</span></div>
+      <p class="module-card-summary">AOT / JIT GPU runtime hooks (<code>std.gpu.rt</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_hash.html">hash</a><span class="module-card-meta">17 symbols</span></div>
+      <p class="module-card-summary">Hashing: a <a href="std_hash.trait.Hash.html"><code>Hash</code></a> type feeds what it holds into a <a href="std_hash.trait.Hasher.html"><code>Hasher</code></a>, and <code>Dict</code> asks its keys for it.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_http.html">http</a><span class="module-card-meta">93 symbols</span></div>
+      <p class="module-card-summary">High-performance, zero-color HTTP/1.1 client, server, parser, and serializer: <a href="std_http.enum.Method.html"><code>Method</code></a>, <a href="std_http.struct.StatusCode.html"><code>StatusCode</code></a>, <a href="std_http.struct.Header.html"><code>Header</code></a>, <a href="std_http.struct.Headers.html"><code>Headers</code></a>, <a href="std_http.struct.Url.html"><code>Url</code></a>, <a href="std_http.struct.Request.html"><code>Request</code></a>, <a href="std_http.struct.Response.html"><code>Response</code></a>, <a href="std_http.enum.HttpError.html"><code>HttpError</code></a>, <a href="std_http.struct.Client.html"><code>Client</code></a>, <a href="std_http.struct.Server.html"><code>Server</code></a>, <a href="std_http.html#fn-get-70800"><code>get</code></a>, <a href="std_http.html#fn-post-70801"><code>post</code></a>, and <a href="std_http.html#fn-send-70799"><code>send</code></a>.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_io.html">io</a><span class="module-card-meta">40 symbols</span></div>
+      <p class="module-card-summary">Buffered OS I/O streams (<a href="std_io.struct.File.html"><code>File</code></a>, <a href="std_core_io.struct.Writer.html"><code>Writer</code></a>, <a href="std_core_io.struct.Reader.html"><code>Reader</code></a>, <a href="std_io.html#fn-fdWriter-6961"><code>fdWriter</code></a>, <a href="std_io.html#fn-fdReader-6962"><code>fdReader</code></a>), standard streams (<a href="std_io.struct.Stdout.html"><code>Stdout</code></a>, <a href="std_io.struct.Stderr.html"><code>Stderr</code></a>, <a href="std_io.html#fn-stdout-6951"><code>stdout</code></a>, <a href="std_io.html#fn-stderr-6952"><code>stderr</code></a>, <a href="std_io.html#fn-stdinReader-6963"><code>stdinReader</code></a>, <a href="std_io.html#fn-stdoutWriter-6964"><code>stdoutWriter</code></a>, <a href="std_io.html#fn-stderrWriter-6965"><code>stderrWriter</code></a>), and printing/file helpers (<code>print</code>, <code>println</code>, <code>eprint</code>, <code>eprintln</code>, <a href="std_io.html#fn-readToEnd-6982"><code>readToEnd</code></a>, <a href="std_io.html#fn-readFile-70829"><code>readFile</code></a>, <a href="std_io.html#fn-writeFile-70830"><code>writeFile</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_json.html">json</a><span class="module-card-meta">53 symbols</span></div>
+      <p class="module-card-summary">High-performance, SIMD-accelerated, freestanding JSON parser, validator, Tape DOM, mutable <a href="std_json.enum.Value.html"><code>Value</code></a> DOM, and serializer (RFC 8259).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_logger.html">logger</a><span class="module-card-meta">15 symbols</span></div>
+      <p class="module-card-summary">The logger <code>context.logger</code> holds: where log messages go, and how much they matter.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_markdown.html">markdown</a><span class="module-card-meta">12 symbols</span></div>
+      <p class="module-card-summary">Markdown to a tree of <a href="std_markdown.struct.Node.html"><code>Node</code></a>s, and the tree to HTML.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_net.html">net</a><span class="module-card-meta">68 symbols</span></div>
+      <p class="module-card-summary">High-performance TCP and UDP networking: <a href="std_net.struct.Ipv4Addr.html"><code>Ipv4Addr</code></a>, <a href="std_net.struct.Ipv6Addr.html"><code>Ipv6Addr</code></a>, <a href="std_net.enum.IpAddr.html"><code>IpAddr</code></a>, <a href="std_net.struct.SocketAddr.html"><code>SocketAddr</code></a>, <a href="std_net.enum.Shutdown.html"><code>Shutdown</code></a>, <a href="std_net.struct.TcpListener.html"><code>TcpListener</code></a>, <a href="std_net.struct.TcpStream.html"><code>TcpStream</code></a>, and <a href="std_net.struct.UdpSocket.html"><code>UdpSocket</code></a>.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_os.html">os</a><span class="module-card-meta">0 symbols</span></div>
+      <p class="module-card-summary">Safe, ownership-tracked operating system primitives for Dark.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_os_error.html">os.error</a><span class="module-card-meta">13 symbols</span></div>
+      <p class="module-card-summary">Structured, portable operating system error values (<a href="std_os_error.enum.OsErrorKind.html"><code>OsErrorKind</code></a> and <a href="std_os_error.struct.OsError.html"><code>OsError</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_os_fd.html">os.fd</a><span class="module-card-meta">45 symbols</span></div>
+      <p class="module-card-summary">Safe, ownership-tracked OS file descriptors (<a href="std_os_fd.struct.BorrowedFd.html"><code>BorrowedFd</code></a>, <a href="std_os_fd.struct.OwnedFd.html"><code>OwnedFd</code></a>, <a href="std_os_fd.trait.AsFd.html"><code>AsFd</code></a>, <a href="std_os_fd.enum.SeekFrom.html"><code>SeekFrom</code></a>, and <a href="std_os_fd.html#fn-pipe-70916"><code>pipe</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_os_fs.html">os.fs</a><span class="module-card-meta">28 symbols</span></div>
+      <p class="module-card-summary">Safe filesystem operations (<a href="std_os_fs.enum.AccessMode.html"><code>AccessMode</code></a>, <a href="std_os_fs.struct.OpenFlags.html"><code>OpenFlags</code></a>, <a href="std_os_fs.html#fn-open-70919"><code>open</code></a>, <a href="std_os_fs.html#fn-openAt-70920"><code>openAt</code></a>, <a href="std_os_fs.html#fn-removeFile-70922"><code>removeFile</code></a>, <a href="std_os_fs.html#fn-rename-70923"><code>rename</code></a>, <a href="std_os_fs.html#fn-createDir-70924"><code>createDir</code></a>, <a href="std_os_fs.html#fn-removeDir-70925"><code>removeDir</code></a>, <a href="std_os_fs.html#fn-currentDir-70927"><code>currentDir</code></a>, and <a href="std_os_fs.html#fn-setCurrentDir-70926"><code>setCurrentDir</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_os_raw.html">os.raw</a><span class="module-card-meta">0 symbols</span></div>
+      <p class="module-card-summary">Low-level, platform-specific operating system ABI bindings (<code>libc</code> on Unix, <code>kernel32</code> on Windows, <code>wasi_snapshot_preview1</code> on WASI).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_os_raw_apple.html">os.raw.apple</a><span class="module-card-meta">93 symbols</span></div>
+      <p class="module-card-summary">Apple Darwin (macOS, iOS, tvOS, watchOS, visionOS) raw <code>libSystem</code> ABI bindings and constants.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_os_raw_bsd.html">os.raw.bsd</a><span class="module-card-meta">87 symbols</span></div>
+      <p class="module-card-summary">BSD-family (FreeBSD, OpenBSD, NetBSD, DragonFly BSD) raw <code>libc</code> ABI bindings and constants.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_os_raw_linux.html">os.raw.linux</a><span class="module-card-meta">93 symbols</span></div>
+      <p class="module-card-summary">Linux and Android raw <code>libc</code> ABI bindings and UAPI constants.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_os_raw_posix.html">os.raw.posix</a><span class="module-card-meta">139 symbols</span></div>
+      <p class="module-card-summary">Shared POSIX C-library ABI bindings common across Unix targets (macOS/Darwin, Linux, Android, and *BSD).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_os_raw_wasi.html">os.raw.wasi</a><span class="module-card-meta">83 symbols</span></div>
+      <p class="module-card-summary">Raw WASI Preview 1 (<code>wasi_snapshot_preview1</code>) ABI bindings for WebAssembly targets (<code>wasm32-unknown-wasi</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_os_raw_windows.html">os.raw.windows</a><span class="module-card-meta">47 symbols</span></div>
+      <p class="module-card-summary">Microsoft Windows raw <code>kernel32</code> ABI bindings and constants.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_path.html">path</a><span class="module-card-meta">62 symbols</span></div>
+      <p class="module-card-summary">File system paths: <a href="std_path.html#const-Path-7944"><code>Path</code></a>, a view of a path's text, and <a href="std_path.html#const-PathBuf-7978"><code>PathBuf</code></a>, a path that owns its text and can be changed.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_prelude.html">prelude</a><span class="module-card-meta">0 symbols</span></div>
+      <p class="module-card-summary">Standard library prelude automatically imported into every Dark file outside <code>core</code> and <code>std</code> when the <code>std</code> library is loaded.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_process.html">process</a><span class="module-card-meta">37 symbols</span></div>
+      <p class="module-card-summary">Child process spawning and management: <a href="std_process.struct.Command.html"><code>Command</code></a>, <a href="std_process.struct.Child.html"><code>Child</code></a>, <a href="std_process.struct.Output.html"><code>Output</code></a>, <a href="std_process.struct.ExitStatus.html"><code>ExitStatus</code></a>, <a href="std_process.enum.Stdio.html"><code>Stdio</code></a>, and process helpers (<a href="std_process.html#fn-id-70947"><code>id</code></a>, <a href="std_process.html#fn-parentId-70948"><code>parentId</code></a>, <a href="std_process.html#fn-exit-70949"><code>exit</code></a>, <a href="std_process.html#fn-abort-70950"><code>abort</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_rand.html">rand</a><span class="module-card-meta">34 symbols</span></div>
+      <p class="module-card-summary">High-performance random number generation: <a href="std_rand.trait.Rng.html"><code>Rng</code></a>, <a href="std_rand.struct.OsRng.html"><code>OsRng</code></a>, <a href="std_rand.struct.SplitMix64.html"><code>SplitMix64</code></a>, <a href="std_rand.struct.Xoshiro256PlusPlus.html"><code>Xoshiro256PlusPlus</code></a>, <a href="std_rand.html#const-DefaultRng-8119"><code>DefaultRng</code></a>, and <a href="std_rand.html#fn-fillOsRandom-8080"><code>fillOsRandom</code></a>.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_semver.html">semver</a><span class="module-card-meta">15 symbols</span></div>
+      <p class="module-card-summary">SemVer 2.0 version and requirement parsing (<code>Version</code>, <code>VersionReq</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_start.html">start</a><span class="module-card-meta">17 symbols</span></div>
+      <p class="module-card-summary">Program start: what <code>main</code> may be, and what the program is given.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_string.html">string</a><span class="module-card-meta">46 symbols</span></div>
+      <p class="module-card-summary">Owned, growable UTF-8 strings (<a href="std_string.struct.String.html"><code>String</code></a>) and runtime string interpolation materialization.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_sync.html">sync</a><span class="module-card-meta">0 symbols</span></div>
+      <p class="module-card-summary">Thread-safe synchronization primitives and reference-counted smart pointers.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_sync_arc.html">sync.arc</a><span class="module-card-meta">20 symbols</span></div>
+      <p class="module-card-summary">Thread-safe atomically reference-counted smart pointers (<a href="std_sync_arc.struct.Arc.html"><code>Arc</code></a> and <a href="std_sync_arc.struct.Weak.html"><code>Weak</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_sync_barrier.html">sync.barrier</a><span class="module-card-meta">5 symbols</span></div>
+      <p class="module-card-summary">Reusable phased synchronization barrier (<a href="std_sync_barrier.struct.Barrier.html"><code>Barrier</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_sync_channel.html">sync.channel</a><span class="module-card-meta">50 symbols</span></div>
+      <p class="module-card-summary">High-performance multi-producer, multi-consumer (MPMC) channels.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_sync_condvar.html">sync.condvar</a><span class="module-card-meta">7 symbols</span></div>
+      <p class="module-card-summary">Condition variable (<a href="std_sync_condvar.struct.Condvar.html"><code>Condvar</code></a>) for blocking threads until a predicate becomes true.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_sync_futex.html">sync.futex</a><span class="module-card-meta">8 symbols</span></div>
+      <p class="module-card-summary">Low-level 32-bit OS futex wait/wake primitives.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_sync_latch.html">sync.latch</a><span class="module-card-meta">7 symbols</span></div>
+      <p class="module-card-summary">Single-use downward-counting synchronization barrier (<a href="std_sync_latch.struct.Latch.html"><code>Latch</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_sync_mpmc.html">sync.mpmc</a><span class="module-card-meta">14 symbols</span></div>
+      <p class="module-card-summary">Lock-free bounded multi-producer, multi-consumer (MPMC) ring-buffer queue (<a href="std_sync_mpmc.struct.MpmcQueue.html"><code>MpmcQueue</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_sync_mpsc.html">sync.mpsc</a><span class="module-card-meta">10 symbols</span></div>
+      <p class="module-card-summary">Unbounded lock-free multi-producer, single-consumer (MPSC) queue (<a href="std_sync_mpsc.struct.MpscQueue.html"><code>MpscQueue</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_sync_mutex.html">sync.mutex</a><span class="module-card-meta">20 symbols</span></div>
+      <p class="module-card-summary">Mutual exclusion locks (<a href="std_sync_mutex.struct.RawMutex.html"><code>RawMutex</code></a>, <a href="std_sync_mutex.struct.Mutex.html"><code>Mutex</code></a>, and <a href="std_sync_mutex.struct.MutexGuard.html"><code>MutexGuard</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_sync_once.html">sync.once</a><span class="module-card-meta">12 symbols</span></div>
+      <p class="module-card-summary">One-time thread-safe initialization primitives (<a href="std_sync_once.struct.Once.html"><code>Once</code></a> and <a href="std_sync_once.struct.OnceLock.html"><code>OnceLock</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_sync_rc.html">sync.rc</a><span class="module-card-meta">18 symbols</span></div>
+      <p class="module-card-summary">Single-threaded reference-counted smart pointers (<a href="std_sync_rc.struct.Rc.html"><code>Rc</code></a> and <a href="std_sync_rc.struct.RcWeak.html"><code>RcWeak</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_sync_rwlock.html">sync.rwlock</a><span class="module-card-meta">25 symbols</span></div>
+      <p class="module-card-summary">Reader-writer locks (<a href="std_sync_rwlock.struct.RawRwLock.html"><code>RawRwLock</code></a>, <a href="std_sync_rwlock.struct.RwLock.html"><code>RwLock</code></a>, <a href="std_sync_rwlock.struct.ReadGuard.html"><code>ReadGuard</code></a>, and <a href="std_sync_rwlock.struct.WriteGuard.html"><code>WriteGuard</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_sync_semaphore.html">sync.semaphore</a><span class="module-card-meta">13 symbols</span></div>
+      <p class="module-card-summary">Counting semaphore (<a href="std_sync_semaphore.struct.Semaphore.html"><code>Semaphore</code></a> and RAII <a href="std_sync_semaphore.struct.SemaphorePermit.html"><code>SemaphorePermit</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_sync_signal_tree.html">sync.signal_tree</a><span class="module-card-meta">42 symbols</span></div>
+      <p class="module-card-summary">Lock-free bit-packed hierarchical counter tree (<a href="std_sync_signal_tree.struct.SignalTree.html"><code>SignalTree</code></a> and RAII <a href="std_sync_signal_tree.struct.SignalPermit.html"><code>SignalPermit</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_sync_spsc.html">sync.spsc</a><span class="module-card-meta">14 symbols</span></div>
+      <p class="module-card-summary">Wait-free single-producer, single-consumer (SPSC) bounded ring-buffer queue (<a href="std_sync_spsc.struct.SpscQueue.html"><code>SpscQueue</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_sync_stack.html">sync.stack</a><span class="module-card-meta">16 symbols</span></div>
+      <p class="module-card-summary">ABA-free lock-free LIFO stack (<a href="std_sync_stack.struct.LockFreeStack.html"><code>LockFreeStack</code></a>) with 128-bit DWCAS and 64-bit fallback.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_sync_work_steal.html">sync.work_steal</a><span class="module-card-meta">18 symbols</span></div>
+      <p class="module-card-summary">Lock-free Chase-Lev work-stealing deque (<a href="std_sync_work_steal.struct.WorkStealDeque.html"><code>WorkStealDeque</code></a> and <a href="std_sync_work_steal.enum.Steal.html"><code>Steal</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_tensor.html">tensor</a><span class="module-card-meta">57 symbols</span></div>
+      <p class="module-card-summary">Owned multi-dimensional tensor (<a href="std_tensor.struct.Tensor.html"><code>Tensor</code></a>) allocated through <code>context.allocator</code>.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_term.html">term</a><span class="module-card-meta">44 symbols</span></div>
+      <p class="module-card-summary">Cross-platform terminal styling, colors, capability detection, and layout primitives (<a href="std_term.struct.Capabilities.html"><code>Capabilities</code></a>, <a href="std_term.enum.Color.html"><code>Color</code></a>, <a href="std_term.struct.Style.html"><code>Style</code></a>, <a href="std_term.enum.Border.html"><code>Border</code></a>, <a href="std_term.html#fn-drawBox-9206"><code>drawBox</code></a>, <a href="std_term.html#fn-drawRule-9207"><code>drawRule</code></a>, <a href="std_term.html#fn-drawBadge-9208"><code>drawBadge</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_testing.html">testing</a><span class="module-card-meta">17 symbols</span></div>
+      <p class="module-card-summary">Testing tag and pure-Dark terminal test-result reporter (<code>std.testing</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_thread.html">thread</a><span class="module-card-meta">19 symbols</span></div>
+      <p class="module-card-summary">Native OS threads (<a href="std_thread.html#fn-spawn-9316"><code>spawn</code></a>, <a href="std_thread.html#fn-spawnWith-9314"><code>spawnWith</code></a>, <a href="std_thread.html#fn-scope-9321"><code>scope</code></a>, <a href="std_thread.struct.Scope.html"><code>Scope</code></a>, <a href="std_thread.struct.JoinHandle.html"><code>JoinHandle</code></a>, <a href="std_thread.html#fn-sleep-9322"><code>sleep</code></a>, <a href="std_thread.html#fn-yieldNow-9323"><code>yieldNow</code></a>, <a href="std_thread.html#fn-availableParallelism-9324"><code>availableParallelism</code></a>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_time.html">time</a><span class="module-card-meta">17 symbols</span></div>
+      <p class="module-card-summary">OS-backed monotonic and wall-clock time (<a href="std_core_time.struct.Instant.html"><code>Instant</code></a>, <a href="std_time.struct.SystemTime.html"><code>SystemTime</code></a>, <a href="std_time.struct.Stopwatch.html"><code>Stopwatch</code></a>, <a href="std_time.html#fn-sleep-9362"><code>sleep</code></a>) plus all freestanding primitives from <code>std.core.time</code> (<code>Duration</code>, <code>Clock</code>, <code>ManualClock</code>, and literal suffixes <code>ns</code>, <code>us</code>, <code>ms</code>, <code>s</code>, <code>min</code>, <code>h</code>, <code>d</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui.html">ui</a><span class="module-card-meta">0 symbols</span></div>
+      <p class="module-card-summary">Declarative reactive UI framework (<code>std.ui</code>) organized into three cleanly decoupled layers:</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui_a11y.html">ui.a11y</a><span class="module-card-meta">24 symbols</span></div>
+      <p class="module-card-summary">Accessibility (a11y) semantics tree, roles, states, actions, and pluggable <a href="std_ui_a11y.trait.A11yBackend.html"><code>A11yBackend</code></a> trait.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui_anim.html">ui.anim</a><span class="module-card-meta">46 symbols</span></div>
+      <p class="module-card-summary">Frame-rate-independent SIMD animation engine for <code>std.ui</code>: - Exact closed-form analytical <a href="std_ui_anim.struct.Spring.html"><code>Spring</code></a> solver (interruptible, unconditionally stable at any Hz) - Timed <a href="std_ui_anim.enum.Easing.html"><code>Easing</code></a> / cubic-bezier <a href="std_ui_anim.enum.Animation.html#variant-tween"><code>Animation.tween</code></a> curves - Unified 4-lane SIMD <a href="std_ui_anim.struct.AnimTrack.html"><code>AnimTrack</code></a> driving <code>f32</code>, <code>f32x2</code>, <a href="std_gfx_color.html#const-Color-5882"><code>Color</code></a> (in OKLab), <a href="std_core_geom_rect.struct.Rect.html"><code>Rect</code></a>, <a href="std_gfx_color.struct.CornerRadius.html"><code>CornerRadius</code></a>, and <a href="std_core_geom_rect.struct.Insets.html"><code>Insets</code></a> via the <a href="std_ui_anim.trait.Animatable.html"><code>Animatable</code></a> trait - <a href="std_ui_anim.struct.TransitionSnapshot.html"><code>TransitionSnapshot</code></a> for CSS-style zero-boilerplate <code>transitionId</code> cross-page view transitions</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui_annotated.html">ui.annotated</a><span class="module-card-meta">43 symbols</span></div>
+      <p class="module-card-summary">Styled rich text (<a href="std_ui_annotated.struct.AnnotatedString.html"><code>AnnotatedString</code></a>, <a href="std_ui_annotated.struct.SpanStyle.html"><code>SpanStyle</code></a>, <a href="std_ui_annotated.struct.AnnotatedStringBuilder.html"><code>AnnotatedStringBuilder</code></a>) and multi-span baseline-aligned word-wrapping layout/painting (<code>std.ui.annotated</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui_components.html">ui.components</a><span class="module-card-meta">51 symbols</span></div>
+      <p class="module-card-summary">Unified Material 3 Expressive, SwiftUI, and cross-library UI components (<code>std.ui.components</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui_doc.html">ui.doc</a><span class="module-card-meta">11 symbols</span></div>
+      <p class="module-card-summary">Screens as data (<code>std.ui.doc</code>): a small JSON description of a screen that a program, or an AI agent, writes and the app draws with its own widgets and theme.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui_gesture.html">ui.gesture</a><span class="module-card-meta">8 symbols</span></div>
+      <p class="module-card-summary">Gesture recognition: one place that turns a press into a tap, double tap, long press, drag or swipe, so components ask what happened instead of tracking the pointer themselves.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui_inspector.html">ui.inspector</a><span class="module-card-meta">23 symbols</span></div>
+      <p class="module-card-summary">Deterministic headless UI inspector &amp; AI visual debugging driver for <code>std.ui</code>.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui_lifecycle.html">ui.lifecycle</a><span class="module-card-meta">5 symbols</span></div>
+      <p class="module-card-summary">View and OS/application lifecycle hooks for <code>std.ui</code>: - <a href="std_ui_lifecycle.html#fn-onMount-9837"><code>onMount</code></a>: runs once when a view first enters the tree - <a href="std_ui_lifecycle.html#fn-onUnmount-9838"><code>onUnmount</code></a>: runs automatically on the UI thread when a view leaves the tree (or session drops) - <a href="std_ui_lifecycle.html#fn-onChange-9839"><code>onChange</code></a>: runs whenever a reactive dependency value changes - <a href="std_ui_lifecycle.html#fn-useAppLifecycle-9840"><code>useAppLifecycle</code></a> / <a href="std_ui_lifecycle.html#fn-onAppLifecycle-9841"><code>onAppLifecycle</code></a>: reactive OS foreground/background/focus/low-memory hooks</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui_navigation.html">ui.navigation</a><span class="module-card-meta">13 symbols</span></div>
+      <p class="module-card-summary">Strongly typed navigation stack: screens are values of the app's own route type, so a push can't name a screen that does not exist and <code>match</code> must handle every route.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui_panel.html">ui.panel</a><span class="module-card-meta">17 symbols</span></div>
+      <p class="module-card-summary">Attachable &amp; detachable windows-within-a-window (<code>dockSpace</code>, <code>workspace</code>, <code>panel</code>, <code>usePanel</code>): - <strong><code>.docked(DockSlot)</code></strong>: attached to <code>.left</code>, <code>.right</code>, <code>.top</code>, or <code>.bottom</code> with automatic <strong>tabbed docking</strong> when multiple panels share a slot - <strong><code>.floating(Rect)</code></strong>: draggable, resizable Liquid Glass window-within-a-window with live edge drop-zone preview to re-attach - <strong><code>.detached(Rect)</code></strong>: torn out into a <strong>real native OS window</strong> on macOS/Windows/Linux sharing the exact same <code>UiSession</code> (so all <code>useState</code> stays live-synced across windows!), gracefully falling back to <code>.floating</code> on iOS/Android/Web</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui_platform.html">ui.platform</a><span class="module-card-meta">5 symbols</span></div>
+      <p class="module-card-summary">Platform-specific accessibility, clipboard, and OS-native keyboard conventions for <code>std.ui</code>.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui_platform_apple_a11y.html">ui.platform.apple.a11y</a><span class="module-card-meta">4 symbols</span></div>
+      <p class="module-card-summary">macOS native VoiceOver accessibility bridge implementing <a href="std_ui_a11y.trait.A11yBackend.html"><code>std.ui.a11y.A11yBackend</code></a> via AppKit's <code>NSAccessibilityElement</code> (<code>use @objc</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui_platform_apple_clipboard.html">ui.platform.apple.clipboard</a><span class="module-card-meta">2 symbols</span></div>
+      <p class="module-card-summary">macOS native clipboard bridge (<code>NSPasteboard</code>) for <code>std.ui</code>.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui_platform_ios_clipboard.html">ui.platform.ios.clipboard</a><span class="module-card-meta">0 symbols</span></div>
+      <p class="module-card-summary">iOS native clipboard bridge (<code>UIPasteboard</code>) for <code>std.ui</code>.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui_platform_windows_clipboard.html">ui.platform.windows.clipboard</a><span class="module-card-meta">0 symbols</span></div>
+      <p class="module-card-summary">Windows native clipboard bridge (<code>CF_UNICODETEXT</code>) for <code>std.ui</code>.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui_preview.html">ui.preview</a><span class="module-card-meta">2 symbols</span></div>
+      <p class="module-card-summary">Xcode-like Live Preview Canvas (<code>std.ui.preview</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui_responsive.html">ui.responsive</a><span class="module-card-meta">17 symbols</span></div>
+      <p class="module-card-summary">Responsive breakpoints and adaptive mobile ↔ desktop components (<code>std.ui.responsive</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui_runtime.html">ui.runtime</a><span class="module-card-meta">44 symbols</span></div>
+      <p class="module-card-summary">Core <code>std.ui</code> frame runtime: flat <a href="std_ui_runtime.struct.UiFrame.html"><code>UiFrame</code></a> builder, <code>std.gfx.layout.LayoutTree</code> integration, <a href="std_ui_a11y.struct.A11yTree.html"><code>A11yTree</code></a> synchronization, reverse-order hit-testing, pointer/keyboard/a11y event dispatch, <code>std.gfx.Canvas</code> painting, <a href="std_ui_runtime.struct.UiHarness.html"><code>UiHarness</code></a> headless test driver, and native <code>runApp</code> loop.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui_shell.html">ui.shell</a><span class="module-card-meta">33 symbols</span></div>
+      <p class="module-card-summary">OS Platform Shell layer for <code>std.ui</code>: owns native windowing, event loop, frame pacing, platform text backend (<code>defaultTextBackend()</code> — native macOS CoreText SF Pro when available), GPU or CPU rendering, and OS accessibility synchronization.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui_state.html">ui.state</a><span class="module-card-meta">90 symbols</span></div>
+      <p class="module-card-summary">Reactive state (<a href="std_ui_state.struct.Signal.html"><code>Signal</code></a>), long-lived <a href="std_ui_state.struct.UiSession.html"><code>UiSession</code></a>, and <code>context.user</code> scoping (<code>withSession</code>, <code>withTheme</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui_storage.html">ui.storage</a><span class="module-card-meta">3 symbols</span></div>
+      <p class="module-card-summary">Reactive <code>std.ui</code> hooks for <code>std.db</code> and <code>std.db.Prefs</code> (<code>std.ui.storage</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui_style.html">ui.style</a><span class="module-card-meta">3 symbols</span></div>
+      <p class="module-card-summary">Unified layout + visual <a href="std_ui_style.struct.Style.html"><code>Style</code></a> descriptor bridging <code>std.ui</code> widgets to <code>std.gfx.layout.LayoutStyle</code>.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui_task.html">ui.task</a><span class="module-card-meta">15 symbols</span></div>
+      <p class="module-card-summary">Correct-by-design background threading &amp; async task hooks for <code>std.ui</code>: - <a href="std_ui_task.struct.CancelToken.html"><code>CancelToken</code></a>: cooperative <code>Send + Sync</code> cancellation token automatically flipped on unmount or dependency change - <a href="std_ui_task.enum.TaskState.html"><code>TaskState</code></a>: declarative async state (<code>.idle</code>, <code>.loading</code>, <code>.ready(T)</code>, <code>.failed(String)</code>) - <a href="std_ui_task.html#fn-useTask-10557"><code>useTask</code></a>: runs <code>Send</code> work on a background thread whenever a dependency changes, auto-cancelling stale runs - <a href="std_ui_task.html#fn-spawnBg-10554"><code>spawnBg</code></a>: one-shot background action with <code>Send</code> worker and UI-thread <code>onDone</code> callback (safe to capture <code>State</code>) - <a href="std_ui_task.struct.UiSender.html"><code>UiSender</code></a> / <a href="std_ui_task.html#fn-useChannel-10553"><code>useChannel</code></a>: lock-free MPSC channel from any background thread to a declarative view</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui_theme.html">ui.theme</a><span class="module-card-meta">27 symbols</span></div>
+      <p class="module-card-summary">Unified semantic design system tokens for <code>std.ui</code>: - <strong>OKLCH Seed-Generated Palettes</strong> (<a href="std_ui_theme.struct.Theme.html#fn-fromSeed-10591"><code>Theme.fromSeed</code></a>) with automatic WCAG perceptual contrast guard - <strong>Cross-Platform <a href="std_ui_theme.enum.Density.html"><code>Density</code></a></strong> (<code>.compact</code> desktop, <code>.comfortable</code> default, <code>.touch</code> mobile ≥44px) - <strong>Disciplined Depth &amp; Adaptive Liquid Glass</strong> (<a href="std_ui_theme.enum.Elevation.html"><code>Elevation</code></a>: <code>.flat</code>, <code>.raised</code>, <code>.overlay</code>, <code>.glass</code>) - <strong>Orthogonal Component Axes</strong> (<a href="std_ui_theme.enum.Variant.html"><code>Variant</code></a>, <a href="std_ui_theme.enum.Tone.html"><code>Tone</code></a>, <a href="std_ui_theme.enum.ControlSize.html"><code>ControlSize</code></a>)</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui_virtual_list.html">ui.virtual_list</a><span class="module-card-meta">28 symbols</span></div>
+      <p class="module-card-summary">High-performance virtualized list and grid widgets (<code>std.ui.virtual_list</code>) for rendering arbitrarily large or infinite datasets in O(visible) nodes and memory, with automatic variable-height measurement (no <code>itemHeight</code> required!) and a SwiftUI / Jetpack Compose-style <a href="std_ui_virtual_list.struct.ScrollState.html"><code>ScrollState</code></a> API.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_ui_widgets.html">ui.widgets</a><span class="module-card-meta">43 symbols</span></div>
+      <p class="module-card-summary">SwiftUI / Jetpack Compose-style declarative widgets with built-in Flexbox layout and accessibility.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_uuid.html">uuid</a><span class="module-card-meta">41 symbols</span></div>
+      <p class="module-card-summary">RFC 9562 Universally Unique Identifiers (<code>std.uuid</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_window.html">window</a><span class="module-card-meta">22 symbols</span></div>
+      <p class="module-card-summary">Cross-platform native window creation, input events, and <a href="std_gfx.html"><code>std.gfx</code></a> presentation (<code>std.window</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_window_platform.html">window.platform</a><span class="module-card-meta">1 symbol</span></div>
+      <p class="module-card-summary">Platform-specific native window backend selection for <code>std.window</code>.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_window_platform_android.html">window.platform.android</a><span class="module-card-meta">0 symbols</span></div>
+      <p class="module-card-summary">Android NDK window backend (<code>ANativeWindow</code> surface presentation + touch/lifecycle event queue).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_window_platform_apple.html">window.platform.apple</a><span class="module-card-meta">9 symbols</span></div>
+      <p class="module-card-summary">macOS native AppKit (<code>NSApplication</code> / <code>NSWindow</code>) + CoreGraphics (<code>CGImage</code> / <code>CALayer</code>) window backend using direct <code>use @objc(...)</code> interop.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_window_platform_ios.html">window.platform.ios</a><span class="module-card-meta">0 symbols</span></div>
+      <p class="module-card-summary">iOS UIKit window backend (<code>UIWindow</code> + <code>CALayer</code> + <code>UITouch</code> + <code>safeAreaInsets</code>).</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_window_platform_linux.html">window.platform.linux</a><span class="module-card-meta">0 symbols</span></div>
+      <p class="module-card-summary">Linux native X11 (<code>libX11</code>) window backend using direct <code>use @c(...)</code> interop.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_window_platform_web.html">window.platform.web</a><span class="module-card-meta">0 symbols</span></div>
+      <p class="module-card-summary">Web / WebAssembly HTML <code>&lt;canvas&gt;</code> window backend.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_window_platform_windows.html">window.platform.windows</a><span class="module-card-meta">0 symbols</span></div>
+      <p class="module-card-summary">Windows native Win32 (<code>user32</code> / <code>gdi32</code>) window backend using direct <code>use @c(...)</code> interop.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_window_types.html">window.types</a><span class="module-card-meta">18 symbols</span></div>
+      <p class="module-card-summary">Cross-platform window configuration, input events, and raw native handle types.</p>
+    </div>
+    <div class="module-card">
+      <div class="module-card-head"><a class="module-card-title" href="std_xml.html">xml</a><span class="module-card-meta">62 symbols</span></div>
+      <p class="module-card-summary">XML 1.0 parser and writer: a zero-copy pull <a href="std_xml.struct.Reader.html"><code>Reader</code></a>, a compact read-only <a href="std_xml.struct.Document.html"><code>Document</code></a> tree, and an editable <a href="std_xml.struct.Tree.html"><code>Tree</code></a> that can be written back with <a href="std_xml.struct.Tree.html#fn-toXml-11430"><code>Tree.toXml</code></a>.</p>
+    </div>
+  </div>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

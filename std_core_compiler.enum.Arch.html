@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.compiler.Arch — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_core_compiler.html">core.compiler</a><span class="crumb-sep">/</span><span class="crumb-current">Arch</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_core_compiler.html">← std.core.compiler</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="enum">enum</span><code>Arch</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Variants</span><span class="nav-group-count">35</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#variant-x86_64"><span class="nav-link-name">x86_64</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-x86_32"><span class="nav-link-name">x86_32</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-aarch64"><span class="nav-link-name">aarch64</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-aarch32"><span class="nav-link-name">aarch32</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-riscv64"><span class="nav-link-name">riscv64</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-riscv32"><span class="nav-link-name">riscv32</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-mips64"><span class="nav-link-name">mips64</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-mips32"><span class="nav-link-name">mips32</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-ppc64"><span class="nav-link-name">ppc64</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-ppc32"><span class="nav-link-name">ppc32</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-wasm32"><span class="nav-link-name">wasm32</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-wasm64"><span class="nav-link-name">wasm64</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-unknown"><span class="nav-link-name">unknown</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-sparc32"><span class="nav-link-name">sparc32</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-sparc64"><span class="nav-link-name">sparc64</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-systemZ"><span class="nav-link-name">systemZ</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-avr"><span class="nav-link-name">avr</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-msp430"><span class="nav-link-name">msp430</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-hexagon"><span class="nav-link-name">hexagon</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-bpf"><span class="nav-link-name">bpf</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-lanai"><span class="nav-link-name">lanai</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-xcore"><span class="nav-link-name">xcore</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-ve"><span class="nav-link-name">ve</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-loongArch32"><span class="nav-link-name">loongArch32</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-loongArch64"><span class="nav-link-name">loongArch64</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-nvptx32"><span class="nav-link-name">nvptx32</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-nvptx64"><span class="nav-link-name">nvptx64</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-spirv32"><span class="nav-link-name">spirv32</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-spirv64"><span class="nav-link-name">spirv64</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-amdgcn"><span class="nav-link-name">amdgcn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-aarch64Be"><span class="nav-link-name">aarch64Be</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-aarch32Be"><span class="nav-link-name">aarch32Be</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-arm64_32"><span class="nav-link-name">arm64_32</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-air32"><span class="nav-link-name">air32</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-air64"><span class="nav-link-name">air64</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.core.compiler</span><span class="nav-group-count">63</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_core_compiler.enum.InfoLevel.html"><span class="nav-link-name">InfoLevel</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.Libs.html"><span class="nav-link-name">Libs</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.BuildMode.html"><span class="nav-link-name">BuildMode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.OptLevel.html"><span class="nav-link-name">OptLevel</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.OutputKind.html"><span class="nav-link-name">OutputKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.GpuBackend.html"><span class="nav-link-name">GpuBackend</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link is-current" href="std_core_compiler.enum.Arch.html"><span class="nav-link-name">Arch</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.Os.html"><span class="nav-link-name">Os</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.OsFamily.html"><span class="nav-link-name">OsFamily</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.Env.html"><span class="nav-link-name">Env</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.Abi.html"><span class="nav-link-name">Abi</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.Endian.html"><span class="nav-link-name">Endian</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.Target.html"><span class="nav-link-name">Target</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.html#fn-NativeSimd-2381"><span class="nav-link-name">NativeSimd</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.FastMath.html"><span class="nav-link-name">FastMath</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.BuildPermissions.html"><span class="nav-link-name">BuildPermissions</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.BuildInfo.html"><span class="nav-link-name">BuildInfo</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.html#fn-target-2390"><span class="nav-link-name">target</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.html#fn-host-2391"><span class="nav-link-name">host</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.html#fn-info-2392"><span class="nav-link-name">info</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.html#fn-isStripped-2393"><span class="nav-link-name">isStripped</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.html#fn-inComptime-2394"><span class="nav-link-name">inComptime</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.html#fn-define-2395"><span class="nav-link-name">define</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.TestOptions.html"><span class="nav-link-name">TestOptions</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.FmtOptions.html"><span class="nav-link-name">FmtOptions</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.DocFormat.html"><span class="nav-link-name">DocFormat</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.DocOptions.html"><span class="nav-link-name">DocOptions</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.SafetyMode.html"><span class="nav-link-name">SafetyMode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.VerifyMode.html"><span class="nav-link-name">VerifyMode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.UnprovenMode.html"><span class="nav-link-name">UnprovenMode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.LtoMode.html"><span class="nav-link-name">LtoMode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.CodeModel.html"><span class="nav-link-name">CodeModel</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.RelocModel.html"><span class="nav-link-name">RelocModel</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.FramePointerMode.html"><span class="nav-link-name">FramePointerMode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.DebugInfoLevel.html"><span class="nav-link-name">DebugInfoLevel</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.FastMathSpec.html"><span class="nav-link-name">FastMathSpec</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.LlvmConfig.html"><span class="nav-link-name">LlvmConfig</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.Backend.html"><span class="nav-link-name">Backend</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.GitSource.html"><span class="nav-link-name">GitSource</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.DepSource.html"><span class="nav-link-name">DepSource</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.PackageOption.html"><span class="nav-link-name">PackageOption</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.DepSpec.html"><span class="nav-link-name">DepSpec</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.Permission.html"><span class="nav-link-name">Permission</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.CLibConfig.html"><span class="nav-link-name">CLibConfig</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.SwiftLibConfig.html"><span class="nav-link-name">SwiftLibConfig</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.Linker.html"><span class="nav-link-name">Linker</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.LinkKind.html"><span class="nav-link-name">LinkKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.LinkSpec.html"><span class="nav-link-name">LinkSpec</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.LinkOptions.html"><span class="nav-link-name">LinkOptions</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.BuildPhase.html"><span class="nav-link-name">BuildPhase</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.DeclKind.html"><span class="nav-link-name">DeclKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.EventKind.html"><span class="nav-link-name">EventKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.Change.html"><span class="nav-link-name">Change</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.enum.Event.html"><span class="nav-link-name">Event</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.Job.html"><span class="nav-link-name">Job</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.Command.html"><span class="nav-link-name">Command</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.html#fn-projectRoot-2498"><span class="nav-link-name">projectRoot</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.html#fn-fail-2499"><span class="nav-link-name">fail</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.Package.html"><span class="nav-link-name">Package</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.Args.html"><span class="nav-link-name">Args</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.BuildResult.html"><span class="nav-link-name">BuildResult</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.Artifact.html"><span class="nav-link-name">Artifact</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.struct.Runnable.html"><span class="nav-link-name">Runnable</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Enum <a href="std_core_compiler.html">std.core.compiler</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="enum">enum</span><code>Arch</code></h1><a class="src-link" href="src/std_core_compiler.html#L97-L168" title="Jump to source (L97)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Arch</span> :: <span class="tok-kw">enum</span>: <span class="tok-type">u8</span> {
+    x86_64,
+    x86_32,
+    aarch64,
+    aarch32,
+    riscv64,
+    riscv32,
+    mips64,
+    mips32,
+    ppc64,
+    ppc32,
+    wasm32,
+    wasm64,
+    unknown,
+    sparc32,
+    sparc64,
+    systemZ,
+    avr,
+    msp430,
+    hexagon,
+    bpf,
+    lanai,
+    xcore,
+    ve,
+    loongArch32,
+    loongArch64,
+    nvptx32,
+    nvptx64,
+    spirv32,
+    spirv64,
+    amdgcn,
+    aarch64Be,
+    aarch32Be,
+    arm64_32,
+    air32,
+    air64,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Target CPU or GPU instruction set architecture.</p>
+<p>Variant declaration order matches the compiler backend's <code>CpuArch</code> table.</p>
+</div>
+<section id="variants">
+  <h3 class="sub-heading">Variants</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="variant-x86_64"><td class="col-name"><code>x86_64</code></td><td class="col-desc">64-bit x86 (AMD64 / Intel 64).</td></tr>
+    <tr id="variant-x86_32"><td class="col-name"><code>x86_32</code></td><td class="col-desc">32-bit x86 (i386 / IA-32).</td></tr>
+    <tr id="variant-aarch64"><td class="col-name"><code>aarch64</code></td><td class="col-desc">64-bit ARM (ARMv8+ little-endian).</td></tr>
+    <tr id="variant-aarch32"><td class="col-name"><code>aarch32</code></td><td class="col-desc">32-bit ARM (ARMv7 / Thumb-2 little-endian).</td></tr>
+    <tr id="variant-riscv64"><td class="col-name"><code>riscv64</code></td><td class="col-desc">64-bit RISC-V.</td></tr>
+    <tr id="variant-riscv32"><td class="col-name"><code>riscv32</code></td><td class="col-desc">32-bit RISC-V.</td></tr>
+    <tr id="variant-mips64"><td class="col-name"><code>mips64</code></td><td class="col-desc">64-bit MIPS.</td></tr>
+    <tr id="variant-mips32"><td class="col-name"><code>mips32</code></td><td class="col-desc">32-bit MIPS.</td></tr>
+    <tr id="variant-ppc64"><td class="col-name"><code>ppc64</code></td><td class="col-desc">64-bit PowerPC.</td></tr>
+    <tr id="variant-ppc32"><td class="col-name"><code>ppc32</code></td><td class="col-desc">32-bit PowerPC.</td></tr>
+    <tr id="variant-wasm32"><td class="col-name"><code>wasm32</code></td><td class="col-desc">32-bit WebAssembly.</td></tr>
+    <tr id="variant-wasm64"><td class="col-name"><code>wasm64</code></td><td class="col-desc">64-bit WebAssembly (memory64).</td></tr>
+    <tr id="variant-unknown"><td class="col-name"><code>unknown</code></td><td class="col-desc">Unrecognized or unspecified architecture.</td></tr>
+    <tr id="variant-sparc32"><td class="col-name"><code>sparc32</code></td><td class="col-desc">32-bit SPARC.</td></tr>
+    <tr id="variant-sparc64"><td class="col-name"><code>sparc64</code></td><td class="col-desc">64-bit SPARC.</td></tr>
+    <tr id="variant-systemZ"><td class="col-name"><code>systemZ</code></td><td class="col-desc">IBM SystemZ (s390x).</td></tr>
+    <tr id="variant-avr"><td class="col-name"><code>avr</code></td><td class="col-desc">8-bit Atmel AVR microcontroller.</td></tr>
+    <tr id="variant-msp430"><td class="col-name"><code>msp430</code></td><td class="col-desc">16-bit TI MSP430 microcontroller.</td></tr>
+    <tr id="variant-hexagon"><td class="col-name"><code>hexagon</code></td><td class="col-desc">Qualcomm Hexagon DSP.</td></tr>
+    <tr id="variant-bpf"><td class="col-name"><code>bpf</code></td><td class="col-desc">Linux eBPF virtual machine.</td></tr>
+    <tr id="variant-lanai"><td class="col-name"><code>lanai</code></td><td class="col-desc">Lanai processor.</td></tr>
+    <tr id="variant-xcore"><td class="col-name"><code>xcore</code></td><td class="col-desc">XMOS XCore.</td></tr>
+    <tr id="variant-ve"><td class="col-name"><code>ve</code></td><td class="col-desc">NEC SX-Aurora Vector Engine.</td></tr>
+    <tr id="variant-loongArch32"><td class="col-name"><code>loongArch32</code></td><td class="col-desc">32-bit LoongArch.</td></tr>
+    <tr id="variant-loongArch64"><td class="col-name"><code>loongArch64</code></td><td class="col-desc">64-bit LoongArch.</td></tr>
+    <tr id="variant-nvptx32"><td class="col-name"><code>nvptx32</code></td><td class="col-desc">32-bit NVIDIA PTX GPU architecture.</td></tr>
+    <tr id="variant-nvptx64"><td class="col-name"><code>nvptx64</code></td><td class="col-desc">64-bit NVIDIA PTX GPU architecture.</td></tr>
+    <tr id="variant-spirv32"><td class="col-name"><code>spirv32</code></td><td class="col-desc">32-bit SPIR-V GPU architecture.</td></tr>
+    <tr id="variant-spirv64"><td class="col-name"><code>spirv64</code></td><td class="col-desc">64-bit SPIR-V GPU architecture.</td></tr>
+    <tr id="variant-amdgcn"><td class="col-name"><code>amdgcn</code></td><td class="col-desc">AMD GCN / RDNA GPU architecture.</td></tr>
+    <tr id="variant-aarch64Be"><td class="col-name"><code>aarch64Be</code></td><td class="col-desc">64-bit ARM big-endian (<code>aarch64_be</code>).</td></tr>
+    <tr id="variant-aarch32Be"><td class="col-name"><code>aarch32Be</code></td><td class="col-desc">32-bit ARM big-endian (<code>armeb</code>).</td></tr>
+    <tr id="variant-arm64_32"><td class="col-name"><code>arm64_32</code></td><td class="col-desc">64-bit ARM with 32-bit pointers (<code>arm64_32</code>, watchOS).</td></tr>
+    <tr id="variant-air32"><td class="col-name"><code>air32</code></td><td class="col-desc">32-bit Apple Intermediate Representation (Metal GPU).</td></tr>
+    <tr id="variant-air64"><td class="col-name"><code>air64</code></td><td class="col-desc">64-bit Apple Intermediate Representation (Metal GPU).</td></tr>
+  </tbody></table></div>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

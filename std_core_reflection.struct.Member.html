@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.reflection.Member — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_core_reflection.html">core.reflection</a><span class="crumb-sep">/</span><span class="crumb-current">Member</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_core_reflection.html">← std.core.reflection</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Member</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">8</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-name"><span class="nav-link-name">name</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-type"><span class="nav-link-name">type</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-offset"><span class="nav-link-name">offset</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-mode"><span class="nav-link-name">mode</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-isPrivate"><span class="nav-link-name">isPrivate</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-isPinned"><span class="nav-link-name">isPinned</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-isUsing"><span class="nav-link-name">isUsing</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-index"><span class="nav-link-name">index</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">5</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-ident-4458"><span class="nav-link-name">ident</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-ty-4459"><span class="nav-link-name">ty</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-tag-4460"><span class="nav-link-name">tag</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-defaultValue-4461"><span class="nav-link-name">defaultValue</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-doc-4462"><span class="nav-link-name">doc</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.core.reflection</span><span class="nav-group-count">18</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_core_reflection.enum.ParamMode.html"><span class="nav-link-name">ParamMode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_reflection.enum.TypeKind.html"><span class="nav-link-name">TypeKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_reflection.struct.TypeFlags.html"><span class="nav-link-name">TypeFlags</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_reflection.struct.TypeInfo.html"><span class="nav-link-name">TypeInfo</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_reflection.struct.IntRangeInfo.html"><span class="nav-link-name">IntRangeInfo</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_reflection.struct.ArrayInfo.html"><span class="nav-link-name">ArrayInfo</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_core_reflection.struct.Member.html"><span class="nav-link-name">Member</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_reflection.struct.RecordInfo.html"><span class="nav-link-name">RecordInfo</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_reflection.enum.EnumLayoutKind.html"><span class="nav-link-name">EnumLayoutKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_reflection.struct.Variant.html"><span class="nav-link-name">Variant</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_reflection.struct.NicheInfo.html"><span class="nav-link-name">NicheInfo</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_reflection.struct.VariantsInfo.html"><span class="nav-link-name">VariantsInfo</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_reflection.struct.Param.html"><span class="nav-link-name">Param</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_reflection.struct.FunctionInfo.html"><span class="nav-link-name">FunctionInfo</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_reflection.enum.TypeDetail.html"><span class="nav-link-name">TypeDetail</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_reflection.struct.VTableHeader.html"><span class="nav-link-name">VTableHeader</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_reflection.html#fn-typeInfo-4449"><span class="nav-link-name">typeInfo</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_reflection.html#fn-EnumRaw-4468"><span class="nav-link-name">EnumRaw</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_core_reflection.html">std.core.reflection</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Member</code></h1><a class="src-link" href="src/std_core_reflection.html#L249-L266" title="Jump to source (L249)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Member</span> :: <span class="tok-kw">struct</span> {
+    name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    <span class="tok-kw">type</span>: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_core_reflection.struct.TypeInfo.html">TypeInfo</a>),
+    offset: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    mode: <a class="tok-type tok-link" href="std_core_reflection.enum.ParamMode.html">ParamMode</a>,
+    isPrivate: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>,
+    isPinned: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>,
+    isUsing: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>,
+    index: <span class="tok-type">u32</span>,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Reflected descriptor of a <code>struct</code>, <code>union</code>, or <code>tuple</code> field.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-text">Point :: struct { x: i32, y: i32 }
+
+// the `.record(r)` arm for `Point`
+for m in r.members {
+    m.name                       // &quot;x&quot;, then &quot;y&quot;
+    m.offset                     // 0, then 4
+    unsafe { m.type.* }.size     // 4
+    unsafe { m.type.asType() }   // i32, at compile time
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="field-name"><td class="col-name"><code>name</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></td><td class="col-desc">Field name (or positional index <code>&quot;0&quot;</code>, <code>&quot;1&quot;</code>, … for unnamed tuples).</td></tr>
+    <tr id="field-type"><td class="col-name"><code>type</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_core_reflection.struct.TypeInfo.html">TypeInfo</a>)</code></td><td class="col-desc">Field type descriptor.</td></tr>
+    <tr id="field-offset"><td class="col-name"><code>offset</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></td><td class="col-desc">Byte offset from the start of the enclosing record.</td></tr>
+    <tr id="field-mode"><td class="col-name"><code>mode</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_reflection.enum.ParamMode.html">ParamMode</a></code></td><td class="col-desc">Passing mode (<code>in</code> / <code>inout</code> for borrowed fields, <code>move</code> for owned embedded fields).</td></tr>
+    <tr id="field-isPrivate"><td class="col-name"><code>isPrivate</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">Field is private to its file or package.</td></tr>
+    <tr id="field-isPinned"><td class="col-name"><code>isPinned</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">Field is address-pinned.</td></tr>
+    <tr id="field-isUsing"><td class="col-name"><code>isUsing</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">Field is declared with <code>using</code> (promoted / embedded into the enclosing record's namespace).</td></tr>
+    <tr id="field-index"><td class="col-name"><code>index</code></td><td class="col-type"><code><span class="tok-type">u32</span></code></td><td class="col-desc">Position in <code>RecordInfo.members</code> (a tuple's element number).</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-4457">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Member</span></code><a class="anchor-link" href="#extend-4457" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-ident-4458">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>ident</code><a class="anchor-link" href="#fn-ident-4458" aria-label="Link to ident">#</a></h4><a class="src-link" href="src/std_core_reflection.html#L555-L556" title="Jump to source (L555)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">ident</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_syntax.struct.Ident.html">Ident</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns this field's interned compile-time <a href="std_core_syntax.struct.Ident.html"><code>Ident</code></a> for <code>#insert(...)</code> splicing.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-ty-4459">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>ty</code><a class="anchor-link" href="#fn-ty-4459" aria-label="Link to ty">#</a></h4><a class="src-link" href="src/std_core_reflection.html#L559-L560" title="Jump to source (L559)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">ty</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-kw">type</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>This field's type as a compile-time <code>type</code> (<code>type</code> as a value, where <a href="#field-type"><code>Member.type</code></a> is its descriptor).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-tag-4460">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tag</code><a class="anchor-link" href="#fn-tag-4460" aria-label="Link to tag">#</a></h4><a class="src-link" href="src/std_core_reflection.html#L571-L572" title="Jump to source (L571)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tag</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, t: <a class="tok-type tok-link" href="std_core_meta.struct.Tag.html">Tag</a>(<span class="tok-type">$T</span>)) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>What the field's <code>#[t(...)]</code> mark says, or <code>.none</code> if it isn't marked with <code>t</code>. At compile time only.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-text">#for m in r.members {
+    o :: #run m.tag(opt)          // Option(Opt)
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-defaultValue-4461">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>defaultValue</code><a class="anchor-link" href="#fn-defaultValue-4461" aria-label="Link to defaultValue">#</a></h4><a class="src-link" href="src/std_core_reflection.html#L576-L577" title="Jump to source (L576)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">defaultValue</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, <span class="tok-type">$F</span>: <span class="tok-kw">type</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">F</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The value the field is declared to have when none is given (<code>jobs: u32 = 4</code>), of the field's type <code>F</code>. At compile time only.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-doc-4462">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>doc</code><a class="anchor-link" href="#fn-doc-4462" aria-label="Link to doc">#</a></h4><a class="src-link" href="src/std_core_reflection.html#L580-L581" title="Jump to source (L580)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">doc</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The field's <code>///</code> comment, empty if it has none. At compile time only.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

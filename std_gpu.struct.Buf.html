@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.gpu.Buf — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_gpu.html">gpu</a><span class="crumb-sep">/</span><span class="crumb-current">Buf</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_gpu.html">← std.gpu</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Buf</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">10</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-alloc-6688"><span class="nav-link-name">alloc</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fromSlice-6689"><span class="nav-link-name">fromSlice</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-len-6690"><span class="nav-link-name">len</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isEmpty-6691"><span class="nav-link-name">isEmpty</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-asPtr-6692"><span class="nav-link-name">asPtr</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-asSlice-6693"><span class="nav-link-name">asSlice</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-slice-6694"><span class="nav-link-name">slice</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-upload-6695"><span class="nav-link-name">upload</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-download-6696"><span class="nav-link-name">download</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-drop-6697"><span class="nav-link-name">drop</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.gpu</span><span class="nav-group-count">64</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_gpu.enum.Backend.html"><span class="nav-link-name">Backend</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-target-6657"><span class="nav-link-name">target</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-supports-6658"><span class="nav-link-name">supports</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.enum.DeviceKind.html"><span class="nav-link-name">DeviceKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gpu.struct.Device.html"><span class="nav-link-name">Device</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gpu.struct.DeviceInfo.html"><span class="nav-link-name">DeviceInfo</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-deviceCount-6666"><span class="nav-link-name">deviceCount</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-available-6667"><span class="nav-link-name">available</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-device-6668"><span class="nav-link-name">device</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-defaultDevice-6669"><span class="nav-link-name">defaultDevice</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.struct.Stream.html"><span class="nav-link-name">Stream</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gpu.struct.Token.html"><span class="nav-link-name">Token</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-waitOn-6681"><span class="nav-link-name">waitOn</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-waitAll-6682"><span class="nav-link-name">waitAll</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-wait-6683"><span class="nav-link-name">wait</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-beginBatch-6684"><span class="nav-link-name">beginBatch</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-endBatch-6685"><span class="nav-link-name">endBatch</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link is-current" href="std_gpu.struct.Buf.html"><span class="nav-link-name">Buf</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-launch-6698"><span class="nav-link-name">launch</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-launch-6699"><span class="nav-link-name">launch</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-launch-6700"><span class="nav-link-name">launch</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-launch-6701"><span class="nav-link-name">launch</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-launchAsync-6702"><span class="nav-link-name">launchAsync</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-launchAsync-6703"><span class="nav-link-name">launchAsync</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-launchAsync-6704"><span class="nav-link-name">launchAsync</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-launchAsync-6705"><span class="nav-link-name">launchAsync</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-run-6706"><span class="nav-link-name">run</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-threadId-6707"><span class="nav-link-name">threadId</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-threadId-6708"><span class="nav-link-name">threadId</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-threadId-6709"><span class="nav-link-name">threadId</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-blockId-6710"><span class="nav-link-name">blockId</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-blockId-6711"><span class="nav-link-name">blockId</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-blockId-6712"><span class="nav-link-name">blockId</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-blockDim-6713"><span class="nav-link-name">blockDim</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-blockDim-6714"><span class="nav-link-name">blockDim</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-blockDim-6715"><span class="nav-link-name">blockDim</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-gridDim-6716"><span class="nav-link-name">gridDim</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-gridDim-6717"><span class="nav-link-name">gridDim</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-gridDim-6718"><span class="nav-link-name">gridDim</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-globalId-6719"><span class="nav-link-name">globalId</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-globalId-6720"><span class="nav-link-name">globalId</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-globalId-6721"><span class="nav-link-name">globalId</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-shared-6722"><span class="nav-link-name">shared</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-barrier-6723"><span class="nav-link-name">barrier</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-allReduce-6724"><span class="nav-link-name">allReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-allReduce-6725"><span class="nav-link-name">allReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-allReduce-6726"><span class="nav-link-name">allReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-allReduce-6727"><span class="nav-link-name">allReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-allReduce-6728"><span class="nav-link-name">allReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-allReduce-6729"><span class="nav-link-name">allReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-allReduce-6730"><span class="nav-link-name">allReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-subgroupReduce-6731"><span class="nav-link-name">subgroupReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-subgroupReduce-6732"><span class="nav-link-name">subgroupReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-subgroupReduce-6733"><span class="nav-link-name">subgroupReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-subgroupReduce-6734"><span class="nav-link-name">subgroupReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-subgroupReduce-6735"><span class="nav-link-name">subgroupReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-subgroupReduce-6736"><span class="nav-link-name">subgroupReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-subgroupReduce-6737"><span class="nav-link-name">subgroupReduce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-shuffle-6738"><span class="nav-link-name">shuffle</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-shuffle-6739"><span class="nav-link-name">shuffle</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-shuffle-6740"><span class="nav-link-name">shuffle</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-shuffle-6741"><span class="nav-link-name">shuffle</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-mma-6742"><span class="nav-link-name">mma</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html#fn-matmulMpp-6743"><span class="nav-link-name">matmulMpp</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_gpu.html">std.gpu</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Buf</code> <span class="badge" data-badge="info">@drop</span></h1><a class="src-link" href="src/std_gpu.html#L647-L652" title="Jump to source (L647)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Buf</span> :: <span class="tok-kw">struct</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Owned buffer allocated for GPU kernel access.</p>
+<p>Backing memory is allocated with <code>gpu.alloc</code> (or <code>.none</code> for zero-length buffers) and freed automatically via <code>gpu.dealloc</code> when dropped.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">gpu</span> :: <span class="tok-kw">use</span> std.gpu
+
+<span class="tok-fn">addOne</span> :: <span class="tok-kw">fn</span>(host: <span class="tok-kw">in</span> []<span class="tok-type">i32</span>, dst: <span class="tok-kw">inout</span> []<span class="tok-type">i32</span>) {
+    dev := gpu.<span class="tok-type">Buf</span>(<span class="tok-type">i32</span>).fromSlice(host)
+    s := dev.asSlice()
+    gpu.launch(blocks = <span class="tok-num">1</span>, threads = dev.len()) {
+        i := gpu.globalId(.x)
+        <span class="tok-kw">if</span> i &lt; s.len() {
+            s[i] = s[i] + <span class="tok-num">1</span>
+        }
+    }
+    dev.download(&amp;dst)
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-6687">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Buf</span>(<span class="tok-type">$T</span>)</code><a class="anchor-link" href="#extend-6687" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-alloc-6688">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>alloc</code><a class="anchor-link" href="#fn-alloc-6688" aria-label="Link to alloc">#</a></h4><a class="src-link" href="src/std_gpu.html#L656-L667" title="Jump to source (L656)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">alloc</span> :: <span class="tok-kw">fn</span>(len: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Allocates a zero-initialized GPU buffer for <code>len</code> elements of <code>T</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fromSlice-6689">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromSlice</code><a class="anchor-link" href="#fn-fromSlice-6689" aria-label="Link to fromSlice">#</a></h4><a class="src-link" href="src/std_gpu.html#L670-L675" title="Jump to source (L670)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromSlice</span> :: <span class="tok-kw">fn</span>(src: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>)) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Allocates a GPU buffer of <code>src.len()</code> elements and copies <code>src</code> into it.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-len-6690">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>len</code><a class="anchor-link" href="#fn-len-6690" aria-label="Link to len">#</a></h4><a class="src-link" href="src/std_gpu.html#L678-L679" title="Jump to source (L678)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">len</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the number of elements in this buffer.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isEmpty-6691">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isEmpty</code><a class="anchor-link" href="#fn-isEmpty-6691" aria-label="Link to isEmpty">#</a></h4><a class="src-link" href="src/std_gpu.html#L682-L683" title="Jump to source (L682)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isEmpty</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if this buffer has length <code>0</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-asPtr-6692">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asPtr</code><a class="anchor-link" href="#fn-asPtr-6692" aria-label="Link to asPtr">#</a></h4><a class="src-link" href="src/std_gpu.html#L686-L690" title="Jump to source (L686)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asPtr</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the raw pointer to the buffer's first element, or a dangling pointer when empty.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-asSlice-6693">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asSlice</code><a class="anchor-link" href="#fn-asSlice-6693" aria-label="Link to asSlice">#</a></h4><a class="src-link" href="src/std_gpu.html#L693-L697" title="Jump to source (L693)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asSlice</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Borrows this buffer as a typed <a href="std_core_slice.struct.Slice.html"><code>Slice</code></a> for kernel access.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-slice-6694">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>slice</code><a class="anchor-link" href="#fn-slice-6694" aria-label="Link to slice">#</a></h4><a class="src-link" href="src/std_gpu.html#L700-L701" title="Jump to source (L700)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">slice</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, start: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, end: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Borrows a sub-range <code>[start, end)</code> of this buffer as a typed <a href="std_core_slice.struct.Slice.html"><code>Slice</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-upload-6695">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>upload</code><a class="anchor-link" href="#fn-upload-6695" aria-label="Link to upload">#</a></h4><a class="src-link" href="src/std_gpu.html#L704-L713" title="Jump to source (L704)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">upload</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, src: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Copies elements from <code>src</code> into this GPU buffer (lengths must match).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-download-6696">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>download</code><a class="anchor-link" href="#fn-download-6696" aria-label="Link to download">#</a></h4><a class="src-link" href="src/std_gpu.html#L716-L725" title="Jump to source (L716)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">download</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, dst: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Copies elements from this GPU buffer into <code>dst</code> (lengths must match).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-drop-6697">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>drop</code> <span class="badge" data-badge="info">@drop</span><a class="anchor-link" href="#fn-drop-6697" aria-label="Link to drop">#</a></h4><a class="src-link" href="src/std_gpu.html#L728-L736" title="Jump to source (L728)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@drop</span>
+<span class="tok-fn">drop</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Frees the underlying GPU allocation when non-empty.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

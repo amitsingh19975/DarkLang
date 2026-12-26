@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Affine maps and sets — IR reference</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-book">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="irref.html">IR reference</a><span class="crumb-sep">/</span><span class="crumb-current">Affine maps and sets</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><a href="ir.html">The IR guide</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="ir-getting-started.html"><span class="nav-link-name">Getting started with DIL</span></a></li>
+    <li><a class="nav-link" href="ir-syntax.html"><span class="nav-link-name">The two syntaxes</span></a></li>
+    <li><a class="nav-link" href="ir-values-and-types.html"><span class="nav-link-name">Values and types</span></a></li>
+    <li><a class="nav-link" href="ir-control-flow.html"><span class="nav-link-name">Control flow</span></a></li>
+    <li><a class="nav-link" href="ir-memory.html"><span class="nav-link-name">Memory</span></a></li>
+    <li><a class="nav-link" href="ir-attributes.html"><span class="nav-link-name">Attributes with a meaning</span></a></li>
+    <li><a class="nav-link" href="ir-passes.html"><span class="nav-link-name">Passes and pipelines</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="irref.html">IR reference</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="irref-overview.html"><span class="nav-link-name">DIL language reference</span></a></li>
+    <li><a class="nav-link" href="irref-lexical.html"><span class="nav-link-name">Lexical structure</span></a></li>
+    <li><a class="nav-link" href="irref-types.html"><span class="nav-link-name">Types</span></a></li>
+    <li><a class="nav-link" href="irref-attributes.html"><span class="nav-link-name">Attributes</span></a></li>
+    <li><a class="nav-link" href="irref-aliases.html"><span class="nav-link-name">Aliases</span></a></li>
+    <li><a class="nav-link" href="irref-operations.html"><span class="nav-link-name">Operations</span></a></li>
+    <li><a class="nav-link" href="irref-grammar.html"><span class="nav-link-name">Grammar</span></a></li>
+    <li><a class="nav-link is-active" href="irref-affine.html"><span class="nav-link-name">Affine maps and sets</span></a></li>
+    <li><a class="nav-link" href="irref-panics.html"><span class="nav-link-name">Panics, format strings and capture tables</span></a></li>
+    <li><a class="nav-link" href="irref-generics.html"><span class="nav-link-name">Generics (rewrite)</span></a></li>
+    <li><a class="nav-link" href="irref-asm.html"><span class="nav-link-name">Inline assembly</span></a></li>
+    <li><a class="nav-link" href="irref-gpu.html"><span class="nav-link-name">GPU kernels</span></a></li>
+    <li><a class="nav-link" href="irref-stdlib.html"><span class="nav-link-name">The first dialects: <code>arith</code> and <code>func</code></span></a></li>
+    <li><a class="nav-link" href="irref-verify.html"><span class="nav-link-name">Checking and the standard pipeline</span></a></li>
+    <li><a class="nav-link" href="irref-verification.html"><span class="nav-link-name">Verification (design; phases 0 to 2 built, phase 3 started)</span></a></li>
+    <li><a class="nav-link" href="irref-declarative.html"><span class="nav-link-name">Declarative op descriptions</span></a></li>
+    <li><a class="nav-link" href="irref-dialects.html"><span class="nav-link-name">Writing a dialect</span></a></li>
+    <li><a class="nav-link" href="irref-builder.html"><span class="nav-link-name">The builder</span></a></li>
+    <li><a class="nav-link" href="irref-converter.html"><span class="nav-link-name">From text to IR: the converter</span></a></li>
+    <li><a class="nav-link" href="irref-recovery.html"><span class="nav-link-name">Error recovery</span></a></li>
+    <li><a class="nav-link" href="irref-testing.html"><span class="nav-link-name">Testing</span></a></li>
+    <li><a class="nav-link" href="irref-vm.html"><span class="nav-link-name">The VM</span></a></li>
+    <li><a class="nav-link" href="irref-jit.html"><span class="nav-link-name">The JIT</span></a></li>
+    <li><a class="nav-link" href="irref-differences.html"><span class="nav-link-name">Differences from MLIR, planned work, limits</span></a></li>
+    <li><a class="nav-link" href="irref-leftovers.html"><span class="nav-link-name">Leftovers: known limitations and caveats</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="ops.html">IR operations</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="op-acc.html"><span class="nav-link-name">acc</span></a></li>
+    <li><a class="nav-link" href="op-affine.html"><span class="nav-link-name">affine</span></a></li>
+    <li><a class="nav-link" href="op-amdgpu.html"><span class="nav-link-name">amdgpu</span></a></li>
+    <li><a class="nav-link" href="op-arith.html"><span class="nav-link-name">arith</span></a></li>
+    <li><a class="nav-link" href="op-arm_neon.html"><span class="nav-link-name">arm_neon</span></a></li>
+    <li><a class="nav-link" href="op-arm_sme.html"><span class="nav-link-name">arm_sme</span></a></li>
+    <li><a class="nav-link" href="op-arm_sve.html"><span class="nav-link-name">arm_sve</span></a></li>
+    <li><a class="nav-link" href="op-array.html"><span class="nav-link-name">array</span></a></li>
+    <li><a class="nav-link" href="op-asm.html"><span class="nav-link-name">asm</span></a></li>
+    <li><a class="nav-link" href="op-async.html"><span class="nav-link-name">async</span></a></li>
+    <li><a class="nav-link" href="op-bufferization.html"><span class="nav-link-name">bufferization</span></a></li>
+    <li><a class="nav-link" href="op-builtin.html"><span class="nav-link-name">builtin</span></a></li>
+    <li><a class="nav-link" href="op-cf.html"><span class="nav-link-name">cf</span></a></li>
+    <li><a class="nav-link" href="op-complex.html"><span class="nav-link-name">complex</span></a></li>
+    <li><a class="nav-link" href="op-contract.html"><span class="nav-link-name">contract</span></a></li>
+    <li><a class="nav-link" href="op-coro.html"><span class="nav-link-name">coro</span></a></li>
+    <li><a class="nav-link" href="op-dyn.html"><span class="nav-link-name">dyn</span></a></li>
+    <li><a class="nav-link" href="op-emitc.html"><span class="nav-link-name">emitc</span></a></li>
+    <li><a class="nav-link" href="op-func.html"><span class="nav-link-name">func</span></a></li>
+    <li><a class="nav-link" href="op-gen.html"><span class="nav-link-name">gen</span></a></li>
+    <li><a class="nav-link" href="op-gpu.html"><span class="nav-link-name">gpu</span></a></li>
+    <li><a class="nav-link" href="op-index.html"><span class="nav-link-name">index</span></a></li>
+    <li><a class="nav-link" href="op-irdl.html"><span class="nav-link-name">irdl</span></a></li>
+    <li><a class="nav-link" href="op-layout.html"><span class="nav-link-name">layout</span></a></li>
+    <li><a class="nav-link" href="op-linalg.html"><span class="nav-link-name">linalg</span></a></li>
+    <li><a class="nav-link" href="op-llvm.html"><span class="nav-link-name">llvm</span></a></li>
+    <li><a class="nav-link" href="op-math.html"><span class="nav-link-name">math</span></a></li>
+    <li><a class="nav-link" href="op-memref.html"><span class="nav-link-name">memref</span></a></li>
+    <li><a class="nav-link" href="op-mpi.html"><span class="nav-link-name">mpi</span></a></li>
+    <li><a class="nav-link" href="op-nvgpu.html"><span class="nav-link-name">nvgpu</span></a></li>
+    <li><a class="nav-link" href="op-nvvm.html"><span class="nav-link-name">nvvm</span></a></li>
+    <li><a class="nav-link" href="op-omp.html"><span class="nav-link-name">omp</span></a></li>
+    <li><a class="nav-link" href="op-pdl.html"><span class="nav-link-name">pdl</span></a></li>
+    <li><a class="nav-link" href="op-pdl_interp.html"><span class="nav-link-name">pdl_interp</span></a></li>
+    <li><a class="nav-link" href="op-quant.html"><span class="nav-link-name">quant</span></a></li>
+    <li><a class="nav-link" href="op-rewrite.html"><span class="nav-link-name">rewrite</span></a></li>
+    <li><a class="nav-link" href="op-rocdl.html"><span class="nav-link-name">rocdl</span></a></li>
+    <li><a class="nav-link" href="op-scf.html"><span class="nav-link-name">scf</span></a></li>
+    <li><a class="nav-link" href="op-shape.html"><span class="nav-link-name">shape</span></a></li>
+    <li><a class="nav-link" href="op-shard.html"><span class="nav-link-name">shard</span></a></li>
+    <li><a class="nav-link" href="op-smt.html"><span class="nav-link-name">smt</span></a></li>
+    <li><a class="nav-link" href="op-sparse_tensor.html"><span class="nav-link-name">sparse_tensor</span></a></li>
+    <li><a class="nav-link" href="op-spirv.html"><span class="nav-link-name">spirv</span></a></li>
+    <li><a class="nav-link" href="op-struct.html"><span class="nav-link-name">struct</span></a></li>
+    <li><a class="nav-link" href="op-target.html"><span class="nav-link-name">target</span></a></li>
+    <li><a class="nav-link" href="op-tensor.html"><span class="nav-link-name">tensor</span></a></li>
+    <li><a class="nav-link" href="op-tosa.html"><span class="nav-link-name">tosa</span></a></li>
+    <li><a class="nav-link" href="op-transform.html"><span class="nav-link-name">transform</span></a></li>
+    <li><a class="nav-link" href="op-type.html"><span class="nav-link-name">type</span></a></li>
+    <li><a class="nav-link" href="op-ub.html"><span class="nav-link-name">ub</span></a></li>
+    <li><a class="nav-link" href="op-vcix.html"><span class="nav-link-name">vcix</span></a></li>
+    <li><a class="nav-link" href="op-vector.html"><span class="nav-link-name">vector</span></a></li>
+    <li><a class="nav-link" href="op-wasmssa.html"><span class="nav-link-name">wasmssa</span></a></li>
+    <li><a class="nav-link" href="op-x86.html"><span class="nav-link-name">x86</span></a></li>
+    <li><a class="nav-link" href="op-xegpu.html"><span class="nav-link-name">xegpu</span></a></li>
+    <li><a class="nav-link" href="op-xevm.html"><span class="nav-link-name">xevm</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="book.html">The language →</a></div>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">IR reference</div>
+<h1>Affine maps and sets</h1>
+<p>Affine attributes belong to the <code>affine</code> dialect, which parses its own syntax.</p>
+<div class="code-wrap"><pre><code class="lang-text">#affine.map&lt;(d0, d1)[s0] -&gt; (d0 + s0, d1 floordiv 2)&gt;
+#affine.set&lt;(d0)[s0] : (d0 - 5 &gt;= 0, s0 - d0 == 0)&gt;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="syntax">Syntax</h2>
+<div class="code-wrap"><pre><code class="lang-text">map  ::= '(' dims ')' [ '[' symbols ']' ] '-&gt;' '(' expr, ... ')'
+set  ::= '(' dims ')' [ '[' symbols ']' ] ':' '(' constraint, ... ')'
+dims, symbols ::= name, ...             any identifiers: (i, j)[n] -&gt; (i + n)
+constraint ::= expr ('&gt;=' | '&lt;=' | '==') expr</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Names in the signature are arbitrary and are numbered by position (<code>d0</code>, <code>s0</code>) when printed. Results are always parenthesised. <code>==</code> is written with two <code>=</code> tokens.</p>
+<h2 class="book-heading" id="expressions">Expressions</h2>
+<p>Operators, loosest to tightest, all left associative:</p>
+<div class="table-wrap"><table><thead><tr><th>Level</th><th>Operators</th></tr></thead><tbody>
+<tr><td>1</td><td><code>+</code> <code>-</code></td></tr>
+<tr><td>2</td><td><code>*</code> <code>floordiv</code> <code>ceildiv</code> <code>mod</code></td></tr>
+<tr><td>3</td><td>unary <code>-</code></td></tr>
+</tbody></table></div>
+<p>Atoms are integers, names and parenthesised expressions. The parser is the shared Pratt driver (<code>ExprGrammar</code>, see <a href="irref-dialects.html"><code>dialects</code></a>).</p>
+<h2 class="book-heading" id="semantics-the-store">Semantics (the store)</h2>
+<p>Expressions, maps and sets are hash-consed in <code>AffineStore</code>, reached with <code>ctx.extension::&lt;AffineStore&gt;()</code>. Equal expressions get equal ids.</p>
+<ul>
+  <li><code>floordiv</code> rounds toward negative infinity, <code>ceildiv</code> toward positive, <code>mod</code> is <code>a - b*floordiv(a, b)</code></li>
+</ul>
+<p>(never negative for a positive divisor).</p>
+<ul>
+  <li>Multiplication needs one operand free of dimensions (symbolic or constant); the divisor of</li>
+</ul>
+<p><code>floordiv</code>/<code>ceildiv</code>/<code>mod</code> must be symbolic or a <strong>positive</strong> constant.</p>
+<ul>
+  <li>Errors: non-affine product, dimensional divisor, non-positive constant divisor, overflow,</li>
+</ul>
+<p>out-of-range dimension or symbol, constraint/flag count mismatch.</p>
+<h2 class="book-heading" id="simplification">Simplification</h2>
+<p>The builders canonicalise as they build:</p>
+<ul>
+  <li>constants fold; <code>x + 0</code>, <code>x * 1</code> and <code>x * 0</code> reduce;</li>
+  <li>the constant moves to the right: <code>3 + d0</code> is <code>d0 + 3</code>; <code>(x + c1) + c2</code> is <code>x + (c1 + c2)</code>;</li>
+</ul>
+<p><code>(x + c) + y</code> is <code>(x + y) + c</code>;</p>
+<ul>
+  <li><code>x + x</code> is <code>x * 2</code>; <code>(x * a) * b</code> is <code>x * (a*b)</code>;</li>
+  <li><code>(x * c) floordiv d</code> is <code>x * (c/d)</code> when <code>d</code> divides <code>c</code> (same for <code>ceildiv</code>);</li>
+  <li><code>(x floordiv a) floordiv b</code> is <code>x floordiv (a*b)</code>; the same for <code>ceildiv</code>;</li>
+  <li><code>(x * c) mod d</code> is <code>0</code> when <code>d</code> divides <code>c</code>; <code>(x mod a) mod b</code> is <code>x mod b</code> when <code>b</code> divides <code>a</code>.</li>
+</ul>
+<p>A property test checks that simplified expressions evaluate like the unsimplified ones.</p>
+<h2 class="book-heading" id="printing">Printing</h2>
+<p><code>store.display_map(id)</code> prints <code>affine.map&lt;...&gt;</code> (the body of the attribute; write <code>#</code> in front in source). Sums with a negative term print as a subtraction (<code>d0 - s0 * 2</code>); a constraint <code>l &lt;= r</code> is stored as <code>r - l &gt;= 0</code> and prints that way.</p>
+<h2 class="book-heading" id="cst-to-store">CST to store</h2>
+<p><code>elaborate_attr(cst, buf, store, attr_value) -&gt; AffineAttr</code> turns a parsed literal into ids. It resolves the signature names, builds the expressions with the simplifying builders, normalises constraints, and reports unknown or duplicate names, bad numbers and every <code>AffineError</code>, each with the token that caused it. <code>eval_map</code> and <code>set_contains</code> evaluate a map or set at concrete points.</p>
+<p>Nothing calls it yet: it is for the CST -&gt; IR converter. See <a href="irref-differences.html"><code>differences</code></a> for the discussion of building ids during parsing instead.</p>
+<h2 class="book-heading" id="subscripts">Subscripts</h2>
+<p><code>affine.load</code>, <code>affine.store</code>, <code>affine.vector_load</code>, <code>affine.vector_store</code> and <code>affine.prefetch</code> take their indices as MLIR writes them, as expressions over values in <code>[ ]</code>, or with the map written out (<code>, #affine.map&lt;…&gt;(%dims)[%symbols]</code>):</p>
+<div class="code-wrap"><pre><code class="lang-dil">%x = <span class="tok-kw">affine.load</span> %m[%i + <span class="tok-num">1</span>, %j * <span class="tok-num">2</span>] : <span class="tok-type">memref</span>&lt;?x?xf32&gt;
+<span class="tok-kw">affine.store</span> %x, %m[symbol(%n) + %i, <span class="tok-num">0</span>] : <span class="tok-type">memref</span>&lt;?x?xf32&gt;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>A value is a dimension of the map, numbered in the order they first appear; <code>symbol(%n)</code> is a symbol. The operators are <code>+</code>, <code>-</code>, <code>*</code> (one side a constant), <code>floordiv</code>, <code>ceildiv</code>, <code>mod</code> and unary <code>-</code>. The text prints back as the map and its operands. A product of two values is not affine and is refused, and the number of expressions is the rank of the memref.</p>
+<h2 class="book-heading" id="loop-transformations">Loop transformations</h2>
+<p><code>affine-loop-fusion</code>, <code>affine-loop-interchange</code>, <code>affine-loop-tile</code>, <code>affine-loop-unroll</code> (and <code>affine-loop-fission</code>, which undoes fusion and is not run by default) cut and order loops for the cache. No standard pipeline runs them (MLIR optimizes); run them by name with <code>--pipeline</code>, while the loops are still <code>affine.for</code>. A dependence analysis (<code>passes/affine_opt.rs</code>) decides what is legal: for two accesses to one memref it finds, a subscript at a time, the distance of each loop (exact when a loop variable has one coefficient on both sides, *any* otherwise), and a transformation that would run a dependence backwards, or that depends on one of unknown distance, is not done.</p>
+<ul>
+  <li><strong>Fusion</strong> joins adjacent loops over one range when no iteration of the second needs what a later iteration of the first writes.</li>
+  <li><strong>Fission</strong> gives each group of statements that share no value a loop of its own, when no dependence runs from a later iteration of a</li>
+</ul>
+<p>later statement to an earlier one.</p>
+<ul>
+  <li><strong>Interchange</strong> puts the loop that walks the last subscript innermost (stride 1) in a perfect nest of constant bounds, when every</li>
+</ul>
+<p>dependence still goes forward.</p>
+<ul>
+  <li><strong>Tiling</strong> cuts a perfect nest whose loops can be taken in any order (every distance <code>&gt;= 0</code>) into tiles, with a loop of tiles</li>
+</ul>
+<p>outermost and the nest inside, its end cut by <code>affine.min</code>. A tile is the side whose three live <code>f32</code> arrays fit the first data cache of the target (<code>TargetSpec::l1_data_bytes</code>): 32 on a 32 KiB cache, 64 on Apple's 128 KiB.</p>
+<ul>
+  <li><strong>Unrolling</strong> writes out a loop of 4 iterations or fewer (each with its own constant); repeats the body of any other innermost</li>
+</ul>
+<p>loop of constant bounds by the largest of 4, 3 or 2 that divides its trip count; and for a long one that nothing divides, by 4 with the iterations left over in a loop after it. A copy reads the variable as <code>iv + k * step</code>, which the analysis reads through.</p>
+<ul>
+  <li><strong>Unroll and jam</strong> (<code>affine-loop-unroll-jam</code>) unrolls the outer loop of a perfect nest by 4 or 2 and fuses the copies of the inner</li>
+</ul>
+<p>loop, unless a dependence goes one outer step on and backwards in the inner loop.</p>
+<ul>
+  <li><strong>Scalar replacement</strong> (<code>affine-scalrep</code>) makes a load of what was stored or loaded a moment ago in the block that value, unless a</li>
+</ul>
+<p>store that may be to the place came between.</p>
+<ul>
+  <li><strong>Skewing</strong> (<code>affine-loop-skew</code>) turns a dependence that goes backwards in the inner loop of a perfect nest into</li>
+</ul>
+<p>a forward one by running the inner loop over <code>j + f * i</code> (the least <code>f</code> up to 4). The inner loop's range then moves with <code>i</code>. <code>affine-loop-tile</code> cuts such a nest over the box that holds it (inner range = <code>affine.max</code>/<code>affine.min</code> of the tile and the moving range); interchange does not handle it. Run skew by hand before tiling.</p>
+<ul>
+  <li><code>layout.cache_size {level = N}</code> is the bytes of cache level N of the target (0 if there is none).</li>
+</ul>
+<p>The target's caches (<code>TargetSpec::cache_levels</code>) are asked of the system for the host (<code>sysctl</code> on macOS, <code>/sys</code> on Linux, <code>GetLogicalProcessorInformation</code> on Windows: compile-checked, never run) and are generic levels for any other target (tuning per target comes later). Main memory is what lies past the last one; storage is not a level.</p>
+<h2 class="book-heading" id="register-tiling">Register tiling</h2>
+<p><code>affine-loop-register-tile</code> is for a nest that gathers into <code>c[i][j]</code> over <code>k</code>, as a matrix product does. Run once per <code>k</code>, such a nest loads and stores <code>c</code> once for every multiply-add, and that traffic limits it. The pass cuts <code>c</code> into blocks of <code>rows</code> by <code>vectors * lanes</code>, loads a block into vector registers, runs the whole of <code>k</code> over it, and stores it:</p>
+<div class="code-wrap"><pre><code class="lang-text">for kk step depth                                        only when `k` is longer than `depth`
+for i step rows
+  for j step vectors * lanes
+    block = vector.load c[i + r][j + v * lanes]          for each r, v
+    for k in kk .. kk + depth                            the block is carried by the loop
+      block = block + splat(a[i + r][k]) * vector.load b[k][j + v * lanes]
+    vector.store block
+the columns, then the rows, that no whole block covers, as they were written</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>It applies when all of these hold:</p>
+<ul>
+  <li>a perfect nest of three loops with constant bounds and unit steps, outermost in the function (any order of <code>i</code>, <code>j</code>, <code>k</code>);</li>
+  <li>one store, to <code>c[i][j]</code>, and one load of <code>c</code>, of the same element;</li>
+  <li>every other load is from another memref, and along <code>j</code> either stays or moves to the next element (<code>j</code> only in its last</li>
+</ul>
+<p>subscript);</p>
+<ul>
+  <li>subscripts are the loop variables themselves or values from outside the nest;</li>
+  <li>the arithmetic is <code>addf</code>, <code>subf</code> and <code>mulf</code> on <code>f32</code> or <code>f64</code>.</li>
+</ul>
+<p>Each element of <code>c</code> still takes its <code>k</code>s in increasing order with the same operations, so the results are the same to the bit, and no fast-math flag is needed. Like the other loop passes it takes two memrefs to be different memory.</p>
+<p>The block follows the target: with 32 vector registers (AArch64, AVX-512) 4 vectors by up to 6 rows, with 16 it is 2 vectors wide; a register is left for each load that walks along <code>j</code> and one for what is broadcast.</p>
+<p><code>depth</code> is half of the closest data cache in lines: a <code>k</code> reads one line of a load that jumps along it (<code>b[k][j]</code>), and those of a cut then stay in the cache from one block to the next. Only <code>k</code> is cut; measured on a matrix product, blocking the columns as well or copying <code>b</code> next to itself added nothing.</p>
+<p>Not done: no vectors narrower than the block's are used for the columns that are left; the pass is not run by <code>shaped-schedule</code>.</p>
+
+      </article>
+      <nav class="prev-next" aria-label="Chapter pagination">
+  <a class="pager-card" href="irref-grammar.html"><span class="pager-dir">← Previous</span><span class="pager-label">Grammar</span></a>
+  <a class="pager-card is-next" href="irref-panics.html"><span class="pager-dir">Next →</span><span class="pager-label">Panics, format strings and capture tables</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#syntax">Syntax</a></li>
+    <li><a class="toc-link" href="#expressions">Expressions</a></li>
+    <li><a class="toc-link" href="#semantics-the-store">Semantics (the store)</a></li>
+    <li><a class="toc-link" href="#simplification">Simplification</a></li>
+    <li><a class="toc-link" href="#printing">Printing</a></li>
+    <li><a class="toc-link" href="#cst-to-store">CST to store</a></li>
+    <li><a class="toc-link" href="#subscripts">Subscripts</a></li>
+    <li><a class="toc-link" href="#loop-transformations">Loop transformations</a></li>
+    <li><a class="toc-link" href="#register-tiling">Register tiling</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

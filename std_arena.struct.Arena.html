@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.arena.Arena — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_arena.html">arena</a><span class="crumb-sep">/</span><span class="crumb-current">Arena</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_arena.html">← std.arena</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Arena</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">8</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-664"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withBacking-665"><span class="nav-link-name">withBacking</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-regionStart-666"><span class="nav-link-name">regionStart</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-regionEnd-667"><span class="nav-link-name">regionEnd</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-reset-668"><span class="nav-link-name">reset</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-usedBytes-669"><span class="nav-link-name">usedBytes</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-capacityBytes-670"><span class="nav-link-name">capacityBytes</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-drop-672"><span class="nav-link-name">drop</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-673"><span class="nav-link-name">Allocator</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.arena</span><span class="nav-group-count">5</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_arena.html#const-DEFAULT_CHUNK_SIZE-658"><span class="nav-link-name">DEFAULT_CHUNK_SIZE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link is-current" href="std_arena.struct.Arena.html"><span class="nav-link-name">Arena</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_arena.struct.FixedBufferArena.html"><span class="nav-link-name">FixedBufferArena</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_arena.html#fn-tempAllocator-691"><span class="nav-link-name">tempAllocator</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_arena.html#fn-tempReset-692"><span class="nav-link-name">tempReset</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_arena.html">std.arena</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Arena</code> <span class="badge" data-badge="info">@drop</span></h1><a class="src-link" href="src/std_arena.html#L69-L78" title="Jump to source (L69)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Arena</span> :: <span class="tok-kw">struct</span> { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Growing bump/scratch allocator backed by another <a href="std_allocator.trait.Allocator.html"><code>Allocator</code></a>.</p>
+<p>Allocations bump a pointer in O(1); <code>free</code> is a no-op (or rewinds the cursor when freeing the most recent allocation), <code>reset</code> rewinds all chunks in O(1) while retaining backing memory for reuse across frames, and <code>@drop</code> releases every backing chunk back to the backing allocator.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-663">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Arena</span></code><a class="anchor-link" href="#extend-663" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-new-664">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-664" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_arena.html#L82-L84" title="Jump to source (L82)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>(chunkSize: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> = <a class="tok-type tok-link" href="std_arena.html#const-DEFAULT_CHUNK_SIZE-658">DEFAULT_CHUNK_SIZE</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates a new <a href="#main-content"><code>Arena</code></a> backed by the current <code>context.allocator</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-withBacking-665">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withBacking</code><a class="anchor-link" href="#fn-withBacking-665" aria-label="Link to withBacking">#</a></h4><a class="src-link" href="src/std_arena.html#L87-L97" title="Jump to source (L87)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withBacking</span> :: <span class="tok-kw">fn</span>(
+    backing: <a class="tok-type tok-link" href="std_core_dyn.struct.Dyn.html">Dyn</a>(<a class="tok-type tok-link" href="std_allocator.trait.Allocator.html">Allocator</a>),
+    chunkSize: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> = <a class="tok-type tok-link" href="std_arena.html#const-DEFAULT_CHUNK_SIZE-658">DEFAULT_CHUNK_SIZE</a>,
+) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates a new <a href="#main-content"><code>Arena</code></a> backed by an explicit <code>backing</code> allocator.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-regionStart-666">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>regionStart</code><a class="anchor-link" href="#fn-regionStart-666" aria-label="Link to regionStart">#</a></h4><a class="src-link" href="src/std_arena.html#L100-L106" title="Jump to source (L100)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">regionStart</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_allocator.struct.ArenaMark.html">ArenaMark</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Saves the arena's current position so temporary allocations can be rolled back with <code>regionEnd</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-regionEnd-667">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>regionEnd</code><a class="anchor-link" href="#fn-regionEnd-667" aria-label="Link to regionEnd">#</a></h4><a class="src-link" href="src/std_arena.html#L109-L122" title="Jump to source (L109)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">regionEnd</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, saved: <a class="tok-type tok-link" href="std_allocator.struct.ArenaMark.html">ArenaMark</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Rewinds the arena back to a previously saved <a href="std_allocator.struct.ArenaMark.html"><code>ArenaMark</code></a>, retaining allocated chunks for reuse.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-reset-668">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>reset</code><a class="anchor-link" href="#fn-reset-668" aria-label="Link to reset">#</a></h4><a class="src-link" href="src/std_arena.html#L125-L133" title="Jump to source (L125)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@loans</span>(end)
+<span class="tok-fn">reset</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Resets the arena to empty in O(1) while retaining allocated backing chunks for zero-syscall reuse.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-usedBytes-669">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>usedBytes</code><a class="anchor-link" href="#fn-usedBytes-669" aria-label="Link to usedBytes">#</a></h4><a class="src-link" href="src/std_arena.html#L136-L144" title="Jump to source (L136)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">usedBytes</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the total number of bytes currently allocated across all chunks.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-capacityBytes-670">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>capacityBytes</code><a class="anchor-link" href="#fn-capacityBytes-670" aria-label="Link to capacityBytes">#</a></h4><a class="src-link" href="src/std_arena.html#L147-L155" title="Jump to source (L147)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">capacityBytes</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the total backing capacity in bytes across all retained chunks.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-drop-672">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>drop</code> <span class="badge" data-badge="info">@drop</span><a class="anchor-link" href="#fn-drop-672" aria-label="Link to drop">#</a></h4><a class="src-link" href="src/std_arena.html#L188-L200" title="Jump to source (L188)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@drop</span>
+<span class="tok-fn">drop</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Releases every backing chunk back to <code>self.backing</code>.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-673">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Arena</span>: <a class="tok-type tok-link" href="std_allocator.trait.Allocator.html">Allocator</a></code> <a class="origin-pill is-trait" href="std_allocator.trait.Allocator.html">trait Allocator</a><a class="anchor-link" href="#extend-673" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-alloc-674">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>alloc</code><a class="anchor-link" href="#fn-alloc-674" aria-label="Link to alloc">#</a></h4><a class="src-link" href="src/std_arena.html#L205-L231" title="Jump to source (L205)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">alloc</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    size: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    align: <span class="tok-type">Align</span>,
+    at: <a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a> = <span class="tok-attr">#loc</span>,
+) -&gt; <span class="tok-kw">move</span> <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>([]<span class="tok-type">u8</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Bumps the active chunk cursor to allocate <code>size</code> bytes aligned to <code>align</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-resize-675">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>resize</code><a class="anchor-link" href="#fn-resize-675" aria-label="Link to resize">#</a></h4><a class="src-link" href="src/std_arena.html#L235-L275" title="Jump to source (L235)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">resize</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    buf: <span class="tok-kw">move</span> []<span class="tok-type">u8</span>,
+    newSize: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    align: <span class="tok-type">Align</span>,
+    at: <a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a> = <span class="tok-attr">#loc</span>,
+) -&gt; <span class="tok-kw">move</span> ([]<span class="tok-type">u8</span>, <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Resizes <code>buf</code> in place when it is the most recent allocation in the active chunk, otherwise allocates a fresh block and copies the prefix.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-free-676">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>free</code><a class="anchor-link" href="#fn-free-676" aria-label="Link to free">#</a></h4><a class="src-link" href="src/std_arena.html#L278-L292" title="Jump to source (L278)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">free</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, buf: <span class="tok-kw">move</span> []<span class="tok-type">u8</span>, align: <span class="tok-type">Align</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Rewinds the active chunk cursor if <code>buf</code> was the most recent allocation; otherwise a no-op.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

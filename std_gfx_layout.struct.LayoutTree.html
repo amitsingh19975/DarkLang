@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.gfx.layout.LayoutTree — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_gfx_layout.html">gfx.layout</a><span class="crumb-sep">/</span><span class="crumb-current">LayoutTree</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_gfx_layout.html">← std.gfx.layout</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>LayoutTree</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-nodes"><span class="nav-link-name">nodes</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-results"><span class="nav-link-name">results</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">8</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-6083"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-clear-6084"><span class="nav-link-name">clear</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-addNode-6085"><span class="nav-link-name">addNode</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-rectOf-6086"><span class="nav-link-name">rectOf</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-contentRectOf-6087"><span class="nav-link-name">contentRectOf</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-scrollSizeOf-6088"><span class="nav-link-name">scrollSizeOf</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-invalidateMeasurements-6089"><span class="nav-link-name">invalidateMeasurements</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-compute-6090"><span class="nav-link-name">compute</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.gfx.layout</span><span class="nav-group-count">15</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_gfx_layout.struct.NodeId.html"><span class="nav-link-name">NodeId</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_layout.enum.Length.html"><span class="nav-link-name">Length</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_layout.enum.DisplayMode.html"><span class="nav-link-name">DisplayMode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_layout.enum.FlexDirection.html"><span class="nav-link-name">FlexDirection</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_layout.enum.FlexWrap.html"><span class="nav-link-name">FlexWrap</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_layout.enum.Align.html"><span class="nav-link-name">Align</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_layout.enum.AlignSelf.html"><span class="nav-link-name">AlignSelf</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_layout.enum.Overflow.html"><span class="nav-link-name">Overflow</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_layout.enum.Justify.html"><span class="nav-link-name">Justify</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_layout.enum.PositionMode.html"><span class="nav-link-name">PositionMode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_layout.struct.LayoutStyle.html"><span class="nav-link-name">LayoutStyle</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_layout.struct.LayoutResult.html"><span class="nav-link-name">LayoutResult</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_layout.trait.Measurer.html"><span class="nav-link-name">Measurer</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_gfx_layout.struct.NoopMeasurer.html"><span class="nav-link-name">NoopMeasurer</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_gfx_layout.struct.LayoutTree.html"><span class="nav-link-name">LayoutTree</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_gfx_layout.html">std.gfx.layout</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>LayoutTree</code></h1><a class="src-link" href="src/std_gfx_layout.html#L219-L222" title="Jump to source (L219)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">LayoutTree</span> :: <span class="tok-kw">struct</span> {
+    nodes: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">NodeRecord</span>) = .new(),
+    results: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_gfx_layout.struct.LayoutResult.html">LayoutResult</a>) = .new(),
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Arena-like flat layout tree. Reuse across frames with <a href="#fn-clear-6084"><code>LayoutTree.clear</code></a> to avoid reallocations.</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th></tr></thead><tbody>
+    <tr id="field-nodes"><td class="col-name"><code>nodes</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">NodeRecord</span>)</code></td></tr>
+    <tr id="field-results"><td class="col-name"><code>results</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_gfx_layout.struct.LayoutResult.html">LayoutResult</a>)</code></td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-6082">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">LayoutTree</span></code><a class="anchor-link" href="#extend-6082" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-new-6083">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-6083" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_gfx_layout.html#L236" title="Jump to source (L236)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates an empty layout tree.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-clear-6084">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>clear</code><a class="anchor-link" href="#fn-clear-6084" aria-label="Link to clear">#</a></h4><a class="src-link" href="src/std_gfx_layout.html#L239-L242" title="Jump to source (L239)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">clear</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Clears all nodes and results while retaining allocated capacity for reuse across frames.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-addNode-6085">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>addNode</code><a class="anchor-link" href="#fn-addNode-6085" aria-label="Link to addNode">#</a></h4><a class="src-link" href="src/std_gfx_layout.html#L245-L280" title="Jump to source (L245)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">addNode</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    parent: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_gfx_layout.struct.NodeId.html">NodeId</a>),
+    style: <a class="tok-type tok-link" href="std_gfx_layout.struct.LayoutStyle.html">LayoutStyle</a>,
+    hasMeasure: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+) -&gt; <a class="tok-type tok-link" href="std_gfx_layout.struct.NodeId.html">NodeId</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Adds a container or leaf node under optional <code>parent</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-rectOf-6086">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>rectOf</code><a class="anchor-link" href="#fn-rectOf-6086" aria-label="Link to rectOf">#</a></h4><a class="src-link" href="src/std_gfx_layout.html#L283" title="Jump to source (L283)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">rectOf</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, id: <a class="tok-type tok-link" href="std_gfx_layout.struct.NodeId.html">NodeId</a>) -&gt; <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the computed border-box <a href="std_core_geom_rect.struct.Rect.html"><code>Rect</code></a> for <code>id</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-contentRectOf-6087">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>contentRectOf</code><a class="anchor-link" href="#fn-contentRectOf-6087" aria-label="Link to contentRectOf">#</a></h4><a class="src-link" href="src/std_gfx_layout.html#L286" title="Jump to source (L286)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">contentRectOf</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, id: <a class="tok-type tok-link" href="std_gfx_layout.struct.NodeId.html">NodeId</a>) -&gt; <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the computed content-box <a href="std_core_geom_rect.struct.Rect.html"><code>Rect</code></a> (after padding) for <code>id</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-scrollSizeOf-6088">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>scrollSizeOf</code><a class="anchor-link" href="#fn-scrollSizeOf-6088" aria-label="Link to scrollSizeOf">#</a></h4><a class="src-link" href="src/std_gfx_layout.html#L289" title="Jump to source (L289)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">scrollSizeOf</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, id: <a class="tok-type tok-link" href="std_gfx_layout.struct.NodeId.html">NodeId</a>) -&gt; <span class="tok-type">Size</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the computed scrollable content <a href="std_core_geom_rect.struct.Size.html"><code>Size</code></a> for <code>id</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-invalidateMeasurements-6089">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>invalidateMeasurements</code><a class="anchor-link" href="#fn-invalidateMeasurements-6089" aria-label="Link to invalidateMeasurements">#</a></h4><a class="src-link" href="src/std_gfx_layout.html#L292-L296" title="Jump to source (L292)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">invalidateMeasurements</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Invalidates cached leaf measurements (call if external text/content changed while reusing the tree).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-compute-6090">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>compute</code><a class="anchor-link" href="#fn-compute-6090" aria-label="Link to compute">#</a></h4><a class="src-link" href="src/std_gfx_layout.html#L299-L302" title="Jump to source (L299)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">compute</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    root: <a class="tok-type tok-link" href="std_gfx_layout.struct.NodeId.html">NodeId</a>,
+    viewport: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>,
+    measurer: <span class="tok-kw">inout</span> some <a class="tok-type tok-link" href="std_gfx_layout.trait.Measurer.html">Measurer</a>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Runs the two-pass layout solver (intrinsic measure -&gt; flex placement) rooted at <code>root</code>.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

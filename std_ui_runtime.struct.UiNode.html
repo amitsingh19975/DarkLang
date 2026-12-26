@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.ui.runtime.UiNode — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_ui_runtime.html">ui.runtime</a><span class="crumb-sep">/</span><span class="crumb-current">UiNode</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_ui_runtime.html">← std.ui.runtime</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>UiNode</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">42</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-id"><span class="nav-link-name">id</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-kind"><span class="nav-link-name">kind</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-parent"><span class="nav-link-name">parent</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-firstChild"><span class="nav-link-name">firstChild</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-lastChild"><span class="nav-link-name">lastChild</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-nextSibling"><span class="nav-link-name">nextSibling</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-style"><span class="nav-link-name">style</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-theme"><span class="nav-link-name">theme</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-label"><span class="nav-link-name">label</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-secondary"><span class="nav-link-name">secondary</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-passesScroll"><span class="nav-link-name">passesScroll</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-recordMeasuredHeight"><span class="nav-link-name">recordMeasuredHeight</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-fontSize"><span class="nav-link-name">fontSize</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-fontWeight"><span class="nav-link-name">fontWeight</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-textColor"><span class="nav-link-name">textColor</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-shrinkToFit"><span class="nav-link-name">shrinkToFit</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-minFontSize"><span class="nav-link-name">minFontSize</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-singleLine"><span class="nav-link-name">singleLine</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-variant"><span class="nav-link-name">variant</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-tone"><span class="nav-link-name">tone</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-controlSize"><span class="nav-link-name">controlSize</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-elevation"><span class="nav-link-name">elevation</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-boolVal"><span class="nav-link-name">boolVal</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-numVal"><span class="nav-link-name">numVal</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-minVal"><span class="nav-link-name">minVal</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-maxVal"><span class="nav-link-name">maxVal</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-animHover"><span class="nav-link-name">animHover</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-animPress"><span class="nav-link-name">animPress</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-animState"><span class="nav-link-name">animState</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-disabled"><span class="nav-link-name">disabled</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-focusable"><span class="nav-link-name">focusable</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-interactive"><span class="nav-link-name">interactive</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-imageId"><span class="nav-link-name">imageId</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-customListIdx"><span class="nav-link-name">customListIdx</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-activeChildIdx"><span class="nav-link-name">activeChildIdx</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-indicatorColor"><span class="nav-link-name">indicatorColor</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-indicatorAccent"><span class="nav-link-name">indicatorAccent</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-indicatorRadius"><span class="nav-link-name">indicatorRadius</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-indicatorRect"><span class="nav-link-name">indicatorRect</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-a11y"><span class="nav-link-name">a11y</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-a11yLabel"><span class="nav-link-name">a11yLabel</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-annotatedIdx"><span class="nav-link-name">annotatedIdx</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.ui.runtime</span><span class="nav-group-count">14</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_ui_runtime.enum.UiNodeKind.html"><span class="nav-link-name">UiNodeKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link is-current" href="std_ui_runtime.struct.UiNode.html"><span class="nav-link-name">UiNode</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.struct.PendingInput.html"><span class="nav-link-name">PendingInput</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.struct.UiFrame.html"><span class="nav-link-name">UiFrame</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.html#fn-activeFrame-10221"><span class="nav-link-name">activeFrame</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.html#fn-useState-10222"><span class="nav-link-name">useState</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.html#fn-useStateWith-10223"><span class="nav-link-name">useStateWith</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.html#fn-animateForId-10225"><span class="nav-link-name">animateForId</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.html#fn-useAnimate-10226"><span class="nav-link-name">useAnimate</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.struct.AnimController.html"><span class="nav-link-name">AnimController</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.html#fn-useAnimatable-10232"><span class="nav-link-name">useAnimatable</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.html#fn-animatedVisibility-10233"><span class="nav-link-name">animatedVisibility</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.html#fn-viewTransition-10234"><span class="nav-link-name">viewTransition</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.struct.UiHarness.html"><span class="nav-link-name">UiHarness</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_ui_runtime.html">std.ui.runtime</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>UiNode</code></h1><a class="src-link" href="src/std_ui_runtime.html#L73-L159" title="Jump to source (L73)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">UiNode</span> :: <span class="tok-kw">struct</span> {
+    id: <a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>,
+    kind: <a class="tok-type tok-link" href="std_ui_runtime.enum.UiNodeKind.html">UiNodeKind</a>,
+    parent: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) = .none,
+    firstChild: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) = .none,
+    lastChild: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) = .none,
+    nextSibling: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) = .none,
+
+    style: <span class="tok-type">Style</span> = .{},
+    theme: <a class="tok-type tok-link" href="std_ui_theme.struct.Theme.html">Theme</a>,
+
+    label: <a class="tok-type tok-link" href="std_string.struct.String.html">String</a>,
+    secondary: <a class="tok-type tok-link" href="std_string.struct.String.html">String</a>,
+    passesScroll: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    recordMeasuredHeight: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    fontSize: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    fontWeight: <a class="tok-type tok-link" href="std_gfx_text.struct.FontWeight.html">FontWeight</a> = <a class="tok-type tok-link" href="std_gfx_text.struct.FontWeight.html">FontWeight</a>.<span class="tok-type">REGULAR</span>,
+    textColor: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Color</span>) = .none,
+    shrinkToFit: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    minFontSize: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">8</span>.<span class="tok-num">0</span>,
+    singleLine: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    variant: <span class="tok-type">Variant</span> = .solid,
+    tone: <a class="tok-type tok-link" href="std_ui_theme.enum.Tone.html">Tone</a> = .accent,
+    controlSize: <a class="tok-type tok-link" href="std_ui_theme.enum.ControlSize.html">ControlSize</a> = .md,
+    elevation: <a class="tok-type tok-link" href="std_ui_theme.enum.Elevation.html">Elevation</a> = .raised,
+
+    boolVal: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    numVal: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    minVal: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    maxVal: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">0</span>,
+    animHover: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    animPress: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    animState: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    disabled: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    focusable: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    interactive: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    imageId: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_gfx_display_list.struct.ImageId.html">ImageId</a>) = .none,
+    customListIdx: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) = .none,
+    activeChildIdx: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) = .none,
+    indicatorColor: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Color</span>) = .none,
+    indicatorAccent: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Color</span>) = .none,
+    indicatorRadius: <a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a> = .zero(),
+    indicatorRect: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>) = .none,
+
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+    a11yLabel: <a class="tok-type tok-link" href="std_string.struct.String.html">String</a> = <a class="tok-type tok-link" href="std_string.struct.String.html">String</a>.new(),
+    annotatedIdx: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) = .none,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Flat per-frame UI node stored contiguously inside <a href="std_ui_runtime.struct.UiFrame.html#field-nodes"><code>UiFrame.nodes</code></a>.</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="field-id"><td class="col-name"><code>id</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a></code></td><td class="col-desc">Stable widget identifier for focus, hover, scroll, and a11y.</td></tr>
+    <tr id="field-kind"><td class="col-name"><code>kind</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_runtime.enum.UiNodeKind.html">UiNodeKind</a></code></td><td class="col-desc">Node kind.</td></tr>
+    <tr id="field-parent"><td class="col-name"><code>parent</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></td><td class="col-desc">Parent index in <a href="std_ui_runtime.struct.UiFrame.html#field-nodes"><code>UiFrame.nodes</code></a>.</td></tr>
+    <tr id="field-firstChild"><td class="col-name"><code>firstChild</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-lastChild"><td class="col-name"><code>lastChild</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-nextSibling"><td class="col-name"><code>nextSibling</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-style"><td class="col-name"><code>style</code></td><td class="col-type"><code><span class="tok-type">Style</span></code></td><td class="col-desc">Layout and visual style.</td></tr>
+    <tr id="field-theme"><td class="col-name"><code>theme</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_theme.struct.Theme.html">Theme</a></code></td><td class="col-desc">Theme snapshot active when this node was emitted.</td></tr>
+    <tr id="field-label"><td class="col-name"><code>label</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_string.struct.String.html">String</a></code></td><td class="col-desc">Primary label / text / placeholder.</td></tr>
+    <tr id="field-secondary"><td class="col-name"><code>secondary</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_string.struct.String.html">String</a></code></td><td class="col-desc">Secondary text (e.g. badge message or textField placeholder).</td></tr>
+    <tr id="field-passesScroll"><td class="col-name"><code>passesScroll</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">Font size (<code>&lt;= 0</code> uses theme default).
+Interactive, but a vertical touch drag on it still scrolls the list underneath.</td></tr>
+    <tr id="field-recordMeasuredHeight"><td class="col-name"><code>recordMeasuredHeight</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">When <code>true</code>, records this node's laid-out height into <code>session.measuredRowHeights</code>.</td></tr>
+    <tr id="field-fontSize"><td class="col-name"><code>fontSize</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-fontWeight"><td class="col-name"><code>fontWeight</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_gfx_text.struct.FontWeight.html">FontWeight</a></code></td><td class="col-desc">Variable OpenType font weight.</td></tr>
+    <tr id="field-textColor"><td class="col-name"><code>textColor</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Color</span>)</code></td><td class="col-desc">Explicit text color override.</td></tr>
+    <tr id="field-shrinkToFit"><td class="col-name"><code>shrinkToFit</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">When <code>true</code>, scales font size down to <code>minFontSize</code> to fit inside available width.</td></tr>
+    <tr id="field-minFontSize"><td class="col-name"><code>minFontSize</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Minimum font size in logical pixels when <code>shrinkToFit</code> is enabled.</td></tr>
+    <tr id="field-singleLine"><td class="col-name"><code>singleLine</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">When <code>true</code>, text never wraps; overflow is cut with <code>...</code>.</td></tr>
+    <tr id="field-variant"><td class="col-name"><code>variant</code></td><td class="col-type"><code><span class="tok-type">Variant</span></code></td><td class="col-desc">Visual treatment variant (<code>solid</code>, <code>tonal</code>, <code>outline</code>, <code>ghost</code>, <code>glass</code>).</td></tr>
+    <tr id="field-tone"><td class="col-name"><code>tone</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_theme.enum.Tone.html">Tone</a></code></td><td class="col-desc">Semantic color intent (<code>accent</code>, <code>neutral</code>, <code>success</code>, <code>warning</code>, <code>danger</code>).</td></tr>
+    <tr id="field-controlSize"><td class="col-name"><code>controlSize</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_theme.enum.ControlSize.html">ControlSize</a></code></td><td class="col-desc">Logical control size (<code>sm</code>, <code>md</code>, <code>lg</code>).</td></tr>
+    <tr id="field-elevation"><td class="col-name"><code>elevation</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_theme.enum.Elevation.html">Elevation</a></code></td><td class="col-desc">Surface depth / material layer (<code>flat</code>, <code>raised</code>, <code>overlay</code>, <code>glass</code>).</td></tr>
+    <tr id="field-boolVal"><td class="col-name"><code>boolVal</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">Boolean state (e.g. toggle checked).</td></tr>
+    <tr id="field-numVal"><td class="col-name"><code>numVal</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Numeric value (e.g. progress ratio or slider value).</td></tr>
+    <tr id="field-minVal"><td class="col-name"><code>minVal</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Minimum numeric bound.</td></tr>
+    <tr id="field-maxVal"><td class="col-name"><code>maxVal</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Maximum numeric bound.</td></tr>
+    <tr id="field-animHover"><td class="col-name"><code>animHover</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Animated hover progress (<code>0.0..=1.0</code>).</td></tr>
+    <tr id="field-animPress"><td class="col-name"><code>animPress</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Animated press/active progress (<code>0.0..=1.0</code>, may overshoot slightly with spring).</td></tr>
+    <tr id="field-animState"><td class="col-name"><code>animState</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Widget-specific animated state (e.g. checkbox check pop, slider animated value, textField focus).</td></tr>
+    <tr id="field-disabled"><td class="col-name"><code>disabled</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">Whether this control is disabled.</td></tr>
+    <tr id="field-focusable"><td class="col-name"><code>focusable</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">Whether this node can receive keyboard / a11y focus.</td></tr>
+    <tr id="field-interactive"><td class="col-name"><code>interactive</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">Whether this node captures pointer hit-testing (e.g. panel drag title bars &amp; resize grips).</td></tr>
+    <tr id="field-imageId"><td class="col-name"><code>imageId</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_gfx_display_list.struct.ImageId.html">ImageId</a>)</code></td><td class="col-desc">Optional image handle (for <code>.image</code>).</td></tr>
+    <tr id="field-customListIdx"><td class="col-name"><code>customListIdx</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></td><td class="col-desc">Index into <code>UiFrame.customLists</code> for <code>.customCanvas</code> widgets.</td></tr>
+    <tr id="field-activeChildIdx"><td class="col-name"><code>activeChildIdx</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></td><td class="col-desc">Optional active child ordinal for spring-animated sliding indicators (<code>segmentedControl</code>, <code>tabs</code>).</td></tr>
+    <tr id="field-indicatorColor"><td class="col-name"><code>indicatorColor</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Color</span>)</code></td><td class="col-desc">Background fill color for the sliding indicator pill.</td></tr>
+    <tr id="field-indicatorAccent"><td class="col-name"><code>indicatorAccent</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Color</span>)</code></td><td class="col-desc">Optional bottom accent bar color for the sliding indicator (M3 Expressive tabs).</td></tr>
+    <tr id="field-indicatorRadius"><td class="col-name"><code>indicatorRadius</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a></code></td><td class="col-desc">Corner radius for the sliding indicator pill.</td></tr>
+    <tr id="field-indicatorRect"><td class="col-name"><code>indicatorRect</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>)</code></td><td class="col-desc">Live spring-interpolated bounds of the sliding indicator (populated after layout).</td></tr>
+    <tr id="field-a11y"><td class="col-name"><code>a11y</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a></code></td><td class="col-desc">Accessibility overrides.</td></tr>
+    <tr id="field-a11yLabel"><td class="col-name"><code>a11yLabel</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_string.struct.String.html">String</a></code></td><td class="col-desc">Owned copy of <code>a11y.label</code> captured during <code>pushNode</code> so temporary <code>f&quot;...&quot;</code> strings never dangle.</td></tr>
+    <tr id="field-annotatedIdx"><td class="col-name"><code>annotatedIdx</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></td><td class="col-desc">Index into <code>UiFrame.annotatedStrings</code> when <code>kind == .richText</code>.</td></tr>
+  </tbody></table></div>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

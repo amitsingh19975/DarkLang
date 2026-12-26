@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.xml.Reader — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_xml.html">xml</a><span class="crumb-sep">/</span><span class="crumb-current">Reader</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_xml.html">← std.xml</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Reader</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">7</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-11341"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-html-11342"><span class="nav-link-name">html</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-allowDoctype-11343"><span class="nav-link-name">allowDoctype</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-attributes-11344"><span class="nav-link-name">attributes</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-offset-11345"><span class="nav-link-name">offset</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-depth-11346"><span class="nav-link-name">depth</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-next-11354"><span class="nav-link-name">next</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.xml</span><span class="nav-group-count">18</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_xml.html#const-MAX_DEPTH-11273"><span class="nav-link-name">MAX_DEPTH</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_xml.html#const-MAX_ATTRIBUTES-11274"><span class="nav-link-name">MAX_ATTRIBUTES</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_xml.enum.XmlErrorKind.html"><span class="nav-link-name">XmlErrorKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_xml.struct.XmlError.html"><span class="nav-link-name">XmlError</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_xml.html#fn-position-11283"><span class="nav-link-name">position</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_xml.enum.TextKind.html"><span class="nav-link-name">TextKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_xml.struct.XmlText.html"><span class="nav-link-name">XmlText</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_xml.struct.Attribute.html"><span class="nav-link-name">Attribute</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_xml.struct.Instruction.html"><span class="nav-link-name">Instruction</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_xml.enum.Event.html"><span class="nav-link-name">Event</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link is-current" href="std_xml.struct.Reader.html"><span class="nav-link-name">Reader</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_xml.html#fn-validate-11382"><span class="nav-link-name">validate</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_xml.enum.NodeKind.html"><span class="nav-link-name">NodeKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_xml.struct.Document.html"><span class="nav-link-name">Document</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_xml.struct.NodeAttribute.html"><span class="nav-link-name">NodeAttribute</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_xml.struct.Node.html"><span class="nav-link-name">Node</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_xml.struct.Tree.html"><span class="nav-link-name">Tree</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_xml.enum.XmlWriteError.html"><span class="nav-link-name">XmlWriteError</span><span class="nav-link-count">enum</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_xml.html">std.xml</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Reader</code></h1><a class="src-link" href="src/std_xml.html#L865-L894" title="Jump to source (L865)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Reader</span> :: <span class="tok-kw">struct</span> { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>A pull parser over a <code>str</code>. Call <a href="#fn-next-11354"><code>Reader.next</code></a> until it returns <code>.eof</code> or an error.</p>
+<p>The reader borrows the input, and so does everything it returns.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-11340">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Reader</span></code><a class="anchor-link" href="#extend-11340" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-new-11341">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-11341" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_xml.html#L897-L913" title="Jump to source (L897)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>(src: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-html-11342">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>html</code><a class="anchor-link" href="#fn-html-11342" aria-label="Link to html">#</a></h4><a class="src-link" href="src/std_xml.html#L924-L928" title="Jump to source (L924)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">html</span> :: <span class="tok-kw">fn</span>(src: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>A reader of HTML. It gives the same events, with these differences:</p>
+<ul>
+  <li>Markup is never an error. An end tag that opens nothing is skipped, and one that is missing</li>
+</ul>
+<p>is given where HTML implies it, or at the end.</p>
+<ul>
+  <li>Names are as written; HTML does not tell their case apart.</li>
+  <li>A void element (<code>br</code>, <code>img</code>, ...) gives <code>start</code> and then <code>end</code>.</li>
+  <li>An attribute may have no value or no quotes. Of two with one name the first is kept.</li>
+  <li><code>&lt;!DOCTYPE</code> is skipped, <code>&lt;?...&gt;</code> is a comment, and there may be many elements and text at</li>
+</ul>
+<p>the top.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-allowDoctype-11343">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>allowDoctype</code><a class="anchor-link" href="#fn-allowDoctype-11343" aria-label="Link to allowDoctype">#</a></h4><a class="src-link" href="src/std_xml.html#L933-L935" title="Jump to source (L933)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">allowDoctype</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Skips one <code>&lt;!DOCTYPE ...&gt;</code> before the root, where files written by drawing tools have one, in place of rejecting it. Nothing it declares is read, so a reference to an entity of its own is still an error.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-attributes-11344">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>attributes</code><a class="anchor-link" href="#fn-attributes-11344" aria-label="Link to attributes">#</a></h4><a class="src-link" href="src/std_xml.html#L938" title="Jump to source (L938)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">attributes</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<a class="tok-type tok-link" href="std_xml.struct.Attribute.html">Attribute</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The attributes of the last <code>start</code> event.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-offset-11345">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>offset</code><a class="anchor-link" href="#fn-offset-11345" aria-label="Link to offset">#</a></h4><a class="src-link" href="src/std_xml.html#L941" title="Jump to source (L941)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">offset</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The byte offset of the next unread byte.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-depth-11346">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>depth</code><a class="anchor-link" href="#fn-depth-11346" aria-label="Link to depth">#</a></h4><a class="src-link" href="src/std_xml.html#L944" title="Jump to source (L944)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">depth</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>How many elements are open.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-next-11354">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>next</code><a class="anchor-link" href="#fn-next-11354" aria-label="Link to next">#</a></h4><a class="src-link" href="src/std_xml.html#L1021-L1083" title="Jump to source (L1021)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">next</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_xml.enum.Event.html">Event</a>, <a class="tok-type tok-link" href="std_xml.struct.XmlError.html">XmlError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reads the next event.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.xml.XmlErrorKind — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_xml.html">xml</a><span class="crumb-sep">/</span><span class="crumb-current">XmlErrorKind</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_xml.html">← std.xml</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="enum">enum</span><code>XmlErrorKind</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Variants</span><span class="nav-group-count">11</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#variant-unexpectedEof"><span class="nav-link-name">unexpectedEof</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-unexpectedChar"><span class="nav-link-name">unexpectedChar</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-invalidName"><span class="nav-link-name">invalidName</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-invalidChar"><span class="nav-link-name">invalidChar</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-invalidReference"><span class="nav-link-name">invalidReference</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-mismatchedTag"><span class="nav-link-name">mismatchedTag</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-duplicateAttribute"><span class="nav-link-name">duplicateAttribute</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-doctypeUnsupported"><span class="nav-link-name">doctypeUnsupported</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-contentOutsideRoot"><span class="nav-link-name">contentOutsideRoot</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-missingRoot"><span class="nav-link-name">missingRoot</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-limitExceeded"><span class="nav-link-name">limitExceeded</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-description-11280"><span class="nav-link-name">description</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-11276"><span class="nav-link-name">PartialEq</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-11276"><span class="nav-link-name">Eq</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.xml</span><span class="nav-group-count">18</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_xml.html#const-MAX_DEPTH-11273"><span class="nav-link-name">MAX_DEPTH</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_xml.html#const-MAX_ATTRIBUTES-11274"><span class="nav-link-name">MAX_ATTRIBUTES</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link is-current" href="std_xml.enum.XmlErrorKind.html"><span class="nav-link-name">XmlErrorKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_xml.struct.XmlError.html"><span class="nav-link-name">XmlError</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_xml.html#fn-position-11283"><span class="nav-link-name">position</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_xml.enum.TextKind.html"><span class="nav-link-name">TextKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_xml.struct.XmlText.html"><span class="nav-link-name">XmlText</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_xml.struct.Attribute.html"><span class="nav-link-name">Attribute</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_xml.struct.Instruction.html"><span class="nav-link-name">Instruction</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_xml.enum.Event.html"><span class="nav-link-name">Event</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_xml.struct.Reader.html"><span class="nav-link-name">Reader</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_xml.html#fn-validate-11382"><span class="nav-link-name">validate</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_xml.enum.NodeKind.html"><span class="nav-link-name">NodeKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_xml.struct.Document.html"><span class="nav-link-name">Document</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_xml.struct.NodeAttribute.html"><span class="nav-link-name">NodeAttribute</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_xml.struct.Node.html"><span class="nav-link-name">Node</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_xml.struct.Tree.html"><span class="nav-link-name">Tree</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_xml.enum.XmlWriteError.html"><span class="nav-link-name">XmlWriteError</span><span class="nav-link-count">enum</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Enum <a href="std_xml.html">std.xml</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="enum">enum</span><code>XmlErrorKind</code></h1><a class="src-link" href="src/std_xml.html#L66-L89" title="Jump to source (L66)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">XmlErrorKind</span> :: <span class="tok-kw">enum</span>: <span class="tok-type">u8</span> {
+    unexpectedEof,
+    unexpectedChar,
+    invalidName,
+    invalidChar,
+    invalidReference,
+    mismatchedTag,
+    duplicateAttribute,
+    doctypeUnsupported,
+    contentOutsideRoot,
+    missingRoot,
+    limitExceeded,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>What is wrong with a document.</p>
+</div>
+<section id="variants">
+  <h3 class="sub-heading">Variants</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="variant-unexpectedEof"><td class="col-name"><code>unexpectedEof</code></td><td class="col-desc">The input ends inside a construct.</td></tr>
+    <tr id="variant-unexpectedChar"><td class="col-name"><code>unexpectedChar</code></td><td class="col-desc">A byte that cannot appear here.</td></tr>
+    <tr id="variant-invalidName"><td class="col-name"><code>invalidName</code></td><td class="col-desc">An element or attribute name is missing or malformed.</td></tr>
+    <tr id="variant-invalidChar"><td class="col-name"><code>invalidChar</code></td><td class="col-desc">A character that XML forbids.</td></tr>
+    <tr id="variant-invalidReference"><td class="col-name"><code>invalidReference</code></td><td class="col-desc">An unknown or malformed <code>&amp;...;</code> reference.</td></tr>
+    <tr id="variant-mismatchedTag"><td class="col-name"><code>mismatchedTag</code></td><td class="col-desc">An end tag that does not match the open element.</td></tr>
+    <tr id="variant-duplicateAttribute"><td class="col-name"><code>duplicateAttribute</code></td><td class="col-desc">The same attribute twice on one element.</td></tr>
+    <tr id="variant-doctypeUnsupported"><td class="col-name"><code>doctypeUnsupported</code></td><td class="col-desc"><code>&lt;!DOCTYPE</code> is not supported.</td></tr>
+    <tr id="variant-contentOutsideRoot"><td class="col-name"><code>contentOutsideRoot</code></td><td class="col-desc">A second root element, or text outside the root.</td></tr>
+    <tr id="variant-missingRoot"><td class="col-name"><code>missingRoot</code></td><td class="col-desc">There is no root element.</td></tr>
+    <tr id="variant-limitExceeded"><td class="col-name"><code>limitExceeded</code></td><td class="col-desc"><code>MAX_DEPTH</code> or <code>MAX_ATTRIBUTES</code> exceeded, or the input is 4 GiB or more.</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-11279">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">XmlErrorKind</span></code><a class="anchor-link" href="#extend-11279" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-description-11280">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>description</code><a class="anchor-link" href="#fn-description-11280" aria-label="Link to description">#</a></h4><a class="src-link" href="src/std_xml.html#L116-L128" title="Jump to source (L116)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">description</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>What went wrong, in words.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-11276">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">XmlErrorKind</span>: <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>, <a class="tok-type tok-link" href="std_core_cmp.trait.Eq.html">Eq</a></code> <a class="origin-pill is-trait" href="std_core_cmp.trait.PartialEq.html">trait PartialEq</a><a class="anchor-link" href="#extend-11276" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-eq-11277">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>eq</code><a class="anchor-link" href="#fn-eq-11277" aria-label="Link to eq">#</a></h4><a class="src-link" href="src/std_xml.html#L92-L105" title="Jump to source (L92)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">eq</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-11276">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">XmlErrorKind</span>: <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>, <a class="tok-type tok-link" href="std_core_cmp.trait.Eq.html">Eq</a></code> <a class="origin-pill is-trait" href="std_core_cmp.trait.Eq.html">trait Eq</a><a class="anchor-link" href="#extend-11276" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-eq-11277">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>eq</code><a class="anchor-link" href="#fn-eq-11277" aria-label="Link to eq">#</a></h4><a class="src-link" href="src/std_xml.html#L92-L105" title="Jump to source (L92)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">eq</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

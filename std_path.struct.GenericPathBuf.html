@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.path.GenericPathBuf — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_path.html">path</a><span class="crumb-sep">/</span><span class="crumb-current">GenericPathBuf</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_path.html">← std.path</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>GenericPathBuf</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">20</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-7980"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fromStr-7981"><span class="nav-link-name">fromStr</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-asPath-7982"><span class="nav-link-name">asPath</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-asStr-7983"><span class="nav-link-name">asStr</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isEmpty-7984"><span class="nav-link-name">isEmpty</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isAbsolute-7985"><span class="nav-link-name">isAbsolute</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fileName-7986"><span class="nav-link-name">fileName</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-stem-7987"><span class="nav-link-name">stem</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-extension-7988"><span class="nav-link-name">extension</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-parent-7989"><span class="nav-link-name">parent</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-components-7990"><span class="nav-link-name">components</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-startsWith-7991"><span class="nav-link-name">startsWith</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-join-7992"><span class="nav-link-name">join</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pushStr-7993"><span class="nav-link-name">pushStr</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-push-7994"><span class="nav-link-name">push</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pop-7995"><span class="nav-link-name">pop</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-setExtension-7996"><span class="nav-link-name">setExtension</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-setFileName-7997"><span class="nav-link-name">setFileName</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-exists-7998"><span class="nav-link-name">exists</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-clear-7999"><span class="nav-link-name">clear</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-8000"><span class="nav-link-name">View</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-8002"><span class="nav-link-name">Display</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.path</span><span class="nav-group-count">11</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_path.struct.PosixRules.html"><span class="nav-link-name">PosixRules</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_path.struct.WindowsRules.html"><span class="nav-link-name">WindowsRules</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_path.enum.PathError.html"><span class="nav-link-name">PathError</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_path.enum.Component.html"><span class="nav-link-name">Component</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_path.struct.GenericPath.html"><span class="nav-link-name">GenericPath</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_path.html#const-Path-7944"><span class="nav-link-name">Path</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_path.html#const-PosixPath-7945"><span class="nav-link-name">PosixPath</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_path.html#const-WindowsPath-7946"><span class="nav-link-name">WindowsPath</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_path.struct.Components.html"><span class="nav-link-name">Components</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_path.struct.GenericPathBuf.html"><span class="nav-link-name">GenericPathBuf</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_path.html#const-PathBuf-7978"><span class="nav-link-name">PathBuf</span><span class="nav-link-count">const</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_path.html">std.path</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>GenericPathBuf</code></h1><a class="src-link" href="src/std_path.html#L489-L492" title="Jump to source (L489)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">GenericPathBuf</span> :: <span class="tok-kw">struct</span>(<span class="tok-type">$F</span>: <span class="tok-kw">type</span>) { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>A path that owns its text, under the rules of <code>F</code>. Use <a href="std_path.html#const-PathBuf-7978"><code>PathBuf</code></a>.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-7979">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">GenericPathBuf</span>(<span class="tok-type">$F</span>)</code><a class="anchor-link" href="#extend-7979" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-new-7980">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-7980" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_path.html#L503" title="Jump to source (L503)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>An empty path.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fromStr-7981">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromStr</code><a class="anchor-link" href="#fn-fromStr-7981" aria-label="Link to fromStr">#</a></h4><a class="src-link" href="src/std_path.html#L506-L510" title="Jump to source (L506)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromStr</span> :: <span class="tok-kw">fn</span>(s: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>A copy of <code>s</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-asPath-7982">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asPath</code><a class="anchor-link" href="#fn-asPath-7982" aria-label="Link to asPath">#</a></h4><a class="src-link" href="src/std_path.html#L513" title="Jump to source (L513)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asPath</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_path.struct.GenericPath.html">GenericPath</a>(<span class="tok-type">F</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The path as a view.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-asStr-7983">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asStr</code><a class="anchor-link" href="#fn-asStr-7983" aria-label="Link to asStr">#</a></h4><a class="src-link" href="src/std_path.html#L516" title="Jump to source (L516)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asStr</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The path's text.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isEmpty-7984">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isEmpty</code><a class="anchor-link" href="#fn-isEmpty-7984" aria-label="Link to isEmpty">#</a></h4><a class="src-link" href="src/std_path.html#L519" title="Jump to source (L519)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isEmpty</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Whether the text is empty.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isAbsolute-7985">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isAbsolute</code><a class="anchor-link" href="#fn-isAbsolute-7985" aria-label="Link to isAbsolute">#</a></h4><a class="src-link" href="src/std_path.html#L522" title="Jump to source (L522)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isAbsolute</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>Path.isAbsolute</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fileName-7986">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fileName</code><a class="anchor-link" href="#fn-fileName-7986" aria-label="Link to fileName">#</a></h4><a class="src-link" href="src/std_path.html#L525" title="Jump to source (L525)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fileName</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>Path.fileName</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-stem-7987">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>stem</code><a class="anchor-link" href="#fn-stem-7987" aria-label="Link to stem">#</a></h4><a class="src-link" href="src/std_path.html#L528" title="Jump to source (L528)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">stem</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>Path.stem</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-extension-7988">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>extension</code><a class="anchor-link" href="#fn-extension-7988" aria-label="Link to extension">#</a></h4><a class="src-link" href="src/std_path.html#L531" title="Jump to source (L531)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">extension</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>Path.extension</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-parent-7989">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>parent</code><a class="anchor-link" href="#fn-parent-7989" aria-label="Link to parent">#</a></h4><a class="src-link" href="src/std_path.html#L534" title="Jump to source (L534)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">parent</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_path.struct.GenericPath.html">GenericPath</a>(<span class="tok-type">F</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>Path.parent</code>, as a view of this path.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-components-7990">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>components</code><a class="anchor-link" href="#fn-components-7990" aria-label="Link to components">#</a></h4><a class="src-link" href="src/std_path.html#L537" title="Jump to source (L537)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">components</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_path.struct.Components.html">Components</a>(<span class="tok-type">F</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>Path.components</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-startsWith-7991">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>startsWith</code><a class="anchor-link" href="#fn-startsWith-7991" aria-label="Link to startsWith">#</a></h4><a class="src-link" href="src/std_path.html#L540" title="Jump to source (L540)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">startsWith</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, prefix: <a class="tok-type tok-link" href="std_path.struct.GenericPath.html">GenericPath</a>(<span class="tok-type">F</span>)) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>Path.startsWith</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-join-7992">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>join</code><a class="anchor-link" href="#fn-join-7992" aria-label="Link to join">#</a></h4><a class="src-link" href="src/std_path.html#L543" title="Jump to source (L543)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">join</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, rel: <a class="tok-type tok-link" href="std_path.struct.GenericPath.html">GenericPath</a>(<span class="tok-type">F</span>)) -&gt; <span class="tok-type">GenericPathBuf</span>(<span class="tok-type">F</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>Path.join</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-pushStr-7993">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pushStr</code><a class="anchor-link" href="#fn-pushStr-7993" aria-label="Link to pushStr">#</a></h4><a class="src-link" href="src/std_path.html#L546-L548" title="Jump to source (L546)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pushStr</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, s: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Adds text as it is, with no separator.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-push-7994">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>push</code><a class="anchor-link" href="#fn-push-7994" aria-label="Link to push">#</a></h4><a class="src-link" href="src/std_path.html#L551-L562" title="Jump to source (L551)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">push</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, rel: <a class="tok-type tok-link" href="std_path.struct.GenericPath.html">GenericPath</a>(<span class="tok-type">F</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Follows the path with <code>rel</code>, putting a separator between; an absolute or drive-led <code>rel</code> replaces it.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-pop-7995">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pop</code><a class="anchor-link" href="#fn-pop-7995" aria-label="Link to pop">#</a></h4><a class="src-link" href="src/std_path.html#L565-L569" title="Jump to source (L565)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pop</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Goes to the parent; false, changing nothing, where there is none.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-setExtension-7996">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>setExtension</code><a class="anchor-link" href="#fn-setExtension-7996" aria-label="Link to setExtension">#</a></h4><a class="src-link" href="src/std_path.html#L572-L586" title="Jump to source (L572)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">setExtension</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, ext: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Replaces, adds, or (for an empty <code>ext</code>) removes the extension; false, changing nothing, with no file name.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-setFileName-7997">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>setFileName</code><a class="anchor-link" href="#fn-setFileName-7997" aria-label="Link to setFileName">#</a></h4><a class="src-link" href="src/std_path.html#L589-L594" title="Jump to source (L589)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">setFileName</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Replaces the file name with <code>name</code>, or adds it if there is none.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-exists-7998">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>exists</code><a class="anchor-link" href="#fn-exists-7998" aria-label="Link to exists">#</a></h4><a class="src-link" href="src/std_path.html#L597" title="Jump to source (L597)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">exists</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if a file or directory exists at this path.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-clear-7999">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>clear</code><a class="anchor-link" href="#fn-clear-7999" aria-label="Link to clear">#</a></h4><a class="src-link" href="src/std_path.html#L600-L602" title="Jump to source (L600)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">clear</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Empties the path, keeping its memory.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-8000">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">GenericPathBuf</span>(<span class="tok-type">$F</span>): <a class="tok-type tok-link" href="std_core_view.trait.View.html">View</a>(<a class="tok-type tok-link" href="std_path.struct.GenericPath.html">GenericPath</a>(<span class="tok-type">F</span>))</code> <a class="origin-pill is-trait" href="std_core_view.trait.View.html">trait View</a><a class="anchor-link" href="#extend-8000" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-asView-8001">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asView</code><a class="anchor-link" href="#fn-asView-8001" aria-label="Link to asView">#</a></h4><a class="src-link" href="src/std_path.html#L606-L607" title="Jump to source (L606)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asView</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_path.struct.GenericPath.html">GenericPath</a>(<span class="tok-type">F</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-8002">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">GenericPathBuf</span>(<span class="tok-type">$F</span>): <a class="tok-type tok-link" href="std_core_fmt.trait.Display.html">Display</a></code> <a class="origin-pill is-trait" href="std_core_fmt.trait.Display.html">trait Display</a><a class="anchor-link" href="#extend-8002" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-show-8003">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>show</code><a class="anchor-link" href="#fn-show-8003" aria-label="Link to show">#</a></h4><a class="src-link" href="src/std_path.html#L611" title="Jump to source (L611)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">show</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, w: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_dyn.struct.Dyn.html">Dyn</a>(<span class="tok-type">Writer</span>), f: <a class="tok-type tok-link" href="std_core_fmt.struct.Format.html">Format</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

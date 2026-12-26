@@ -1,0 +1,855 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.collections.vec.Vec — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_collections_vec.html">collections.vec</a><span class="crumb-sep">/</span><span class="crumb-current">Vec</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_collections_vec.html">← std.collections.vec</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Vec</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">42</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-1790"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withCapacity-1791"><span class="nav-link-name">withCapacity</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-len-1792"><span class="nav-link-name">len</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-cap-1793"><span class="nav-link-name">cap</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isEmpty-1794"><span class="nav-link-name">isEmpty</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-first-1795"><span class="nav-link-name">first</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-last-1796"><span class="nav-link-name">last</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-getUnchecked-1797"><span class="nav-link-name">getUnchecked</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-firstUnchecked-1798"><span class="nav-link-name">firstUnchecked</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-lastUnchecked-1799"><span class="nav-link-name">lastUnchecked</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-asPtr-1800"><span class="nav-link-name">asPtr</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-asSlice-1801"><span class="nav-link-name">asSlice</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-spareCapacity-1802"><span class="nav-link-name">spareCapacity</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-setLen-1803"><span class="nav-link-name">setLen</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-extendFromSlice-1804"><span class="nav-link-name">extendFromSlice</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-clear-1805"><span class="nav-link-name">clear</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-truncate-1806"><span class="nav-link-name">truncate</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-get-1807"><span class="nav-link-name">get</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-insert-1808"><span class="nav-link-name">insert</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-remove-1809"><span class="nav-link-name">remove</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-swapRemove-1810"><span class="nav-link-name">swapRemove</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-resize-1811"><span class="nav-link-name">resize</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-append-1812"><span class="nav-link-name">append</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-splitOff-1813"><span class="nav-link-name">splitOff</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-shrinkToFit-1814"><span class="nav-link-name">shrinkToFit</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-swap-1815"><span class="nav-link-name">swap</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-reverse-1816"><span class="nav-link-name">reverse</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-contains-1817"><span class="nav-link-name">contains</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-sort-1818"><span class="nav-link-name">sort</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-retain-1819"><span class="nav-link-name">retain</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-dedup-1820"><span class="nav-link-name">dedup</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-reserve-1821"><span class="nav-link-name">reserve</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-push-1824"><span class="nav-link-name">push</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pop-1825"><span class="nav-link-name">pop</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fromSlice-1826"><span class="nav-link-name">fromSlice</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-drop-1827"><span class="nav-link-name">drop</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-subslice-1840"><span class="nav-link-name">subslice</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-asTensorView-1841"><span class="nav-link-name">asTensorView</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-intoIter-1842"><span class="nav-link-name">intoIter</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-mapInPlace-1843"><span class="nav-link-name">mapInPlace</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-filterInPlace-1844"><span class="nav-link-name">filterInPlace</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-takeInPlace-1848"><span class="nav-link-name">takeInPlace</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">14</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-1414"><span class="nav-link-name">Field</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-1828"><span class="nav-link-name">Index</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-1830"><span class="nav-link-name">Shaped</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-1833"><span class="nav-link-name">MutableIndexed</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-1836"><span class="nav-link-name">Contiguous</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-1852"><span class="nav-link-name">FromIterator</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-1854"><span class="nav-link-name">RangeIndex</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-1858"><span class="nav-link-name">StepRangeIndex</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-1861"><span class="nav-link-name">View</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-1863"><span class="nav-link-name">PartialEq</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-1866"><span class="nav-link-name">PartialEq</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-1870"><span class="nav-link-name">Clone</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-1872"><span class="nav-link-name">Default</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-5387"><span class="nav-link-name">SqlField</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Functions (UCS)</span><span class="nav-group-count">9</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-runShards-849"><span class="nav-link-name">runShards</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-blake2b-5212"><span class="nav-link-name">blake2b</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-expandStroke-6127"><span class="nav-link-name">expandStroke</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-triangulatePolygon-6129"><span class="nav-link-name">triangulatePolygon</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-serializeRequest-6911"><span class="nav-link-name">serializeRequest</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-serializeResponse-6912"><span class="nav-link-name">serializeResponse</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-writeEscapedString-7069"><span class="nav-link-name">writeEscapedString</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-writeAny-7082"><span class="nav-link-name">writeAny</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-encodePng-9782"><span class="nav-link-name">encodePng</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.collections.vec</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link is-current" href="std_collections_vec.struct.Vec.html"><span class="nav-link-name">Vec</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_collections_vec.struct.VecIntoIter.html"><span class="nav-link-name">VecIntoIter</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_collections_vec.html">std.collections.vec</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Vec</code> <span class="badge" data-badge="info">@drop</span></h1><a class="src-link" href="src/std_collections_vec.html#L29-L41" title="Jump to source (L29)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@invariant</span>(<span class="tok-kw">self</span>.len &lt;= <span class="tok-kw">self</span>.buf.len())
+<span class="tok-type">Vec</span> :: <span class="tok-kw">struct</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Owned, growable contiguous array of <code>T</code> backed by a slice allocated through the allocator <code>context</code> had when it was made.</p>
+<p>Type shorthand: <code>[..]T</code>.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-1789">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Vec</span>(<span class="tok-type">$T</span>)</code><a class="anchor-link" href="#extend-1789" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-new-1790">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-1790" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L48-L57" title="Jump to source (L48)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span>
+<span class="tok-kw">where</span> !<span class="tok-type">T</span>.<span class="tok-type">Info</span>.flags.explicitDrop &amp;&amp; <a class="tok-type tok-link" href="std_core_marker.html#fn-Move-131">Move</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates an empty <a href="#main-content"><code>Vec</code></a> bound to <code>context.allocator</code> without allocating memory.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-withCapacity-1791">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withCapacity</code><a class="anchor-link" href="#fn-withCapacity-1791" aria-label="Link to withCapacity">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L60-L68" title="Jump to source (L60)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withCapacity</span> :: <span class="tok-kw">fn</span>(cap: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <span class="tok-kw">Self</span>
+<span class="tok-kw">where</span> !<span class="tok-type">T</span>.<span class="tok-type">Info</span>.flags.explicitDrop &amp;&amp; <a class="tok-type tok-link" href="std_core_marker.html#fn-Move-131">Move</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates an empty <a href="#main-content"><code>Vec</code></a> bound to <code>context.allocator</code> with space for at least <code>cap</code> elements.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-len-1792">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>len</code><a class="anchor-link" href="#fn-len-1792" aria-label="Link to len">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L71-L72" title="Jump to source (L71)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">len</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the number of elements stored in this vector.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-cap-1793">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>cap</code><a class="anchor-link" href="#fn-cap-1793" aria-label="Link to cap">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L75-L81" title="Jump to source (L75)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">cap</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the allocated capacity in elements.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isEmpty-1794">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isEmpty</code><a class="anchor-link" href="#fn-isEmpty-1794" aria-label="Link to isEmpty">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L84-L85" title="Jump to source (L84)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isEmpty</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if this vector contains zero elements.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-first-1795">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>first</code><a class="anchor-link" href="#fn-first-1795" aria-label="Link to first">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L91-L97" title="Jump to source (L91)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">first</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the first element, or <code>.none</code> if this vector is empty.</p>
+<p>When the compiler can prove <code>self.len &gt;= 1</code> (e.g. after <code>push</code> or inside <code>if !v.isEmpty()</code>), the emptiness check and <code>Option</code> wrapper fold away completely.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-last-1796">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>last</code><a class="anchor-link" href="#fn-last-1796" aria-label="Link to last">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L100-L106" title="Jump to source (L100)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">last</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the last element, or <code>.none</code> if this vector is empty.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-getUnchecked-1797">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>getUnchecked</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-getUnchecked-1797" aria-label="Link to getUnchecked">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L112-L121" title="Jump to source (L112)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-fn">getUnchecked</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-type">$m</span> <span class="tok-kw">self</span>,
+    i: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+)
+-&gt; m <span class="tok-type">T</span> <span class="tok-kw">where</span> m != .<span class="tok-kw">move</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a borrowed reference to element <code>i</code> without bounds checking.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>Caller must guarantee <code>i &lt; self.len()</code>.</p></div>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc">Borrowed receiver (<code>in</code> or <code>inout</code>).</td></tr>
+    <tr><td class="col-name"><code>i</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></td><td class="col-desc">Zero-based element index (<code>&lt; self.len()</code>).</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Borrowed reference to element <code>i</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-firstUnchecked-1798">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>firstUnchecked</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-firstUnchecked-1798" aria-label="Link to firstUnchecked">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L127-L134" title="Jump to source (L127)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-fn">firstUnchecked</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-type">$m</span> <span class="tok-kw">self</span>,
+)
+-&gt; m <span class="tok-type">T</span> <span class="tok-kw">where</span> m != .<span class="tok-kw">move</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a borrowed reference to the first element without bounds checking.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>Caller must guarantee <code>!self.isEmpty()</code>.</p></div>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Borrowed receiver (<code>in</code> or <code>inout</code>).</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Borrowed reference to the first element.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-lastUnchecked-1799">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>lastUnchecked</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-lastUnchecked-1799" aria-label="Link to lastUnchecked">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L140-L147" title="Jump to source (L140)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-fn">lastUnchecked</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-type">$m</span> <span class="tok-kw">self</span>,
+)
+-&gt; m <span class="tok-type">T</span> <span class="tok-kw">where</span> m != .<span class="tok-kw">move</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a borrowed reference to the last element without bounds checking.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>Caller must guarantee <code>!self.isEmpty()</code>.</p></div>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-desc">Borrowed receiver (<code>in</code> or <code>inout</code>).</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Borrowed reference to the last element.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-asPtr-1800">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asPtr</code><a class="anchor-link" href="#fn-asPtr-1800" aria-label="Link to asPtr">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L150-L151" title="Jump to source (L150)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asPtr</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a raw pointer to the backing buffer.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-asSlice-1801">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asSlice</code><a class="anchor-link" href="#fn-asSlice-1801" aria-label="Link to asSlice">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L154-L160" title="Jump to source (L154)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asSlice</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; []<span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Borrows all initialized elements as a contiguous <a href="std_core_slice.struct.Slice.html"><code>Slice</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-spareCapacity-1802">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>spareCapacity</code><a class="anchor-link" href="#fn-spareCapacity-1802" aria-label="Link to spareCapacity">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L164-L175" title="Jump to source (L164)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">spareCapacity</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">Uninit</span>(<span class="tok-type">T</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the remaining uninitialized spare capacity as a slice of uninitialized slots suitable for passing directly to an <code>out []T</code> parameter (e.g. <code>r.read(out spare)</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-setLen-1803">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>setLen</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-setLen-1803" aria-label="Link to setLen">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L183-L188" title="Jump to source (L183)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-fn">setLen</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, newLen: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Forces the length of this vector to <code>newLen</code> without initializing or dropping elements.</p>
+<p>Pairs with <a href="#fn-spareCapacity-1802"><code>Vec.spareCapacity</code></a> after writing elements directly into spare storage.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>newLen</code> must be <code>&lt;= self.cap()</code>, and every element in <code>0..newLen</code> must be validly initialized.</p></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-extendFromSlice-1804">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>extendFromSlice</code><a class="anchor-link" href="#fn-extendFromSlice-1804" aria-label="Link to extendFromSlice">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L191-L202" title="Jump to source (L191)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">extendFromSlice</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, src: []<span class="tok-type">T</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends all elements from <code>src</code> in bulk using <code>std.core.mem.copyNonOverlapping</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-clear-1805">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>clear</code><a class="anchor-link" href="#fn-clear-1805" aria-label="Link to clear">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L205-L208" title="Jump to source (L205)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">clear</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Removes all elements (running destructors if <code>T</code> needs drop) while keeping allocated capacity.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-truncate-1806">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>truncate</code><a class="anchor-link" href="#fn-truncate-1806" aria-label="Link to truncate">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L213-L233" title="Jump to source (L213)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">truncate</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, newLen: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Shortens the vector, keeping the first <code>newLen</code> elements and dropping the rest.</p>
+<p>If <code>newLen &gt;= self.len()</code>, this has no effect.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-get-1807">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>get</code><a class="anchor-link" href="#fn-get-1807" aria-label="Link to get">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L236-L242" title="Jump to source (L236)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">get</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, i: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a copy of the element at index <code>i</code>, or <code>.none</code> if out of bounds.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-insert-1808">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>insert</code><a class="anchor-link" href="#fn-insert-1808" aria-label="Link to insert">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L247-L269" title="Jump to source (L247)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">insert</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, idx: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, value: <span class="tok-kw">move</span> <span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Inserts <code>value</code> at position <code>idx</code>, shifting all elements at and after <code>idx</code> right by one.</p>
+<p>Traps if <code>idx &gt; self.len()</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-remove-1809">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>remove</code><a class="anchor-link" href="#fn-remove-1809" aria-label="Link to remove">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L274-L285" title="Jump to source (L274)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">remove</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, idx: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <span class="tok-kw">move</span> <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Removes and returns the element at position <code>idx</code>, shifting subsequent elements left (O(n)).</p>
+<p>Traps if <code>idx &gt;= self.len()</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-swapRemove-1810">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>swapRemove</code><a class="anchor-link" href="#fn-swapRemove-1810" aria-label="Link to swapRemove">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L290-L302" title="Jump to source (L290)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">swapRemove</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, idx: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <span class="tok-kw">move</span> <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Removes and returns the element at position <code>idx</code> in O(1) by swapping it with the last element.</p>
+<p>Traps if <code>idx &gt;= self.len()</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-resize-1811">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>resize</code><a class="anchor-link" href="#fn-resize-1811" aria-label="Link to resize">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L308-L320" title="Jump to source (L308)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">resize</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, newLen: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, value: <span class="tok-type">T</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Resizes the vector in place so that <code>self.len() == newLen</code>.</p>
+<p>If <code>newLen &gt; self.len()</code>, appends copies of <code>value</code> (using <code>memset</code> for 1-byte scalars). If smaller, truncates and drops excess elements.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-append-1812">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>append</code><a class="anchor-link" href="#fn-append-1812" aria-label="Link to append">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L323-L334" title="Jump to source (L323)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">append</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">inout</span> <span class="tok-kw">Self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Moves all elements of <code>other</code> onto the end of <code>self</code>, leaving <code>other</code> empty.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-splitOff-1813">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>splitOff</code><a class="anchor-link" href="#fn-splitOff-1813" aria-label="Link to splitOff">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L340-L350" title="Jump to source (L340)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">splitOff</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, at: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Splits the vector at index <code>at</code>, keeping <code>[0..at]</code> in <code>self</code> and returning <code>[at..len]</code> as a newly allocated <a href="#main-content"><code>Vec</code></a>.</p>
+<p>Traps if <code>at &gt; self.len()</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-shrinkToFit-1814">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>shrinkToFit</code><a class="anchor-link" href="#fn-shrinkToFit-1814" aria-label="Link to shrinkToFit">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L353-L373" title="Jump to source (L353)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">shrinkToFit</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Shrinks the allocated backing capacity to match <code>self.len()</code>, freeing memory if empty.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-swap-1815">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>swap</code><a class="anchor-link" href="#fn-swap-1815" aria-label="Link to swap">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L376-L380" title="Jump to source (L376)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">swap</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, a: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, b: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Swaps elements at indices <code>a</code> and <code>b</code> in place.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-reverse-1816">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>reverse</code><a class="anchor-link" href="#fn-reverse-1816" aria-label="Link to reverse">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L383-L387" title="Jump to source (L383)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">reverse</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reverses the order of elements in <code>self</code> in place.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-contains-1817">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>contains</code><a class="anchor-link" href="#fn-contains-1817" aria-label="Link to contains">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L390-L394" title="Jump to source (L390)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">contains</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, needle: <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if any element in <code>self</code> equals <code>needle</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-sort-1818">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sort</code><a class="anchor-link" href="#fn-sort-1818" aria-label="Link to sort">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L397-L401" title="Jump to source (L397)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sort</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sorts <code>self</code> in ascending order in place with zero heap allocation.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-retain-1819">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>retain</code><a class="anchor-link" href="#fn-retain-1819" aria-label="Link to retain">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L406-L442" title="Jump to source (L406)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">retain</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, pred: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Retains only the elements for which <code>pred</code> returns <code>true</code>, preserving order in $O(n)$ time.</p>
+<p>Dropped elements run their destructors when <code>T</code> needs drop.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-dedup-1820">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>dedup</code><a class="anchor-link" href="#fn-dedup-1820" aria-label="Link to dedup">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L447-L488" title="Jump to source (L447)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">dedup</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Removes consecutive duplicate elements in-place in $O(n)$ time (using <a href="std_core_cmp.trait.PartialEq.html"><code>PartialEq</code></a>).</p>
+<p>If the vector is sorted, this removes all duplicates. Dropped duplicates run their destructors.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-reserve-1821">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>reserve</code><a class="anchor-link" href="#fn-reserve-1821" aria-label="Link to reserve">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L491-L500" title="Jump to source (L491)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">reserve</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, additional: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Ensures capacity for at least <code>additional</code> more elements beyond <code>self.len</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-push-1824">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>push</code><a class="anchor-link" href="#fn-push-1824" aria-label="Link to push">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L540-L556" title="Jump to source (L540)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">push</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, value: <span class="tok-kw">move</span> <span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends <code>value</code> to the end of this vector, growing capacity if needed.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-pop-1825">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pop</code><a class="anchor-link" href="#fn-pop-1825" aria-label="Link to pop">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L559-L566" title="Jump to source (L559)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pop</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-kw">move</span> <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Removes and returns the last element, or <code>.none</code> if the vector is empty.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fromSlice-1826">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromSlice</code><a class="anchor-link" href="#fn-fromSlice-1826" aria-label="Link to fromSlice">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L572-L597" title="Jump to source (L572)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromSlice</span> :: <span class="tok-kw">fn</span>(slice: []<span class="tok-type">T</span>) -&gt; <span class="tok-kw">Self</span>
+<span class="tok-kw">where</span> !<span class="tok-type">T</span>.<span class="tok-type">Info</span>.flags.explicitDrop &amp;&amp; <a class="tok-type tok-link" href="std_core_marker.html#fn-Move-131">Move</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs a <a href="#main-content"><code>Vec</code></a> initialized with the elements of <code>slice</code>.</p>
+<p>Used by array-literal initialization: <code>a: [..]T = [1, 2, 3, 4]</code> desugars to <code>Vec(T).fromSlice([1, 2, 3, 4])</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-drop-1827">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>drop</code> <span class="badge" data-badge="info">@drop</span><a class="anchor-link" href="#fn-drop-1827" aria-label="Link to drop">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L600-L622" title="Jump to source (L600)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@drop</span>
+<span class="tok-fn">drop</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Drops all initialized elements (when <code>T</code> needs drop) and frees the backing buffer.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-1839">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Vec</span>(<span class="tok-type">$T</span>)</code><a class="anchor-link" href="#extend-1839" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-subslice-1840">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>subslice</code><a class="anchor-link" href="#fn-subslice-1840" aria-label="Link to subslice">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L662-L664" title="Jump to source (L662)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">subslice</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$m</span> <span class="tok-kw">self</span>, start: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, end: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; []<span class="tok-type">T</span> <span class="tok-kw">where</span> m != .<span class="tok-kw">move</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a zero-copy <a href="std_core_slice.struct.Slice.html"><code>Slice</code></a> covering <code>[start, end)</code>, trapping if out of bounds.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-asTensorView-1841">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asTensorView</code><a class="anchor-link" href="#fn-asTensorView-1841" aria-label="Link to asTensorView">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L667-L669" title="Jump to source (L667)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asTensorView</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$m</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>]) <span class="tok-kw">where</span> m != .<span class="tok-kw">move</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Borrows this vector as a zero-copy 1D <a href="std_core_tensor.struct.TensorView.html"><code>TensorView</code></a> (<code>TensorView(T, [-1])</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-intoIter-1842">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>intoIter</code><a class="anchor-link" href="#fn-intoIter-1842" aria-label="Link to intoIter">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L676-L677" title="Jump to source (L676)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(alloc = <span class="tok-num">0</span>, work = .constant)
+<span class="tok-fn">intoIter</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_collections_vec.struct.VecIntoIter.html">VecIntoIter</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Consumes this vector and returns an owning sequential iterator <a href="std_collections_vec.struct.VecIntoIter.html"><code>VecIntoIter</code></a>.</p>
+<p>Pipelines like <code>xs.intoIter().map(f).collectVec()</code> and <code>xs.intoIter().filter(pred).collectVec()</code> are automatically rewritten by Stage 1 <code>hl-egraph</code> into zero-allocation <a href="#fn-mapInPlace-1843"><code>Vec.mapInPlace</code></a> and <a href="#fn-filterInPlace-1844"><code>Vec.filterInPlace</code></a> whenever <code>Unique(xs)</code> holds.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-mapInPlace-1843">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>mapInPlace</code><a class="anchor-link" href="#fn-mapInPlace-1843" aria-label="Link to mapInPlace">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L680-L687" title="Jump to source (L680)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(alloc = <span class="tok-num">0</span>, work = .linear)
+<span class="tok-fn">mapInPlace</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>, f: <span class="tok-kw">fn</span>(<span class="tok-type">T</span>) -&gt; <span class="tok-type">T</span>) -&gt; <span class="tok-kw">Self</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Transforms every element of this vector in place with <code>f</code> and returns <code>self</code> (zero allocation).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-filterInPlace-1844">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>filterInPlace</code><a class="anchor-link" href="#fn-filterInPlace-1844" aria-label="Link to filterInPlace">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L691-L706" title="Jump to source (L691)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(alloc = <span class="tok-num">0</span>, work = .linear)
+<span class="tok-fn">filterInPlace</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>, pred: <span class="tok-kw">fn</span>(<span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>) -&gt; <span class="tok-kw">Self</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Compacts this vector in place, keeping only elements where <code>pred</code> returns <code>true</code> and shrinking <code>self.len</code> (zero allocation).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-takeInPlace-1848">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>takeInPlace</code><a class="anchor-link" href="#fn-takeInPlace-1848" aria-label="Link to takeInPlace">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L762-L769" title="Jump to source (L762)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(alloc = <span class="tok-num">0</span>, work = .constant)
+<span class="tok-fn">takeInPlace</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>, n: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Truncates this vector in place to at most <code>n</code> elements in <code>O(1)</code> time (zero allocation).</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-1414">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Vec</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_cli.trait.Field.html">Field</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_cli.trait.Field.html">Field</a>(<span class="tok-type">T</span>)</code> <a class="origin-pill is-trait" href="std_cli.trait.Field.html">trait Field</a> <a class="origin-pill" href="std_cli.html">in std.cli</a><a class="anchor-link" href="#extend-1414" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-empty-1415">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>empty</code><a class="anchor-link" href="#fn-empty-1415" aria-label="Link to empty">#</a></h4><a class="src-link" href="src/std_cli.html#L299" title="Jump to source (L299)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">empty</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-accept-1416">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>accept</code><a class="anchor-link" href="#fn-accept-1416" aria-label="Link to accept">#</a></h4><a class="src-link" href="src/std_cli.html#L300-L306" title="Jump to source (L300)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@borrows</span>(text)
+<span class="tok-fn">accept</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, text: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; () ! <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-flag-1417">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>flag</code><a class="anchor-link" href="#fn-flag-1417" aria-label="Link to flag">#</a></h4><a class="src-link" href="src/std_cli.html#L307" title="Jump to source (L307)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">flag</span> :: <span class="tok-kw">fn</span>() -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-required-1418">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>required</code><a class="anchor-link" href="#fn-required-1418" aria-label="Link to required">#</a></h4><a class="src-link" href="src/std_cli.html#L308" title="Jump to source (L308)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">required</span> :: <span class="tok-kw">fn</span>() -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-1828">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Vec</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_index.trait.Index.html">Index</a></code> <a class="origin-pill is-trait" href="std_core_index.trait.Index.html">trait Index</a><a class="anchor-link" href="#extend-1828" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-index-1829">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>index</code><a class="anchor-link" href="#fn-index-1829" aria-label="Link to index">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L627-L631" title="Jump to source (L627)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">index</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$m</span> <span class="tok-kw">self</span>, i: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; m <span class="tok-type">T</span> <span class="tok-kw">where</span> m != .<span class="tok-kw">move</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a shared (<code>in</code>) or mutable (<code>inout</code>) reference to element <code>i</code>, trapping if out of bounds in debug/test builds.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-1830">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Vec</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_iter.trait.Shaped.html">Shaped</a></code> <a class="origin-pill is-trait" href="std_core_iter.trait.Shaped.html">trait Shaped</a><a class="anchor-link" href="#extend-1830" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="const-Rank-1831">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>Rank</code><a class="anchor-link" href="#const-Rank-1831" aria-label="Link to Rank">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L635" title="Jump to source (L635)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Rank</span> :: <span class="tok-num">1</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-shape-1832">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>shape</code><a class="anchor-link" href="#fn-shape-1832" aria-label="Link to shape">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L636-L637" title="Jump to source (L636)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">shape</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_array.struct.FixedArray.html">FixedArray</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, <span class="tok-num">1</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-1833">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Vec</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_iter.trait.MutableIndexed.html">MutableIndexed</a></code> <a class="origin-pill is-trait" href="std_core_iter.trait.MutableIndexed.html">trait MutableIndexed</a><a class="anchor-link" href="#extend-1833" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-setAt-1834">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>setAt</code><a class="anchor-link" href="#fn-setAt-1834" aria-label="Link to setAt">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L641-L644" title="Jump to source (L641)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">setAt</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, i: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, value: <span class="tok-kw">move</span> <span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-swapAt-1835">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>swapAt</code><a class="anchor-link" href="#fn-swapAt-1835" aria-label="Link to swapAt">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L646-L649" title="Jump to source (L646)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">swapAt</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, i: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, j: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-1836">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Vec</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_iter.trait.Contiguous.html">Contiguous</a></code> <a class="origin-pill is-trait" href="std_core_iter.trait.Contiguous.html">trait Contiguous</a><a class="anchor-link" href="#extend-1836" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-asContiguousPtr-1837">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asContiguousPtr</code><a class="anchor-link" href="#fn-asContiguousPtr-1837" aria-label="Link to asContiguousPtr">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L653-L654" title="Jump to source (L653)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asContiguousPtr</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-contiguousLen-1838">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>contiguousLen</code><a class="anchor-link" href="#fn-contiguousLen-1838" aria-label="Link to contiguousLen">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L656-L657" title="Jump to source (L656)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">contiguousLen</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-1852">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Vec</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_iter.trait.FromIterator.html">FromIterator</a>(<span class="tok-type">T</span>)</code> <a class="origin-pill is-trait" href="std_core_iter.trait.FromIterator.html">trait FromIterator</a><a class="anchor-link" href="#extend-1852" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-fromIter-1853">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromIter</code><a class="anchor-link" href="#fn-fromIter-1853" aria-label="Link to fromIter">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L792-L800" title="Jump to source (L792)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(alloc = <span class="tok-num">1</span>, work = .linear)
+<span class="tok-fn">fromIter</span> :: <span class="tok-kw">fn</span>(it: some <a class="tok-type tok-link" href="std_core_iter.trait.Iterator.html">Iterator</a>) -&gt; <span class="tok-kw">Self</span> <span class="tok-kw">where</span> it.<span class="tok-type">Type</span>.<span class="tok-type">Item</span> == <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Collects any <a href="std_core_iter.trait.Iterator.html"><code>Iterator</code></a> yielding <code>T</code> into a newly allocated <a href="#main-content"><code>Vec</code></a>.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-1854">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Vec</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_index.trait.RangeIndex.html">RangeIndex</a></code> <a class="origin-pill is-trait" href="std_core_index.trait.RangeIndex.html">trait RangeIndex</a><a class="anchor-link" href="#extend-1854" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="const-Output-1855">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>Output</code><a class="anchor-link" href="#const-Output-1855" aria-label="Link to Output">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L826" title="Jump to source (L826)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Output</span> :: []<span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sliceLen-1856">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sliceLen</code><a class="anchor-link" href="#fn-sliceLen-1856" aria-label="Link to sliceLen">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L827-L828" title="Jump to source (L827)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sliceLen</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sliceRange-1857">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sliceRange</code><a class="anchor-link" href="#fn-sliceRange-1857" aria-label="Link to sliceRange">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L829-L830" title="Jump to source (L829)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sliceRange</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, start: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, end: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; []<span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-1858">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Vec</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_tensor.trait.StepRangeIndex.html">StepRangeIndex</a></code> <a class="origin-pill is-trait" href="std_core_tensor.trait.StepRangeIndex.html">trait StepRangeIndex</a><a class="anchor-link" href="#extend-1858" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="const-StepOutput-1859">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>StepOutput</code><a class="anchor-link" href="#const-StepOutput-1859" aria-label="Link to StepOutput">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L834" title="Jump to source (L834)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">StepOutput</span> :: <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>])</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sliceStep-1860">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sliceStep</code><a class="anchor-link" href="#fn-sliceStep-1860" aria-label="Link to sliceStep">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L835-L837" title="Jump to source (L835)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sliceStep</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, ax: <a class="tok-type tok-link" href="std_core_range.struct.AxisSlice.html">AxisSlice</a>) -&gt; <a class="tok-type tok-link" href="std_core_tensor.struct.TensorView.html">TensorView</a>(<span class="tok-type">T</span>, [<a class="tok-type tok-link" href="std_core_tensor.html#const-DYN-4899">DYN</a>])</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-1861">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Vec</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_view.trait.View.html">View</a>(<a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>))</code> <a class="origin-pill is-trait" href="std_core_view.trait.View.html">trait View</a><a class="anchor-link" href="#extend-1861" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-asView-1862">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asView</code><a class="anchor-link" href="#fn-asView-1862" aria-label="Link to asView">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L842-L843" title="Jump to source (L842)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asView</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$m</span> <span class="tok-kw">self</span>) -&gt; []<span class="tok-type">T</span> <span class="tok-kw">where</span> m != .<span class="tok-kw">move</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Borrows this vector as a read-only (<code>in</code>) or mutable (<code>inout</code>) <a href="std_core_slice.struct.Slice.html"><code>Slice</code></a>.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-1863">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Vec</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<span class="tok-type">T</span>)</code> <a class="origin-pill is-trait" href="std_core_cmp.trait.PartialEq.html">trait PartialEq</a><a class="anchor-link" href="#extend-1863" aria-label="Link to trait implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Element-wise structural equality for <a href="#main-content"><code>Vec</code></a>.</p>
+</div>
+<section class="item method-item" id="fn-eq-1864">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>eq</code><a class="anchor-link" href="#fn-eq-1864" aria-label="Link to eq">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L849-L850" title="Jump to source (L849)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">eq</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when <code>self</code> and <code>other</code> have the same length and equal elements.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-1866">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Vec</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>)) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<span class="tok-type">T</span>)</code> <a class="origin-pill is-trait" href="std_core_cmp.trait.PartialEq.html">trait PartialEq</a><a class="anchor-link" href="#extend-1866" aria-label="Link to trait implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Cross-type equality between <a href="#main-content"><code>Vec</code></a> and <code>Slice</code> (<code>vec == slice</code> and <code>slice == vec</code>).</p>
+</div>
+<section class="item method-item" id="fn-eq-1867">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>eq</code><a class="anchor-link" href="#fn-eq-1867" aria-label="Link to eq">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L858-L859" title="Jump to source (L858)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">eq</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>)) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when <code>self</code> and <code>other</code> have the same length and equal elements.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-1870">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Vec</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_marker.trait.Clone.html">Clone</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.trait.Clone.html">Clone</a>(<span class="tok-type">T</span>)</code> <a class="origin-pill is-trait" href="std_core_marker.trait.Clone.html">trait Clone</a><a class="anchor-link" href="#extend-1870" aria-label="Link to trait implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Deep copy of <a href="#main-content"><code>Vec</code></a> into a newly allocated buffer.</p>
+</div>
+<section class="item method-item" id="fn-clone-1871">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>clone</code><a class="anchor-link" href="#fn-clone-1871" aria-label="Link to clone">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L872-L890" title="Jump to source (L872)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">clone</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a freshly allocated vector containing clones of all elements in <code>self</code>.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-1872">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Vec</span>(<span class="tok-type">$T</span>): <span class="tok-type">Default</span></code> <a class="origin-pill is-trait" href="std_core_default.trait.Default.html">trait Default</a><a class="anchor-link" href="#extend-1872" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-default-1873">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>default</code><a class="anchor-link" href="#fn-default-1873" aria-label="Link to default">#</a></h4><a class="src-link" href="src/std_collections_vec.html#L895-L896" title="Jump to source (L895)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">default</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns an empty <a href="#main-content"><code>Vec</code></a> with no heap allocation.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-5387">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Vec</span>(<span class="tok-type">u8</span>): <a class="tok-type tok-link" href="std_db_orm.trait.SqlField.html">SqlField</a></code> <a class="origin-pill is-trait" href="std_db_orm.trait.SqlField.html">trait SqlField</a> <a class="origin-pill" href="std_db_orm.html">in std.db.orm</a><a class="anchor-link" href="#extend-5387" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-empty-5388">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>empty</code><a class="anchor-link" href="#fn-empty-5388" aria-label="Link to empty">#</a></h4><a class="src-link" href="src/std_db_orm.html#L173" title="Jump to source (L173)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">empty</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sqlType-5389">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sqlType</code><a class="anchor-link" href="#fn-sqlType-5389" aria-label="Link to sqlType">#</a></h4><a class="src-link" href="src/std_db_orm.html#L174" title="Jump to source (L174)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sqlType</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-nullable-5390">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>nullable</code><a class="anchor-link" href="#fn-nullable-5390" aria-label="Link to nullable">#</a></h4><a class="src-link" href="src/std_db_orm.html#L175" title="Jump to source (L175)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">nullable</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-bind-5391">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>bind</code><a class="anchor-link" href="#fn-bind-5391" aria-label="Link to bind">#</a></h4><a class="src-link" href="src/std_db_orm.html#L176" title="Jump to source (L176)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">bind</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, stmt: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Stmt.html">Stmt</a>, idx: <span class="tok-type">i32</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-readInto-5392">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>readInto</code><a class="anchor-link" href="#fn-readInto-5392" aria-label="Link to readInto">#</a></h4><a class="src-link" href="src/std_db_orm.html#L177-L180" title="Jump to source (L177)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">readInto</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, row: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Row.html">Row</a>, idx: <span class="tok-type">i32</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<div class="section-divider" id="ucs-functions">Functions (Universal Call &amp; Related)</div>
+<div class="ext-block ucs-block">
+<section class="item method-item ucs-item" id="ucs-fn-runShards-849">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>runShards</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_async.html#fn-runShards-849">std.async</a><a class="anchor-link" href="#ucs-fn-runShards-849" aria-label="Link to runShards">#</a></h4><a class="src-link" href="src/std_async.html#L2644-L2687" title="Jump to source (L2644)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">runShards</span> :: <span class="tok-kw">fn</span>(shards: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, body: some <span class="tok-kw">fn</span>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <span class="tok-type">$R</span>) -&gt; <span class="tok-type">Vec</span>(<span class="tok-type">R</span>)
+<span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Move-131">Move</a>(<span class="tok-type">R</span>) &amp;&amp; <a class="tok-type tok-link" href="std_core_marker.trait.Send.html">Send</a>(<span class="tok-type">R</span>) &amp;&amp; <a class="tok-type tok-link" href="std_core_marker.trait.Sync.html">Sync</a>(body.<span class="tok-type">Type</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Runs <code>shards</code> independent thread-per-core async runtimes in parallel (<code>0</code> defaults to <code>thread.availableParallelism()</code>), invoking <code>body(shardId)</code> inside each shard's own lock-free <a href="std_async.html#fn-run-799"><code>run</code></a> event loop and returning all shard results in order <code>0..shards</code>.</p>
+<p>Each shard owns its own OS reactor (<code>kqueue</code>/<code>epoll</code>), timer wheel, slab frame pool, and ready queue with zero cross-thread scheduler contention; tasks spawned inside a shard do not need to be <code>Send</code>. Shard <code>0</code> runs directly on the calling thread while shards <code>1..shards</code> run on OS worker threads. On single-threaded targets (<code>wasm32-wasi</code>), runs 1 shard inline.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-blake2b-5212">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>blake2b</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_crypto_digest.html#fn-blake2b-5212">std.crypto.digest</a><a class="anchor-link" href="#ucs-fn-blake2b-5212" aria-label="Link to blake2b">#</a></h4><a class="src-link" href="src/std_crypto_digest.html#L605-L646" title="Jump to source (L605)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">blake2b</span> :: <span class="tok-kw">fn</span>(data: []<span class="tok-type">u8</span>, key: []<span class="tok-type">u8</span>, outLen: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <span class="tok-type">Vec</span>(<span class="tok-type">u8</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Computes RFC 7693 BLAKE2b with configurable digest length (<code>1..=64</code> bytes) and optional key.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-expandStroke-6127">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>expandStroke</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_gfx_path.html#fn-expandStroke-6127">std.gfx.path</a><a class="anchor-link" href="#ucs-fn-expandStroke-6127" aria-label="Link to expandStroke">#</a></h4><a class="src-link" href="src/std_gfx_path.html#L339-L393" title="Jump to source (L339)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">expandStroke</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> pts: <span class="tok-type">Vec</span>(<span class="tok-type">f32x2</span>),
+    <span class="tok-kw">in</span> contours: <span class="tok-type">Vec</span>(<a class="tok-type tok-link" href="std_gfx_path.struct.ContourRange.html">ContourRange</a>),
+    stroke: <a class="tok-type tok-link" href="std_gfx_color.struct.Stroke.html">Stroke</a>,
+    outPts: <span class="tok-kw">inout</span> <span class="tok-type">Vec</span>(<span class="tok-type">f32x2</span>),
+    outContours: <span class="tok-kw">inout</span> <span class="tok-type">Vec</span>(<a class="tok-type tok-link" href="std_gfx_path.struct.ContourRange.html">ContourRange</a>),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Expands flattened polyline contours into closed stroke segment quads/polygons suitable for either scanline rasterization or triangle mesh lowering.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>pts</code></td><td class="col-type"><code><span class="tok-type">Vec</span>(<span class="tok-type">f32x2</span>)</code></td><td class="col-desc">Flattened polyline vertices produced by <code>Path.flatten</code>.</td></tr>
+    <tr><td class="col-name"><code>contours</code></td><td class="col-type"><code><span class="tok-type">Vec</span>(<a class="tok-type tok-link" href="std_gfx_path.struct.ContourRange.html">ContourRange</a>)</code></td><td class="col-desc">Flattened contour descriptors produced by <code>Path.flatten</code>.</td></tr>
+    <tr><td class="col-name"><code>stroke</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_gfx_color.struct.Stroke.html">Stroke</a></code></td><td class="col-desc">Stroke width, cap, and join settings.</td></tr>
+    <tr><td class="col-name"><code>outPts</code></td><td class="col-type"><code><span class="tok-kw">inout</span> <span class="tok-type">Vec</span>(<span class="tok-type">f32x2</span>)</code></td><td class="col-desc">Output vertex buffer appended with closed quad contours.</td></tr>
+    <tr><td class="col-name"><code>outContours</code></td><td class="col-type"><code><span class="tok-kw">inout</span> <span class="tok-type">Vec</span>(<a class="tok-type tok-link" href="std_gfx_path.struct.ContourRange.html">ContourRange</a>)</code></td><td class="col-desc">Output contour descriptors appended for each generated stroke quad.</td></tr>
+  </tbody></table></div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-triangulatePolygon-6129">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>triangulatePolygon</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_gfx_path.html#fn-triangulatePolygon-6129">std.gfx.path</a><a class="anchor-link" href="#ucs-fn-triangulatePolygon-6129" aria-label="Link to triangulatePolygon">#</a></h4><a class="src-link" href="src/std_gfx_path.html#L408-L515" title="Jump to source (L408)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">triangulatePolygon</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> pts: <span class="tok-type">Vec</span>(<span class="tok-type">f32x2</span>),
+    start: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    len: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    outIndices: <span class="tok-kw">inout</span> <span class="tok-type">Vec</span>(<span class="tok-type">u32</span>),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Triangulates a simple polygon (convex or concave) using ear-clipping, appending local vertex index triples (relative to <code>start</code>) into <code>outIndices</code>.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>pts</code></td><td class="col-type"><code><span class="tok-type">Vec</span>(<span class="tok-type">f32x2</span>)</code></td><td class="col-desc">Flat vertex buffer.</td></tr>
+    <tr><td class="col-name"><code>start</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></td><td class="col-desc">Starting index of the polygon contour in <code>pts</code>.</td></tr>
+    <tr><td class="col-name"><code>len</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></td><td class="col-desc">Number of vertices in the contour.</td></tr>
+    <tr><td class="col-name"><code>outIndices</code></td><td class="col-type"><code><span class="tok-kw">inout</span> <span class="tok-type">Vec</span>(<span class="tok-type">u32</span>)</code></td><td class="col-desc">Destination buffer receiving <code>u32</code> index triples relative to <code>start</code>.</td></tr>
+  </tbody></table></div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-serializeRequest-6911">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>serializeRequest</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_http.html#fn-serializeRequest-6911">std.http</a><a class="anchor-link" href="#ucs-fn-serializeRequest-6911" aria-label="Link to serializeRequest">#</a></h4><a class="src-link" href="src/std_http.html#L785-L826" title="Jump to source (L785)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">serializeRequest</span> :: <span class="tok-kw">fn</span>(
+    dst: <span class="tok-kw">inout</span> <span class="tok-type">Vec</span>(<span class="tok-type">u8</span>),
+    req: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_http.struct.Request.html">Request</a>,
+    host: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    keepAlive: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">true</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends the complete HTTP/1.1 wire representation of <code>req</code> (including <code>Host</code> and <code>Content-Length</code> if absent) into <code>dst</code> for single-syscall transmission.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-serializeResponse-6912">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>serializeResponse</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_http.html#fn-serializeResponse-6912">std.http</a><a class="anchor-link" href="#ucs-fn-serializeResponse-6912" aria-label="Link to serializeResponse">#</a></h4><a class="src-link" href="src/std_http.html#L830-L863" title="Jump to source (L830)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">serializeResponse</span> :: <span class="tok-kw">fn</span>(
+    dst: <span class="tok-kw">inout</span> <span class="tok-type">Vec</span>(<span class="tok-type">u8</span>),
+    res: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_http.struct.Response.html">Response</a>,
+    keepAlive: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">true</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends the complete HTTP/1.1 wire representation of <code>res</code> (including <code>Content-Length</code> and <code>Connection</code> if absent) into <code>dst</code> for single-syscall transmission.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-writeEscapedString-7069">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>writeEscapedString</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_json.html#fn-writeEscapedString-7069">std.json</a><a class="anchor-link" href="#ucs-fn-writeEscapedString-7069" aria-label="Link to writeEscapedString">#</a></h4><a class="src-link" href="src/std_json.html#L1231-L1264" title="Jump to source (L1231)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">writeEscapedString</span> :: <span class="tok-kw">fn</span>(dst: <span class="tok-kw">inout</span> <span class="tok-type">Vec</span>(<span class="tok-type">u8</span>), s: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>SIMD-accelerated JSON string serializer: scans 16–64 bytes/cycle for <code>&quot;</code>, <code>\</code>, or <code>&lt; 0x20</code> and bulk-copies entire unescaped chunks directly into <code>dst</code>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-writeAny-7082">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>writeAny</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_json.html#fn-writeAny-7082">std.json</a><a class="anchor-link" href="#ucs-fn-writeAny-7082" aria-label="Link to writeAny">#</a></h4><a class="src-link" href="src/std_json.html#L1566-L1568" title="Jump to source (L1566)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">writeAny</span> :: <span class="tok-kw">fn</span>(dst: <span class="tok-kw">inout</span> <span class="tok-type">Vec</span>(<span class="tok-type">u8</span>), view: <a class="tok-type tok-link" href="std_any.struct.AnyView.html">AnyView</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Serializes any dynamically typed <a href="std_any.struct.AnyView.html"><code>AnyView</code></a> value into compact JSON bytes inside <code>dst</code>, using runtime <a href="std_core_reflection.struct.TypeInfo.html"><code>TypeInfo</code></a> reflection and SIMD string escaping.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-encodePng-9782">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>encodePng</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_ui_inspector.html#fn-encodePng-9782">std.ui.inspector</a><a class="anchor-link" href="#ucs-fn-encodePng-9782" aria-label="Link to encodePng">#</a></h4><a class="src-link" href="src/std_ui_inspector.html#L90-L175" title="Jump to source (L90)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">encodePng</span> :: <span class="tok-kw">fn</span>(width: <span class="tok-type">u32</span>, height: <span class="tok-type">u32</span>, <span class="tok-kw">in</span> pixels: <span class="tok-type">Vec</span>(<a class="tok-type tok-link" href="std_gfx_color.struct.Rgba8.html">Rgba8</a>)) -&gt; <span class="tok-type">Vec</span>(<span class="tok-type">u8</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Encodes an RGBA8 pixel buffer into a valid PNG byte stream (no external dependencies).</p>
+  </div>
+</section>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

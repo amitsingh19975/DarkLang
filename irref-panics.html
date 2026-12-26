@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Panics, format strings and capture tables — IR reference</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-book">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="irref.html">IR reference</a><span class="crumb-sep">/</span><span class="crumb-current">Panics, format strings and capture tables</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><a href="ir.html">The IR guide</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="ir-getting-started.html"><span class="nav-link-name">Getting started with DIL</span></a></li>
+    <li><a class="nav-link" href="ir-syntax.html"><span class="nav-link-name">The two syntaxes</span></a></li>
+    <li><a class="nav-link" href="ir-values-and-types.html"><span class="nav-link-name">Values and types</span></a></li>
+    <li><a class="nav-link" href="ir-control-flow.html"><span class="nav-link-name">Control flow</span></a></li>
+    <li><a class="nav-link" href="ir-memory.html"><span class="nav-link-name">Memory</span></a></li>
+    <li><a class="nav-link" href="ir-attributes.html"><span class="nav-link-name">Attributes with a meaning</span></a></li>
+    <li><a class="nav-link" href="ir-passes.html"><span class="nav-link-name">Passes and pipelines</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="irref.html">IR reference</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="irref-overview.html"><span class="nav-link-name">DIL language reference</span></a></li>
+    <li><a class="nav-link" href="irref-lexical.html"><span class="nav-link-name">Lexical structure</span></a></li>
+    <li><a class="nav-link" href="irref-types.html"><span class="nav-link-name">Types</span></a></li>
+    <li><a class="nav-link" href="irref-attributes.html"><span class="nav-link-name">Attributes</span></a></li>
+    <li><a class="nav-link" href="irref-aliases.html"><span class="nav-link-name">Aliases</span></a></li>
+    <li><a class="nav-link" href="irref-operations.html"><span class="nav-link-name">Operations</span></a></li>
+    <li><a class="nav-link" href="irref-grammar.html"><span class="nav-link-name">Grammar</span></a></li>
+    <li><a class="nav-link" href="irref-affine.html"><span class="nav-link-name">Affine maps and sets</span></a></li>
+    <li><a class="nav-link is-active" href="irref-panics.html"><span class="nav-link-name">Panics, format strings and capture tables</span></a></li>
+    <li><a class="nav-link" href="irref-generics.html"><span class="nav-link-name">Generics (rewrite)</span></a></li>
+    <li><a class="nav-link" href="irref-asm.html"><span class="nav-link-name">Inline assembly</span></a></li>
+    <li><a class="nav-link" href="irref-gpu.html"><span class="nav-link-name">GPU kernels</span></a></li>
+    <li><a class="nav-link" href="irref-stdlib.html"><span class="nav-link-name">The first dialects: <code>arith</code> and <code>func</code></span></a></li>
+    <li><a class="nav-link" href="irref-verify.html"><span class="nav-link-name">Checking and the standard pipeline</span></a></li>
+    <li><a class="nav-link" href="irref-verification.html"><span class="nav-link-name">Verification (design; phases 0 to 2 built, phase 3 started)</span></a></li>
+    <li><a class="nav-link" href="irref-declarative.html"><span class="nav-link-name">Declarative op descriptions</span></a></li>
+    <li><a class="nav-link" href="irref-dialects.html"><span class="nav-link-name">Writing a dialect</span></a></li>
+    <li><a class="nav-link" href="irref-builder.html"><span class="nav-link-name">The builder</span></a></li>
+    <li><a class="nav-link" href="irref-converter.html"><span class="nav-link-name">From text to IR: the converter</span></a></li>
+    <li><a class="nav-link" href="irref-recovery.html"><span class="nav-link-name">Error recovery</span></a></li>
+    <li><a class="nav-link" href="irref-testing.html"><span class="nav-link-name">Testing</span></a></li>
+    <li><a class="nav-link" href="irref-vm.html"><span class="nav-link-name">The VM</span></a></li>
+    <li><a class="nav-link" href="irref-jit.html"><span class="nav-link-name">The JIT</span></a></li>
+    <li><a class="nav-link" href="irref-differences.html"><span class="nav-link-name">Differences from MLIR, planned work, limits</span></a></li>
+    <li><a class="nav-link" href="irref-leftovers.html"><span class="nav-link-name">Leftovers: known limitations and caveats</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="ops.html">IR operations</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="op-acc.html"><span class="nav-link-name">acc</span></a></li>
+    <li><a class="nav-link" href="op-affine.html"><span class="nav-link-name">affine</span></a></li>
+    <li><a class="nav-link" href="op-amdgpu.html"><span class="nav-link-name">amdgpu</span></a></li>
+    <li><a class="nav-link" href="op-arith.html"><span class="nav-link-name">arith</span></a></li>
+    <li><a class="nav-link" href="op-arm_neon.html"><span class="nav-link-name">arm_neon</span></a></li>
+    <li><a class="nav-link" href="op-arm_sme.html"><span class="nav-link-name">arm_sme</span></a></li>
+    <li><a class="nav-link" href="op-arm_sve.html"><span class="nav-link-name">arm_sve</span></a></li>
+    <li><a class="nav-link" href="op-array.html"><span class="nav-link-name">array</span></a></li>
+    <li><a class="nav-link" href="op-asm.html"><span class="nav-link-name">asm</span></a></li>
+    <li><a class="nav-link" href="op-async.html"><span class="nav-link-name">async</span></a></li>
+    <li><a class="nav-link" href="op-bufferization.html"><span class="nav-link-name">bufferization</span></a></li>
+    <li><a class="nav-link" href="op-builtin.html"><span class="nav-link-name">builtin</span></a></li>
+    <li><a class="nav-link" href="op-cf.html"><span class="nav-link-name">cf</span></a></li>
+    <li><a class="nav-link" href="op-complex.html"><span class="nav-link-name">complex</span></a></li>
+    <li><a class="nav-link" href="op-contract.html"><span class="nav-link-name">contract</span></a></li>
+    <li><a class="nav-link" href="op-coro.html"><span class="nav-link-name">coro</span></a></li>
+    <li><a class="nav-link" href="op-dyn.html"><span class="nav-link-name">dyn</span></a></li>
+    <li><a class="nav-link" href="op-emitc.html"><span class="nav-link-name">emitc</span></a></li>
+    <li><a class="nav-link" href="op-func.html"><span class="nav-link-name">func</span></a></li>
+    <li><a class="nav-link" href="op-gen.html"><span class="nav-link-name">gen</span></a></li>
+    <li><a class="nav-link" href="op-gpu.html"><span class="nav-link-name">gpu</span></a></li>
+    <li><a class="nav-link" href="op-index.html"><span class="nav-link-name">index</span></a></li>
+    <li><a class="nav-link" href="op-irdl.html"><span class="nav-link-name">irdl</span></a></li>
+    <li><a class="nav-link" href="op-layout.html"><span class="nav-link-name">layout</span></a></li>
+    <li><a class="nav-link" href="op-linalg.html"><span class="nav-link-name">linalg</span></a></li>
+    <li><a class="nav-link" href="op-llvm.html"><span class="nav-link-name">llvm</span></a></li>
+    <li><a class="nav-link" href="op-math.html"><span class="nav-link-name">math</span></a></li>
+    <li><a class="nav-link" href="op-memref.html"><span class="nav-link-name">memref</span></a></li>
+    <li><a class="nav-link" href="op-mpi.html"><span class="nav-link-name">mpi</span></a></li>
+    <li><a class="nav-link" href="op-nvgpu.html"><span class="nav-link-name">nvgpu</span></a></li>
+    <li><a class="nav-link" href="op-nvvm.html"><span class="nav-link-name">nvvm</span></a></li>
+    <li><a class="nav-link" href="op-omp.html"><span class="nav-link-name">omp</span></a></li>
+    <li><a class="nav-link" href="op-pdl.html"><span class="nav-link-name">pdl</span></a></li>
+    <li><a class="nav-link" href="op-pdl_interp.html"><span class="nav-link-name">pdl_interp</span></a></li>
+    <li><a class="nav-link" href="op-quant.html"><span class="nav-link-name">quant</span></a></li>
+    <li><a class="nav-link" href="op-rewrite.html"><span class="nav-link-name">rewrite</span></a></li>
+    <li><a class="nav-link" href="op-rocdl.html"><span class="nav-link-name">rocdl</span></a></li>
+    <li><a class="nav-link" href="op-scf.html"><span class="nav-link-name">scf</span></a></li>
+    <li><a class="nav-link" href="op-shape.html"><span class="nav-link-name">shape</span></a></li>
+    <li><a class="nav-link" href="op-shard.html"><span class="nav-link-name">shard</span></a></li>
+    <li><a class="nav-link" href="op-smt.html"><span class="nav-link-name">smt</span></a></li>
+    <li><a class="nav-link" href="op-sparse_tensor.html"><span class="nav-link-name">sparse_tensor</span></a></li>
+    <li><a class="nav-link" href="op-spirv.html"><span class="nav-link-name">spirv</span></a></li>
+    <li><a class="nav-link" href="op-struct.html"><span class="nav-link-name">struct</span></a></li>
+    <li><a class="nav-link" href="op-target.html"><span class="nav-link-name">target</span></a></li>
+    <li><a class="nav-link" href="op-tensor.html"><span class="nav-link-name">tensor</span></a></li>
+    <li><a class="nav-link" href="op-tosa.html"><span class="nav-link-name">tosa</span></a></li>
+    <li><a class="nav-link" href="op-transform.html"><span class="nav-link-name">transform</span></a></li>
+    <li><a class="nav-link" href="op-type.html"><span class="nav-link-name">type</span></a></li>
+    <li><a class="nav-link" href="op-ub.html"><span class="nav-link-name">ub</span></a></li>
+    <li><a class="nav-link" href="op-vcix.html"><span class="nav-link-name">vcix</span></a></li>
+    <li><a class="nav-link" href="op-vector.html"><span class="nav-link-name">vector</span></a></li>
+    <li><a class="nav-link" href="op-wasmssa.html"><span class="nav-link-name">wasmssa</span></a></li>
+    <li><a class="nav-link" href="op-x86.html"><span class="nav-link-name">x86</span></a></li>
+    <li><a class="nav-link" href="op-xegpu.html"><span class="nav-link-name">xegpu</span></a></li>
+    <li><a class="nav-link" href="op-xevm.html"><span class="nav-link-name">xevm</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="book.html">The language →</a></div>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">IR reference</div>
+<h1>Panics, format strings and capture tables</h1>
+<p>A program can end its call with a message that points at the source it came from. Three pieces make that up: a <strong>format string</strong> for the message, a <strong>capture table</strong> that names the parts of the source the message is about, and the ops <strong><code>cf.panic</code></strong> and <strong><code>cf.assert</code></strong> that use both. The memory checks use the same capture tables for their own reports.</p>
+<h2 class="book-heading" id="format-strings">Format strings</h2>
+<div class="code-wrap"><pre><code class="lang-text">f&quot;index {%i} is out of bounds for size {%n:u} ({index:src})&quot;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Interpolation is opt-in with Python-style <code>f&quot;...&quot;</code> (and raw <code>f#&quot;...&quot;#</code>): a plain <code>&quot;...&quot;</code> string never interpolates, so <code>{</code> and <code>}</code> are plain literal characters. An <code>f&quot;...&quot;</code> string with placeholders is lexed into tokens: <code>FormatBegin</code>, then <code>FormatText</code> and placeholders, then <code>FormatEnd</code>. A placeholder is <code>{</code>, ordinary tokens, <code>}</code>. Nothing else in a placeholder is special, so <code>%i</code> is a real use of a value, and an editor sees it as one. A format string is on one line. Inside <code>f&quot;...&quot;</code>, literal braces follow Rust's rule (<code>{{</code> and <code>}}</code>; a lone <code>}</code> is <code>E326</code>), and <code>\&quot;</code>, <code>\\</code>, <code>\n</code>, <code>\t</code>, <code>\r</code>, <code>\0</code>, <code>\'</code>, <code>\xNN</code>, <code>\u{N}</code> are the escapes; an <code>f&quot;...&quot;</code> with no placeholder resolves to a plain literal. The printer writes a template with placeholders as <code>f&quot;...&quot;</code> (escaping literal <code>{</code> and <code>}</code> as <code>{{</code> and <code>}}</code>), and one without placeholders as <code>&quot;...&quot;</code>.</p>
+<div class="table-wrap"><table><thead><tr><th>Placeholder</th><th>Writes</th></tr></thead><tbody>
+<tr><td><code>{%x}</code></td><td>the value, by its type: an <code>iN</code> as signed decimal (sign extended from its width), <code>index</code> signed, <code>i1</code> as <code>true</code> or <code>false</code>, a float of any width (<code>f16</code>, <code>bf16</code>, <code>f32</code>, <code>f64</code>, <code>f80</code>, <code>f128</code>) as the shortest text that reads back as the same number at that width (<code>1.0</code>, <code>0.1</code>), a pointer in hex; a <strong>struct</strong> as <code>{x: 3, y: 1.5}</code> and a <strong>vector</strong> as <code>[1, 2, 3]</code> (the first 16 lanes, then <code>… N more</code>), each part written by the same rules</td></tr>
+<tr><td><code>{%x:u}</code></td><td>an integer as unsigned decimal</td></tr>
+<tr><td><code>{%x:x}</code> <code>{%x:b}</code> <code>{%x:o}</code></td><td>an integer (or, for <code>x</code>, a pointer) in hex, binary, octal, with <code>0x</code> <code>0b</code> <code>0o</code></td></tr>
+<tr><td><code>{%x:e}</code></td><td>a float in scientific notation</td></tr>
+</tbody></table></div>
+<p>A spec on a struct or a vector applies to each part, so every part must fit it (<code>{%s:x}</code> on a struct with a float field is an error). | <code>{(%p, %n):str}</code> | a string: a pointer and a length (read from memory; with memory checking on, only from a live block; at most 1 KiB) | | <code>{part:src}</code> | the source text under the part of the capture table called <code>part</code> |</p>
+<p>An unknown spec, a value of a type a message cannot write (a <code>memref</code>, a tensor, <code>ppc_fp128</code>, a vector of more than one dimension), a name that is not in the table and a <code>{</code> that is never closed are errors when the IR is checked (<code>E194</code>). Formatting itself never fails: what it cannot write it writes as <code>{?}</code>.</p>
+<p>There is one formatter, <code>Template</code>, used by the VM, by native code and by the messages of the memory checks, so the same text comes out of each. A front end builds templates in memory (<code>Template::new().text(&quot;index &quot;).value(Spec::Default)…</code>) and never has to print one. Anything richer than these (a <code>Debug</code> of a struct, a language's own format syntax) is the front end's: it computes the text in the block that fails, and passes it as a <code>str</code>.</p>
+<h2 class="book-heading" id="messages-for-a-language-s-own-types">Messages for a language's own types</h2>
+<p>The IR formats the types it owns (integers, floats, <code>i1</code>, pointers, strings given as a pointer and a length) and nothing else: a language's <code>Point</code>, enum, <code>Option</code> or generic is not something it can know. The front end formats those itself, in the block that fails, and passes the result as a string:</p>
+<div class="code-wrap"><pre><code class="lang-dil"><span class="tok-kw">^fail</span>:
+  %text, %len = <span class="tok-kw">func.call</span> <span class="tok-fn">@point_to_text</span>(%p) : (<span class="tok-type">!Point</span>) -&gt; (<span class="tok-type">!llvm.ptr</span>, <span class="tok-type">index</span>)     <span class="tok-cmt">// the language's own code, run only here</span>
+  <span class="tok-kw">cf.panic</span> f<span class="tok-str">&quot;bad point {(%text, %len):str}&quot;</span> ~site</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>This costs nothing on the path that does not fail, needs no support from the IR, and keeps every language free to print its types its own way. If a need for the runtime itself to print arbitrary values appears (the debugger's <code>print</code>, leak reports that name a type), the way to go is runtime type information the front end emits as static data, in the style of Jai's <code>Type_Info</code> and <code>Any</code>; it is not built.</p>
+<h2 class="book-heading" id="capture-tables">Capture tables</h2>
+<div class="code-wrap"><pre><code class="lang-text">~write = [ whole = loc(&quot;game.dk&quot;:42:3 to 42:25),
+           array = loc(&quot;game.dk&quot;:42:3 to 42:8),
+           index = loc(&quot;game.dk&quot;:42:9 to 42:16) ]
+
+memref.store %v, %m[%i] : memref&lt;4xi32&gt; ~write</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>A table is a name for the parts of one source expression, defined once at the top of the module (before or after its uses). <code>loc(&quot;f&quot;:l:c to l:c)</code> is a stretch of a text file (1 based, the end exclusive); a front end uses <code>loc(source(…))</code> or the builder's <code>loc_tokens</code> for its own tokens. An op takes a table with a trailing <code>~name</code>, before its <code>loc(…)</code>. The table travels in the op's location, so the ops a pass makes from it carry it too. <code>whole</code> is the primary place of a report; the other names are the parts that labels and <code>{part:src}</code> refer to. An unknown table is <code>E082</code>, a repeated one <code>E080</code>, a repeated part <code>E193</code>.</p>
+<h2 class="book-heading" id="cf-panic-and-cf-assert"><code>cf.panic</code> and <code>cf.assert</code></h2>
+<div class="code-wrap"><pre><code class="lang-text">cf.panic &quot;this state cannot be reached&quot;
+cf.assert %ok, f&quot;index {%i} is out of bounds for size {%n:u}&quot;
+    label array f&quot;has {%n} elements&quot; label index f&quot;this index is {%i}&quot; ~write</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p><code>cf.panic</code> ends the call and never returns. <code>cf.assert %ok, …</code> does the same when <code>%ok</code> is false. The values the format strings name are operands of the op, in the order they are written (the message's, then each label's). <code>label part &quot;text&quot;</code> marks the part of the source called <code>part</code> with the text; the op must be tagged with a table that has it.</p>
+<p>The call comes back as <code>Err</code> with a report: the message, then the source with the marked parts, drawn by the diagnostics renderer as a compile error is, then the stack (the frame points at the front end's source, not the IR, when the op has a place there). The same report comes from the interpreter and from native code. In native code the values go to the runtime as words and the templates and places stay in a table, so a panic costs one cold block; <code>cf.assert</code> becomes a branch on <code>%ok</code> to that block (<code>lower-asserts</code>), which LLVM folds when it can show the assert holds. Nothing is unwound: what the stopped code allocated stays allocated, as for any refused access of checked code.</p>
+<p>An attribute dictionary may follow. <code>{debugCheck}</code> and <code>{safetyCheck}</code> mark a check that was emitted only to be proved (<code>verify-contracts</code>) in a build that leaves it out: <code>strip-checks</code> removes it after the proofs, and the <code>overflowFlags</code> of an arithmetic op tagged <code>debugCheck</code> with it.</p>
+<h2 class="book-heading" id="what-a-panic-leaves-and-what-the-command-line-does">What a panic leaves, and what the command line does</h2>
+<p>Nothing is unwound, so what the stopped call allocated and still has is left allocated. The memory report does not call those blocks the program's leaks: it says once that N blocks were left because a call stopped (and why), <code>Report::is_clean</code> ignores them, and <code>Report::stopped()</code> counts them. A leak of a call that went well is reported as before.</p>
+<p><code>dark FILE --run F</code> exits with status <strong>101</strong> when the function panicked (or ended in any error of the program), as a Rust program does, and 1 when the job could not run (no such file or function, a program that does not check). The report goes to stderr. <code>--panic short</code> writes it as Rust does:</p>
+<div class="code-wrap"><pre><code class="lang-text">thread 'main' panicked at examples/dil/panic.dk:2:3:
+index 9 is out of bounds for size 4 (row + 1)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p><code>--panic full</code> (the default) is the report with the source it marks, then the stack. A line says how many bytes the call left allocated.</p>
+<h2 class="book-heading" id="panic-strategy">Panic strategy</h2>
+<p>A panic <strong>ends the call and nothing runs on the way out</strong>: no destructor, no drop, no deferred block. This is <code>panic = &quot;abort&quot;</code> for the call (the host gets <code>Err</code> and goes on; only the call is stopped, not the process). It is the only strategy there is, and a function can say so with <code>attributes {panic = &quot;abort&quot;}</code>; any other value is <code>E195</code>, so a later <code>unwind</code> can be opt-in per function without changing a program that exists today.</p>
+<p>Why not unwind: with destructors at the last use, what needs cleaning at a call is the set of owners still owned there, which differs at every call, so unwinding would need a cleanup table for each call site (the ownership pass computes the set), and the JIT would spill owners before calls so that the runtime could find them. What a panic leaves allocated is reported once and apart from the program's own leaks (see above). For long-lived hosts and test runners (<code>dark test</code>, doctests) that reuse a <code>Vm</code> across calls, <code>Vm::checkpoint</code> and <code>Vm::reclaim(before)</code> (or <code>Vm::allocation_count</code> + <code>Vm::reclaim_since</code>) free every live tracked <code>@resource(...)</code> OS/C handle (in LIFO order) and heap allocation made during a panicked/aborted call without needing stack unwinding. Unclosed <code>@resource</code> handles are also reported via <code>Vm::live_resources</code> / <code>Vm::resource_report</code> (and on <code>Vm</code> drop when leak reporting is enabled).</p>
+<p>A language with <code>defer</code> has two ways to get cleanup that do not need unwinding:</p>
+<ul>
+  <li><strong>On normal exits</strong> the front end copies the deferred code to every exit of the scope (each <code>return</code>, <code>break</code>, the end): ordinary blocks.</li>
+  <li><strong>On a panic</strong>, nothing runs: a language that wants cleanup on a panic is not served by a cleanup block at the end of the function, because reaching it</li>
+</ul>
+<p>from a panic is unwinding. A runtime *defer stack* (<code>cf.defer</code> pushes a call and the values it captures, <code>cf.run_defer</code> pops and runs, <code>cf.drop_defer</code> pops; a stopped call runs the records pushed since it began, last first; a verifier keeps pushes and pops balanced) was built and removed again, as no front end needed it: it is the way to add one.</p>
+<h2 class="book-heading" id="the-memory-checks">The memory checks</h2>
+<p>An access tagged with a table that is refused (an index out of bounds, a use after free, a read of bytes never written) is reported with the same marks: the index with its value and the array with its size, or <code>this index</code> / <code>this array</code> for the other checks. A front end gets them by naming its parts <code>array</code>, <code>index</code>, <code>pointer</code> or <code>value</code> and tagging the accesses.</p>
+<h2 class="book-heading" id="from-a-front-end">From a front end</h2>
+<div class="code-wrap"><pre><code class="lang-rust">let whole = b.loc_range(&quot;game.dk&quot;, 42, 3, 42, 25);
+let captures = b.capture_table(&quot;write42&quot;, &amp;[(&quot;whole&quot;, whole), (&quot;array&quot;, array), (&quot;index&quot;, index)]);
+let here = b.loc_tagged(Some(whole), captures);
+b.with_loc(here, |b| {
+    let message = Template::new().text(&quot;index &quot;).value(Spec::Default).text(&quot; is out of bounds&quot;);
+    b.assert(ok, &amp;message, &amp;[i], &amp;[(&quot;index&quot;, &amp;Template::new().text(&quot;this index is &quot;).value(Spec::Default), &amp;[i])]);
+});</code></pre><button class="copy-btn" type="button">Copy</button></div>
+
+      </article>
+      <nav class="prev-next" aria-label="Chapter pagination">
+  <a class="pager-card" href="irref-affine.html"><span class="pager-dir">← Previous</span><span class="pager-label">Affine maps and sets</span></a>
+  <a class="pager-card is-next" href="irref-generics.html"><span class="pager-dir">Next →</span><span class="pager-label">Generics (rewrite)</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#format-strings">Format strings</a></li>
+    <li><a class="toc-link" href="#messages-for-a-language-s-own-types">Messages for a language's own types</a></li>
+    <li><a class="toc-link" href="#capture-tables">Capture tables</a></li>
+    <li><a class="toc-link" href="#cf-panic-and-cf-assert">`cf.panic` and `cf.assert`</a></li>
+    <li><a class="toc-link" href="#what-a-panic-leaves-and-what-the-command-line-does">What a panic leaves, and what the command line does</a></li>
+    <li><a class="toc-link" href="#panic-strategy">Panic strategy</a></li>
+    <li><a class="toc-link" href="#the-memory-checks">The memory checks</a></li>
+    <li><a class="toc-link" href="#from-a-front-end">From a front end</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

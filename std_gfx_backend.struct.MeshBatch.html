@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.gfx.backend.MeshBatch — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_gfx_backend.html">gfx.backend</a><span class="crumb-sep">/</span><span class="crumb-current">MeshBatch</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_gfx_backend.html">← std.gfx.backend</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>MeshBatch</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">3</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-vertices"><span class="nav-link-name">vertices</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-indices"><span class="nav-link-name">indices</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-batches"><span class="nav-link-name">batches</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">5</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-5767"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-clear-5768"><span class="nav-link-name">clear</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pushQuad-5769"><span class="nav-link-name">pushQuad</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pushPolygon-5770"><span class="nav-link-name">pushPolygon</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pushPolygonFan-5771"><span class="nav-link-name">pushPolygonFan</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.gfx.backend</span><span class="nav-group-count">8</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_gfx_backend.trait.DisplayBackend.html"><span class="nav-link-name">DisplayBackend</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_gfx_backend.trait.FrameRenderer.html"><span class="nav-link-name">FrameRenderer</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_gfx_backend.struct.Vertex2D.html"><span class="nav-link-name">Vertex2D</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_backend.enum.BatchTexture.html"><span class="nav-link-name">BatchTexture</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_backend.struct.DrawBatch.html"><span class="nav-link-name">DrawBatch</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_gfx_backend.struct.MeshBatch.html"><span class="nav-link-name">MeshBatch</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_backend.trait.MeshBackend.html"><span class="nav-link-name">MeshBackend</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_gfx_backend.html#fn-lowerToMesh-5774"><span class="nav-link-name">lowerToMesh</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_gfx_backend.html">std.gfx.backend</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>MeshBatch</code></h1><a class="src-link" href="src/std_gfx_backend.html#L70-L74" title="Jump to source (L70)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">MeshBatch</span> :: <span class="tok-kw">struct</span> {
+    vertices: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_gfx_backend.struct.Vertex2D.html">Vertex2D</a>) = .new(),
+    indices: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">u32</span>) = .new(),
+    batches: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_gfx_backend.struct.DrawBatch.html">DrawBatch</a>) = .new(),
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Flat indexed triangle mesh produced by <a href="std_gfx_backend.html#fn-lowerToMesh-5774"><code>lowerToMesh</code></a>.</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th></tr></thead><tbody>
+    <tr id="field-vertices"><td class="col-name"><code>vertices</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_gfx_backend.struct.Vertex2D.html">Vertex2D</a>)</code></td></tr>
+    <tr id="field-indices"><td class="col-name"><code>indices</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">u32</span>)</code></td></tr>
+    <tr id="field-batches"><td class="col-name"><code>batches</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_gfx_backend.struct.DrawBatch.html">DrawBatch</a>)</code></td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-5766">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">MeshBatch</span></code><a class="anchor-link" href="#extend-5766" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-new-5767">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-5767" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_gfx_backend.html#L78" title="Jump to source (L78)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates an empty mesh batch.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-clear-5768">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>clear</code><a class="anchor-link" href="#fn-clear-5768" aria-label="Link to clear">#</a></h4><a class="src-link" href="src/std_gfx_backend.html#L80-L84" title="Jump to source (L80)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">clear</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-pushQuad-5769">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pushQuad</code><a class="anchor-link" href="#fn-pushQuad-5769" aria-label="Link to pushQuad">#</a></h4><a class="src-link" href="src/std_gfx_backend.html#L87-L124" title="Jump to source (L87)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pushQuad</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    rect: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>,
+    uv: <span class="tok-type">f32x4</span>,
+    color: <span class="tok-type">Color</span>,
+    transform: <a class="tok-type tok-link" href="std_core_geom_mat.struct.Affine2.html">Affine2</a>,
+    clip: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>,
+    texture: <a class="tok-type tok-link" href="std_gfx_backend.enum.BatchTexture.html">BatchTexture</a>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends a transformed, colored/textured quad and records/merges a <a href="std_gfx_backend.struct.DrawBatch.html"><code>DrawBatch</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-pushPolygon-5770">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pushPolygon</code><a class="anchor-link" href="#fn-pushPolygon-5770" aria-label="Link to pushPolygon">#</a></h4><a class="src-link" href="src/std_gfx_backend.html#L127-L157" title="Jump to source (L127)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pushPolygon</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    <span class="tok-kw">in</span> pts: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">f32x2</span>),
+    start: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    len: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    color: <span class="tok-type">Color</span>,
+    clip: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>,
+    scratchTris: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">u32</span>),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends a triangulated simple polygon (convex or concave) using ear-clipping.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-pushPolygonFan-5771">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pushPolygonFan</code><a class="anchor-link" href="#fn-pushPolygonFan-5771" aria-label="Link to pushPolygonFan">#</a></h4><a class="src-link" href="src/std_gfx_backend.html#L160-L188" title="Jump to source (L160)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pushPolygonFan</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    <span class="tok-kw">in</span> pts: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">f32x2</span>),
+    start: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    len: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    color: <span class="tok-type">Color</span>,
+    clip: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends a triangle fan for a convex/simple closed polygon contour.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

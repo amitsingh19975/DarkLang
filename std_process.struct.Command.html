@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.process.Command — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_process.html">process</a><span class="crumb-sep">/</span><span class="crumb-current">Command</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_process.html">← std.process</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Command</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">13</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-70967"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-arg-70968"><span class="nav-link-name">arg</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-args-70969"><span class="nav-link-name">args</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-env-70970"><span class="nav-link-name">env</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-envRemove-70971"><span class="nav-link-name">envRemove</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-envClear-70972"><span class="nav-link-name">envClear</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-currentDir-70973"><span class="nav-link-name">currentDir</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-stdin-70974"><span class="nav-link-name">stdin</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-stdout-70975"><span class="nav-link-name">stdout</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-stderr-70976"><span class="nav-link-name">stderr</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-spawn-70978"><span class="nav-link-name">spawn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-status-70979"><span class="nav-link-name">status</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-output-70980"><span class="nav-link-name">output</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.process</span><span class="nav-group-count">9</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_process.enum.Stdio.html"><span class="nav-link-name">Stdio</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_process.struct.ExitStatus.html"><span class="nav-link-name">ExitStatus</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_process.struct.Output.html"><span class="nav-link-name">Output</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_process.html#fn-id-70947"><span class="nav-link-name">id</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_process.html#fn-parentId-70948"><span class="nav-link-name">parentId</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_process.html#fn-exit-70949"><span class="nav-link-name">exit</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_process.html#fn-abort-70950"><span class="nav-link-name">abort</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_process.struct.Child.html"><span class="nav-link-name">Child</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_process.struct.Command.html"><span class="nav-link-name">Command</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_process.html">std.process</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Command</code></h1><a class="src-link" href="src/std_process.html#L504-L521" title="Jump to source (L504)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Command</span> :: <span class="tok-kw">struct</span>: ~<a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a> { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Builder for configuring and spawning a child process.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-70966">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Command</span></code><a class="anchor-link" href="#extend-70966" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-new-70967">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-70967" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_process.html#L525-L534" title="Jump to source (L525)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>(program: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates a new <a href="#main-content"><code>Command</code></a> targeting executable <code>program</code> (searched in <code>PATH</code> if relative).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-arg-70968">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>arg</code><a class="anchor-link" href="#fn-arg-70968" aria-label="Link to arg">#</a></h4><a class="src-link" href="src/std_process.html#L537-L539" title="Jump to source (L537)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">arg</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, a: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends a single argument <code>a</code> to the command.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-args-70969">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>args</code><a class="anchor-link" href="#fn-args-70969" aria-label="Link to args">#</a></h4><a class="src-link" href="src/std_process.html#L542-L548" title="Jump to source (L542)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">args</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, list: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends all arguments in <code>list</code> to the command.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-env-70970">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>env</code><a class="anchor-link" href="#fn-env-70970" aria-label="Link to env">#</a></h4><a class="src-link" href="src/std_process.html#L551-L556" title="Jump to source (L551)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">env</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, val: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sets environment variable <code>key</code> to <code>val</code> for the child process.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-envRemove-70971">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>envRemove</code><a class="anchor-link" href="#fn-envRemove-70971" aria-label="Link to envRemove">#</a></h4><a class="src-link" href="src/std_process.html#L559-L564" title="Jump to source (L559)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">envRemove</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Removes environment variable <code>key</code> from the child process's environment.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-envClear-70972">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>envClear</code><a class="anchor-link" href="#fn-envClear-70972" aria-label="Link to envClear">#</a></h4><a class="src-link" href="src/std_process.html#L567-L570" title="Jump to source (L567)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">envClear</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Clears all inherited environment variables before applying any subsequent <a href="#fn-env-70970"><code>Command.env</code></a> calls.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-currentDir-70973">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>currentDir</code><a class="anchor-link" href="#fn-currentDir-70973" aria-label="Link to currentDir">#</a></h4><a class="src-link" href="src/std_process.html#L573-L575" title="Jump to source (L573)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">currentDir</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, dir: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sets the working directory for the child process.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-stdin-70974">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>stdin</code><a class="anchor-link" href="#fn-stdin-70974" aria-label="Link to stdin">#</a></h4><a class="src-link" href="src/std_process.html#L578-L581" title="Jump to source (L578)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">stdin</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, cfg: <a class="tok-type tok-link" href="std_process.enum.Stdio.html">Stdio</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Configures the child's standard input stream.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-stdout-70975">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>stdout</code><a class="anchor-link" href="#fn-stdout-70975" aria-label="Link to stdout">#</a></h4><a class="src-link" href="src/std_process.html#L584-L587" title="Jump to source (L584)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">stdout</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, cfg: <a class="tok-type tok-link" href="std_process.enum.Stdio.html">Stdio</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Configures the child's standard output stream.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-stderr-70976">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>stderr</code><a class="anchor-link" href="#fn-stderr-70976" aria-label="Link to stderr">#</a></h4><a class="src-link" href="src/std_process.html#L590-L593" title="Jump to source (L590)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">stderr</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, cfg: <a class="tok-type tok-link" href="std_process.enum.Stdio.html">Stdio</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Configures the child's standard error stream.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-spawn-70978">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>spawn</code><a class="anchor-link" href="#fn-spawn-70978" aria-label="Link to spawn">#</a></h4><a class="src-link" href="src/std_process.html#L826-L827" title="Jump to source (L826)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">spawn</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_process.struct.Child.html">Child</a>, <a class="tok-type tok-link" href="std_core_io.struct.IoError.html">IoError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Spawns the configured child process and returns a <a href="std_process.struct.Child.html"><code>Child</code></a> handle.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-status-70979">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>status</code><a class="anchor-link" href="#fn-status-70979" aria-label="Link to status">#</a></h4><a class="src-link" href="src/std_process.html#L830-L833" title="Jump to source (L830)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">status</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_process.struct.ExitStatus.html">ExitStatus</a>, <a class="tok-type tok-link" href="std_core_io.struct.IoError.html">IoError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Executes the command, waits for it to finish, and returns its <a href="std_process.struct.ExitStatus.html"><code>ExitStatus</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-output-70980">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>output</code><a class="anchor-link" href="#fn-output-70980" aria-label="Link to output">#</a></h4><a class="src-link" href="src/std_process.html#L837-L841" title="Jump to source (L837)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">output</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_process.struct.Output.html">Output</a>, <a class="tok-type tok-link" href="std_core_io.struct.IoError.html">IoError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Executes the command, captures its <code>stdout</code> and <code>stderr</code> concurrently via <code>poll(2)</code>, waits for it to finish, and returns the collected <a href="std_process.struct.Output.html"><code>Output</code></a>.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.arena.FixedBufferArena — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_arena.html">arena</a><span class="crumb-sep">/</span><span class="crumb-current">FixedBufferArena</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_arena.html">← std.arena</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>FixedBufferArena</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">6</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-680"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-regionStart-681"><span class="nav-link-name">regionStart</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-regionEnd-682"><span class="nav-link-name">regionEnd</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-reset-683"><span class="nav-link-name">reset</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-usedBytes-684"><span class="nav-link-name">usedBytes</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-capacityBytes-685"><span class="nav-link-name">capacityBytes</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-686"><span class="nav-link-name">Allocator</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.arena</span><span class="nav-group-count">5</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_arena.html#const-DEFAULT_CHUNK_SIZE-658"><span class="nav-link-name">DEFAULT_CHUNK_SIZE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_arena.struct.Arena.html"><span class="nav-link-name">Arena</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_arena.struct.FixedBufferArena.html"><span class="nav-link-name">FixedBufferArena</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_arena.html#fn-tempAllocator-691"><span class="nav-link-name">tempAllocator</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_arena.html#fn-tempReset-692"><span class="nav-link-name">tempReset</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_arena.html">std.arena</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>FixedBufferArena</code></h1><a class="src-link" href="src/std_arena.html#L300-L307" title="Jump to source (L300)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">FixedBufferArena</span> :: <span class="tok-kw">struct</span> { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Zero-heap bump allocator over a caller-provided byte slice (e.g., a stack <code>[4096]u8</code> buffer).</p>
+<p>Returns <code>.none</code> once the buffer is full; never allocates from the OS or backing heap.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-679">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">FixedBufferArena</span></code><a class="anchor-link" href="#extend-679" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-new-680">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-new-680" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_arena.html#L314-L321" title="Jump to source (L314)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>(buf: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates a <a href="#main-content"><code>FixedBufferArena</code></a> over <code>buf</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>The memory backing <code>buf</code> must outlive this arena and any allocations made from it.</p></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-regionStart-681">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>regionStart</code><a class="anchor-link" href="#fn-regionStart-681" aria-label="Link to regionStart">#</a></h4><a class="src-link" href="src/std_arena.html#L324-L325" title="Jump to source (L324)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">regionStart</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_allocator.struct.ArenaMark.html">ArenaMark</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Saves the current cursor position for a later <code>regionEnd</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-regionEnd-682">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>regionEnd</code><a class="anchor-link" href="#fn-regionEnd-682" aria-label="Link to regionEnd">#</a></h4><a class="src-link" href="src/std_arena.html#L328-L331" title="Jump to source (L328)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">regionEnd</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, saved: <a class="tok-type tok-link" href="std_allocator.struct.ArenaMark.html">ArenaMark</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Rewinds the cursor back to <code>saved</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-reset-683">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>reset</code><a class="anchor-link" href="#fn-reset-683" aria-label="Link to reset">#</a></h4><a class="src-link" href="src/std_arena.html#L334-L338" title="Jump to source (L334)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@loans</span>(end)
+<span class="tok-fn">reset</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Resets the cursor to 0 in O(1).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-usedBytes-684">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>usedBytes</code><a class="anchor-link" href="#fn-usedBytes-684" aria-label="Link to usedBytes">#</a></h4><a class="src-link" href="src/std_arena.html#L341-L342" title="Jump to source (L341)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">usedBytes</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the number of bytes currently allocated from this buffer.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-capacityBytes-685">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>capacityBytes</code><a class="anchor-link" href="#fn-capacityBytes-685" aria-label="Link to capacityBytes">#</a></h4><a class="src-link" href="src/std_arena.html#L345-L346" title="Jump to source (L345)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">capacityBytes</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the total capacity of the backing buffer in bytes.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-686">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">FixedBufferArena</span>: <a class="tok-type tok-link" href="std_allocator.trait.Allocator.html">Allocator</a></code> <a class="origin-pill is-trait" href="std_allocator.trait.Allocator.html">trait Allocator</a><a class="anchor-link" href="#extend-686" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-alloc-687">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>alloc</code><a class="anchor-link" href="#fn-alloc-687" aria-label="Link to alloc">#</a></h4><a class="src-link" href="src/std_arena.html#L351-L361" title="Jump to source (L351)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">alloc</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    size: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    align: <span class="tok-type">Align</span>,
+    at: <a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a> = <span class="tok-attr">#loc</span>,
+) -&gt; <span class="tok-kw">move</span> <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>([]<span class="tok-type">u8</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Bumps the cursor to allocate <code>size</code> bytes aligned to <code>align</code>, returning <code>.none</code> if full.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-resize-688">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>resize</code><a class="anchor-link" href="#fn-resize-688" aria-label="Link to resize">#</a></h4><a class="src-link" href="src/std_arena.html#L364-L400" title="Jump to source (L364)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">resize</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    buf: <span class="tok-kw">move</span> []<span class="tok-type">u8</span>,
+    newSize: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    align: <span class="tok-type">Align</span>,
+    at: <a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a> = <span class="tok-attr">#loc</span>,
+) -&gt; <span class="tok-kw">move</span> ([]<span class="tok-type">u8</span>, <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Resizes <code>buf</code> in place when it is the most recent allocation, else copies into a new bump slice.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-free-689">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>free</code><a class="anchor-link" href="#fn-free-689" aria-label="Link to free">#</a></h4><a class="src-link" href="src/std_arena.html#L403-L416" title="Jump to source (L403)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">free</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, buf: <span class="tok-kw">move</span> []<span class="tok-type">u8</span>, align: <span class="tok-type">Align</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Rewinds the cursor if <code>buf</code> was the most recent allocation; otherwise a no-op.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

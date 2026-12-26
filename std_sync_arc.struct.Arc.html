@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.sync.arc.Arc — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_sync_arc.html">sync.arc</a><span class="crumb-sep">/</span><span class="crumb-current">Arc</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_sync_arc.html">← std.sync.arc</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Arc</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">13</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-8330"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-tryNew-8331"><span class="nav-link-name">tryNew</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-newWith-8332"><span class="nav-link-name">newWith</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-tryNewWith-8333"><span class="nav-link-name">tryNewWith</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-clone-8334"><span class="nav-link-name">clone</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-downgrade-8335"><span class="nav-link-name">downgrade</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-strongCount-8336"><span class="nav-link-name">strongCount</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-weakCount-8337"><span class="nav-link-name">weakCount</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-ptrEq-8338"><span class="nav-link-name">ptrEq</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-asPtr-8339"><span class="nav-link-name">asPtr</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-getMut-8340"><span class="nav-link-name">getMut</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-tryUnwrap-8341"><span class="nav-link-name">tryUnwrap</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-drop-8342"><span class="nav-link-name">drop</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-8344"><span class="nav-link-name">Deref</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.sync.arc</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link is-current" href="std_sync_arc.struct.Arc.html"><span class="nav-link-name">Arc</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_sync_arc.struct.Weak.html"><span class="nav-link-name">Weak</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_sync_arc.html">std.sync.arc</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Arc</code> <span class="badge" data-badge="info">@drop</span></h1><a class="src-link" href="src/std_sync_arc.html#L31-L36" title="Jump to source (L31)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Arc</span> :: <span class="tok-kw">struct</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Thread-safe atomically reference-counted pointer owning a shared value of type <code>T</code>.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-8329">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Arc</span>(<span class="tok-type">$T</span>)</code><a class="anchor-link" href="#extend-8329" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-new-8330">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-8330" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_sync_arc.html#L56-L63" title="Jump to source (L56)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>(value: <span class="tok-kw">move</span> <span class="tok-type">T</span>, at: <a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a> = <span class="tok-attr">#loc</span>) -&gt; <span class="tok-kw">Self</span>
+<span class="tok-kw">where</span> !<span class="tok-type">T</span>.<span class="tok-type">Info</span>.flags.explicitDrop</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Allocates a new <a href="#main-content"><code>Arc</code></a> containing <code>value</code> through <code>context.allocator</code>, panicking on OOM.</p>
+<p>Accepts both <code>Move</code> values and fresh <code>: ~Move</code> prvalue expressions (e.g. <code>Arc(Mutex(i64)).new(Mutex(i64).new(0))</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-tryNew-8331">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tryNew</code><a class="anchor-link" href="#fn-tryNew-8331" aria-label="Link to tryNew">#</a></h4><a class="src-link" href="src/std_sync_arc.html#L66-L83" title="Jump to source (L66)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tryNew</span> :: <span class="tok-kw">fn</span>(value: <span class="tok-kw">move</span> <span class="tok-type">T</span>, at: <a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a> = <span class="tok-attr">#loc</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-kw">Self</span>)
+<span class="tok-kw">where</span> !<span class="tok-type">T</span>.<span class="tok-type">Info</span>.flags.explicitDrop</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Fallibly allocates a new <a href="#main-content"><code>Arc</code></a> containing <code>value</code>, returning <code>.none</code> on OOM.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-newWith-8332">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>newWith</code><a class="anchor-link" href="#fn-newWith-8332" aria-label="Link to newWith">#</a></h4><a class="src-link" href="src/std_sync_arc.html#L86-L93" title="Jump to source (L86)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">newWith</span> :: <span class="tok-kw">fn</span>(init: <span class="tok-kw">move</span> <span class="tok-kw">fn</span>.once(<span class="tok-kw">out</span> <span class="tok-type">T</span>), at: <a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a> = <span class="tok-attr">#loc</span>) -&gt; <span class="tok-kw">Self</span>
+<span class="tok-kw">where</span> !<span class="tok-type">T</span>.<span class="tok-type">Info</span>.flags.explicitDrop</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Allocates a new <a href="#main-content"><code>Arc</code></a> and initializes its payload in place via <code>init</code>, panicking on OOM.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-tryNewWith-8333">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tryNewWith</code><a class="anchor-link" href="#fn-tryNewWith-8333" aria-label="Link to tryNewWith">#</a></h4><a class="src-link" href="src/std_sync_arc.html#L96-L113" title="Jump to source (L96)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tryNewWith</span> :: <span class="tok-kw">fn</span>(init: <span class="tok-kw">move</span> <span class="tok-kw">fn</span>.once(<span class="tok-kw">out</span> <span class="tok-type">T</span>), at: <a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a> = <span class="tok-attr">#loc</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-kw">Self</span>)
+<span class="tok-kw">where</span> !<span class="tok-type">T</span>.<span class="tok-type">Info</span>.flags.explicitDrop</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Fallibly allocates a new <a href="#main-content"><code>Arc</code></a> and initializes its payload in place via <code>init</code>, returning <code>.none</code> on OOM.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-clone-8334">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>clone</code><a class="anchor-link" href="#fn-clone-8334" aria-label="Link to clone">#</a></h4><a class="src-link" href="src/std_sync_arc.html#L116-L120" title="Jump to source (L116)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">clone</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates another <a href="#main-content"><code>Arc</code></a> pointing to the same allocation with a <code>.relaxed</code> atomic increment.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-downgrade-8335">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>downgrade</code><a class="anchor-link" href="#fn-downgrade-8335" aria-label="Link to downgrade">#</a></h4><a class="src-link" href="src/std_sync_arc.html#L123-L127" title="Jump to source (L123)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">downgrade</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_sync_arc.struct.Weak.html">Weak</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates a non-owning <a href="std_sync_arc.struct.Weak.html"><code>Weak</code></a> pointing to the same allocation.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-strongCount-8336">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>strongCount</code><a class="anchor-link" href="#fn-strongCount-8336" aria-label="Link to strongCount">#</a></h4><a class="src-link" href="src/std_sync_arc.html#L130-L131" title="Jump to source (L130)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">strongCount</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the approximate number of strong <a href="#main-content"><code>Arc</code></a> handles pointing to this allocation.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-weakCount-8337">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>weakCount</code><a class="anchor-link" href="#fn-weakCount-8337" aria-label="Link to weakCount">#</a></h4><a class="src-link" href="src/std_sync_arc.html#L134-L138" title="Jump to source (L134)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">weakCount</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the approximate number of <a href="std_sync_arc.struct.Weak.html"><code>Weak</code></a> handles pointing to this allocation.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-ptrEq-8338">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>ptrEq</code><a class="anchor-link" href="#fn-ptrEq-8338" aria-label="Link to ptrEq">#</a></h4><a class="src-link" href="src/std_sync_arc.html#L141-L142" title="Jump to source (L141)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">ptrEq</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if <code>self</code> and <code>other</code> point to the same allocation.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-asPtr-8339">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asPtr</code><a class="anchor-link" href="#fn-asPtr-8339" aria-label="Link to asPtr">#</a></h4><a class="src-link" href="src/std_sync_arc.html#L145-L146" title="Jump to source (L145)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asPtr</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a raw pointer to the inner value.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-getMut-8340">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>getMut</code><a class="anchor-link" href="#fn-getMut-8340" aria-label="Link to getMut">#</a></h4><a class="src-link" href="src/std_sync_arc.html#L149-L155" title="Jump to source (L149)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">getMut</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">T</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a mutable pointer to the inner value if this is the sole strong and weak reference.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-tryUnwrap-8341">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tryUnwrap</code><a class="anchor-link" href="#fn-tryUnwrap-8341" aria-label="Link to tryUnwrap">#</a></h4><a class="src-link" href="src/std_sync_arc.html#L158-L176" title="Jump to source (L158)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tryUnwrap</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-type">T</span>, <span class="tok-kw">Self</span>)
+<span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Move-131">Move</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Moves the inner <code>T</code> out if this is the sole strong <a href="#main-content"><code>Arc</code></a>, otherwise returns <code>.err(self)</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-drop-8342">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>drop</code> <span class="badge" data-badge="info">@drop</span><a class="anchor-link" href="#fn-drop-8342" aria-label="Link to drop">#</a></h4><a class="src-link" href="src/std_sync_arc.html#L178-L185" title="Jump to source (L178)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@drop</span>
+<span class="tok-fn">drop</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-8344">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Arc</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_deref.trait.Deref.html">Deref</a></code> <a class="origin-pill is-trait" href="std_core_deref.trait.Deref.html">trait Deref</a><a class="anchor-link" href="#extend-8344" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-deref-8345">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>deref</code><a class="anchor-link" href="#fn-deref-8345" aria-label="Link to deref">#</a></h4><a class="src-link" href="src/std_sync_arc.html#L209-L210" title="Jump to source (L209)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">deref</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-kw">in</span> <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Borrows the shared value immutably (<code>a.*</code>, <code>a.field</code>, <code>a.method()</code>).</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

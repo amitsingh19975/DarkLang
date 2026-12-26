@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.gfx.color.LinearSrgb — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_gfx_color.html">gfx.color</a><span class="crumb-sep">/</span><span class="crumb-current">LinearSrgb</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_gfx_color.html">← std.gfx.color</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>LinearSrgb</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-rgba"><span class="nav-link-name">rgba</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">34</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-linear-5884"><span class="nav-link-name">linear</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-srgb-5885"><span class="nav-link-name">srgb</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-new-5886"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fromU8-5887"><span class="nav-link-name">fromU8</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-hex-5888"><span class="nav-link-name">hex</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-p3-5889"><span class="nav-link-name">p3</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-oklab-5890"><span class="nav-link-name">oklab</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-oklch-5891"><span class="nav-link-name">oklch</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-hsl-5892"><span class="nav-link-name">hsl</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-hsv-5893"><span class="nav-link-name">hsv</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-transparent-5894"><span class="nav-link-name">transparent</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-black-5895"><span class="nav-link-name">black</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-white-5896"><span class="nav-link-name">white</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-r-5897"><span class="nav-link-name">r</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-g-5898"><span class="nav-link-name">g</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-b-5899"><span class="nav-link-name">b</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-a-5900"><span class="nav-link-name">a</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withAlpha-5901"><span class="nav-link-name">withAlpha</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-mulAlpha-5902"><span class="nav-link-name">mulAlpha</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-scaleExposure-5903"><span class="nav-link-name">scaleExposure</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-lerp-5904"><span class="nav-link-name">lerp</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-lerpIn-5905"><span class="nav-link-name">lerpIn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toSrgb-5906"><span class="nav-link-name">toSrgb</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toLinearP3-5907"><span class="nav-link-name">toLinearP3</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toP3-5908"><span class="nav-link-name">toP3</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toOklab-5909"><span class="nav-link-name">toOklab</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toOklch-5910"><span class="nav-link-name">toOklch</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toHsl-5911"><span class="nav-link-name">toHsl</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toHsv-5912"><span class="nav-link-name">toHsv</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toPremul-5913"><span class="nav-link-name">toPremul</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-premultiply-5914"><span class="nav-link-name">premultiply</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toRgba8-5915"><span class="nav-link-name">toRgba8</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toBgra8-5916"><span class="nav-link-name">toBgra8</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toRgba16F-5917"><span class="nav-link-name">toRgba16F</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-5880"><span class="nav-link-name">PartialEq</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.gfx.color</span><span class="nav-group-count">30</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_gfx_color.enum.ColorSpace.html"><span class="nav-link-name">ColorSpace</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.PixelFormat.html"><span class="nav-link-name">PixelFormat</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.SurfaceFormat.html"><span class="nav-link-name">SurfaceFormat</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.html#fn-srgbToLinear4-5788"><span class="nav-link-name">srgbToLinear4</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.html#fn-linearToSrgb4-5789"><span class="nav-link-name">linearToSrgb4</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Rgba8.html"><span class="nav-link-name">Rgba8</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Bgra8.html"><span class="nav-link-name">Bgra8</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Rgba16F.html"><span class="nav-link-name">Rgba16F</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.PremulRgba.html"><span class="nav-link-name">PremulRgba</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Srgb.html"><span class="nav-link-name">Srgb</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.DisplayP3.html"><span class="nav-link-name">DisplayP3</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.LinearP3.html"><span class="nav-link-name">LinearP3</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Oklab.html"><span class="nav-link-name">Oklab</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Oklch.html"><span class="nav-link-name">Oklch</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Hsl.html"><span class="nav-link-name">Hsl</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Hsv.html"><span class="nav-link-name">Hsv</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_gfx_color.struct.LinearSrgb.html"><span class="nav-link-name">LinearSrgb</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.html#const-Color-5882"><span class="nav-link-name">Color</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.LinearGradient.html"><span class="nav-link-name">LinearGradient</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.Paint.html"><span class="nav-link-name">Paint</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.CornerRadius.html"><span class="nav-link-name">CornerRadius</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.LineCap.html"><span class="nav-link-name">LineCap</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.LineJoin.html"><span class="nav-link-name">LineJoin</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Stroke.html"><span class="nav-link-name">Stroke</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Shadow.html"><span class="nav-link-name">Shadow</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.BlendMode.html"><span class="nav-link-name">BlendMode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.BlurMaterial.html"><span class="nav-link-name">BlurMaterial</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.BlurDirection.html"><span class="nav-link-name">BlurDirection</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.GlassVariant.html"><span class="nav-link-name">GlassVariant</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.GlassStyle.html"><span class="nav-link-name">GlassStyle</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_gfx_color.html">std.gfx.color</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>LinearSrgb</code></h1><a class="src-link" href="src/std_gfx_color.html#L558-L561" title="Jump to source (L558)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@repr</span>(c)
+<span class="tok-type">LinearSrgb</span> :: <span class="tok-kw">struct</span> {
+    rgba: <span class="tok-type">f32x4</span>,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Extended-range linear sRGB color (<code>f32x4</code>, straight alpha).</p>
+<p>This is the canonical working <a href="std_gfx_color.html#const-Color-5882"><code>Color</code></a> type: 16 bytes, GPU-ready, supports HDR (<code>&gt; 1.0</code>) and wide-gamut Display P3 without clipping, and converts cleanly to/from all supported color spaces.</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th></tr></thead><tbody>
+    <tr id="field-rgba"><td class="col-name"><code>rgba</code></td><td class="col-type"><code><span class="tok-type">f32x4</span></code></td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-5883">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">LinearSrgb</span></code><a class="anchor-link" href="#extend-5883" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-linear-5884">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>linear</code><a class="anchor-link" href="#fn-linear-5884" aria-label="Link to linear">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L575" title="Jump to source (L575)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">linear</span> :: <span class="tok-kw">fn</span>(r: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, g: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, b: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, a: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">0</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs directly in extended linear sRGB (supports HDR values <code>&gt; 1.0</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-srgb-5885">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>srgb</code><a class="anchor-link" href="#fn-srgb-5885" aria-label="Link to srgb">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L578-L583" title="Jump to source (L578)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">srgb</span> :: <span class="tok-kw">fn</span>(
+    r: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    g: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    b: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    a: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">0</span>,
+) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs from gamma-encoded sRGB channels (<code>0..1</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-new-5886">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-5886" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L586" title="Jump to source (L586)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>(r: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, g: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, b: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, a: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">0</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Alias for <code>srgb</code> so <code>Color.new(r, g, b, a)</code> behaves intuitively for UI/CSS authors.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fromU8-5887">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromU8</code><a class="anchor-link" href="#fn-fromU8-5887" aria-label="Link to fromU8">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L589-L594" title="Jump to source (L589)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromU8</span> :: <span class="tok-kw">fn</span>(
+    r: <span class="tok-type">u8</span>,
+    g: <span class="tok-type">u8</span>,
+    b: <span class="tok-type">u8</span>,
+    a: <span class="tok-type">u8</span> = <span class="tok-num">255u8</span>,
+) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs from 8-bit sRGB channels (<code>0..=255</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-hex-5888">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>hex</code><a class="anchor-link" href="#fn-hex-5888" aria-label="Link to hex">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L597" title="Jump to source (L597)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">hex</span> :: <span class="tok-kw">fn</span>(rgb: <span class="tok-type">u32</span>, a: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">0</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs from a <code>0xRRGGBB</code> sRGB hex literal with optional alpha (<code>0..=1</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-p3-5889">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>p3</code><a class="anchor-link" href="#fn-p3-5889" aria-label="Link to p3">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L600-L605" title="Jump to source (L600)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">p3</span> :: <span class="tok-kw">fn</span>(
+    r: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    g: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    b: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    a: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">0</span>,
+) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs from Display P3 (<code>0..1</code> wide gamut).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-oklab-5890">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>oklab</code><a class="anchor-link" href="#fn-oklab-5890" aria-label="Link to oklab">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L608-L613" title="Jump to source (L608)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">oklab</span> :: <span class="tok-kw">fn</span>(
+    l: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    a: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    b: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    alpha: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">0</span>,
+) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs from perceptual Oklab.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-oklch-5891">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>oklch</code><a class="anchor-link" href="#fn-oklch-5891" aria-label="Link to oklch">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L616-L621" title="Jump to source (L616)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">oklch</span> :: <span class="tok-kw">fn</span>(
+    l: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    c: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    hDeg: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    alpha: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">0</span>,
+) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs from perceptual Oklch (<code>hDeg</code> in <code>0..360</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-hsl-5892">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>hsl</code><a class="anchor-link" href="#fn-hsl-5892" aria-label="Link to hsl">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L624-L629" title="Jump to source (L624)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">hsl</span> :: <span class="tok-kw">fn</span>(
+    hDeg: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    s: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    l: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    a: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">0</span>,
+) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs from HSL (<code>hDeg</code> in <code>0..360</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-hsv-5893">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>hsv</code><a class="anchor-link" href="#fn-hsv-5893" aria-label="Link to hsv">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L632-L637" title="Jump to source (L632)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">hsv</span> :: <span class="tok-kw">fn</span>(
+    hDeg: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    s: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    v: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    a: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">0</span>,
+) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs from HSV (<code>hDeg</code> in <code>0..360</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-transparent-5894">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>transparent</code><a class="anchor-link" href="#fn-transparent-5894" aria-label="Link to transparent">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L639" title="Jump to source (L639)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-kw">transparent</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-black-5895">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>black</code><a class="anchor-link" href="#fn-black-5895" aria-label="Link to black">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L640" title="Jump to source (L640)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">black</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-white-5896">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>white</code><a class="anchor-link" href="#fn-white-5896" aria-label="Link to white">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L641" title="Jump to source (L641)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">white</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-r-5897">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>r</code><a class="anchor-link" href="#fn-r-5897" aria-label="Link to r">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L643" title="Jump to source (L643)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">r</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-g-5898">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>g</code><a class="anchor-link" href="#fn-g-5898" aria-label="Link to g">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L644" title="Jump to source (L644)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">g</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-b-5899">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>b</code><a class="anchor-link" href="#fn-b-5899" aria-label="Link to b">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L645" title="Jump to source (L645)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">b</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-a-5900">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>a</code><a class="anchor-link" href="#fn-a-5900" aria-label="Link to a">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L646" title="Jump to source (L646)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">a</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-withAlpha-5901">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withAlpha</code><a class="anchor-link" href="#fn-withAlpha-5901" aria-label="Link to withAlpha">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L649-L651" title="Jump to source (L649)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withAlpha</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, alpha: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a copy with alpha replaced by <code>alpha</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-mulAlpha-5902">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>mulAlpha</code><a class="anchor-link" href="#fn-mulAlpha-5902" aria-label="Link to mulAlpha">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L654" title="Jump to source (L654)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">mulAlpha</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, factor: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a copy with alpha scaled by <code>factor</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-scaleExposure-5903">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>scaleExposure</code><a class="anchor-link" href="#fn-scaleExposure-5903" aria-label="Link to scaleExposure">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L657-L659" title="Jump to source (L657)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">scaleExposure</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, gain: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Scales linear RGB brightness (useful for HDR emissive values <code>&gt; 1.0</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-lerp-5904">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>lerp</code><a class="anchor-link" href="#fn-lerp-5904" aria-label="Link to lerp">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L662-L664" title="Jump to source (L662)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">lerp</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, other: <span class="tok-kw">Self</span>, t: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Linear interpolation in linear sRGB.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-lerpIn-5905">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>lerpIn</code><a class="anchor-link" href="#fn-lerpIn-5905" aria-label="Link to lerpIn">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L667-L691" title="Jump to source (L667)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">lerpIn</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, other: <span class="tok-kw">Self</span>, t: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, space: <a class="tok-type tok-link" href="std_gfx_color.enum.ColorSpace.html">ColorSpace</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Interpolates between <code>self</code> and <code>other</code> in the requested <a href="std_gfx_color.enum.ColorSpace.html"><code>ColorSpace</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-toSrgb-5906">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toSrgb</code><a class="anchor-link" href="#fn-toSrgb-5906" aria-label="Link to toSrgb">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L695" title="Jump to source (L695)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toSrgb</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_gfx_color.struct.Srgb.html">Srgb</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-toLinearP3-5907">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toLinearP3</code><a class="anchor-link" href="#fn-toLinearP3-5907" aria-label="Link to toLinearP3">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L697-L700" title="Jump to source (L697)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toLinearP3</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_gfx_color.struct.LinearP3.html">LinearP3</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-toP3-5908">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toP3</code><a class="anchor-link" href="#fn-toP3-5908" aria-label="Link to toP3">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L702" title="Jump to source (L702)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toP3</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_gfx_color.struct.DisplayP3.html">DisplayP3</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-toOklab-5909">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toOklab</code><a class="anchor-link" href="#fn-toOklab-5909" aria-label="Link to toOklab">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L705-L721" title="Jump to source (L705)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toOklab</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_gfx_color.struct.Oklab.html">Oklab</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Converts from extended linear sRGB to perceptual <a href="std_gfx_color.struct.Oklab.html"><code>Oklab</code></a> using 4-wide SIMD cube root.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-toOklch-5910">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toOklch</code><a class="anchor-link" href="#fn-toOklch-5910" aria-label="Link to toOklch">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L723" title="Jump to source (L723)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toOklch</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_gfx_color.struct.Oklch.html">Oklch</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-toHsl-5911">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toHsl</code><a class="anchor-link" href="#fn-toHsl-5911" aria-label="Link to toHsl">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L724" title="Jump to source (L724)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toHsl</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_gfx_color.struct.Hsl.html">Hsl</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-toHsv-5912">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toHsv</code><a class="anchor-link" href="#fn-toHsv-5912" aria-label="Link to toHsv">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L725" title="Jump to source (L725)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toHsv</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_gfx_color.struct.Hsv.html">Hsv</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-toPremul-5913">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toPremul</code><a class="anchor-link" href="#fn-toPremul-5913" aria-label="Link to toPremul">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L728-L731" title="Jump to source (L728)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toPremul</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_gfx_color.struct.PremulRgba.html">PremulRgba</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Premultiplied linear RGBA (<code>(r*a, g*a, b*a, a)</code>), ready for GPU/SIMD blending.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-premultiply-5914">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>premultiply</code><a class="anchor-link" href="#fn-premultiply-5914" aria-label="Link to premultiply">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L734" title="Jump to source (L734)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">premultiply</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">f32x4</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Convenience alias returning raw premultiplied <code>f32x4</code> for vertex attributes.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-toRgba8-5915">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toRgba8</code><a class="anchor-link" href="#fn-toRgba8-5915" aria-label="Link to toRgba8">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L737" title="Jump to source (L737)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toRgba8</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_gfx_color.struct.Rgba8.html">Rgba8</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Encodes to clamped 8-bit sRGB <a href="std_gfx_color.struct.Rgba8.html"><code>Rgba8</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-toBgra8-5916">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toBgra8</code><a class="anchor-link" href="#fn-toBgra8-5916" aria-label="Link to toBgra8">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L740" title="Jump to source (L740)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toBgra8</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_gfx_color.struct.Bgra8.html">Bgra8</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Encodes to clamped 8-bit sRGB <a href="std_gfx_color.struct.Bgra8.html"><code>Bgra8</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-toRgba16F-5917">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toRgba16F</code><a class="anchor-link" href="#fn-toRgba16F-5917" aria-label="Link to toRgba16F">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L743" title="Jump to source (L743)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toRgba16F</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_gfx_color.struct.Rgba16F.html">Rgba16F</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Packs directly to 16-bit half-float HDR <a href="std_gfx_color.struct.Rgba16F.html"><code>Rgba16F</code></a> without clamping.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-5880">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">LinearSrgb</span>: <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a></code> <a class="origin-pill is-trait" href="std_core_cmp.trait.PartialEq.html">trait PartialEq</a><a class="anchor-link" href="#extend-5880" aria-label="Link to trait implementation">#</a></span></h3>
+<div class="item-doc">
+<p>The same colour, channel by channel.</p>
+</div>
+<section class="item method-item" id="fn-eq-5881">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>eq</code><a class="anchor-link" href="#fn-eq-5881" aria-label="Link to eq">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L565-L568" title="Jump to source (L565)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">eq</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.geom.rect.Rect — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_core_geom_rect.html">core.geom.rect</a><span class="crumb-sep">/</span><span class="crumb-current">Rect</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_core_geom_rect.html">← std.core.geom.rect</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Rect</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">4</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-x"><span class="nav-link-name">x</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-y"><span class="nav-link-name">y</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-w"><span class="nav-link-name">w</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-h"><span class="nav-link-name">h</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">29</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-3096"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-zero-3097"><span class="nav-link-name">zero</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-at-3098"><span class="nav-link-name">at</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-ofSize-3099"><span class="nav-link-name">ofSize</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fromPoints-3100"><span class="nav-link-name">fromPoints</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-centered-3101"><span class="nav-link-name">centered</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-origin-3102"><span class="nav-link-name">origin</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-size-3103"><span class="nav-link-name">size</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-minX-3104"><span class="nav-link-name">minX</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-minY-3105"><span class="nav-link-name">minY</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-maxX-3106"><span class="nav-link-name">maxX</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-maxY-3107"><span class="nav-link-name">maxY</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-end-3108"><span class="nav-link-name">end</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-center-3109"><span class="nav-link-name">center</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-area-3110"><span class="nav-link-name">area</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isEmpty-3111"><span class="nav-link-name">isEmpty</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-contains-3112"><span class="nav-link-name">contains</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-containsRect-3113"><span class="nav-link-name">containsRect</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-intersects-3114"><span class="nav-link-name">intersects</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-intersect-3115"><span class="nav-link-name">intersect</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-union-3116"><span class="nav-link-name">union</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-offset-3117"><span class="nav-link-name">offset</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-inset-3118"><span class="nav-link-name">inset</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-outset-3119"><span class="nav-link-name">outset</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-shrink-3120"><span class="nav-link-name">shrink</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-grow-3121"><span class="nav-link-name">grow</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-splitLeft-3122"><span class="nav-link-name">splitLeft</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-splitTop-3123"><span class="nav-link-name">splitTop</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-roundOut-3124"><span class="nav-link-name">roundOut</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">3</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-3125"><span class="nav-link-name">PartialEq</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-3128"><span class="nav-link-name">Display</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-9449"><span class="nav-link-name">Animatable</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.core.geom.rect</span><span class="nav-group-count">3</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_core_geom_rect.struct.Size.html"><span class="nav-link-name">Size</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_rect.struct.Insets.html"><span class="nav-link-name">Insets</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_core_geom_rect.struct.Rect.html"><span class="nav-link-name">Rect</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_core_geom_rect.html">std.core.geom.rect</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Rect</code></h1><a class="src-link" href="src/std_core_geom_rect.html#L174-L184" title="Jump to source (L174)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@repr</span>(c)
+<span class="tok-type">Rect</span> :: <span class="tok-kw">struct</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span> = <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) {
+    x: <span class="tok-type">T</span>,
+    y: <span class="tok-type">T</span>,
+    w: <span class="tok-type">T</span>,
+    h: <span class="tok-type">T</span>,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>An axis-aligned rectangle: an origin (<code>x</code>, <code>y</code>) and a size (<code>w</code>, <code>h</code>).</p>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-kw">use</span> std.core.geom.{ <span class="tok-type">Rect</span> }
+
+r: <span class="tok-type">Rect</span> = .{ x = <span class="tok-num">10</span>, y = <span class="tok-num">20</span>, w = <span class="tok-num">100</span>, h = <span class="tok-num">50</span> }
+assert(r.maxX() == <span class="tok-num">110</span> &amp;&amp; r.center() == <span class="tok-type">f32x2</span>.new(<span class="tok-num">60</span>, <span class="tok-num">45</span>))
+assert(r.contains(<span class="tok-type">f32x2</span>.new(<span class="tok-num">50</span>, <span class="tok-num">30</span>)))
+assert(r.intersect(.{ x = <span class="tok-num">100</span>, y = <span class="tok-num">0</span>, w = <span class="tok-num">50</span>, h = <span class="tok-num">50</span> }) == .some(.{ x = <span class="tok-num">100</span>, y = <span class="tok-num">20</span>, w = <span class="tok-num">10</span>, h = <span class="tok-num">30</span> }))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="field-x"><td class="col-name"><code>x</code></td><td class="col-type"><code><span class="tok-type">T</span></code></td><td class="col-desc">The left edge (the smaller <code>x</code>).</td></tr>
+    <tr id="field-y"><td class="col-name"><code>y</code></td><td class="col-type"><code><span class="tok-type">T</span></code></td><td class="col-desc">The edge with the smaller <code>y</code> (the top on a y-down screen).</td></tr>
+    <tr id="field-w"><td class="col-name"><code>w</code></td><td class="col-type"><code><span class="tok-type">T</span></code></td><td class="col-desc">The width.</td></tr>
+    <tr id="field-h"><td class="col-name"><code>h</code></td><td class="col-type"><code><span class="tok-type">T</span></code></td><td class="col-desc">The height.</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-3095">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Rect</span>(<span class="tok-type">$T</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code><a class="anchor-link" href="#extend-3095" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-new-3096">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-3096" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L188" title="Jump to source (L188)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>(x: <span class="tok-type">T</span>, y: <span class="tok-type">T</span>, w: <span class="tok-type">T</span>, h: <span class="tok-type">T</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The rectangle at (<code>x</code>, <code>y</code>) of <code>w</code> by <code>h</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-zero-3097">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>zero</code><a class="anchor-link" href="#fn-zero-3097" aria-label="Link to zero">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L190" title="Jump to source (L190)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">zero</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The empty rectangle at the origin.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-at-3098">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>at</code><a class="anchor-link" href="#fn-at-3098" aria-label="Link to at">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L192" title="Jump to source (L192)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">at</span> :: <span class="tok-kw">fn</span>(origin: <a class="tok-type tok-link" href="std_core_simd.html#fn-Simd-4499">Simd</a>(<span class="tok-type">T</span>, .fixed(<span class="tok-num">2</span>)), size: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Size.html">Size</a>(<span class="tok-type">T</span>)) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The rectangle at <code>origin</code> of <code>size</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-ofSize-3099">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>ofSize</code><a class="anchor-link" href="#fn-ofSize-3099" aria-label="Link to ofSize">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L194" title="Jump to source (L194)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">ofSize</span> :: <span class="tok-kw">fn</span>(size: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Size.html">Size</a>(<span class="tok-type">T</span>)) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The rectangle at the origin of <code>size</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fromPoints-3100">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromPoints</code><a class="anchor-link" href="#fn-fromPoints-3100" aria-label="Link to fromPoints">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L196-L200" title="Jump to source (L196)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromPoints</span> :: <span class="tok-kw">fn</span>(a: <a class="tok-type tok-link" href="std_core_simd.html#fn-Simd-4499">Simd</a>(<span class="tok-type">T</span>, .fixed(<span class="tok-num">2</span>)), b: <a class="tok-type tok-link" href="std_core_simd.html#fn-Simd-4499">Simd</a>(<span class="tok-type">T</span>, .fixed(<span class="tok-num">2</span>))) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The smallest rectangle holding both points.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-centered-3101">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>centered</code><a class="anchor-link" href="#fn-centered-3101" aria-label="Link to centered">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L202-L207" title="Jump to source (L202)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">centered</span> :: <span class="tok-kw">fn</span>(center: <a class="tok-type tok-link" href="std_core_simd.html#fn-Simd-4499">Simd</a>(<span class="tok-type">T</span>, .fixed(<span class="tok-num">2</span>)), size: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Size.html">Size</a>(<span class="tok-type">T</span>)) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The rectangle of <code>size</code> centred on <code>center</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-origin-3102">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>origin</code><a class="anchor-link" href="#fn-origin-3102" aria-label="Link to origin">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L210" title="Jump to source (L210)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">origin</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_simd.html#fn-Simd-4499">Simd</a>(<span class="tok-type">T</span>, .fixed(<span class="tok-num">2</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The top-left corner (<code>(x, y)</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-size-3103">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>size</code><a class="anchor-link" href="#fn-size-3103" aria-label="Link to size">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L212" title="Jump to source (L212)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">size</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_geom_rect.struct.Size.html">Size</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The size (<code>w × h</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-minX-3104">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>minX</code><a class="anchor-link" href="#fn-minX-3104" aria-label="Link to minX">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L214" title="Jump to source (L214)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">minX</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The left edge.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-minY-3105">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>minY</code><a class="anchor-link" href="#fn-minY-3105" aria-label="Link to minY">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L216" title="Jump to source (L216)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">minY</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The edge with the smaller <code>y</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-maxX-3106">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>maxX</code><a class="anchor-link" href="#fn-maxX-3106" aria-label="Link to maxX">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L218" title="Jump to source (L218)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">maxX</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The right edge (<code>x + w</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-maxY-3107">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>maxY</code><a class="anchor-link" href="#fn-maxY-3107" aria-label="Link to maxY">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L220" title="Jump to source (L220)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">maxY</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The edge with the larger <code>y</code> (<code>y + h</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-end-3108">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>end</code><a class="anchor-link" href="#fn-end-3108" aria-label="Link to end">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L222" title="Jump to source (L222)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">end</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_simd.html#fn-Simd-4499">Simd</a>(<span class="tok-type">T</span>, .fixed(<span class="tok-num">2</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The corner opposite the origin (<code>(maxX, maxY)</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-center-3109">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>center</code><a class="anchor-link" href="#fn-center-3109" aria-label="Link to center">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L224" title="Jump to source (L224)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">center</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_simd.html#fn-Simd-4499">Simd</a>(<span class="tok-type">T</span>, .fixed(<span class="tok-num">2</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The middle point (divided as <code>T</code> divides: whole numbers round toward zero).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-area-3110">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>area</code><a class="anchor-link" href="#fn-area-3110" aria-label="Link to area">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L226" title="Jump to source (L226)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">area</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>w * h</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isEmpty-3111">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isEmpty</code><a class="anchor-link" href="#fn-isEmpty-3111" aria-label="Link to isEmpty">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L228" title="Jump to source (L228)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isEmpty</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Whether it covers nothing (a side is zero or less).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-contains-3112">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>contains</code><a class="anchor-link" href="#fn-contains-3112" aria-label="Link to contains">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L231" title="Jump to source (L231)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">contains</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, p: <a class="tok-type tok-link" href="std_core_simd.html#fn-Simd-4499">Simd</a>(<span class="tok-type">T</span>, .fixed(<span class="tok-num">2</span>))) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Whether <code>p</code> is inside: the min edges are in, the max edges out, so rectangles that touch share no point.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-containsRect-3113">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>containsRect</code><a class="anchor-link" href="#fn-containsRect-3113" aria-label="Link to containsRect">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L233-L235" title="Jump to source (L233)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">containsRect</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, o: <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Whether <code>o</code> lies wholly inside.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-intersects-3114">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>intersects</code><a class="anchor-link" href="#fn-intersects-3114" aria-label="Link to intersects">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L237-L239" title="Jump to source (L237)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">intersects</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, o: <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Whether the two share any area.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-intersect-3115">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>intersect</code><a class="anchor-link" href="#fn-intersect-3115" aria-label="Link to intersect">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L241-L248" title="Jump to source (L241)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">intersect</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, o: <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-kw">Self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The area both cover, or <code>.none</code> when they share none.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-union-3116">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>union</code><a class="anchor-link" href="#fn-union-3116" aria-label="Link to union">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L250-L254" title="Jump to source (L250)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-kw">union</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, o: <span class="tok-kw">Self</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The smallest rectangle covering both.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-offset-3117">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>offset</code><a class="anchor-link" href="#fn-offset-3117" aria-label="Link to offset">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L257" title="Jump to source (L257)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">offset</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, d: <a class="tok-type tok-link" href="std_core_simd.html#fn-Simd-4499">Simd</a>(<span class="tok-type">T</span>, .fixed(<span class="tok-num">2</span>))) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Moved by <code>d</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-inset-3118">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>inset</code><a class="anchor-link" href="#fn-inset-3118" aria-label="Link to inset">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L259-L264" title="Jump to source (L259)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">inset</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, by: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Insets.html">Insets</a>(<span class="tok-type">T</span>)) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Shrunk by <code>by</code> on each edge (padding); may come out empty.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-outset-3119">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>outset</code><a class="anchor-link" href="#fn-outset-3119" aria-label="Link to outset">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L266-L271" title="Jump to source (L266)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">outset</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, by: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Insets.html">Insets</a>(<span class="tok-type">T</span>)) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Grown by <code>by</code> on each edge (a margin or a border around it).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-shrink-3120">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>shrink</code><a class="anchor-link" href="#fn-shrink-3120" aria-label="Link to shrink">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L273" title="Jump to source (L273)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">shrink</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, d: <span class="tok-type">T</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Shrunk by <code>d</code> on every edge.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-grow-3121">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>grow</code><a class="anchor-link" href="#fn-grow-3121" aria-label="Link to grow">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L275" title="Jump to source (L275)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">grow</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, d: <span class="tok-type">T</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Grown by <code>d</code> on every edge.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-splitLeft-3122">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>splitLeft</code><a class="anchor-link" href="#fn-splitLeft-3122" aria-label="Link to splitLeft">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L278-L281" title="Jump to source (L278)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">splitLeft</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, w: <span class="tok-type">T</span>) -&gt; (head: <span class="tok-kw">Self</span>, rest: <span class="tok-kw">Self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The part of <code>self</code> left of <code>x + w</code> and the rest, as a layout cuts a row (<code>w</code> kept between <code>0</code> and the width).</p>
+  </div>
+  <h3 class="sub-heading">Return Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>head</code></td><td class="col-type"><code><span class="tok-kw">Self</span></code></td></tr>
+    <tr><td class="col-name"><code>rest</code></td><td class="col-type"><code><span class="tok-kw">Self</span></code></td></tr>
+  </tbody></table></div>
+</section>
+<section class="item method-item" id="fn-splitTop-3123">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>splitTop</code><a class="anchor-link" href="#fn-splitTop-3123" aria-label="Link to splitTop">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L283-L286" title="Jump to source (L283)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">splitTop</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, h: <span class="tok-type">T</span>) -&gt; (head: <span class="tok-kw">Self</span>, rest: <span class="tok-kw">Self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The part of <code>self</code> above <code>y + h</code> and the rest, as a layout cuts a column (<code>h</code> kept between <code>0</code> and the height).</p>
+  </div>
+  <h3 class="sub-heading">Return Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>head</code></td><td class="col-type"><code><span class="tok-kw">Self</span></code></td></tr>
+    <tr><td class="col-name"><code>rest</code></td><td class="col-type"><code><span class="tok-kw">Self</span></code></td></tr>
+  </tbody></table></div>
+</section>
+<section class="item method-item" id="fn-roundOut-3124">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>roundOut</code><a class="anchor-link" href="#fn-roundOut-3124" aria-label="Link to roundOut">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L289-L293" title="Jump to source (L289)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">roundOut</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-kw">Self</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_float.html#fn-Floating-2727">Floating</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The edges rounded outward to whole numbers: the pixels a drawing of <code>self</code> touches.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-3125">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Rect</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<span class="tok-type">T</span>)</code> <a class="origin-pill is-trait" href="std_core_cmp.trait.PartialEq.html">trait PartialEq</a><a class="anchor-link" href="#extend-3125" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-eq-3126">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>eq</code><a class="anchor-link" href="#fn-eq-3126" aria-label="Link to eq">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L297-L299" title="Jump to source (L297)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">eq</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-3128">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Rect</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_fmt.trait.Display.html">Display</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_fmt.trait.Display.html">Display</a>(<span class="tok-type">T</span>)</code> <a class="origin-pill is-trait" href="std_core_fmt.trait.Display.html">trait Display</a><a class="anchor-link" href="#extend-3128" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-show-3129">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>show</code><a class="anchor-link" href="#fn-show-3129" aria-label="Link to show">#</a></h4><a class="src-link" href="src/std_core_geom_rect.html#L306-L308" title="Jump to source (L306)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">show</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, w: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_dyn.struct.Dyn.html">Dyn</a>(<span class="tok-type">Writer</span>), f: <a class="tok-type tok-link" href="std_core_fmt.struct.Format.html">Format</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Writes <code>(x, y) w×h</code>.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-9449">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Rect</span>: <a class="tok-type tok-link" href="std_ui_anim.trait.Animatable.html">Animatable</a></code> <a class="origin-pill is-trait" href="std_ui_anim.trait.Animatable.html">trait Animatable</a> <a class="origin-pill" href="std_ui_anim.html">in std.ui.anim</a><a class="anchor-link" href="#extend-9449" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-toAnimVec-9450">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toAnimVec</code><a class="anchor-link" href="#fn-toAnimVec-9450" aria-label="Link to toAnimVec">#</a></h4><a class="src-link" href="src/std_ui_anim.html#L235" title="Jump to source (L235)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toAnimVec</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-type">f32x4</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-fromAnimVec-9451">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromAnimVec</code><a class="anchor-link" href="#fn-fromAnimVec-9451" aria-label="Link to fromAnimVec">#</a></h4><a class="src-link" href="src/std_ui_anim.html#L236" title="Jump to source (L236)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromAnimVec</span> :: <span class="tok-kw">fn</span>(v: <span class="tok-type">f32x4</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-animEpsilon-9452">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>animEpsilon</code><a class="anchor-link" href="#fn-animEpsilon-9452" aria-label="Link to animEpsilon">#</a></h4><a class="src-link" href="src/std_ui_anim.html#L237" title="Jump to source (L237)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">animEpsilon</span> :: <span class="tok-kw">fn</span>() -&gt; <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.error.Error — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_core_error.html">core.error</a><span class="crumb-sep">/</span><span class="crumb-current">Error</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_core_error.html">← std.core.error</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="trait">trait</span><code>Error</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Members</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#member-writeError"><span class="nav-link-name">writeError</span><span class="nav-link-count">required</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#member-source"><span class="nav-link-name">source</span><span class="nav-link-count">provided</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Implementors</span><span class="nav-group-count">26</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_core_convert.struct.RangeError.html"><span class="nav-link-name">RangeError</span></a></li>
+    <li><a class="nav-link" href="std_core_cstr.enum.CStrError.html"><span class="nav-link-name">CStrError</span></a></li>
+    <li><a class="nav-link" href="std_core_io.struct.IoError.html"><span class="nav-link-name">IoError</span></a></li>
+    <li><a class="nav-link" href="std_core_num.struct.ParseIntError.html"><span class="nav-link-name">ParseIntError</span></a></li>
+    <li><a class="nav-link" href="std_core_num.struct.ParseFloatError.html"><span class="nav-link-name">ParseFloatError</span></a></li>
+    <li><a class="nav-link" href="std_core_num.struct.BufferTooSmall.html"><span class="nav-link-name">BufferTooSmall</span></a></li>
+    <li><a class="nav-link" href="std_core_str.struct.Utf8Error.html"><span class="nav-link-name">Utf8Error</span></a></li>
+    <li><a class="nav-link" href="std_crypto_encoding.enum.CryptoError.html"><span class="nav-link-name">CryptoError</span></a></li>
+    <li><a class="nav-link" href="std_db_sqlite.enum.DbError.html"><span class="nav-link-name">DbError</span></a></li>
+    <li><a class="nav-link" href="std_env.enum.VarError.html"><span class="nav-link-name">VarError</span></a></li>
+    <li><a class="nav-link" href="std_http.enum.HttpError.html"><span class="nav-link-name">HttpError</span></a></li>
+    <li><a class="nav-link" href="std_json.struct.JsonError.html"><span class="nav-link-name">JsonError</span></a></li>
+    <li><a class="nav-link" href="std_net.enum.AddrParseError.html"><span class="nav-link-name">AddrParseError</span></a></li>
+    <li><a class="nav-link" href="std_os_error.struct.OsError.html"><span class="nav-link-name">OsError</span></a></li>
+    <li><a class="nav-link" href="std_path.enum.PathError.html"><span class="nav-link-name">PathError</span></a></li>
+    <li><a class="nav-link" href="std_rand.enum.RandError.html"><span class="nav-link-name">RandError</span></a></li>
+    <li><a class="nav-link" href="std_sync_channel.struct.SendError.html"><span class="nav-link-name">SendError</span></a></li>
+    <li><a class="nav-link" href="std_sync_channel.enum.TrySendError.html"><span class="nav-link-name">TrySendError</span></a></li>
+    <li><a class="nav-link" href="std_sync_channel.enum.RecvError.html"><span class="nav-link-name">RecvError</span></a></li>
+    <li><a class="nav-link" href="std_sync_channel.enum.TryRecvError.html"><span class="nav-link-name">TryRecvError</span></a></li>
+    <li><a class="nav-link" href="std_sync_channel.enum.RecvTimeoutError.html"><span class="nav-link-name">RecvTimeoutError</span></a></li>
+    <li><a class="nav-link" href="std_ui_doc.struct.UiDocError.html"><span class="nav-link-name">UiDocError</span></a></li>
+    <li><a class="nav-link" href="std_uuid.enum.UuidError.html"><span class="nav-link-name">UuidError</span></a></li>
+    <li><a class="nav-link" href="std_window_types.enum.WindowError.html"><span class="nav-link-name">WindowError</span></a></li>
+    <li><a class="nav-link" href="std_xml.struct.XmlError.html"><span class="nav-link-name">XmlError</span></a></li>
+    <li><a class="nav-link" href="std_xml.enum.XmlWriteError.html"><span class="nav-link-name">XmlWriteError</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Trait <a href="std_core_error.html">std.core.error</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="trait">trait</span><code>Error</code></h1><a class="src-link" href="src/std_core_error.html#L36-L44" title="Jump to source (L36)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Error</span> :: <span class="tok-kw">trait</span> {
+    <span class="tok-fn">writeError</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, w: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_dyn.struct.Dyn.html">Dyn</a>(<span class="tok-type">Writer</span>))
+
+    <span class="tok-fn">source</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_dyn.struct.Dyn.html">Dyn</a>(<span class="tok-type">Error</span>)) {
+        <span class="tok-kw">return</span> .none
+    }
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Standard trait for recoverable error values.</p>
+<p>Types implementing <a href="#main-content"><code>Error</code></a> stream a human-readable description into any <a href="std_core_fmt.trait.Writer.html"><code>Writer</code></a> via <a href="std_core_error.html#struct-Error-2703"><code>Error.writeError</code></a> (requiring no allocator) and may optionally expose a lower-level cause via <a href="std_core_error.html#struct-Error-2703"><code>Error.source</code></a> for error chains.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-kw">use</span> std.core.dyn.{ <a class="tok-type tok-link" href="std_core_dyn.struct.Dyn.html">Dyn</a> }
+<span class="tok-kw">use</span> std.core.fmt.{ <span class="tok-type">Writer</span> }
+
+<span class="tok-type">MyError</span> :: <span class="tok-kw">struct</span> {}
+
+<span class="tok-kw">extend</span> <span class="tok-type">MyError</span>: <span class="tok-type">Error</span> {
+    <span class="tok-fn">writeError</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, w: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_dyn.struct.Dyn.html">Dyn</a>(<span class="tok-type">Writer</span>)) {
+        w.write(<span class="tok-str">&quot;something went wrong&quot;</span>.asBytes())
+    }
+}
+
+err := <span class="tok-type">MyError</span>.{}
+assert(err.source() <span class="tok-kw">is</span> .none)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</div>
+<section id="trait-members">
+  <h3 class="sub-heading">Trait Members</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Signature</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="member-writeError"><td class="col-name"><code>writeError</code><span class="trait-tag">required</span></td><td class="col-type"><code><span class="tok-fn">writeError</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, w: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_dyn.struct.Dyn.html">Dyn</a>(<span class="tok-type">Writer</span>))</code></td><td class="col-desc">Streams a human-readable description of this error into <code>w</code>.</td></tr>
+    <tr id="member-source"><td class="col-name"><code>source</code><span class="trait-tag is-provided">provided</span></td><td class="col-type"><code><span class="tok-fn">source</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_dyn.struct.Dyn.html">Dyn</a>(<span class="tok-type">Error</span>))</code></td><td class="col-desc">Returns the lower-level underlying cause of this error, if any.</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="implementors">Implementors</div>
+<div class="item-dir">
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_convert.struct.RangeError.html">std.core.convert.RangeError</a></span><span class="item-dir-meta">extend RangeError: Error</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="enum">enum</span><a class="item-dir-name" href="std_core_cstr.enum.CStrError.html">std.core.cstr.CStrError</a></span><span class="item-dir-meta">extend CStrError: Error</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_io.struct.IoError.html">std.core.io.IoError</a></span><span class="item-dir-meta">extend IoError: Error</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_num.struct.ParseIntError.html">std.core.num.ParseIntError</a></span><span class="item-dir-meta">extend ParseIntError: Error</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_num.struct.ParseFloatError.html">std.core.num.ParseFloatError</a></span><span class="item-dir-meta">extend ParseFloatError: Error</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_num.struct.BufferTooSmall.html">std.core.num.BufferTooSmall</a></span><span class="item-dir-meta">extend BufferTooSmall: Error</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_str.struct.Utf8Error.html">std.core.str.Utf8Error</a></span><span class="item-dir-meta">extend Utf8Error: Error</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="enum">enum</span><a class="item-dir-name" href="std_crypto_encoding.enum.CryptoError.html">std.crypto.encoding.CryptoError</a></span><span class="item-dir-meta">extend CryptoError: Error</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="enum">enum</span><a class="item-dir-name" href="std_db_sqlite.enum.DbError.html">std.db.sqlite.DbError</a></span><span class="item-dir-meta">extend DbError: Error</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="enum">enum</span><a class="item-dir-name" href="std_env.enum.VarError.html">std.env.VarError</a></span><span class="item-dir-meta">extend VarError: Error</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="enum">enum</span><a class="item-dir-name" href="std_http.enum.HttpError.html">std.http.HttpError</a></span><span class="item-dir-meta">extend HttpError: Error</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_json.struct.JsonError.html">std.json.JsonError</a></span><span class="item-dir-meta">extend JsonError: Error</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="enum">enum</span><a class="item-dir-name" href="std_net.enum.AddrParseError.html">std.net.AddrParseError</a></span><span class="item-dir-meta">extend AddrParseError: Error</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_os_error.struct.OsError.html">std.os.error.OsError</a></span><span class="item-dir-meta">extend OsError: Error</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="enum">enum</span><a class="item-dir-name" href="std_path.enum.PathError.html">std.path.PathError</a></span><span class="item-dir-meta">extend PathError: Error</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="enum">enum</span><a class="item-dir-name" href="std_rand.enum.RandError.html">std.rand.RandError</a></span><span class="item-dir-meta">extend RandError: Error</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_sync_channel.struct.SendError.html">std.sync.channel.SendError</a></span><span class="item-dir-meta">extend SendError($T): Error</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="enum">enum</span><a class="item-dir-name" href="std_sync_channel.enum.TrySendError.html">std.sync.channel.TrySendError</a></span><span class="item-dir-meta">extend TrySendError($T): Error</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="enum">enum</span><a class="item-dir-name" href="std_sync_channel.enum.RecvError.html">std.sync.channel.RecvError</a></span><span class="item-dir-meta">extend RecvError: Error</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="enum">enum</span><a class="item-dir-name" href="std_sync_channel.enum.TryRecvError.html">std.sync.channel.TryRecvError</a></span><span class="item-dir-meta">extend TryRecvError: Error</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="enum">enum</span><a class="item-dir-name" href="std_sync_channel.enum.RecvTimeoutError.html">std.sync.channel.RecvTimeoutError</a></span><span class="item-dir-meta">extend RecvTimeoutError: Error</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_ui_doc.struct.UiDocError.html">std.ui.doc.UiDocError</a></span><span class="item-dir-meta">extend UiDocError: Error</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="enum">enum</span><a class="item-dir-name" href="std_uuid.enum.UuidError.html">std.uuid.UuidError</a></span><span class="item-dir-meta">extend UuidError: Error</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="enum">enum</span><a class="item-dir-name" href="std_window_types.enum.WindowError.html">std.window.types.WindowError</a></span><span class="item-dir-meta">extend WindowError: Error</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_xml.struct.XmlError.html">std.xml.XmlError</a></span><span class="item-dir-meta">extend XmlError: Error</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="enum">enum</span><a class="item-dir-name" href="std_xml.enum.XmlWriteError.html">std.xml.XmlWriteError</a></span><span class="item-dir-meta">extend XmlWriteError: Error</span></div>
+  </div>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

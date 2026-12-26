@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.env.Vars — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_env.html">env</a><span class="crumb-sep">/</span><span class="crumb-current">Vars</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_env.html">← std.env</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Vars</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-70709"><span class="nav-link-name">Iterator</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Functions (UCS)</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-vars-70712"><span class="nav-link-name">vars</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.env</span><span class="nav-group-count">21</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_env.html#const-OS-5637"><span class="nav-link-name">OS</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_env.html#const-ARCH-5638"><span class="nav-link-name">ARCH</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_env.html#const-FAMILY-5639"><span class="nav-link-name">FAMILY</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_env.html#const-EXE_EXTENSION-5640"><span class="nav-link-name">EXE_EXTENSION</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_env.html#const-DLL_PREFIX-5641"><span class="nav-link-name">DLL_PREFIX</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_env.html#const-DLL_EXTENSION-5642"><span class="nav-link-name">DLL_EXTENSION</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_env.enum.VarError.html"><span class="nav-link-name">VarError</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_env.struct.EnvVar.html"><span class="nav-link-name">EnvVar</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_env.struct.Vars.html"><span class="nav-link-name">Vars</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_env.html#fn-var-70703"><span class="nav-link-name">var</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_env.html#fn-varOr-70704"><span class="nav-link-name">varOr</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_env.html#fn-varBytes-70705"><span class="nav-link-name">varBytes</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_env.html#fn-hasVar-70706"><span class="nav-link-name">hasVar</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_env.html#fn-setVar-70707"><span class="nav-link-name">setVar</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_env.html#fn-removeVar-70708"><span class="nav-link-name">removeVar</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_env.html#fn-vars-70712"><span class="nav-link-name">vars</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_env.html#fn-currentDir-70713"><span class="nav-link-name">currentDir</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_env.html#fn-setCurrentDir-70714"><span class="nav-link-name">setCurrentDir</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_env.html#fn-tempDir-70715"><span class="nav-link-name">tempDir</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_env.html#fn-homeDir-70716"><span class="nav-link-name">homeDir</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_env.html#fn-currentExe-70717"><span class="nav-link-name">currentExe</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_env.html">std.env</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Vars</code></h1><a class="src-link" href="src/std_env.html#L144-L149" title="Jump to source (L144)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Vars</span> :: <span class="tok-kw">struct</span> { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Iterator over UTF-8 environment variables of the current process returned by <a href="std_env.html#fn-vars-70712"><code>vars</code></a>.</p>
+</div>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-70709">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Vars</span>: <a class="tok-type tok-link" href="std_core_iter.trait.Iterator.html">Iterator</a></code> <a class="origin-pill is-trait" href="std_core_iter.trait.Iterator.html">trait Iterator</a><a class="anchor-link" href="#extend-70709" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="const-Item-70710">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>Item</code><a class="anchor-link" href="#const-Item-70710" aria-label="Link to Item">#</a></h4><a class="src-link" href="src/std_env.html#L276" title="Jump to source (L276)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Item</span> :: <a class="tok-type tok-link" href="std_env.struct.EnvVar.html">EnvVar</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-next-70711">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>next</code><a class="anchor-link" href="#fn-next-70711" aria-label="Link to next">#</a></h4><a class="src-link" href="src/std_env.html#L278-L301" title="Jump to source (L278)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">next</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_env.struct.EnvVar.html">EnvVar</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<div class="section-divider" id="ucs-functions">Functions (Universal Call &amp; Related)</div>
+<div class="ext-block ucs-block">
+<section class="item method-item ucs-item" id="ucs-fn-vars-70712">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>vars</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_env.html#fn-vars-70712">std.env</a><a class="anchor-link" href="#ucs-fn-vars-70712" aria-label="Link to vars">#</a></h4><a class="src-link" href="src/std_env.html#L305-L317" title="Jump to source (L305)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">vars</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">Vars</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns an iterator over all UTF-8 <code>(key, value)</code> environment variables of the current process.</p>
+  </div>
+</section>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

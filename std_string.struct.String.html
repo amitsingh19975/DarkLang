@@ -1,0 +1,732 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.string.String — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_string.html">string</a><span class="crumb-sep">/</span><span class="crumb-current">String</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_string.html">← std.string</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>String</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">27</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-8241"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withCapacity-8242"><span class="nav-link-name">withCapacity</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fromStr-8243"><span class="nav-link-name">fromStr</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fromUtf8-8244"><span class="nav-link-name">fromUtf8</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fromBytesUnchecked-8245"><span class="nav-link-name">fromBytesUnchecked</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-join-8246"><span class="nav-link-name">join</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-asBytes-8247"><span class="nav-link-name">asBytes</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-len-8248"><span class="nav-link-name">len</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-cap-8249"><span class="nav-link-name">cap</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isEmpty-8250"><span class="nav-link-name">isEmpty</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-asPtr-8251"><span class="nav-link-name">asPtr</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-view-8252"><span class="nav-link-name">view</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-clear-8253"><span class="nav-link-name">clear</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-truncate-8254"><span class="nav-link-name">truncate</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-reserve-8255"><span class="nav-link-name">reserve</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pushStr-8256"><span class="nav-link-name">pushStr</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pushChar-8257"><span class="nav-link-name">pushChar</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-push-8258"><span class="nav-link-name">push</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pop-8259"><span class="nav-link-name">pop</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-insertStr-8260"><span class="nav-link-name">insertStr</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-insertChar-8261"><span class="nav-link-name">insertChar</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-remove-8262"><span class="nav-link-name">remove</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-splitOff-8263"><span class="nav-link-name">splitOff</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-shrinkToFit-8264"><span class="nav-link-name">shrinkToFit</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-makeAsciiLowercase-8265"><span class="nav-link-name">makeAsciiLowercase</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-makeAsciiUppercase-8266"><span class="nav-link-name">makeAsciiUppercase</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-drop-8268"><span class="nav-link-name">drop</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">14</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-5381"><span class="nav-link-name">SqlField</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-8006"><span class="nav-link-name">View</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-8269"><span class="nav-link-name">FromInterpolation</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-8272"><span class="nav-link-name">Writer</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-8274"><span class="nav-link-name">Display</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-8276"><span class="nav-link-name">View</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-8278"><span class="nav-link-name">PartialEq</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-8278"><span class="nav-link-name">Eq</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-8280"><span class="nav-link-name">PartialEq</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-8282"><span class="nav-link-name">PartialOrd</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-8284"><span class="nav-link-name">Hash</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-8286"><span class="nav-link-name">Clone</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-8288"><span class="nav-link-name">Default</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-8290"><span class="nav-link-name">From</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Functions (UCS)</span><span class="nav-group-count">16</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-resolveOutPath-1214"><span class="nav-link-name">resolveOutPath</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-unknownArtifactMessage-1215"><span class="nav-link-name">unknownArtifactMessage</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-toHex-5257"><span class="nav-link-name">toHex</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-base64Encode-5263"><span class="nav-link-name">base64Encode</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-base64UrlEncode-5264"><span class="nav-link-name">base64UrlEncode</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-snakeName-5407"><span class="nav-link-name">snakeName</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-tableNameOf-5408"><span class="nav-link-name">tableNameOf</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-varOr-70704"><span class="nav-link-name">varOr</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-tempDir-70715"><span class="nav-link-name">tempDir</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-stringifyAny-7083"><span class="nav-link-name">stringifyAny</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-stringify-7084"><span class="nav-link-name">stringify</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-toHtml-7130"><span class="nav-link-name">toHtml</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-formatDuration-9259"><span class="nav-link-name">formatDuration</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-uiDocSchema-9702"><span class="nav-link-name">uiDocSchema</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-clipboardGet-70987"><span class="nav-link-name">clipboardGet</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-appleClipboardGet-9974"><span class="nav-link-name">appleClipboardGet</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_string.html">std.string</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>String</code> <span class="badge" data-badge="info">@drop</span></h1><a class="src-link" href="src/std_string.html#L42-L53" title="Jump to source (L42)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@invariant</span>(<span class="tok-kw">self</span>.len &lt;= <span class="tok-kw">self</span>.buf.len())
+<span class="tok-type">String</span> :: <span class="tok-kw">struct</span> { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Owned, growable UTF-8 string allocated through the allocator <code>context</code> had when it was made.</p>
+<p>A <code>String</code> reads as a <a href="std_core_str.struct.str.html"><code>str</code></a> through <a href="#fn-view-8252"><code>String.view</code></a>, and frees its buffer when it goes out of scope.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">name := <span class="tok-str">&quot;Dark&quot;</span>
+msg: <span class="tok-type">String</span> = f<span class="tok-str">&quot;hello, {name}!&quot;</span>     <span class="tok-cmt">// made by interpolation</span>
+assert(msg.len() == <span class="tok-num">12</span>)
+
+s: <span class="tok-type">String</span> = .new()
+s.push(<span class="tok-str">&quot;ab&quot;</span>)
+s.push(<span class="tok-str">'c'</span>)
+assert(s.view() == <span class="tok-str">&quot;abc&quot;</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-8240">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">String</span></code><a class="anchor-link" href="#extend-8240" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-new-8241">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-8241" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_string.html#L68-L75" title="Jump to source (L68)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates an empty <a href="#main-content"><code>String</code></a> bound to <code>context.allocator</code> without allocating memory.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">buf := <span class="tok-type">String</span>.new()
+assert(buf.len() == <span class="tok-num">0</span>)
+assert(buf.cap() == <span class="tok-num">0</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-withCapacity-8242">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withCapacity</code><a class="anchor-link" href="#fn-withCapacity-8242" aria-label="Link to withCapacity">#</a></h4><a class="src-link" href="src/std_string.html#L78-L87" title="Jump to source (L78)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withCapacity</span> :: <span class="tok-kw">fn</span>(cap: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates an empty <a href="#main-content"><code>String</code></a> bound to <code>context.allocator</code> with capacity for at least <code>cap</code> bytes.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fromStr-8243">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromStr</code><a class="anchor-link" href="#fn-fromStr-8243" aria-label="Link to fromStr">#</a></h4><a class="src-link" href="src/std_string.html#L97-L106" title="Jump to source (L97)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromStr</span> :: <span class="tok-kw">fn</span>(s: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates an owned <a href="#main-content"><code>String</code></a> by copying the UTF-8 bytes of <code>s</code> in a single exact-capacity allocation.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">owned := <span class="tok-type">String</span>.fromStr(<span class="tok-str">&quot;hello&quot;</span>)
+assert(owned.view() == <span class="tok-str">&quot;hello&quot;</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-fromUtf8-8244">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromUtf8</code><a class="anchor-link" href="#fn-fromUtf8-8244" aria-label="Link to fromUtf8">#</a></h4><a class="src-link" href="src/std_string.html#L109-L115" title="Jump to source (L109)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromUtf8</span> :: <span class="tok-kw">fn</span>(bytes: []<span class="tok-type">u8</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-kw">Self</span>, <a class="tok-type tok-link" href="std_core_str.struct.Utf8Error.html">Utf8Error</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Validates <code>bytes</code> as UTF-8 and copies them into a newly allocated <a href="#main-content"><code>String</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fromBytesUnchecked-8245">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromBytesUnchecked</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-fromBytesUnchecked-8245" aria-label="Link to fromBytesUnchecked">#</a></h4><a class="src-link" href="src/std_string.html#L121-L123" title="Jump to source (L121)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-fn">fromBytesUnchecked</span> :: <span class="tok-kw">fn</span>(bytes: []<span class="tok-type">u8</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Copies <code>bytes</code> into a newly allocated <a href="#main-content"><code>String</code></a> without checking UTF-8 validity.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>bytes</code> must contain valid UTF-8.</p></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-join-8246">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>join</code><a class="anchor-link" href="#fn-join-8246" aria-label="Link to join">#</a></h4><a class="src-link" href="src/std_string.html#L134-L155" title="Jump to source (L134)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">join</span> :: <span class="tok-kw">fn</span>(parts: []<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, sep: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Joins <code>parts</code> with separator <code>sep</code> (default <code>&quot;&quot;</code>) in a single pre-sized allocation.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">parts := [<span class="tok-str">&quot;a&quot;</span>, <span class="tok-str">&quot;b&quot;</span>, <span class="tok-str">&quot;c&quot;</span>]
+joined := <span class="tok-type">String</span>.join(parts, <span class="tok-str">&quot;, &quot;</span>)
+assert(joined.view() == <span class="tok-str">&quot;a, b, c&quot;</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-asBytes-8247">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asBytes</code><a class="anchor-link" href="#fn-asBytes-8247" aria-label="Link to asBytes">#</a></h4><a class="src-link" href="src/std_string.html#L158-L159" title="Jump to source (L158)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asBytes</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; []<span class="tok-type">u8</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Borrows this string's initialized bytes as a read-only byte slice.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-len-8248">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>len</code><a class="anchor-link" href="#fn-len-8248" aria-label="Link to len">#</a></h4><a class="src-link" href="src/std_string.html#L162-L163" title="Jump to source (L162)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">len</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The length in bytes, not in characters.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-cap-8249">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>cap</code><a class="anchor-link" href="#fn-cap-8249" aria-label="Link to cap">#</a></h4><a class="src-link" href="src/std_string.html#L166-L167" title="Jump to source (L166)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">cap</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the allocated buffer capacity of this string in bytes.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isEmpty-8250">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isEmpty</code><a class="anchor-link" href="#fn-isEmpty-8250" aria-label="Link to isEmpty">#</a></h4><a class="src-link" href="src/std_string.html#L170-L171" title="Jump to source (L170)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isEmpty</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if this string has length <code>0</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-asPtr-8251">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asPtr</code><a class="anchor-link" href="#fn-asPtr-8251" aria-label="Link to asPtr">#</a></h4><a class="src-link" href="src/std_string.html#L174-L175" title="Jump to source (L174)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asPtr</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the raw pointer to this string's backing byte buffer.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-view-8252">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>view</code><a class="anchor-link" href="#fn-view-8252" aria-label="Link to view">#</a></h4><a class="src-link" href="src/std_string.html#L178-L182" title="Jump to source (L178)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">view</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Borrows this string's contents as an immutable <a href="std_core_str.struct.str.html"><code>str</code></a> view with zero copies.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-clear-8253">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>clear</code><a class="anchor-link" href="#fn-clear-8253" aria-label="Link to clear">#</a></h4><a class="src-link" href="src/std_string.html#L185-L188" title="Jump to source (L185)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">clear</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Clears this string's contents while retaining its allocated capacity.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-truncate-8254">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>truncate</code><a class="anchor-link" href="#fn-truncate-8254" aria-label="Link to truncate">#</a></h4><a class="src-link" href="src/std_string.html#L199-L205" title="Jump to source (L199)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">truncate</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, len: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Shortens the string to its first <code>len</code> bytes, keeping its buffer; a longer <code>len</code> changes nothing. Panics if <code>len</code> falls inside a character.</p>
+<div class="code-wrap"><pre><code class="lang-dark">s: <span class="tok-type">String</span> = .new()
+s.pushStr(<span class="tok-str">&quot;hello&quot;</span>)
+s.truncate(<span class="tok-num">2</span>)
+assert(s.view() == <span class="tok-str">&quot;he&quot;</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-reserve-8255">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>reserve</code><a class="anchor-link" href="#fn-reserve-8255" aria-label="Link to reserve">#</a></h4><a class="src-link" href="src/std_string.html#L208-L214" title="Jump to source (L208)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">reserve</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, additional: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Ensures capacity for at least <code>additional</code> more bytes beyond <code>self.len</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-pushStr-8256">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pushStr</code><a class="anchor-link" href="#fn-pushStr-8256" aria-label="Link to pushStr">#</a></h4><a class="src-link" href="src/std_string.html#L217-L220" title="Jump to source (L217)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pushStr</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, s: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends UTF-8 string slice <code>s</code> to the end of this string.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-pushChar-8257">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pushChar</code><a class="anchor-link" href="#fn-pushChar-8257" aria-label="Link to pushChar">#</a></h4><a class="src-link" href="src/std_string.html#L223-L236" title="Jump to source (L223)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pushChar</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, c: <a class="tok-type tok-link" href="std_core_char.struct.char.html">char</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends a single Unicode scalar <code>c</code> encoded as UTF-8 to the end of this string.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-push-8258">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>push</code><a class="anchor-link" href="#fn-push-8258" aria-label="Link to push">#</a></h4><a class="src-link" href="src/std_string.html#L246-L253" title="Jump to source (L246)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">push</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, v: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> | <a class="tok-type tok-link" href="std_core_char.struct.char.html">char</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends <code>v</code>, a <code>str</code> or a <code>char</code>, to the end of this string: <a href="#fn-pushStr-8256"><code>String.pushStr</code></a> or <a href="#fn-pushChar-8257"><code>String.pushChar</code></a>, chosen at compile time by its type.</p>
+<div class="code-wrap"><pre><code class="lang-dark">s: <span class="tok-type">String</span> = .new()
+s.push(<span class="tok-str">&quot;ab&quot;</span>)
+s.push(<span class="tok-str">'c'</span>)       <span class="tok-cmt">// &quot;abc&quot;</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-pop-8259">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pop</code><a class="anchor-link" href="#fn-pop-8259" aria-label="Link to pop">#</a></h4><a class="src-link" href="src/std_string.html#L264-L275" title="Jump to source (L264)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pop</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_char.struct.char.html">char</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Removes and returns the last Unicode scalar <a href="std_core_char.struct.char.html"><code>char</code></a> from this string, or <code>.none</code> if empty.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">s := <span class="tok-type">String</span>.fromStr(<span class="tok-str">&quot;ab&quot;</span>)
+assert(s.pop() <span class="tok-kw">is</span> .some(c) &amp;&amp; c == <span class="tok-str">'b'</span>)
+assert(s.view() == <span class="tok-str">&quot;a&quot;</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-insertStr-8260">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>insertStr</code><a class="anchor-link" href="#fn-insertStr-8260" aria-label="Link to insertStr">#</a></h4><a class="src-link" href="src/std_string.html#L288-L303" title="Jump to source (L288)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">insertStr</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, idx: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, s: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Inserts UTF-8 string <code>s</code> at byte index <code>idx</code>, shifting trailing bytes right.</p>
+<p>Traps if <code>idx &gt; self.len()</code> or <code>idx</code> is not a UTF-8 char boundary.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">s := <span class="tok-type">String</span>.fromStr(<span class="tok-str">&quot;helo&quot;</span>)
+s.insertStr(<span class="tok-num">3</span>, <span class="tok-str">&quot;l&quot;</span>)
+assert(s.view() == <span class="tok-str">&quot;hello&quot;</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-insertChar-8261">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>insertChar</code><a class="anchor-link" href="#fn-insertChar-8261" aria-label="Link to insertChar">#</a></h4><a class="src-link" href="src/std_string.html#L308-L314" title="Jump to source (L308)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">insertChar</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, idx: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, c: <a class="tok-type tok-link" href="std_core_char.struct.char.html">char</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Inserts Unicode scalar <code>c</code> at byte index <code>idx</code>.</p>
+<p>Traps if <code>idx &gt; self.len()</code> or <code>idx</code> is not a UTF-8 char boundary.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-remove-8262">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>remove</code><a class="anchor-link" href="#fn-remove-8262" aria-label="Link to remove">#</a></h4><a class="src-link" href="src/std_string.html#L327-L343" title="Jump to source (L327)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">remove</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, idx: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <a class="tok-type tok-link" href="std_core_char.struct.char.html">char</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Removes and returns the Unicode scalar <a href="std_core_char.struct.char.html"><code>char</code></a> starting at byte index <code>idx</code>.</p>
+<p>Traps if <code>idx &gt;= self.len()</code> or <code>idx</code> is not a UTF-8 char boundary.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">s := <span class="tok-type">String</span>.fromStr(<span class="tok-str">&quot;abcd&quot;</span>)
+assert(s.remove(<span class="tok-num">1</span>) == <span class="tok-str">'b'</span>)
+assert(s.view() == <span class="tok-str">&quot;acd&quot;</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-splitOff-8263">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>splitOff</code><a class="anchor-link" href="#fn-splitOff-8263" aria-label="Link to splitOff">#</a></h4><a class="src-link" href="src/std_string.html#L349-L355" title="Jump to source (L349)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">splitOff</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, at: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Splits this string at byte index <code>at</code>, keeping <code>[0..at]</code> in <code>self</code> and returning <code>[at..len]</code> as a newly allocated <a href="#main-content"><code>String</code></a>.</p>
+<p>Traps if <code>at &gt; self.len()</code> or <code>at</code> is not a UTF-8 char boundary.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-shrinkToFit-8264">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>shrinkToFit</code><a class="anchor-link" href="#fn-shrinkToFit-8264" aria-label="Link to shrinkToFit">#</a></h4><a class="src-link" href="src/std_string.html#L358-L374" title="Jump to source (L358)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">shrinkToFit</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Shrinks the allocated backing buffer to match <code>self.len()</code>, freeing memory if empty.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-makeAsciiLowercase-8265">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>makeAsciiLowercase</code><a class="anchor-link" href="#fn-makeAsciiLowercase-8265" aria-label="Link to makeAsciiLowercase">#</a></h4><a class="src-link" href="src/std_string.html#L377-L383" title="Jump to source (L377)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">makeAsciiLowercase</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Converts all ASCII uppercase bytes in this string to lowercase in place with zero allocation.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-makeAsciiUppercase-8266">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>makeAsciiUppercase</code><a class="anchor-link" href="#fn-makeAsciiUppercase-8266" aria-label="Link to makeAsciiUppercase">#</a></h4><a class="src-link" href="src/std_string.html#L386-L392" title="Jump to source (L386)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">makeAsciiUppercase</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Converts all ASCII lowercase bytes in this string to uppercase in place with zero allocation.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-drop-8268">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>drop</code> <span class="badge" data-badge="info">@drop</span><a class="anchor-link" href="#fn-drop-8268" aria-label="Link to drop">#</a></h4><a class="src-link" href="src/std_string.html#L416-L423" title="Jump to source (L416)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@drop</span>
+<span class="tok-fn">drop</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Frees the backing buffer through this string's provenance allocator if any capacity was allocated.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-5381">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">String</span>: <a class="tok-type tok-link" href="std_db_orm.trait.SqlField.html">SqlField</a></code> <a class="origin-pill is-trait" href="std_db_orm.trait.SqlField.html">trait SqlField</a> <a class="origin-pill" href="std_db_orm.html">in std.db.orm</a><a class="anchor-link" href="#extend-5381" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-empty-5382">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>empty</code><a class="anchor-link" href="#fn-empty-5382" aria-label="Link to empty">#</a></h4><a class="src-link" href="src/std_db_orm.html#L162" title="Jump to source (L162)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">empty</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sqlType-5383">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sqlType</code><a class="anchor-link" href="#fn-sqlType-5383" aria-label="Link to sqlType">#</a></h4><a class="src-link" href="src/std_db_orm.html#L163" title="Jump to source (L163)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sqlType</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-nullable-5384">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>nullable</code><a class="anchor-link" href="#fn-nullable-5384" aria-label="Link to nullable">#</a></h4><a class="src-link" href="src/std_db_orm.html#L164" title="Jump to source (L164)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">nullable</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-bind-5385">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>bind</code><a class="anchor-link" href="#fn-bind-5385" aria-label="Link to bind">#</a></h4><a class="src-link" href="src/std_db_orm.html#L165" title="Jump to source (L165)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">bind</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, stmt: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Stmt.html">Stmt</a>, idx: <span class="tok-type">i32</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-readInto-5386">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>readInto</code><a class="anchor-link" href="#fn-readInto-5386" aria-label="Link to readInto">#</a></h4><a class="src-link" href="src/std_db_orm.html#L166-L169" title="Jump to source (L166)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">readInto</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, row: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Row.html">Row</a>, idx: <span class="tok-type">i32</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-8006">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">String</span>: <a class="tok-type tok-link" href="std_core_view.trait.View.html">View</a>(<a class="tok-type tok-link" href="std_path.html#const-Path-7944">Path</a>)</code> <a class="origin-pill is-trait" href="std_core_view.trait.View.html">trait View</a> <a class="origin-pill" href="std_path.html">in std.path</a><a class="anchor-link" href="#extend-8006" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-asView-8007">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asView</code><a class="anchor-link" href="#fn-asView-8007" aria-label="Link to asView">#</a></h4><a class="src-link" href="src/std_path.html#L620-L621" title="Jump to source (L620)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asView</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_path.html#const-Path-7944">Path</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-8269">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">String</span>: <a class="tok-type tok-link" href="std_core_fmt.trait.FromInterpolation.html">FromInterpolation</a></code> <a class="origin-pill is-trait" href="std_core_fmt.trait.FromInterpolation.html">trait FromInterpolation</a><a class="anchor-link" href="#extend-8269" aria-label="Link to trait implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Materializes runtime interpolated strings (<code>f&quot;{n} items&quot;</code>) into a newly allocated <a href="#main-content"><code>String</code></a>.</p>
+</div>
+<section class="item method-item" id="fn-fromText-8270">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromText</code><a class="anchor-link" href="#fn-fromText-8270" aria-label="Link to fromText">#</a></h4><a class="src-link" href="src/std_string.html#L429-L434" title="Jump to source (L429)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromText</span> :: <span class="tok-kw">fn</span>(t: <a class="tok-type tok-link" href="std_core_fmt.struct.Text.html">Text</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Allocates a pre-sized <a href="#main-content"><code>String</code></a> and streams interpolated <a href="std_core_fmt.struct.Text.html"><code>Text</code></a> <code>t</code> into it.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-8272">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">String</span>: <span class="tok-type">Writer</span></code> <a class="origin-pill is-trait" href="std_core_fmt.trait.Writer.html">trait Writer</a><a class="anchor-link" href="#extend-8272" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-write-8273">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>write</code><a class="anchor-link" href="#fn-write-8273" aria-label="Link to write">#</a></h4><a class="src-link" href="src/std_string.html#L454-L463" title="Jump to source (L454)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">write</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, bytes: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends UTF-8 <code>bytes</code> directly to this string, growing through its allocator.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-kw">use</span> std.core.fmt.{ <span class="tok-type">Writer</span> }
+
+buf := <span class="tok-type">String</span>.new()
+buf.write(<span class="tok-str">&quot;score = 42&quot;</span>.asBytes())
+assert(buf.len() == <span class="tok-num">10</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-8274">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">String</span>: <a class="tok-type tok-link" href="std_core_fmt.trait.Display.html">Display</a></code> <a class="origin-pill is-trait" href="std_core_fmt.trait.Display.html">trait Display</a><a class="anchor-link" href="#extend-8274" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-show-8275">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>show</code><a class="anchor-link" href="#fn-show-8275" aria-label="Link to show">#</a></h4><a class="src-link" href="src/std_string.html#L468-L469" title="Jump to source (L468)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">show</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, w: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_dyn.struct.Dyn.html">Dyn</a>(<span class="tok-type">Writer</span>), f: <a class="tok-type tok-link" href="std_core_fmt.struct.Format.html">Format</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Formats this string by delegating to <a href="#fn-view-8252"><code>String.view</code></a>.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-8276">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">String</span>: <a class="tok-type tok-link" href="std_core_view.trait.View.html">View</a>(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code> <a class="origin-pill is-trait" href="std_core_view.trait.View.html">trait View</a><a class="anchor-link" href="#extend-8276" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-asView-8277">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asView</code><a class="anchor-link" href="#fn-asView-8277" aria-label="Link to asView">#</a></h4><a class="src-link" href="src/std_string.html#L474-L475" title="Jump to source (L474)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asView</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Borrows this string as a read-only <a href="std_core_str.struct.str.html"><code>str</code></a> slice.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-8278">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">String</span>: <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>, <a class="tok-type tok-link" href="std_core_cmp.trait.Eq.html">Eq</a></code> <a class="origin-pill is-trait" href="std_core_cmp.trait.PartialEq.html">trait PartialEq</a><a class="anchor-link" href="#extend-8278" aria-label="Link to trait implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Structural equality for <a href="#main-content"><code>String</code></a>.</p>
+</div>
+<section class="item method-item" id="fn-eq-8279">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>eq</code><a class="anchor-link" href="#fn-eq-8279" aria-label="Link to eq">#</a></h4><a class="src-link" href="src/std_string.html#L481-L482" title="Jump to source (L481)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">eq</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when <code>self</code> and <code>other</code> contain the same UTF-8 bytes.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-8278">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">String</span>: <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>, <a class="tok-type tok-link" href="std_core_cmp.trait.Eq.html">Eq</a></code> <a class="origin-pill is-trait" href="std_core_cmp.trait.Eq.html">trait Eq</a><a class="anchor-link" href="#extend-8278" aria-label="Link to trait implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Structural equality for <a href="#main-content"><code>String</code></a>.</p>
+</div>
+<section class="item method-item" id="fn-eq-8279">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>eq</code><a class="anchor-link" href="#fn-eq-8279" aria-label="Link to eq">#</a></h4><a class="src-link" href="src/std_string.html#L481-L482" title="Jump to source (L481)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">eq</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when <code>self</code> and <code>other</code> contain the same UTF-8 bytes.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-8280">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">String</span>: <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code> <a class="origin-pill is-trait" href="std_core_cmp.trait.PartialEq.html">trait PartialEq</a><a class="anchor-link" href="#extend-8280" aria-label="Link to trait implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Cross-type equality between <a href="#main-content"><code>String</code></a> and <code>str</code> (<code>s == &quot;hello&quot;</code> and <code>&quot;hello&quot; == s</code>).</p>
+</div>
+<section class="item method-item" id="fn-eq-8281">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>eq</code><a class="anchor-link" href="#fn-eq-8281" aria-label="Link to eq">#</a></h4><a class="src-link" href="src/std_string.html#L488-L489" title="Jump to source (L488)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">eq</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when <code>self</code> contains the same UTF-8 bytes as <code>other</code>.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-8282">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">String</span>: <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a></code> <a class="origin-pill is-trait" href="std_core_cmp.trait.PartialOrd.html">trait PartialOrd</a><a class="anchor-link" href="#extend-8282" aria-label="Link to trait implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Lexicographical UTF-8 ordering for <a href="#main-content"><code>String</code></a>.</p>
+</div>
+<section class="item method-item" id="fn-partialCmp-8283">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>partialCmp</code><a class="anchor-link" href="#fn-partialCmp-8283" aria-label="Link to partialCmp">#</a></h4><a class="src-link" href="src/std_string.html#L495-L496" title="Jump to source (L495)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">partialCmp</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Ordering</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Compares <code>self</code> and <code>other</code> lexicographically by UTF-8 byte sequence.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-8284">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">String</span>: <a class="tok-type tok-link" href="std_hash.trait.Hash.html">Hash</a></code> <a class="origin-pill is-trait" href="std_hash.trait.Hash.html">trait Hash</a><a class="anchor-link" href="#extend-8284" aria-label="Link to trait implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Content-based hashing for <a href="#main-content"><code>String</code></a>, matching <a href="std_core_str.struct.str.html"><code>str</code></a>.</p>
+</div>
+<section class="item method-item" id="fn-hash-8285">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>hash</code><a class="anchor-link" href="#fn-hash-8285" aria-label="Link to hash">#</a></h4><a class="src-link" href="src/std_string.html#L502-L503" title="Jump to source (L502)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">hash</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, state: <span class="tok-kw">inout</span> some <a class="tok-type tok-link" href="std_hash.trait.Hasher.html">Hasher</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Feeds this string's UTF-8 bytes into <code>state</code>.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-8286">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">String</span>: <a class="tok-type tok-link" href="std_core_marker.trait.Clone.html">Clone</a></code> <a class="origin-pill is-trait" href="std_core_marker.trait.Clone.html">trait Clone</a><a class="anchor-link" href="#extend-8286" aria-label="Link to trait implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Deep copy of <a href="#main-content"><code>String</code></a> into a newly allocated buffer.</p>
+</div>
+<section class="item method-item" id="fn-clone-8287">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>clone</code><a class="anchor-link" href="#fn-clone-8287" aria-label="Link to clone">#</a></h4><a class="src-link" href="src/std_string.html#L509-L510" title="Jump to source (L509)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">clone</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a freshly allocated copy of this string.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-8288">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">String</span>: <span class="tok-type">Default</span></code> <a class="origin-pill is-trait" href="std_core_default.trait.Default.html">trait Default</a><a class="anchor-link" href="#extend-8288" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-default-8289">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>default</code><a class="anchor-link" href="#fn-default-8289" aria-label="Link to default">#</a></h4><a class="src-link" href="src/std_string.html#L515-L516" title="Jump to source (L515)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">default</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns an empty <a href="#main-content"><code>String</code></a> with no heap allocation.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-8290">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">String</span>: <a class="tok-type tok-link" href="std_core_convert.trait.From.html">From</a>(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code> <a class="origin-pill is-trait" href="std_core_convert.trait.From.html">trait From</a><a class="anchor-link" href="#extend-8290" aria-label="Link to trait implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Explicit conversion from <a href="std_core_str.struct.str.html"><code>str</code></a> to <a href="#main-content"><code>String</code></a> (<code>s.to(String)</code> / <code>String.from(s)</code>).</p>
+</div>
+<section class="item method-item" id="fn-from-8291">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>from</code><a class="anchor-link" href="#fn-from-8291" aria-label="Link to from">#</a></h4><a class="src-link" href="src/std_string.html#L522-L523" title="Jump to source (L522)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">from</span> :: <span class="tok-kw">fn</span>(value: <span class="tok-kw">move</span> <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Copies <code>value</code> into a newly allocated <a href="#main-content"><code>String</code></a>.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="ucs-functions">Functions (Universal Call &amp; Related)</div>
+<div class="ext-block ucs-block">
+<section class="item method-item ucs-item" id="ucs-fn-resolveOutPath-1214">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>resolveOutPath</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_build_workspace.html#fn-resolveOutPath-1214">std.build.workspace</a><a class="anchor-link" href="#ucs-fn-resolveOutPath-1214" aria-label="Link to resolveOutPath">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L2084-L2097" title="Jump to source (L2084)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@borrows</span>(art, outDir, outOverride)
+<span class="tok-fn">resolveOutPath</span> :: <span class="tok-kw">fn</span>(
+    art: <a class="tok-type tok-link" href="std_build_workspace.struct.Artifact.html">Artifact</a>,
+    outDir: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    outOverride: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>),
+) -&gt; <span class="tok-type">String</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Computes the final output file path for <code>art</code> under <code>outDir</code>, honoring <code>outOverride</code> and <code>art.outPath</code>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-unknownArtifactMessage-1215">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>unknownArtifactMessage</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_build_workspace.html#fn-unknownArtifactMessage-1215">std.build.workspace</a><a class="anchor-link" href="#ucs-fn-unknownArtifactMessage-1215" aria-label="Link to unknownArtifactMessage">#</a></h4><a class="src-link" href="src/std_build_workspace.html#L2100-L2113" title="Jump to source (L2100)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@borrows</span>(name, artifacts)
+<span class="tok-fn">unknownArtifactMessage</span> :: <span class="tok-kw">fn</span>(name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, artifacts: []<a class="tok-type tok-link" href="std_build_workspace.struct.Artifact.html">Artifact</a>) -&gt; <span class="tok-type">String</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Formats a helpful error message listing available executables when <code>name</code> is not found.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-toHex-5257">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toHex</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_crypto_encoding.html#fn-toHex-5257">std.crypto.encoding</a><a class="anchor-link" href="#ucs-fn-toHex-5257" aria-label="Link to toHex">#</a></h4><a class="src-link" href="src/std_crypto_encoding.html#L97-L105" title="Jump to source (L97)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toHex</span> :: <span class="tok-kw">fn</span>(bytes: []<span class="tok-type">u8</span>) -&gt; <span class="tok-type">String</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Encodes <code>bytes</code> as a lowercase hexadecimal <a href="#main-content"><code>String</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-base64Encode-5263">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>base64Encode</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_crypto_encoding.html#fn-base64Encode-5263">std.crypto.encoding</a><a class="anchor-link" href="#ucs-fn-base64Encode-5263" aria-label="Link to base64Encode">#</a></h4><a class="src-link" href="src/std_crypto_encoding.html#L184" title="Jump to source (L184)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">base64Encode</span> :: <span class="tok-kw">fn</span>(bytes: []<span class="tok-type">u8</span>) -&gt; <span class="tok-type">String</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Encodes <code>bytes</code> as standard RFC 4648 Base64 (with <code>=</code> padding).</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-base64UrlEncode-5264">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>base64UrlEncode</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_crypto_encoding.html#fn-base64UrlEncode-5264">std.crypto.encoding</a><a class="anchor-link" href="#ucs-fn-base64UrlEncode-5264" aria-label="Link to base64UrlEncode">#</a></h4><a class="src-link" href="src/std_crypto_encoding.html#L187" title="Jump to source (L187)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">base64UrlEncode</span> :: <span class="tok-kw">fn</span>(bytes: []<span class="tok-type">u8</span>) -&gt; <span class="tok-type">String</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Encodes <code>bytes</code> as URL-safe RFC 4648 Base64URL without padding (ideal for JWTs).</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-snakeName-5407">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>snakeName</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_db_orm.html#fn-snakeName-5407">std.db.orm</a><a class="anchor-link" href="#ucs-fn-snakeName-5407" aria-label="Link to snakeName">#</a></h4><a class="src-link" href="src/std_db_orm.html#L234-L249" title="Jump to source (L234)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">snakeName</span> :: <span class="tok-kw">fn</span>(name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-type">String</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Safe <code>camelCase</code> / <code>PascalCase</code> -&gt; <code>snake_case</code> converter (zero <code>unsafe</code>).</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-tableNameOf-5408">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tableNameOf</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_db_orm.html#fn-tableNameOf-5408">std.db.orm</a><a class="anchor-link" href="#ucs-fn-tableNameOf-5408" aria-label="Link to tableNameOf">#</a></h4><a class="src-link" href="src/std_db_orm.html#L252" title="Jump to source (L252)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tableNameOf</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <span class="tok-type">String</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Resolves the SQL table name for struct <code>T</code> (snake_case of <code>T.Info.name</code>, e.g. <code>UserNote</code> -&gt; <code>user_note</code>).</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-varOr-70704">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>varOr</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_env.html#fn-varOr-70704">std.env</a><a class="anchor-link" href="#ucs-fn-varOr-70704" aria-label="Link to varOr">#</a></h4><a class="src-link" href="src/std_env.html#L182-L187" title="Jump to source (L182)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">varOr</span> :: <span class="tok-kw">fn</span>(key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, default: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-type">String</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Looks up environment variable <code>key</code>, returning <code>default</code> if missing or invalid UTF-8.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-tempDir-70715">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tempDir</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_env.html#fn-tempDir-70715">std.env</a><a class="anchor-link" href="#ucs-fn-tempDir-70715" aria-label="Link to tempDir">#</a></h4><a class="src-link" href="src/std_env.html#L328-L335" title="Jump to source (L328)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tempDir</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">String</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the path of the system temporary directory (<code>$TMPDIR</code> if set and non-empty, else <code>&quot;/tmp&quot;</code>).</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-stringifyAny-7083">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>stringifyAny</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_json.html#fn-stringifyAny-7083">std.json</a><a class="anchor-link" href="#ucs-fn-stringifyAny-7083" aria-label="Link to stringifyAny">#</a></h4><a class="src-link" href="src/std_json.html#L1571-L1575" title="Jump to source (L1571)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">stringifyAny</span> :: <span class="tok-kw">fn</span>(view: <a class="tok-type tok-link" href="std_any.struct.AnyView.html">AnyView</a>) -&gt; <span class="tok-type">String</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Serializes any dynamically typed <a href="std_any.struct.AnyView.html"><code>AnyView</code></a> value into a compact JSON <a href="#main-content"><code>String</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-stringify-7084">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>stringify</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_json.html#fn-stringify-7084">std.json</a><a class="anchor-link" href="#ucs-fn-stringify-7084" aria-label="Link to stringify">#</a></h4><a class="src-link" href="src/std_json.html#L1579-L1581" title="Jump to source (L1579)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">stringify</span> :: <span class="tok-kw">fn</span>(x: <span class="tok-kw">in</span> <span class="tok-type">$T</span>) -&gt; <span class="tok-type">String</span>
+<span class="tok-kw">where</span> !<span class="tok-type">T</span>.<span class="tok-type">Info</span>.flags.comptimeOnly</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Serializes any runtime Dark value <code>x</code> (structs, tuples, arrays, slices, strings, numbers, booleans, or <a href="std_json.enum.Value.html"><code>Value</code></a>) directly into a compact JSON <a href="#main-content"><code>String</code></a> via <a href="std_any.struct.AnyView.html"><code>AnyView</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-toHtml-7130">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toHtml</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_markdown.html#fn-toHtml-7130">std.markdown</a><a class="anchor-link" href="#ucs-fn-toHtml-7130" aria-label="Link to toHtml">#</a></h4><a class="src-link" href="src/std_markdown.html#L166" title="Jump to source (L166)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toHtml</span> :: <span class="tok-kw">fn</span>(src: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-type">String</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The HTML of a Markdown document.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-formatDuration-9259">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>formatDuration</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_testing.html#fn-formatDuration-9259">std.testing</a><a class="anchor-link" href="#ucs-fn-formatDuration-9259" aria-label="Link to formatDuration">#</a></h4><a class="src-link" href="src/std_testing.html#L42" title="Jump to source (L42)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">formatDuration</span> :: <span class="tok-kw">fn</span>(d: <a class="tok-type tok-link" href="std_core_time.struct.Duration.html">Duration</a>) -&gt; <span class="tok-type">String</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Formats a <a href="std_core_time.struct.Duration.html"><code>Duration</code></a> using its adaptive <code>Display</code>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-uiDocSchema-9702">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>uiDocSchema</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_ui_doc.html#fn-uiDocSchema-9702">std.ui.doc</a><a class="anchor-link" href="#ucs-fn-uiDocSchema-9702" aria-label="Link to uiDocSchema">#</a></h4><a class="src-link" href="src/std_ui_doc.html#L116-L132" title="Jump to source (L116)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">uiDocSchema</span> :: <span class="tok-kw">fn</span>(actions: []<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-type">String</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>What a document may contain, in words to give to whoever writes one.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-clipboardGet-70987">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>clipboardGet</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_ui_platform.html#fn-clipboardGet-70987">std.ui.platform</a><a class="anchor-link" href="#ucs-fn-clipboardGet-70987" aria-label="Link to clipboardGet">#</a></h4><a class="src-link" href="src/std_ui_platform.html#L24" title="Jump to source (L24)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">clipboardGet</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">String</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reads plain UTF-8 text from the native macOS clipboard.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-appleClipboardGet-9974">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>appleClipboardGet</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_ui_platform_apple_clipboard.html#fn-appleClipboardGet-9974">std.ui.platform.apple.clipboard</a><a class="anchor-link" href="#ucs-fn-appleClipboardGet-9974" aria-label="Link to appleClipboardGet">#</a></h4><a class="src-link" href="src/std_ui_platform_apple_clipboard.html#L54-L65" title="Jump to source (L54)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">appleClipboardGet</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">String</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reads the current UTF-8 text from the macOS system pasteboard (<code>Cmd+V</code>), or returns empty string.</p>
+  </div>
+</section>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

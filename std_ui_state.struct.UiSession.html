@@ -1,0 +1,765 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.ui.state.UiSession — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_ui_state.html">ui.state</a><span class="crumb-sep">/</span><span class="crumb-current">UiSession</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_ui_state.html">← std.ui.state</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>UiSession</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">58</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-version"><span class="nav-link-name">version</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-renderedVersion"><span class="nav-link-name">renderedVersion</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-nextSignalSlot"><span class="nav-link-name">nextSignalSlot</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-frameCount"><span class="nav-link-name">frameCount</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-theme"><span class="nav-link-name">theme</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-hoveredId"><span class="nav-link-name">hoveredId</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-activeId"><span class="nav-link-name">activeId</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-focusedId"><span class="nav-link-name">focusedId</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-focusRequest"><span class="nav-link-name">focusRequest</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-focusVisible"><span class="nav-link-name">focusVisible</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-modalStack"><span class="nav-link-name">modalStack</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-pointerPos"><span class="nav-link-name">pointerPos</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-pointerDown"><span class="nav-link-name">pointerDown</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-cursorShape"><span class="nav-link-name">cursorShape</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-textPointer"><span class="nav-link-name">textPointer</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-lastTextPress"><span class="nav-link-name">lastTextPress</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-textSelection"><span class="nav-link-name">textSelection</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-sliderGrabOffset"><span class="nav-link-name">sliderGrabOffset</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-viewportSize"><span class="nav-link-name">viewportSize</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-renderTarget"><span class="nav-link-name">renderTarget</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-detachedPanels"><span class="nav-link-name">detachedPanels</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-closedDetachedPanels"><span class="nav-link-name">closedDetachedPanels</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-safeArea"><span class="nav-link-name">safeArea</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-contentInsetBottom"><span class="nav-link-name">contentInsetBottom</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-activeTouchId"><span class="nav-link-name">activeTouchId</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-textInputActive"><span class="nav-link-name">textInputActive</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-scrollOffsets"><span class="nav-link-name">scrollOffsets</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-scrollViewports"><span class="nav-link-name">scrollViewports</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-measuredRowHeights"><span class="nav-link-name">measuredRowHeights</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-scrollMotion"><span class="nav-link-name">scrollMotion</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-scrollClock"><span class="nav-link-name">scrollClock</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-holdUntil"><span class="nav-link-name">holdUntil</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-caretOffsets"><span class="nav-link-name">caretOffsets</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-caretAt"><span class="nav-link-name">caretAt</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-caretIdle"><span class="nav-link-name">caretIdle</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-selectionAnchors"><span class="nav-link-name">selectionAnchors</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-localState"><span class="nav-link-name">localState</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-stateSlots"><span class="nav-link-name">stateSlots</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-stateRegion"><span class="nav-link-name">stateRegion</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-a11yTree"><span class="nav-link-name">a11yTree</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-reduceMotion"><span class="nav-link-name">reduceMotion</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-suspended"><span class="nav-link-name">suspended</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-animTracks"><span class="nav-link-name">animTracks</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-animIndex"><span class="nav-link-name">animIndex</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-activeAnimCount"><span class="nav-link-name">activeAnimCount</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-transitionSnapshots"><span class="nav-link-name">transitionSnapshots</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-transitionRectTracks"><span class="nav-link-name">transitionRectTracks</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-transitionRadiusTracks"><span class="nav-link-name">transitionRadiusTracks</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-appPhase"><span class="nav-link-name">appPhase</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-pendingAppEvents"><span class="nav-link-name">pendingAppEvents</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-dispatcherHandle"><span class="nav-link-name">dispatcherHandle</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-mounts"><span class="nav-link-name">mounts</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-mountIndex"><span class="nav-link-name">mountIndex</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-mountCleanups"><span class="nav-link-name">mountCleanups</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-mountCancels"><span class="nav-link-name">mountCancels</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-nextBgJobId"><span class="nav-link-name">nextBgJobId</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-bgCallbacks"><span class="nav-link-name">bgCallbacks</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-bgThreads"><span class="nav-link-name">bgThreads</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">42</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-10400"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isDirty-10401"><span class="nav-link-name">isDirty</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-markDirty-10402"><span class="nav-link-name">markDirty</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-markRendered-10403"><span class="nav-link-name">markRendered</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-scrollOffsetOf-10404"><span class="nav-link-name">scrollOffsetOf</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-setScrollOffset-10405"><span class="nav-link-name">setScrollOffset</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-scrollViewportOf-10406"><span class="nav-link-name">scrollViewportOf</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-measuredRowHeightOf-10407"><span class="nav-link-name">measuredRowHeightOf</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-caretShown-10408"><span class="nav-link-name">caretShown</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-placeCaret-10409"><span class="nav-link-name">placeCaret</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-caretOf-10410"><span class="nav-link-name">caretOf</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-selectionAnchorOf-10411"><span class="nav-link-name">selectionAnchorOf</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-setCaret-10412"><span class="nav-link-name">setCaret</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-setSelection-10413"><span class="nav-link-name">setSelection</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-announce-10414"><span class="nav-link-name">announce</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-dispatcher-10415"><span class="nav-link-name">dispatcher</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-registerBgCallback-10416"><span class="nav-link-name">registerBgCallback</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-newBgJob-10417"><span class="nav-link-name">newBgJob</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-keepBgThread-10418"><span class="nav-link-name">keepBgThread</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-hasBgJobs-10419"><span class="nav-link-name">hasBgJobs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-drainDispatcher-10420"><span class="nav-link-name">drainDispatcher</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-emitAppLifecycle-10421"><span class="nav-link-name">emitAppLifecycle</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-touchMount-10422"><span class="nav-link-name">touchMount</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-setMountCancel-10423"><span class="nav-link-name">setMountCancel</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-setMountCleanup-10424"><span class="nav-link-name">setMountCleanup</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-sweepUnmounted-10425"><span class="nav-link-name">sweepUnmounted</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-hasActiveAnimations-10426"><span class="nav-link-name">hasActiveAnimations</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-requestTicks-10427"><span class="nav-link-name">requestTicks</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-stepAnimations-10428"><span class="nav-link-name">stepAnimations</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-scrollWheel-10430"><span class="nav-link-name">scrollWheel</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-scrollToAnimated-10431"><span class="nav-link-name">scrollToAnimated</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isScrollingId-10432"><span class="nav-link-name">isScrollingId</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-beginScrollDrag-10433"><span class="nav-link-name">beginScrollDrag</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-moveScrollDrag-10434"><span class="nav-link-name">moveScrollDrag</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-endScrollDrag-10435"><span class="nav-link-name">endScrollDrag</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-getOrCreateAnimTrack-10437"><span class="nav-link-name">getOrCreateAnimTrack</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-animateValue-10438"><span class="nav-link-name">animateValue</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-updateViewTransition-10439"><span class="nav-link-name">updateViewTransition</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-activeTransitionOverride-10440"><span class="nav-link-name">activeTransitionOverride</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-getOrInitStateValue-10441"><span class="nav-link-name">getOrInitStateValue</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-getOrInitState-10442"><span class="nav-link-name">getOrInitState</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-drop-10443"><span class="nav-link-name">drop</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Functions (UCS)</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-withSession-10449"><span class="nav-link-name">withSession</span><span class="nav-link-count">ucs</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.ui.state</span><span class="nav-group-count">28</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_ui_state.enum.AppPhase.html"><span class="nav-link-name">AppPhase</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.enum.AppLifecycleEvent.html"><span class="nav-link-name">AppLifecycleEvent</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.enum.RenderTarget.html"><span class="nav-link-name">RenderTarget</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.DetachedPanelSpec.html"><span class="nav-link-name">DetachedPanelSpec</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.UiCallback.html"><span class="nav-link-name">UiCallback</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.UiDispatcher.html"><span class="nav-link-name">UiDispatcher</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.MountEntry.html"><span class="nav-link-name">MountEntry</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.Signal.html"><span class="nav-link-name">Signal</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.State.html"><span class="nav-link-name">State</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.enum.ScrollMode.html"><span class="nav-link-name">ScrollMode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.ScrollMotion.html"><span class="nav-link-name">ScrollMotion</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.ModalEntry.html"><span class="nav-link-name">ModalEntry</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.TextPointer.html"><span class="nav-link-name">TextPointer</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_ui_state.struct.UiSession.html"><span class="nav-link-name">UiSession</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-activeSession-10444"><span class="nav-link-name">activeSession</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-activeTheme-10445"><span class="nav-link-name">activeTheme</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-safeAreaInsets-10446"><span class="nav-link-name">safeAreaInsets</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-markDirty-10447"><span class="nav-link-name">markDirty</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-announce-10448"><span class="nav-link-name">announce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-withSession-10449"><span class="nav-link-name">withSession</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-withTheme-10450"><span class="nav-link-name">withTheme</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-withAnimations-10451"><span class="nav-link-name">withAnimations</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-withAnimationsDisabled-10452"><span class="nav-link-name">withAnimationsDisabled</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-withGlass-10453"><span class="nav-link-name">withGlass</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-withGlassDisabled-10454"><span class="nav-link-name">withGlassDisabled</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-withViewport-10455"><span class="nav-link-name">withViewport</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-contentBottomInset-10456"><span class="nav-link-name">contentBottomInset</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-withContentInset-10457"><span class="nav-link-name">withContentInset</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_ui_state.html">std.ui.state</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>UiSession</code> <span class="badge" data-badge="info">@drop</span></h1><a class="src-link" href="src/std_ui_state.html#L412-L535" title="Jump to source (L412)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">UiSession</span> :: <span class="tok-kw">struct</span>: ~<a class="tok-type tok-link" href="std_core_marker.trait.Send.html">Send</a>, ~<a class="tok-type tok-link" href="std_core_marker.trait.Sync.html">Sync</a> {
+    version: <span class="tok-type">u64</span> = <span class="tok-num">1u64</span>,
+    renderedVersion: <span class="tok-type">u64</span> = <span class="tok-num">0u64</span>,
+    nextSignalSlot: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> = <span class="tok-num">0usize</span>,
+    frameCount: <span class="tok-type">u64</span> = <span class="tok-num">0u64</span>,
+
+    theme: <a class="tok-type tok-link" href="std_ui_theme.struct.Theme.html">Theme</a>,
+
+    hoveredId: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>) = .none,
+    activeId: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>) = .none,
+    focusedId: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>) = .none,
+    focusRequest: <a class="tok-type tok-link" href="std_string.struct.String.html">String</a> = <a class="tok-type tok-link" href="std_string.struct.String.html">String</a>.new(),
+    focusVisible: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    modalStack: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_ui_state.struct.ModalEntry.html">ModalEntry</a>) = .new(),
+    pointerPos: <span class="tok-type">f32x2</span> = [<span class="tok-num">0</span>.<span class="tok-num">0</span>, <span class="tok-num">0</span>.<span class="tok-num">0</span>],
+    pointerDown: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    cursorShape: <a class="tok-type tok-link" href="std_window_types.enum.CursorShape.html">CursorShape</a> = .arrow,
+    textPointer: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_ui_state.struct.TextPointer.html">TextPointer</a>) = .none,
+    lastTextPress: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>((<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, <a class="tok-type tok-link" href="std_core_time.struct.Instant.html">Instant</a>, <span class="tok-type">f32x2</span>, <span class="tok-type">u8</span>)) = .none,
+    textSelection: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>) = .none,
+    sliderGrabOffset: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    viewportSize: <span class="tok-type">f32x2</span> = [<span class="tok-num">800</span>.<span class="tok-num">0</span>, <span class="tok-num">520</span>.<span class="tok-num">0</span>],
+    renderTarget: <a class="tok-type tok-link" href="std_ui_state.enum.RenderTarget.html">RenderTarget</a> = .main,
+    detachedPanels: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_ui_state.struct.DetachedPanelSpec.html">DetachedPanelSpec</a>) = .new(),
+    closedDetachedPanels: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>) = .new(),
+    safeArea: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Insets.html">Insets</a> = .zero(),
+    contentInsetBottom: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    activeTouchId: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">u64</span>) = .none,
+    textInputActive: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+
+    scrollOffsets: <a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, <span class="tok-type">f32x2</span>) = .new(),
+    scrollViewports: <a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>) = .new(),
+    measuredRowHeights: <a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) = .new(),
+    scrollMotion: <a class="tok-type tok-link" href="std_ui_state.struct.ScrollMotion.html">ScrollMotion</a> = .{},
+    scrollClock: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    holdUntil: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    caretOffsets: <a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) = .new(),
+    caretAt: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>((<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)) = .none,
+    caretIdle: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    selectionAnchors: <a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) = .new(),
+    localState: <a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, <span class="tok-type">StateSlot</span>) = .new(),
+    stateSlots: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">StateSlot</span>) = .new(),
+    stateRegion: <a class="tok-type tok-link" href="std_allocator.struct.TempRegion.html">TempRegion</a> = .empty(),
+
+    a11yTree: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yTree.html">A11yTree</a> = .new(),
+
+    reduceMotion: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    suspended: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    animTracks: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_ui_anim.struct.AnimTrack.html">AnimTrack</a>) = .new(),
+    animIndex: <a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) = .new(),
+    activeAnimCount: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> = <span class="tok-num">0usize</span>,
+    transitionSnapshots: <a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<span class="tok-type">u64</span>, <a class="tok-type tok-link" href="std_ui_anim.struct.TransitionSnapshot.html">TransitionSnapshot</a>) = .new(),
+    transitionRectTracks: <a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<span class="tok-type">u64</span>, <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) = .new(),
+    transitionRadiusTracks: <a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<span class="tok-type">u64</span>, <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) = .new(),
+
+    appPhase: <a class="tok-type tok-link" href="std_ui_state.enum.AppPhase.html">AppPhase</a> = .active,
+    pendingAppEvents: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_ui_state.enum.AppLifecycleEvent.html">AppLifecycleEvent</a>) = .new(),
+    dispatcherHandle: <a class="tok-type tok-link" href="std_ui_state.struct.UiDispatcher.html">UiDispatcher</a>,
+    mounts: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_ui_state.struct.MountEntry.html">MountEntry</a>) = .new(),
+    mountIndex: <a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) = .new(),
+    mountCleanups: <a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, <a class="tok-type tok-link" href="std_ui_state.struct.UiCallback.html">UiCallback</a>) = .new(),
+    mountCancels: <a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, <a class="tok-type tok-link" href="std_sync_arc.struct.Arc.html">Arc</a>(<a class="tok-type tok-link" href="std_core_atomic.struct.Atomic.html">Atomic</a>(<a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>))) = .new(),
+    nextBgJobId: <span class="tok-type">u64</span> = <span class="tok-num">1u64</span>,
+    bgCallbacks: <a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<span class="tok-type">u64</span>, <a class="tok-type tok-link" href="std_ui_state.struct.UiCallback.html">UiCallback</a>) = .new(),
+    bgThreads: <a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<span class="tok-type">u64</span>, <a class="tok-type tok-link" href="std_thread.struct.JoinHandle.html">JoinHandle</a>(())) = .new(),
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Long-lived UI session stored in <code>context.user</code> (<code>Ptr(UiSession)</code>).</p>
+<p>Explicitly <code>: ~Send, ~Sync</code> to enforce UI-thread affinity at compile time.</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="field-version"><td class="col-name"><code>version</code></td><td class="col-type"><code><span class="tok-type">u64</span></code></td><td class="col-desc">Incremented whenever any <code>Signal</code> or interaction state changes.</td></tr>
+    <tr id="field-renderedVersion"><td class="col-name"><code>renderedVersion</code></td><td class="col-type"><code><span class="tok-type">u64</span></code></td><td class="col-desc">Last version rendered to a surface.</td></tr>
+    <tr id="field-nextSignalSlot"><td class="col-name"><code>nextSignalSlot</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></td><td class="col-desc">Next unique slot id for <code>Signal.new</code>.</td></tr>
+    <tr id="field-frameCount"><td class="col-name"><code>frameCount</code></td><td class="col-type"><code><span class="tok-type">u64</span></code></td><td class="col-desc">Total frames rendered by this session.</td></tr>
+    <tr id="field-theme"><td class="col-name"><code>theme</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_theme.struct.Theme.html">Theme</a></code></td><td class="col-desc">Currently active <code>Theme</code> (overridable per subtree via <code>withTheme</code>).</td></tr>
+    <tr id="field-hoveredId"><td class="col-name"><code>hoveredId</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>)</code></td><td class="col-desc">Widget currently under the mouse pointer.</td></tr>
+    <tr id="field-activeId"><td class="col-name"><code>activeId</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>)</code></td><td class="col-desc">Widget currently being pressed/dragged by the primary mouse button.</td></tr>
+    <tr id="field-focusedId"><td class="col-name"><code>focusedId</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>)</code></td><td class="col-desc">Widget currently holding keyboard &amp; a11y focus.</td></tr>
+    <tr id="field-focusRequest"><td class="col-name"><code>focusRequest</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_string.struct.String.html">String</a></code></td><td class="col-desc">The <code>key</code> of a text field that takes the focus when it is next composed; empty for none.</td></tr>
+    <tr id="field-focusVisible"><td class="col-name"><code>focusVisible</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">CSS <code>:focus-visible</code> flag: <code>true</code> when focus was moved via keyboard or a11y, <code>false</code> on pointer/touch.</td></tr>
+    <tr id="field-modalStack"><td class="col-name"><code>modalStack</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_ui_state.struct.ModalEntry.html">ModalEntry</a>)</code></td><td class="col-desc">The modal layers shown, in the order they opened.</td></tr>
+    <tr id="field-pointerPos"><td class="col-name"><code>pointerPos</code></td><td class="col-type"><code><span class="tok-type">f32x2</span></code></td><td class="col-desc">Last known pointer position in logical window pixels.</td></tr>
+    <tr id="field-pointerDown"><td class="col-name"><code>pointerDown</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc"><code>true</code> while the primary mouse button or primary touch is pressed.</td></tr>
+    <tr id="field-cursorShape"><td class="col-name"><code>cursorShape</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_window_types.enum.CursorShape.html">CursorShape</a></code></td><td class="col-desc">What the pointer should look like where it is.</td></tr>
+    <tr id="field-textPointer"><td class="col-name"><code>textPointer</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_ui_state.struct.TextPointer.html">TextPointer</a>)</code></td><td class="col-desc">A press on text whose selection the next paint works out, where the glyph positions are known.</td></tr>
+    <tr id="field-lastTextPress"><td class="col-name"><code>lastTextPress</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>((<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, <a class="tok-type tok-link" href="std_core_time.struct.Instant.html">Instant</a>, <span class="tok-type">f32x2</span>, <span class="tok-type">u8</span>))</code></td><td class="col-desc">The last press on text, to count double and triple clicks.</td></tr>
+    <tr id="field-textSelection"><td class="col-name"><code>textSelection</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>)</code></td><td class="col-desc">The plain text (not a text field) that holds a selection.</td></tr>
+    <tr id="field-sliderGrabOffset"><td class="col-name"><code>sliderGrabOffset</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Horizontal pointer-to-thumb-center offset captured when pressing directly on a slider thumb.</td></tr>
+    <tr id="field-viewportSize"><td class="col-name"><code>viewportSize</code></td><td class="col-type"><code><span class="tok-type">f32x2</span></code></td><td class="col-desc">Current logical viewport size of the active window being rendered.</td></tr>
+    <tr id="field-renderTarget"><td class="col-name"><code>renderTarget</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_state.enum.RenderTarget.html">RenderTarget</a></code></td><td class="col-desc">Which OS window is currently being composed (<code>.main</code> or <code>.detached(panelId)</code>).</td></tr>
+    <tr id="field-detachedPanels"><td class="col-name"><code>detachedPanels</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_ui_state.struct.DetachedPanelSpec.html">DetachedPanelSpec</a>)</code></td><td class="col-desc">Detached panels requested during the latest <code>.main</code> composition pass (managed by <code>NativeShell</code>).</td></tr>
+    <tr id="field-closedDetachedPanels"><td class="col-name"><code>closedDetachedPanels</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>)</code></td><td class="col-desc">Panel IDs whose detached OS window was closed by the user (signals <code>panel()</code> to re-attach).</td></tr>
+    <tr id="field-safeArea"><td class="col-name"><code>safeArea</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_geom_rect.struct.Insets.html">Insets</a></code></td><td class="col-desc">Current OS safe-area insets (notch, Dynamic Island, status/home bars on iOS/Android).</td></tr>
+    <tr id="field-contentInsetBottom"><td class="col-name"><code>contentInsetBottom</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Height covered by floating chrome (tab bar) at the bottom of the current subtree.</td></tr>
+    <tr id="field-activeTouchId"><td class="col-name"><code>activeTouchId</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">u64</span>)</code></td><td class="col-desc">Active primary touch finger ID for single-touch-to-pointer synthesis on mobile/tablet.</td></tr>
+    <tr id="field-textInputActive"><td class="col-name"><code>textInputActive</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc"><code>true</code> while a text input widget holds focus (mobile shells use this to show/hide the soft keyboard).</td></tr>
+    <tr id="field-scrollOffsets"><td class="col-name"><code>scrollOffsets</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, <span class="tok-type">f32x2</span>)</code></td><td class="col-desc">Persistent scroll offsets keyed by <code>UiId</code>.</td></tr>
+    <tr id="field-scrollViewports"><td class="col-name"><code>scrollViewports</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>)</code></td><td class="col-desc">Last laid-out viewport rect for each scroll view, keyed by <code>UiId</code>.</td></tr>
+    <tr id="field-measuredRowHeights"><td class="col-name"><code>measuredRowHeights</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>)</code></td><td class="col-desc">Last laid-out height for opted-in nodes (e.g. variable-height virtual list rows).</td></tr>
+    <tr id="field-scrollMotion"><td class="col-name"><code>scrollMotion</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_state.struct.ScrollMotion.html">ScrollMotion</a></code></td><td class="col-desc">The one scroll view currently gliding, being dragged or flung.</td></tr>
+    <tr id="field-scrollClock"><td class="col-name"><code>scrollClock</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Seconds of frame time seen so far, used to measure flick velocity.</td></tr>
+    <tr id="field-holdUntil"><td class="col-name"><code>holdUntil</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Keep ticking until <code>scrollClock</code> reaches this, e.g. while a long press is timing.</td></tr>
+    <tr id="field-caretOffsets"><td class="col-name"><code>caretOffsets</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></td><td class="col-desc">Persistent text-field caret byte offsets keyed by <code>UiId</code>.</td></tr>
+    <tr id="field-caretAt"><td class="col-name"><code>caretAt</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>((<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>))</code></td><td class="col-desc">The focused field's caret, and how long it has stayed there: what its blink is timed from.</td></tr>
+    <tr id="field-caretIdle"><td class="col-name"><code>caretIdle</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-selectionAnchors"><td class="col-name"><code>selectionAnchors</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></td><td class="col-desc">Persistent text-field selection anchor byte offsets keyed by <code>UiId</code>.</td></tr>
+    <tr id="field-localState"><td class="col-name"><code>localState</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, <span class="tok-type">StateSlot</span>)</code></td><td class="col-desc">View-local <code>useState</code> cells keyed by <code>UiId</code>, persisted across frames.</td></tr>
+    <tr id="field-stateSlots"><td class="col-name"><code>stateSlots</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">StateSlot</span>)</code></td><td class="col-desc">Creation-order list of allocated <code>useState</code> slots for LIFO destruction on <code>UiSession.drop</code>.</td></tr>
+    <tr id="field-stateRegion"><td class="col-name"><code>stateRegion</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_allocator.struct.TempRegion.html">TempRegion</a></code></td><td class="col-desc">Dedicated virtual-memory bump region owning all <code>useState</code> backing storage (isolated from per-frame <code>context.temp</code>).</td></tr>
+    <tr id="field-a11yTree"><td class="col-name"><code>a11yTree</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_a11y.struct.A11yTree.html">A11yTree</a></code></td><td class="col-desc">Latest accessibility tree snapshot built during layout.</td></tr>
+    <tr id="field-reduceMotion"><td class="col-name"><code>reduceMotion</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">When <code>true</code>, all springs/tweens snap immediately (accessibility reduce-motion preference).</td></tr>
+    <tr id="field-suspended"><td class="col-name"><code>suspended</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc"><code>true</code> while the app is backgrounded/suspended (pauses animation ticking to save battery).</td></tr>
+    <tr id="field-animTracks"><td class="col-name"><code>animTracks</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_ui_anim.struct.AnimTrack.html">AnimTrack</a>)</code></td><td class="col-desc">Flat cache-friendly pool of active and settled 4-lane SIMD <code>AnimTrack</code>s.</td></tr>
+    <tr id="field-animIndex"><td class="col-name"><code>animIndex</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></td><td class="col-desc">Lookup from declarative <code>UiId</code> to index in <code>animTracks</code>.</td></tr>
+    <tr id="field-activeAnimCount"><td class="col-name"><code>activeAnimCount</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></td><td class="col-desc">Number of tracks currently in motion (<code>0</code> = idle, 0% animation CPU).</td></tr>
+    <tr id="field-transitionSnapshots"><td class="col-name"><code>transitionSnapshots</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<span class="tok-type">u64</span>, <a class="tok-type tok-link" href="std_ui_anim.struct.TransitionSnapshot.html">TransitionSnapshot</a>)</code></td><td class="col-desc">Previous-frame geometry snapshots for CSS-style <code>Style.transitionId</code> view transitions.</td></tr>
+    <tr id="field-transitionRectTracks"><td class="col-name"><code>transitionRectTracks</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<span class="tok-type">u64</span>, <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></td><td class="col-desc">Active FLIP rect track index keyed by <code>hash(transitionId)</code>.</td></tr>
+    <tr id="field-transitionRadiusTracks"><td class="col-name"><code>transitionRadiusTracks</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<span class="tok-type">u64</span>, <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></td><td class="col-desc">Active FLIP corner-radius track index keyed by <code>hash(transitionId)</code>.</td></tr>
+    <tr id="field-appPhase"><td class="col-name"><code>appPhase</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_state.enum.AppPhase.html">AppPhase</a></code></td><td class="col-desc">Current OS / app lifecycle phase (<code>.active</code>, <code>.inactive</code>, <code>.background</code>).</td></tr>
+    <tr id="field-pendingAppEvents"><td class="col-name"><code>pendingAppEvents</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_ui_state.enum.AppLifecycleEvent.html">AppLifecycleEvent</a>)</code></td><td class="col-desc">App lifecycle events queued since the last composition pass (drained by <code>onAppLifecycle</code>).</td></tr>
+    <tr id="field-dispatcherHandle"><td class="col-name"><code>dispatcherHandle</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_state.struct.UiDispatcher.html">UiDispatcher</a></code></td><td class="col-desc">Thread-safe cross-thread dispatcher owning the wait-free UI callback queue.</td></tr>
+    <tr id="field-mounts"><td class="col-name"><code>mounts</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_ui_state.struct.MountEntry.html">MountEntry</a>)</code></td><td class="col-desc">Mounted view lifecycle hooks (<code>onMount</code>, <code>onUnmount</code>, <code>useTask</code>, <code>useChannel</code>).</td></tr>
+    <tr id="field-mountIndex"><td class="col-name"><code>mountIndex</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></td><td class="col-desc">Lookup from hook <code>UiId</code> to index in <code>mounts</code>.</td></tr>
+    <tr id="field-mountCleanups"><td class="col-name"><code>mountCleanups</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, <a class="tok-type tok-link" href="std_ui_state.struct.UiCallback.html">UiCallback</a>)</code></td><td class="col-desc">Per-mount <code>onUnmount</code> cleanup callbacks keyed by <code>UiId</code>.</td></tr>
+    <tr id="field-mountCancels"><td class="col-name"><code>mountCancels</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, <a class="tok-type tok-link" href="std_sync_arc.struct.Arc.html">Arc</a>(<a class="tok-type tok-link" href="std_core_atomic.struct.Atomic.html">Atomic</a>(<a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>)))</code></td><td class="col-desc">Per-mount cooperative cancellation flags keyed by <code>UiId</code>.</td></tr>
+    <tr id="field-nextBgJobId"><td class="col-name"><code>nextBgJobId</code></td><td class="col-type"><code><span class="tok-type">u64</span></code></td><td class="col-desc">Next unique job id for <code>spawnBg</code> UI-thread completion callbacks.</td></tr>
+    <tr id="field-bgCallbacks"><td class="col-name"><code>bgCallbacks</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<span class="tok-type">u64</span>, <a class="tok-type tok-link" href="std_ui_state.struct.UiCallback.html">UiCallback</a>)</code></td><td class="col-desc">UI-thread completion callbacks for in-flight <code>spawnBg</code> jobs (never leave the UI thread!).</td></tr>
+    <tr id="field-bgThreads"><td class="col-name"><code>bgThreads</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<span class="tok-type">u64</span>, <a class="tok-type tok-link" href="std_thread.struct.JoinHandle.html">JoinHandle</a>(()))</code></td><td class="col-desc">The threads of jobs still running, by job id. Dropping a handle waits for its thread, so it is
+kept here until the job says it is done: dropping it any earlier would block the UI thread.</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-10399">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">UiSession</span></code><a class="anchor-link" href="#extend-10399" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-new-10400">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-10400" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_ui_state.html#L539-L547" title="Jump to source (L539)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>(
+    theme: <a class="tok-type tok-link" href="std_ui_theme.struct.Theme.html">Theme</a> = <a class="tok-type tok-link" href="std_ui_theme.struct.Theme.html">Theme</a>.dark(),
+)
+-&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates a new <a href="#main-content"><code>UiSession</code></a> initialized with <code>theme</code> (defaults to <a href="std_ui_theme.struct.Theme.html#fn-dark-10593"><code>Theme.dark</code></a>).</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>theme</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_theme.struct.Theme.html">Theme</a></code></td><td class="col-desc">Initial theme.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Fresh <a href="#main-content"><code>UiSession</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isDirty-10401">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isDirty</code><a class="anchor-link" href="#fn-isDirty-10401" aria-label="Link to isDirty">#</a></h4><a class="src-link" href="src/std_ui_state.html#L550" title="Jump to source (L550)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isDirty</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when state or interaction has changed since the last rendered frame.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-markDirty-10402">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>markDirty</code><a class="anchor-link" href="#fn-markDirty-10402" aria-label="Link to markDirty">#</a></h4><a class="src-link" href="src/std_ui_state.html#L553-L555" title="Jump to source (L553)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">markDirty</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Marks the session dirty so the next frame recomposes and repaints.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-markRendered-10403">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>markRendered</code><a class="anchor-link" href="#fn-markRendered-10403" aria-label="Link to markRendered">#</a></h4><a class="src-link" href="src/std_ui_state.html#L558-L561" title="Jump to source (L558)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">markRendered</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Records that the current <code>version</code> has been rendered.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-scrollOffsetOf-10404">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>scrollOffsetOf</code><a class="anchor-link" href="#fn-scrollOffsetOf-10404" aria-label="Link to scrollOffsetOf">#</a></h4><a class="src-link" href="src/std_ui_state.html#L564" title="Jump to source (L564)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">scrollOffsetOf</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, id: <a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>) -&gt; <span class="tok-type">f32x2</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the stored scroll offset for <code>id</code> (defaults to <code>(0, 0)</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-setScrollOffset-10405">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>setScrollOffset</code><a class="anchor-link" href="#fn-setScrollOffset-10405" aria-label="Link to setScrollOffset">#</a></h4><a class="src-link" href="src/std_ui_state.html#L567-L570" title="Jump to source (L567)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">setScrollOffset</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, id: <a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, offset: <span class="tok-type">f32x2</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Updates the stored scroll offset for <code>id</code> and marks the session dirty.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-scrollViewportOf-10406">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>scrollViewportOf</code><a class="anchor-link" href="#fn-scrollViewportOf-10406" aria-label="Link to scrollViewportOf">#</a></h4><a class="src-link" href="src/std_ui_state.html#L573" title="Jump to source (L573)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">scrollViewportOf</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, id: <a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the last laid-out viewport rect for scroll view <code>id</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-measuredRowHeightOf-10407">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>measuredRowHeightOf</code><a class="anchor-link" href="#fn-measuredRowHeightOf-10407" aria-label="Link to measuredRowHeightOf">#</a></h4><a class="src-link" href="src/std_ui_state.html#L576" title="Jump to source (L576)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">measuredRowHeightOf</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, id: <a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the last laid-out height for an opted-in measured node <code>id</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-caretShown-10408">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>caretShown</code><a class="anchor-link" href="#fn-caretShown-10408" aria-label="Link to caretShown">#</a></h4><a class="src-link" href="src/std_ui_state.html#L579" title="Jump to source (L579)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">caretShown</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Whether the blinking caret is in its visible half: half a second on, half off.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-placeCaret-10409">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>placeCaret</code><a class="anchor-link" href="#fn-placeCaret-10409" aria-label="Link to placeCaret">#</a></h4><a class="src-link" href="src/std_ui_state.html#L582-L588" title="Jump to source (L582)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">placeCaret</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, id: <a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, pos: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The caret of the focused field is at <code>pos</code>; a caret that just moved or changed fields shows solid.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-caretOf-10410">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>caretOf</code><a class="anchor-link" href="#fn-caretOf-10410" aria-label="Link to caretOf">#</a></h4><a class="src-link" href="src/std_ui_state.html#L591" title="Jump to source (L591)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">caretOf</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, id: <a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, defaultPos: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the stored caret byte offset for text field <code>id</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-selectionAnchorOf-10411">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>selectionAnchorOf</code><a class="anchor-link" href="#fn-selectionAnchorOf-10411" aria-label="Link to selectionAnchorOf">#</a></h4><a class="src-link" href="src/std_ui_state.html#L594" title="Jump to source (L594)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">selectionAnchorOf</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, id: <a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, defaultPos: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the stored selection anchor byte offset for text field <code>id</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-setCaret-10412">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>setCaret</code><a class="anchor-link" href="#fn-setCaret-10412" aria-label="Link to setCaret">#</a></h4><a class="src-link" href="src/std_ui_state.html#L597-L601" title="Jump to source (L597)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">setCaret</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, id: <a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, pos: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Moves the caret to <code>pos</code> and collapses any active selection.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-setSelection-10413">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>setSelection</code><a class="anchor-link" href="#fn-setSelection-10413" aria-label="Link to setSelection">#</a></h4><a class="src-link" href="src/std_ui_state.html#L604-L608" title="Jump to source (L604)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">setSelection</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, id: <a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, anchor: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, caret: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sets both selection <code>anchor</code> and <code>caret</code> byte offsets for text field <code>id</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-announce-10414">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>announce</code><a class="anchor-link" href="#fn-announce-10414" aria-label="Link to announce">#</a></h4><a class="src-link" href="src/std_ui_state.html#L611-L614" title="Jump to source (L611)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">announce</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, live: <a class="tok-type tok-link" href="std_ui_a11y.enum.A11yLive.html">A11yLive</a>, message: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Queues an accessibility live-region announcement.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-dispatcher-10415">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>dispatcher</code><a class="anchor-link" href="#fn-dispatcher-10415" aria-label="Link to dispatcher">#</a></h4><a class="src-link" href="src/std_ui_state.html#L619" title="Jump to source (L619)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">dispatcher</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_ui_state.struct.UiDispatcher.html">UiDispatcher</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a cloneable, <code>Send + Sync</code> <a href="std_ui_state.struct.UiDispatcher.html"><code>UiDispatcher</code></a> for posting updates from background threads.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-registerBgCallback-10416">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>registerBgCallback</code><a class="anchor-link" href="#fn-registerBgCallback-10416" aria-label="Link to registerBgCallback">#</a></h4><a class="src-link" href="src/std_ui_state.html#L622-L627" title="Jump to source (L622)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">registerBgCallback</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, cb: <span class="tok-kw">move</span> <a class="tok-type tok-link" href="std_ui_state.struct.UiCallback.html">UiCallback</a>) -&gt; <span class="tok-type">u64</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Registers a UI-thread completion callback for a <code>spawnBg</code> job and returns its unique <code>jobId</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-newBgJob-10417">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>newBgJob</code><a class="anchor-link" href="#fn-newBgJob-10417" aria-label="Link to newBgJob">#</a></h4><a class="src-link" href="src/std_ui_state.html#L630-L634" title="Jump to source (L630)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">newBgJob</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-type">u64</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>A new id for a background job, without a completion callback.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-keepBgThread-10418">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>keepBgThread</code><a class="anchor-link" href="#fn-keepBgThread-10418" aria-label="Link to keepBgThread">#</a></h4><a class="src-link" href="src/std_ui_state.html#L637-L639" title="Jump to source (L637)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">keepBgThread</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, jobId: <span class="tok-type">u64</span>, handle: <span class="tok-kw">move</span> <a class="tok-type tok-link" href="std_thread.struct.JoinHandle.html">JoinHandle</a>(()))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Keeps the thread of job <code>jobId</code> until <a href="std_ui_state.struct.UiDispatcher.html#fn-completeJob-10371"><code>UiDispatcher.completeJob</code></a> is drained.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-hasBgJobs-10419">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>hasBgJobs</code><a class="anchor-link" href="#fn-hasBgJobs-10419" aria-label="Link to hasBgJobs">#</a></h4><a class="src-link" href="src/std_ui_state.html#L642" title="Jump to source (L642)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">hasBgJobs</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Whether any background job has yet to finish.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-drainDispatcher-10420">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>drainDispatcher</code><a class="anchor-link" href="#fn-drainDispatcher-10420" aria-label="Link to drainDispatcher">#</a></h4><a class="src-link" href="src/std_ui_state.html#L648-L675" title="Jump to source (L648)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">drainDispatcher</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Drains all background callbacks, completed <code>spawnBg</code> jobs, and wakeups on the UI thread. The callbacks run with this session active, so one can start further background work.</p>
+<p>Returns <code>true</code> if any background work woke the UI or ran a callback.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-emitAppLifecycle-10421">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>emitAppLifecycle</code><a class="anchor-link" href="#fn-emitAppLifecycle-10421" aria-label="Link to emitAppLifecycle">#</a></h4><a class="src-link" href="src/std_ui_state.html#L678-L702" title="Jump to source (L678)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">emitAppLifecycle</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, ev: <a class="tok-type tok-link" href="std_ui_state.enum.AppLifecycleEvent.html">AppLifecycleEvent</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Records an OS / app lifecycle event and updates <code>self.appPhase</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-touchMount-10422">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>touchMount</code><a class="anchor-link" href="#fn-touchMount-10422" aria-label="Link to touchMount">#</a></h4><a class="src-link" href="src/std_ui_state.html#L706-L729" title="Jump to source (L706)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">touchMount</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, id: <a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>) -&gt; (<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Touches (or mounts) a lifecycle hook <code>id</code> for the current frame. Returns <code>(mountIndex, isNewlyMounted)</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-setMountCancel-10423">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>setMountCancel</code><a class="anchor-link" href="#fn-setMountCancel-10423" aria-label="Link to setMountCancel">#</a></h4><a class="src-link" href="src/std_ui_state.html#L732-L735" title="Jump to source (L732)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">setMountCancel</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, idx: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, flag: <span class="tok-kw">move</span> <a class="tok-type tok-link" href="std_sync_arc.struct.Arc.html">Arc</a>(<a class="tok-type tok-link" href="std_core_atomic.struct.Atomic.html">Atomic</a>(<a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>)))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Attaches a cancellation flag (<code>CancelToken</code>) to mount slot <code>idx</code> so unmounting auto-cancels it.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-setMountCleanup-10424">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>setMountCleanup</code><a class="anchor-link" href="#fn-setMountCleanup-10424" aria-label="Link to setMountCleanup">#</a></h4><a class="src-link" href="src/std_ui_state.html#L738-L741" title="Jump to source (L738)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">setMountCleanup</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, idx: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, cleanup: <span class="tok-kw">move</span> <a class="tok-type tok-link" href="std_ui_state.struct.UiCallback.html">UiCallback</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Attaches a one-shot cleanup callback to mount slot <code>idx</code> so unmounting runs it on the UI thread.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-sweepUnmounted-10425">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sweepUnmounted</code><a class="anchor-link" href="#fn-sweepUnmounted-10425" aria-label="Link to sweepUnmounted">#</a></h4><a class="src-link" href="src/std_ui_state.html#L745-L760" title="Jump to source (L745)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sweepUnmounted</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sweeps all mounted hooks not seen during the frame that just finished, cancelling their background tasks and running their <code>onUnmount</code> cleanup callbacks on the UI thread.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-hasActiveAnimations-10426">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>hasActiveAnimations</code><a class="anchor-link" href="#fn-hasActiveAnimations-10426" aria-label="Link to hasActiveAnimations">#</a></h4><a class="src-link" href="src/std_ui_state.html#L765-L766" title="Jump to source (L765)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">hasActiveAnimations</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> while at least one animation track is in motion (and the app is not suspended).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-requestTicks-10427">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>requestTicks</code><a class="anchor-link" href="#fn-requestTicks-10427" aria-label="Link to requestTicks">#</a></h4><a class="src-link" href="src/std_ui_state.html#L769-L771" title="Jump to source (L769)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">requestTicks</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, seconds: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Asks for frames for <code>seconds</code> more, for timers that have no animation to drive them.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-stepAnimations-10428">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>stepAnimations</code><a class="anchor-link" href="#fn-stepAnimations-10428" aria-label="Link to stepAnimations">#</a></h4><a class="src-link" href="src/std_ui_state.html#L776-L817" title="Jump to source (L776)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">stepAnimations</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, dt: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Advances all active SIMD <a href="std_ui_anim.struct.AnimTrack.html"><code>AnimTrack</code></a>s by <code>dt</code> seconds (clamped to <code>&lt;= 0.05s</code>).</p>
+<p>Marks the session dirty whenever any track moves and returns <code>true</code> if animations remain active.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-scrollWheel-10430">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>scrollWheel</code><a class="anchor-link" href="#fn-scrollWheel-10430" aria-label="Link to scrollWheel">#</a></h4><a class="src-link" href="src/std_ui_state.html#L830-L844" title="Jump to source (L830)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">scrollWheel</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, id: <a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, dy: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, maxY: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Eases scroll view <code>id</code> by a wheel / trackpad delta of <code>dy</code> logical pixels.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-scrollToAnimated-10431">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>scrollToAnimated</code><a class="anchor-link" href="#fn-scrollToAnimated-10431" aria-label="Link to scrollToAnimated">#</a></h4><a class="src-link" href="src/std_ui_state.html#L847-L867" title="Jump to source (L847)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">scrollToAnimated</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, id: <a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, targetY: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>, maxY: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Smoothly eases scroll view <code>id</code> to absolute vertical offset <code>targetY</code> (snaps when <code>reduceMotion</code> is enabled).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isScrollingId-10432">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isScrollingId</code><a class="anchor-link" href="#fn-isScrollingId-10432" aria-label="Link to isScrollingId">#</a></h4><a class="src-link" href="src/std_ui_state.html#L870-L872" title="Jump to source (L870)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isScrollingId</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, id: <a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> while scroll view <code>id</code> has an active drag, fling, or animated scroll in flight.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-beginScrollDrag-10433">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>beginScrollDrag</code><a class="anchor-link" href="#fn-beginScrollDrag-10433" aria-label="Link to beginScrollDrag">#</a></h4><a class="src-link" href="src/std_ui_state.html#L876-L892" title="Jump to source (L876)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">beginScrollDrag</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, id: <a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>, p: <span class="tok-type">f32x2</span>, maxY: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Records a touch on scroll view <code>id</code>. Returns <code>true</code> when it caught a moving list, so the touch must not also activate the control under the finger.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-moveScrollDrag-10434">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>moveScrollDrag</code><a class="anchor-link" href="#fn-moveScrollDrag-10434" aria-label="Link to moveScrollDrag">#</a></h4><a class="src-link" href="src/std_ui_state.html#L895-L935" title="Jump to source (L895)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">moveScrollDrag</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, p: <span class="tok-type">f32x2</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Follows the finger. Returns <code>true</code> once the gesture has become a scroll.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-endScrollDrag-10435">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>endScrollDrag</code><a class="anchor-link" href="#fn-endScrollDrag-10435" aria-label="Link to endScrollDrag">#</a></h4><a class="src-link" href="src/std_ui_state.html#L938-L952" title="Jump to source (L938)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">endScrollDrag</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Lifts the finger: a moving drag keeps gliding with its release velocity.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-getOrCreateAnimTrack-10437">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>getOrCreateAnimTrack</code><a class="anchor-link" href="#fn-getOrCreateAnimTrack-10437" aria-label="Link to getOrCreateAnimTrack">#</a></h4><a class="src-link" href="src/std_ui_state.html#L998-L1006" title="Jump to source (L998)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">getOrCreateAnimTrack</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    id: <a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>,
+    initial: <span class="tok-type">f32x4</span>,
+    epsilon: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns or creates the <a href="std_ui_anim.struct.AnimTrack.html"><code>AnimTrack</code></a> index for <code>id</code> initialized to <code>initial</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-animateValue-10438">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>animateValue</code><a class="anchor-link" href="#fn-animateValue-10438" aria-label="Link to animateValue">#</a></h4><a class="src-link" href="src/std_ui_state.html#L1009-L1028" title="Jump to source (L1009)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">animateValue</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    id: <a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>,
+    target: <span class="tok-type">$T</span>,
+    spec: <a class="tok-type tok-link" href="std_ui_anim.enum.Animation.html">Animation</a>,
+) -&gt; <span class="tok-type">T</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_ui_anim.trait.Animatable.html">Animatable</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Animates <code>target</code> for declarative hook <code>id</code> using <code>spec</code> and returns the current value.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-updateViewTransition-10439">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>updateViewTransition</code><a class="anchor-link" href="#fn-updateViewTransition-10439" aria-label="Link to updateViewTransition">#</a></h4><a class="src-link" href="src/std_ui_state.html#L1032-L1098" title="Jump to source (L1032)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">updateViewTransition</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    tidHash: <span class="tok-type">u64</span>,
+    targetRect: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>,
+    targetRadius: <a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a>,
+    spec: <a class="tok-type tok-link" href="std_ui_anim.enum.Animation.html">Animation</a>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Updates CSS-style <code>transitionId</code> FLIP state after layout, starting or retargeting springs whenever an element with <code>tidHash</code> moves or changes corner radius across frames/pages.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-activeTransitionOverride-10440">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>activeTransitionOverride</code><a class="anchor-link" href="#fn-activeTransitionOverride-10440" aria-label="Link to activeTransitionOverride">#</a></h4><a class="src-link" href="src/std_ui_state.html#L1101-L1122" title="Jump to source (L1101)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">activeTransitionOverride</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    tidHash: <span class="tok-type">u64</span>,
+    fallbackRect: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>,
+    fallbackRad: <a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a>,
+) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_ui_anim.struct.TransitionSnapshot.html">TransitionSnapshot</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the live interpolated <a href="std_ui_anim.struct.TransitionSnapshot.html"><code>TransitionSnapshot</code></a> for <code>tidHash</code> while a view transition is in flight.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-getOrInitStateValue-10441">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>getOrInitStateValue</code><a class="anchor-link" href="#fn-getOrInitStateValue-10441" aria-label="Link to getOrInitStateValue">#</a></h4><a class="src-link" href="src/std_ui_state.html#L1125-L1158" title="Jump to source (L1125)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">getOrInitStateValue</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    id: <a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>,
+    initial: <span class="tok-kw">move</span> <span class="tok-type">$T</span>,
+)
+-&gt; <a class="tok-type tok-link" href="std_ui_state.struct.State.html">State</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the persisted view-local <a href="std_ui_state.struct.State.html"><code>State</code></a> cell for <code>id</code>, storing <code>initial</code> on first access.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>id</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a></code></td><td class="col-desc">Deterministic node/hook identity.</td></tr>
+    <tr><td class="col-name"><code>initial</code></td><td class="col-type"><code><span class="tok-kw">move</span> <span class="tok-type">$T</span></code></td><td class="col-desc">Initial value used only on the first frame this <code>id</code> is seen.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Handle to the session-owned <a href="std_ui_state.struct.State.html"><code>State</code></a> cell.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-getOrInitState-10442">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>getOrInitState</code><a class="anchor-link" href="#fn-getOrInitState-10442" aria-label="Link to getOrInitState">#</a></h4><a class="src-link" href="src/std_ui_state.html#L1161-L1194" title="Jump to source (L1161)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">getOrInitState</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    id: <a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>,
+    init: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">$T</span>,
+)
+-&gt; <a class="tok-type tok-link" href="std_ui_state.struct.State.html">State</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the persisted view-local <a href="std_ui_state.struct.State.html"><code>State</code></a> cell for <code>id</code>, initializing it via <code>init</code> on first access.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>id</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a></code></td><td class="col-desc">Deterministic node/hook identity.</td></tr>
+    <tr><td class="col-name"><code>init</code></td><td class="col-type"><code><span class="tok-kw">inout</span> <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">$T</span></code></td><td class="col-desc">Initializer invoked only on the first frame this <code>id</code> is seen.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Handle to the session-owned <a href="std_ui_state.struct.State.html"><code>State</code></a> cell.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-drop-10443">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>drop</code> <span class="badge" data-badge="info">@drop</span><a class="anchor-link" href="#fn-drop-10443" aria-label="Link to drop">#</a></h4><a class="src-link" href="src/std_ui_state.html#L1196-L1231" title="Jump to source (L1196)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@drop</span>
+<span class="tok-fn">drop</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<div class="section-divider" id="ucs-functions">Functions (Universal Call &amp; Related)</div>
+<div class="ext-block ucs-block">
+<section class="item method-item ucs-item" id="ucs-fn-withSession-10449">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withSession</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_state.html#fn-withSession-10449">std.ui.state</a><a class="anchor-link" href="#ucs-fn-withSession-10449" aria-label="Link to withSession">#</a></h4><a class="src-link" href="src/std_ui_state.html#L1273-L1280" title="Jump to source (L1273)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withSession</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> session: <span class="tok-type">UiSession</span>, body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">$R</span>) -&gt; <span class="tok-type">R</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Runs <code>body</code> with <code>session</code> bound in <code>context.user</code>.</p>
+  </div>
+</section>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

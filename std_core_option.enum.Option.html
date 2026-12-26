@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.option.Option — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_core_option.html">core.option</a><span class="crumb-sep">/</span><span class="crumb-current">Option</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_core_option.html">← std.core.option</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="enum">enum</span><code>Option</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Variants</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#variant-some"><span class="nav-link-name">some</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-none"><span class="nav-link-name">none</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">7</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-unwrapOrDefault-2641"><span class="nav-link-name">unwrapOrDefault</span><span class="nav-link-count">default</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isSome-4309"><span class="nav-link-name">isSome</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isNone-4310"><span class="nav-link-name">isNone</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-unwrapOr-4311"><span class="nav-link-name">unwrapOr</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-unwrapOrElse-4312"><span class="nav-link-name">unwrapOrElse</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-map-4313"><span class="nav-link-name">map</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-andThen-4314"><span class="nav-link-name">andThen</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">6</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-1409"><span class="nav-link-name">Field</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-2335"><span class="nav-link-name">PartialEq</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-2638"><span class="nav-link-name">Default</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-2870"><span class="nav-link-name">Display</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-3591"><span class="nav-link-name">Iterable</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-5399"><span class="nav-link-name">SqlField</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Functions (UCS)</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-_-4317"><span class="nav-link-name">?</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-launch-6622"><span class="nav-link-name">launch</span><span class="nav-link-count">ucs</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.core.option</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link is-current" href="std_core_option.enum.Option.html"><span class="nav-link-name">Option</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_option.html#fn-_-4317"><span class="nav-link-name">?</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Enum <a href="std_core_option.html">std.core.option</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="enum">enum</span><code>Option</code></h1><a class="src-link" href="src/std_core_option.html#L29-L35" title="Jump to source (L29)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Option</span> :: <span class="tok-kw">enum</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) {
+    some(<span class="tok-type">T</span>),
+    none,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Represents an optional value of type <code>T</code>: either <a href="#variant-some">some</a> or <a href="#variant-none">none</a>.</p>
+<p>Uses Dark's default unpacked layout with Rust-style niche optimization: when <code>T</code> has an unused bit pattern (such as non-null <code>Ptr(U)</code>, <code>Slice(U)</code>, <code>str</code>, <code>bool</code>, <code>NonZero(U)</code>, restricted <code>within</code> integers, enums, or structs/tuples containing them), <code>Option(T)</code> reuses that niche for <code>.none</code> with zero extra tag storage while preserving normal alignment.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">present: <span class="tok-type">Option</span>(<span class="tok-type">i32</span>) = .some(<span class="tok-num">42</span>)
+empty: <span class="tok-type">Option</span>(<span class="tok-type">i32</span>) = .none
+
+assert(present.isSome())
+assert(empty.isNone())
+assert((present ?? <span class="tok-num">0</span>) == <span class="tok-num">42</span>)
+assert((empty ?? { <span class="tok-num">7</span> }) == <span class="tok-num">7</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</div>
+<section id="variants">
+  <h3 class="sub-heading">Variants</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Payload</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="variant-some"><td class="col-name"><code>some</code></td><td class="col-type"><code>(<span class="tok-type">T</span>)</code></td><td class="col-desc">A present value of type <code>T</code>.</td></tr>
+    <tr id="variant-none"><td class="col-name"><code>none</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc">No value present.</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-2640">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Option</span>(<span class="tok-type">$T</span>)</code> <a class="origin-pill" href="std_core_default.html">from std.core.default</a><a class="anchor-link" href="#extend-2640" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-unwrapOrDefault-2641">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>unwrapOrDefault</code><a class="anchor-link" href="#fn-unwrapOrDefault-2641" aria-label="Link to unwrapOrDefault">#</a></h4><a class="src-link" href="src/std_core_default.html#L70-L76" title="Jump to source (L70)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">unwrapOrDefault</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_default.trait.Default.html">Default</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the contained value, or <code>T.default()</code> if <code>.none</code>.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-4308">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Option</span>(<span class="tok-type">$T</span>)</code><a class="anchor-link" href="#extend-4308" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-isSome-4309">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isSome</code><a class="anchor-link" href="#fn-isSome-4309" aria-label="Link to isSome">#</a></h4><a class="src-link" href="src/std_core_option.html#L49-L50" title="Jump to source (L49)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isSome</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when this option contains a value (<a href="#variant-some"><code>Option.some</code></a>).</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">x: <span class="tok-type">Option</span>(<span class="tok-type">i32</span>) = .some(<span class="tok-num">2</span>)
+assert(x.isSome())
+
+y: <span class="tok-type">Option</span>(<span class="tok-type">i32</span>) = .none
+assert(!y.isSome())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-isNone-4310">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isNone</code><a class="anchor-link" href="#fn-isNone-4310" aria-label="Link to isNone">#</a></h4><a class="src-link" href="src/std_core_option.html#L63-L64" title="Jump to source (L63)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isNone</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when this option is empty (<a href="#variant-none"><code>Option.none</code></a>).</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">x: <span class="tok-type">Option</span>(<span class="tok-type">i32</span>) = .some(<span class="tok-num">2</span>)
+assert(!x.isNone())
+
+y: <span class="tok-type">Option</span>(<span class="tok-type">i32</span>) = .none
+assert(y.isNone())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-unwrapOr-4311">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>unwrapOr</code><a class="anchor-link" href="#fn-unwrapOr-4311" aria-label="Link to unwrapOr">#</a></h4><a class="src-link" href="src/std_core_option.html#L77-L78" title="Jump to source (L77)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">unwrapOr</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>, default: <span class="tok-kw">move</span> <span class="tok-type">T</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the contained value, or <code>default</code> if this option is <a href="#variant-none"><code>Option.none</code></a>.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">present: <span class="tok-type">Option</span>(<span class="tok-type">i32</span>) = .some(<span class="tok-num">7</span>)
+empty: <span class="tok-type">Option</span>(<span class="tok-type">i32</span>) = .none
+
+assert(present.unwrapOr(<span class="tok-num">0</span>) == <span class="tok-num">7</span>)
+assert(empty.unwrapOr(<span class="tok-num">0</span>) == <span class="tok-num">0</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-unwrapOrElse-4312">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>unwrapOrElse</code><a class="anchor-link" href="#fn-unwrapOrElse-4312" aria-label="Link to unwrapOrElse">#</a></h4><a class="src-link" href="src/std_core_option.html#L81-L85" title="Jump to source (L81)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">unwrapOrElse</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>, f: <span class="tok-kw">move</span> <span class="tok-kw">fn</span>.once() -&gt; <span class="tok-type">T</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the contained value, or computes it from <code>f</code> if this option is <a href="#variant-none"><code>Option.none</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-map-4313">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>map</code><a class="anchor-link" href="#fn-map-4313" aria-label="Link to map">#</a></h4><a class="src-link" href="src/std_core_option.html#L88-L92" title="Jump to source (L88)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">map</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>, f: <span class="tok-kw">move</span> <span class="tok-kw">fn</span>.once(<span class="tok-type">T</span>) -&gt; <span class="tok-type">$U</span>) -&gt; <span class="tok-type">Option</span>(<span class="tok-type">U</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Maps an <code>Option(T)</code> to <code>Option(U)</code> by applying <code>f</code> to a contained value.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-andThen-4314">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>andThen</code><a class="anchor-link" href="#fn-andThen-4314" aria-label="Link to andThen">#</a></h4><a class="src-link" href="src/std_core_option.html#L95-L99" title="Jump to source (L95)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">andThen</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>, f: <span class="tok-kw">move</span> <span class="tok-kw">fn</span>.once(<span class="tok-type">T</span>) -&gt; <span class="tok-type">Option</span>(<span class="tok-type">$U</span>)) -&gt; <span class="tok-type">Option</span>(<span class="tok-type">U</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>.none</code> if the option is <code>.none</code>, otherwise calls <code>f</code> with the wrapped value and returns the result.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-1409">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Option</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_cli.trait.Field.html">Field</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_cli.trait.Field.html">Field</a>(<span class="tok-type">T</span>)</code> <a class="origin-pill is-trait" href="std_cli.trait.Field.html">trait Field</a> <a class="origin-pill" href="std_cli.html">in std.cli</a><a class="anchor-link" href="#extend-1409" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-empty-1410">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>empty</code><a class="anchor-link" href="#fn-empty-1410" aria-label="Link to empty">#</a></h4><a class="src-link" href="src/std_cli.html#L286" title="Jump to source (L286)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">empty</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-accept-1411">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>accept</code><a class="anchor-link" href="#fn-accept-1411" aria-label="Link to accept">#</a></h4><a class="src-link" href="src/std_cli.html#L287-L293" title="Jump to source (L287)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@borrows</span>(text)
+<span class="tok-fn">accept</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, text: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; () ! <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-flag-1412">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>flag</code><a class="anchor-link" href="#fn-flag-1412" aria-label="Link to flag">#</a></h4><a class="src-link" href="src/std_cli.html#L294" title="Jump to source (L294)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">flag</span> :: <span class="tok-kw">fn</span>() -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-required-1413">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>required</code><a class="anchor-link" href="#fn-required-1413" aria-label="Link to required">#</a></h4><a class="src-link" href="src/std_cli.html#L295" title="Jump to source (L295)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">required</span> :: <span class="tok-kw">fn</span>() -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-2335">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Option</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<span class="tok-type">T</span>)</code> <a class="origin-pill is-trait" href="std_core_cmp.trait.PartialEq.html">trait PartialEq</a> <a class="origin-pill" href="std_core_cmp.html">in std.core.cmp</a><a class="anchor-link" href="#extend-2335" aria-label="Link to trait implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Two options are equal when both are <code>.none</code>, or both are <code>.some</code> of equal values.</p>
+</div>
+<section class="item method-item" id="fn-eq-2336">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>eq</code><a class="anchor-link" href="#fn-eq-2336" aria-label="Link to eq">#</a></h4><a class="src-link" href="src/std_core_cmp.html#L344-L350" title="Jump to source (L344)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">eq</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-2638">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Option</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_default.trait.Default.html">Default</a></code> <a class="origin-pill is-trait" href="std_core_default.trait.Default.html">trait Default</a> <a class="origin-pill" href="std_core_default.html">in std.core.default</a><a class="anchor-link" href="#extend-2638" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-default-2639">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>default</code><a class="anchor-link" href="#fn-default-2639" aria-label="Link to default">#</a></h4><a class="src-link" href="src/std_core_default.html#L64-L65" title="Jump to source (L64)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">default</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">Option</span>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-2870">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Option</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_fmt.trait.Display.html">Display</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_fmt.trait.Display.html">Display</a>(<span class="tok-type">T</span>)</code> <a class="origin-pill is-trait" href="std_core_fmt.trait.Display.html">trait Display</a> <a class="origin-pill" href="std_core_fmt.html">in std.core.fmt</a><a class="anchor-link" href="#extend-2870" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-show-2871">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>show</code><a class="anchor-link" href="#fn-show-2871" aria-label="Link to show">#</a></h4><a class="src-link" href="src/std_core_fmt.html#L1569-L1578" title="Jump to source (L1569)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">show</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, w: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_dyn.struct.Dyn.html">Dyn</a>(<a class="tok-type tok-link" href="std_core_fmt.trait.Writer.html">Writer</a>), f: <a class="tok-type tok-link" href="std_core_fmt.struct.Format.html">Format</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Formats this optional value as <code>.some(v)</code> or <code>.none</code>.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-3591">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Option</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_iter.trait.Iterable.html">Iterable</a></code> <a class="origin-pill is-trait" href="std_core_iter.trait.Iterable.html">trait Iterable</a> <a class="origin-pill" href="std_core_iter.html">in std.core.iter</a><a class="anchor-link" href="#extend-3591" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="const-Iter-3592">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>Iter</code><a class="anchor-link" href="#const-Iter-3592" aria-label="Link to Iter">#</a></h4><a class="src-link" href="src/std_core_iter.html#L317" title="Jump to source (L317)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Iter</span> :: <a class="tok-type tok-link" href="std_core_iter.struct.OptionIter.html">OptionIter</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-iter-3593">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>iter</code><a class="anchor-link" href="#fn-iter-3593" aria-label="Link to iter">#</a></h4><a class="src-link" href="src/std_core_iter.html#L320-L321" title="Jump to source (L320)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">iter</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_iter.struct.OptionIter.html">OptionIter</a>(<span class="tok-type">T</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a 0-or-1 element <a href="std_core_iter.trait.FastIterator.html"><code>FastIterator</code></a> over this <a href="#main-content"><code>Option</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-iter-3594">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>iter</code><a class="anchor-link" href="#fn-iter-3594" aria-label="Link to iter">#</a></h4><a class="src-link" href="src/std_core_iter.html#L324-L325" title="Jump to source (L324)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">iter</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_iter.struct.OptionIter.html">OptionIter</a>(<span class="tok-type">T</span>) <span class="tok-kw">where</span> !<a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p><code>iter</code> of a value that can't be copied: the option is handed over, and the iterator yields what it held.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-5399">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Option</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_db_orm.trait.SqlField.html">SqlField</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_db_orm.trait.SqlField.html">SqlField</a>(<span class="tok-type">T</span>)</code> <a class="origin-pill is-trait" href="std_db_orm.trait.SqlField.html">trait SqlField</a> <a class="origin-pill" href="std_db_orm.html">in std.db.orm</a><a class="anchor-link" href="#extend-5399" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-empty-5400">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>empty</code><a class="anchor-link" href="#fn-empty-5400" aria-label="Link to empty">#</a></h4><a class="src-link" href="src/std_db_orm.html#L201" title="Jump to source (L201)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">empty</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-sqlType-5401">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sqlType</code><a class="anchor-link" href="#fn-sqlType-5401" aria-label="Link to sqlType">#</a></h4><a class="src-link" href="src/std_db_orm.html#L202" title="Jump to source (L202)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sqlType</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-nullable-5402">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>nullable</code><a class="anchor-link" href="#fn-nullable-5402" aria-label="Link to nullable">#</a></h4><a class="src-link" href="src/std_db_orm.html#L203" title="Jump to source (L203)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">nullable</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-bind-5403">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>bind</code><a class="anchor-link" href="#fn-bind-5403" aria-label="Link to bind">#</a></h4><a class="src-link" href="src/std_db_orm.html#L204-L207" title="Jump to source (L204)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">bind</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, stmt: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Stmt.html">Stmt</a>, idx: <span class="tok-type">i32</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-readInto-5404">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>readInto</code><a class="anchor-link" href="#fn-readInto-5404" aria-label="Link to readInto">#</a></h4><a class="src-link" href="src/std_db_orm.html#L208-L217" title="Jump to source (L208)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">readInto</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, row: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Row.html">Row</a>, idx: <span class="tok-type">i32</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<div class="section-divider" id="ucs-functions">Functions (Universal Call &amp; Related)</div>
+<div class="ext-block ucs-block">
+<section class="item method-item ucs-item" id="ucs-fn-_-4317">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>?</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_core_option.html#fn-_-4317">std.core.option</a><a class="anchor-link" href="#ucs-fn-_-4317" aria-label="Link to ?">#</a></h4><a class="src-link" href="src/std_core_option.html#L124-L130" title="Jump to source (L124)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code>? :: <span class="tok-kw">fn</span>.op(opt: <span class="tok-kw">move</span> <span class="tok-type">Option</span>(<span class="tok-type">$T</span>), <span class="tok-attr">@caller</span> ret: <a class="tok-type tok-link" href="std_core_base.struct.Return.html">Return</a>(<span class="tok-type">Option</span>(<span class="tok-type">$U</span>))) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Unwraps an <a href="#variant-some"><code>Option.some</code></a> value, or returns <a href="#variant-none"><code>Option.none</code></a> directly from the caller when the caller returns <code>Option(_)</code>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-launch-6622">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>launch</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_gpu_rt.html#fn-launch-6622">std.gpu.rt</a><a class="anchor-link" href="#ucs-fn-launch-6622" aria-label="Link to launch">#</a></h4><a class="src-link" href="src/std_gpu_rt.html#L1277-L1309" title="Jump to source (L1277)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@contextless</span>
+<span class="tok-fn">launch</span> :: <span class="tok-kw">fn</span>(
+    artifact: <span class="tok-type">Option</span>(<a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_gpu_rt.struct.KernelArtifact.html">KernelArtifact</a>)),
+    cfg: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_gpu_rt.struct.LaunchConfig.html">LaunchConfig</a>),
+    params: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>),
+    paramsLen: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    bufs: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_gpu_rt.struct.BufArg.html">BufArg</a>),
+    bufCount: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    cpuFallback: <span class="tok-type">Option</span>(<a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>)),
+) -&gt; <span class="tok-type">i64</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Dispatches a compiled GPU kernel (Metal / CUDA / HIP) or runs <code>cpuFallback</code>. Returns <code>0</code> for synchronous launches, or a non-zero async token handle when <code>cfg.isAsync</code>.</p>
+  </div>
+</section>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

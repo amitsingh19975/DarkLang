@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Writing a dialect — IR reference</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-book">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="irref.html">IR reference</a><span class="crumb-sep">/</span><span class="crumb-current">Writing a dialect</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><a href="ir.html">The IR guide</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="ir-getting-started.html"><span class="nav-link-name">Getting started with DIL</span></a></li>
+    <li><a class="nav-link" href="ir-syntax.html"><span class="nav-link-name">The two syntaxes</span></a></li>
+    <li><a class="nav-link" href="ir-values-and-types.html"><span class="nav-link-name">Values and types</span></a></li>
+    <li><a class="nav-link" href="ir-control-flow.html"><span class="nav-link-name">Control flow</span></a></li>
+    <li><a class="nav-link" href="ir-memory.html"><span class="nav-link-name">Memory</span></a></li>
+    <li><a class="nav-link" href="ir-attributes.html"><span class="nav-link-name">Attributes with a meaning</span></a></li>
+    <li><a class="nav-link" href="ir-passes.html"><span class="nav-link-name">Passes and pipelines</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="irref.html">IR reference</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="irref-overview.html"><span class="nav-link-name">DIL language reference</span></a></li>
+    <li><a class="nav-link" href="irref-lexical.html"><span class="nav-link-name">Lexical structure</span></a></li>
+    <li><a class="nav-link" href="irref-types.html"><span class="nav-link-name">Types</span></a></li>
+    <li><a class="nav-link" href="irref-attributes.html"><span class="nav-link-name">Attributes</span></a></li>
+    <li><a class="nav-link" href="irref-aliases.html"><span class="nav-link-name">Aliases</span></a></li>
+    <li><a class="nav-link" href="irref-operations.html"><span class="nav-link-name">Operations</span></a></li>
+    <li><a class="nav-link" href="irref-grammar.html"><span class="nav-link-name">Grammar</span></a></li>
+    <li><a class="nav-link" href="irref-affine.html"><span class="nav-link-name">Affine maps and sets</span></a></li>
+    <li><a class="nav-link" href="irref-panics.html"><span class="nav-link-name">Panics, format strings and capture tables</span></a></li>
+    <li><a class="nav-link" href="irref-generics.html"><span class="nav-link-name">Generics (rewrite)</span></a></li>
+    <li><a class="nav-link" href="irref-asm.html"><span class="nav-link-name">Inline assembly</span></a></li>
+    <li><a class="nav-link" href="irref-gpu.html"><span class="nav-link-name">GPU kernels</span></a></li>
+    <li><a class="nav-link" href="irref-stdlib.html"><span class="nav-link-name">The first dialects: <code>arith</code> and <code>func</code></span></a></li>
+    <li><a class="nav-link" href="irref-verify.html"><span class="nav-link-name">Checking and the standard pipeline</span></a></li>
+    <li><a class="nav-link" href="irref-verification.html"><span class="nav-link-name">Verification (design; phases 0 to 2 built, phase 3 started)</span></a></li>
+    <li><a class="nav-link" href="irref-declarative.html"><span class="nav-link-name">Declarative op descriptions</span></a></li>
+    <li><a class="nav-link is-active" href="irref-dialects.html"><span class="nav-link-name">Writing a dialect</span></a></li>
+    <li><a class="nav-link" href="irref-builder.html"><span class="nav-link-name">The builder</span></a></li>
+    <li><a class="nav-link" href="irref-converter.html"><span class="nav-link-name">From text to IR: the converter</span></a></li>
+    <li><a class="nav-link" href="irref-recovery.html"><span class="nav-link-name">Error recovery</span></a></li>
+    <li><a class="nav-link" href="irref-testing.html"><span class="nav-link-name">Testing</span></a></li>
+    <li><a class="nav-link" href="irref-vm.html"><span class="nav-link-name">The VM</span></a></li>
+    <li><a class="nav-link" href="irref-jit.html"><span class="nav-link-name">The JIT</span></a></li>
+    <li><a class="nav-link" href="irref-differences.html"><span class="nav-link-name">Differences from MLIR, planned work, limits</span></a></li>
+    <li><a class="nav-link" href="irref-leftovers.html"><span class="nav-link-name">Leftovers: known limitations and caveats</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="ops.html">IR operations</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="op-acc.html"><span class="nav-link-name">acc</span></a></li>
+    <li><a class="nav-link" href="op-affine.html"><span class="nav-link-name">affine</span></a></li>
+    <li><a class="nav-link" href="op-amdgpu.html"><span class="nav-link-name">amdgpu</span></a></li>
+    <li><a class="nav-link" href="op-arith.html"><span class="nav-link-name">arith</span></a></li>
+    <li><a class="nav-link" href="op-arm_neon.html"><span class="nav-link-name">arm_neon</span></a></li>
+    <li><a class="nav-link" href="op-arm_sme.html"><span class="nav-link-name">arm_sme</span></a></li>
+    <li><a class="nav-link" href="op-arm_sve.html"><span class="nav-link-name">arm_sve</span></a></li>
+    <li><a class="nav-link" href="op-array.html"><span class="nav-link-name">array</span></a></li>
+    <li><a class="nav-link" href="op-asm.html"><span class="nav-link-name">asm</span></a></li>
+    <li><a class="nav-link" href="op-async.html"><span class="nav-link-name">async</span></a></li>
+    <li><a class="nav-link" href="op-bufferization.html"><span class="nav-link-name">bufferization</span></a></li>
+    <li><a class="nav-link" href="op-builtin.html"><span class="nav-link-name">builtin</span></a></li>
+    <li><a class="nav-link" href="op-cf.html"><span class="nav-link-name">cf</span></a></li>
+    <li><a class="nav-link" href="op-complex.html"><span class="nav-link-name">complex</span></a></li>
+    <li><a class="nav-link" href="op-contract.html"><span class="nav-link-name">contract</span></a></li>
+    <li><a class="nav-link" href="op-coro.html"><span class="nav-link-name">coro</span></a></li>
+    <li><a class="nav-link" href="op-dyn.html"><span class="nav-link-name">dyn</span></a></li>
+    <li><a class="nav-link" href="op-emitc.html"><span class="nav-link-name">emitc</span></a></li>
+    <li><a class="nav-link" href="op-func.html"><span class="nav-link-name">func</span></a></li>
+    <li><a class="nav-link" href="op-gen.html"><span class="nav-link-name">gen</span></a></li>
+    <li><a class="nav-link" href="op-gpu.html"><span class="nav-link-name">gpu</span></a></li>
+    <li><a class="nav-link" href="op-index.html"><span class="nav-link-name">index</span></a></li>
+    <li><a class="nav-link" href="op-irdl.html"><span class="nav-link-name">irdl</span></a></li>
+    <li><a class="nav-link" href="op-layout.html"><span class="nav-link-name">layout</span></a></li>
+    <li><a class="nav-link" href="op-linalg.html"><span class="nav-link-name">linalg</span></a></li>
+    <li><a class="nav-link" href="op-llvm.html"><span class="nav-link-name">llvm</span></a></li>
+    <li><a class="nav-link" href="op-math.html"><span class="nav-link-name">math</span></a></li>
+    <li><a class="nav-link" href="op-memref.html"><span class="nav-link-name">memref</span></a></li>
+    <li><a class="nav-link" href="op-mpi.html"><span class="nav-link-name">mpi</span></a></li>
+    <li><a class="nav-link" href="op-nvgpu.html"><span class="nav-link-name">nvgpu</span></a></li>
+    <li><a class="nav-link" href="op-nvvm.html"><span class="nav-link-name">nvvm</span></a></li>
+    <li><a class="nav-link" href="op-omp.html"><span class="nav-link-name">omp</span></a></li>
+    <li><a class="nav-link" href="op-pdl.html"><span class="nav-link-name">pdl</span></a></li>
+    <li><a class="nav-link" href="op-pdl_interp.html"><span class="nav-link-name">pdl_interp</span></a></li>
+    <li><a class="nav-link" href="op-quant.html"><span class="nav-link-name">quant</span></a></li>
+    <li><a class="nav-link" href="op-rewrite.html"><span class="nav-link-name">rewrite</span></a></li>
+    <li><a class="nav-link" href="op-rocdl.html"><span class="nav-link-name">rocdl</span></a></li>
+    <li><a class="nav-link" href="op-scf.html"><span class="nav-link-name">scf</span></a></li>
+    <li><a class="nav-link" href="op-shape.html"><span class="nav-link-name">shape</span></a></li>
+    <li><a class="nav-link" href="op-shard.html"><span class="nav-link-name">shard</span></a></li>
+    <li><a class="nav-link" href="op-smt.html"><span class="nav-link-name">smt</span></a></li>
+    <li><a class="nav-link" href="op-sparse_tensor.html"><span class="nav-link-name">sparse_tensor</span></a></li>
+    <li><a class="nav-link" href="op-spirv.html"><span class="nav-link-name">spirv</span></a></li>
+    <li><a class="nav-link" href="op-struct.html"><span class="nav-link-name">struct</span></a></li>
+    <li><a class="nav-link" href="op-target.html"><span class="nav-link-name">target</span></a></li>
+    <li><a class="nav-link" href="op-tensor.html"><span class="nav-link-name">tensor</span></a></li>
+    <li><a class="nav-link" href="op-tosa.html"><span class="nav-link-name">tosa</span></a></li>
+    <li><a class="nav-link" href="op-transform.html"><span class="nav-link-name">transform</span></a></li>
+    <li><a class="nav-link" href="op-type.html"><span class="nav-link-name">type</span></a></li>
+    <li><a class="nav-link" href="op-ub.html"><span class="nav-link-name">ub</span></a></li>
+    <li><a class="nav-link" href="op-vcix.html"><span class="nav-link-name">vcix</span></a></li>
+    <li><a class="nav-link" href="op-vector.html"><span class="nav-link-name">vector</span></a></li>
+    <li><a class="nav-link" href="op-wasmssa.html"><span class="nav-link-name">wasmssa</span></a></li>
+    <li><a class="nav-link" href="op-x86.html"><span class="nav-link-name">x86</span></a></li>
+    <li><a class="nav-link" href="op-xegpu.html"><span class="nav-link-name">xegpu</span></a></li>
+    <li><a class="nav-link" href="op-xevm.html"><span class="nav-link-name">xevm</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="book.html">The language →</a></div>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">IR reference</div>
+<h1>Writing a dialect</h1>
+<p>A dialect is registered with the context and gives the CST parser two things: <strong>names it owns</strong> and <strong>parsers for the syntax of those names</strong>. The parser core handles everything else.</p>
+<div class="code-wrap"><pre><code class="lang-rust">#[derive(Debug, Default)]
+pub struct MyDialect;
+
+impl IrDialect for MyDialect {
+    fn name(&amp;self) -&gt; &amp;'static str { &quot;my&quot; }
+    fn match_rules(&amp;self) -&gt; &amp;'static [MatchRule] { &amp;[MatchRule::Prefix(&quot;my.&quot;)] }
+    fn valid_ops(&amp;self) -&gt; &amp;'static [&amp;'static str] { &amp;[&quot;my.add&quot;, &quot;my.if&quot;] }   // did-you-mean
+    fn init_store(&amp;self, ctx: &amp;Context) { let _ = ctx.extension::&lt;MyStore&gt;(); }
+    fn as_cst_parser(&amp;self) -&gt; Option&lt;&amp;dyn IrCstParser&gt; { Some(self) }
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Register it in <code>builtins()</code> (<code>parser/ir/dialect/mod.rs</code>) or with <code>ctx.register_dialect(...)</code>. <code>MatchRule</code> is <code>Exact</code>, <code>Exacts</code>, <code>Prefix</code>, <code>Prefixes</code>. <code>ctx.extension::&lt;T&gt;()</code> is a typed, lazily created, per-context store for the dialect's own data (<code>T: Default + Send + Sync</code>).</p>
+<h2 class="book-heading" id="the-three-hooks-ircstparser">The three hooks (<code>IrCstParser</code>)</h2>
+<div class="table-wrap"><table><thead><tr><th>Hook</th><th>Called for</th><th>Return</th></tr></thead><tbody>
+<tr><td><code>parse(p, name, ctx)</code></td><td>an attribute or type <code>name</code> (after the name), <code>ctx</code> = <code>AttrAlias</code>, <code>AttrValue</code> or <code>TypeInner</code></td><td><code>Success</code>, or <code>Skip</code> to let the core parse a generic <code>&lt;...&gt;</code></td></tr>
+<tr><td><code>parse_op(p, name)</code></td><td>the custom syntax of op <code>name</code> (after the name)</td><td><code>Success</code>, or <code>Skip</code> for an unknown name</td></tr>
+<tr><td><code>op_syntax(name)</code></td><td>help to attach to every diagnostic inside that op</td><td><code>Option&lt;fn() -&gt; AnnotatedString&gt;</code></td></tr>
+</tbody></table></div>
+<p>A hook parses; it does not validate meaning. Problems are reported through the parser and show up as <code>Error</code> nodes; there is no failure result. Whatever it consumes must be balanced and it must make progress: use the helpers below, which guarantee that.</p>
+<h2 class="book-heading" id="parser-helpers">Parser helpers</h2>
+<p>Everything returns a <code>CompletedMarker</code> (a node) and reports problems itself.</p>
+<div class="table-wrap"><table><thead><tr><th>Group</th><th>Helpers</th></tr></thead><tbody>
+<tr><td>cursor</td><td><code>peek</code>, <code>nth</code>, <code>at</code>, <code>nth_at</code>, <code>at_eof</code>, <code>bump</code>, <code>bump_any</code>, <code>eat</code>, <code>expect</code>, <code>expect_kw</code>, <code>opt_keyword</code>, <code>cur_text</code>, <code>nth_text</code>, <code>pos</code></td></tr>
+<tr><td>spacing</td><td><code>glued</code> (no whitespace before the current token), <code>glued_nth(n)</code>, <code>at_line_start</code></td></tr>
+<tr><td>nodes</td><td><code>start</code> -&gt; <code>Marker</code>, then <code>complete(kind)</code> / <code>complete_op(..)</code> / <code>abandon</code>; <code>CompletedMarker::precede</code> wraps a finished node</td></tr>
+<tr><td>values</td><td><code>value_use</code>, <code>value_def</code>, <code>operands</code>, <code>operands_in(open, close)</code></td></tr>
+<tr><td>types</td><td><code>ty</code>, <code>types</code>, <code>colon_type</code>, <code>colon_types</code>, <code>opt_result_types</code></td></tr>
+<tr><td>attributes</td><td><code>attr_value</code>, <code>attr_value_untyped</code>, <code>attr_params</code>, <code>attr_dict</code>, <code>opt_attr_dict</code>, <code>opt_attributes</code>, <code>brace_kind</code></td></tr>
+<tr><td>structure</td><td><code>region</code>, <code>successor</code>, <code>param_list</code>, <code>symbol_ref</code>, <code>visibility</code>, <code>loc_rest</code></td></tr>
+<tr><td>expressions</td><td><code>expr(&amp;dyn ExprGrammar)</code>, <code>expr_bp(g, min_bp)</code></td></tr>
+<tr><td>asm</td><td><code>asm_body(&amp;dyn AsmArch)</code>, <code>asm_operand(arch)</code>, <code>asm_reg(arch)</code></td></tr>
+<tr><td>lists</td><td><code>delimited(close, Some(sep), elem)</code>, <code>repeat(stop, body)</code></td></tr>
+<tr><td>recovery</td><td><code>scope(set, f)</code>, <code>with_statement_start(pred, f)</code>, <code>nested(f)</code>, <code>err_node</code>, <code>err_bump</code>, <code>err_skip</code>, <code>recover</code>, <code>at_recovery</code>, <code>err_expected</code>, <code>err_expected_one_of</code></td></tr>
+<tr><td>diagnostics</td><td><code>syntax_scope(help, f)</code>, <code>emit_unknown_op</code>, <code>err_unknown_asm_arch</code>, <code>err_duplicate_alias</code></td></tr>
+</tbody></table></div>
+<h5 class="sub-heading">A custom op</h5>
+<div class="code-wrap"><pre><code class="lang-rust">fn parse_op(&amp;self, p: &amp;mut Parser, name: &amp;str) -&gt; CstParserResult {
+    match name {
+        // %c = my.cmp slt, %a, %b : i32
+        &quot;my.cmp&quot; =&gt; {
+            p.expect(Identifier);   // predicate keyword
+            p.expect(Comma);
+            p.operands();           // %a, %b
+            p.opt_attr_dict();      // {..} or #{..}: safe before a region
+            p.colon_type();
+        }
+        // my.for %i = %lb to %ub step %s { ... }
+        &quot;my.for&quot; =&gt; {
+            p.value_def(); p.expect(Eq); p.value_use();
+            p.expect_kw(&quot;to&quot;); p.value_use();
+            if p.opt_keyword(&quot;step&quot;) { p.value_use(); }
+            p.region();
+        }
+        _ =&gt; return CstParserResult::Skip,
+    }
+    CstParserResult::Success
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h5 class="sub-heading">Expressions</h5>
+<p>Implement <code>ExprGrammar</code> (<code>parser/cst/expr.rs</code>) and call <code>p.expr(&amp;grammar)</code>. Operators are given by precedence level; higher binds tighter:</p>
+<div class="code-wrap"><pre><code class="lang-rust">fn infix(&amp;self, p: &amp;Parser) -&gt; Option&lt;Infix&gt; {
+    Some(match p.peek() {
+        Plus | Minus =&gt; Infix::left(1, 1),     // level 1, left associative, one token
+        Star         =&gt; Infix::left(2, 1),
+        Caret        =&gt; Infix::right(4, 1),    // right associative
+        _ =&gt; return None,
+    })
+}
+fn prefix(&amp;self, p: &amp;Parser) -&gt; Option&lt;Prefix&gt;   { p.at(Minus).then(|| Prefix::new(3)) }
+fn postfix(&amp;self, p: &amp;Parser) -&gt; Option&lt;Postfix&gt; { p.at(Bang).then(|| Postfix::new(5, 1)) }
+fn atom(&amp;self, p: &amp;mut Parser) -&gt; Option&lt;CompletedMarker&gt; { /* literal or name */ }
+fn stops(&amp;self) -&gt; TokenSet { /* , ) &gt; ... */ TokenSet::EMPTY }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p><code>postfix_rest(p, op)</code> parses what follows a postfix operator (an index <code>[expr]</code>), <code>paren()</code> changes or disables the built-in <code>( expr )</code>, and <code>infix_node</code> / <code>prefix_node</code> / <code>postfix_node</code> change the node kinds. Nesting is limited to 128 and every loop iteration consumes a token. Tree shapes: <code>InfixOp [lhs, op, rhs]</code>, <code>PrefixOp [op, operand]</code>, <code>PostfixOp [lhs, op, rest]</code>, <code>Paren</code>.</p>
+<h2 class="book-heading" id="syntax-help">Syntax help</h2>
+<p><code>p.syntax_scope(help, |p| ...)</code> attaches a <code>syntax:</code> box to every diagnostic reported inside. The innermost scope wins (a missing type shows the type's help, a missing <code>:</code> shows the op's). Build the text with <code>AnnotatedString::builder()</code> and its <code>.syntax(|s| s.keyword(..).value(..))</code> roles; one row per part reads best (see <code>asm.block</code>'s help).</p>
+<h2 class="book-heading" id="test-dialect">Test dialect</h2>
+<p><code>testing/dialect.rs</code> defines a <code>test</code> dialect exercising every helper (ops, attributes, types, an expression grammar). It is the best template, and it is registered in every test harness parse.</p>
+<h2 class="book-heading" id="generic-symbols">Generic symbols</h2>
+<p>A dialect that defines generic functions or type constructors uses two parser helpers:</p>
+<div class="table-wrap"><table><thead><tr><th>Helper</th><th>Parses</th></tr></thead><tbody>
+<tr><td><code>p.generic_args()</code></td><td><code>&lt;i32, 16&gt;</code> after a <code>symbol_ref</code>; an <code>@sym&lt;…&gt;</code> argument is a type application</td></tr>
+</tbody></table></div>
+<p>Parameters are scoped to the symbol. In type position, <code>@matrix&lt;i32, 4, 4&gt;</code> is a <code>SymbolType</code>: a reference to a <code>type.def</code> symbol (a symbol with identity, so it can be recursive) applied to arguments. Plain <code>!name = type</code> aliases stay non-parametric macros that are replaced at conversion. The CST does not decide whether a constraint such as <code>integer</code> is a trait or a type; the converter does.</p>
+<h2 class="book-heading" id="converting-custom-syntax-to-ir">Converting custom syntax to IR</h2>
+<p>Next to <code>IrCstParser</code>, a dialect implements <code>IrConverter</code> (<code>as_converter</code>) to build IR from the tree its parser made; see <a href="irref-converter.html"><code>converter</code></a>. The builtin dialect converts <code>module</code>; the test dialect (<code>testing/dialect.rs</code>) converts a dozen ops as worked examples (binary, const, load, branches, a loop with an induction variable, a region).</p>
+<p><code>llvm.load</code>, <code>llvm.store</code> and the atomics (<code>llvm.atomicrmw</code>, <code>llvm.cmpxchg</code>) take <code>{alignment = N}</code>: the address is a multiple of N bytes (a power of two, 1 for any address). Without it the address is aligned as its type is; an atomic access cannot be less aligned (<code>E186</code>). <code>memref.load</code> and <code>memref.store</code> pass it on when they lower.</p>
+<h2 class="book-heading" id="checklist-when-adding-an-op-to-a-dialect">Checklist when adding an op to a dialect</h2>
+<p>Every new dialect op must be wired end-to-end across all five layers:</p>
+<p>1. <strong>Dialect &amp; Syntax (<code>crates/dil/src/parser/dialects/&lt;d&gt;/</code>)</strong>:</p>
+<ul>
+  <li>Register the op name in <code>OPS</code> (<code>valid_ops</code>) and set its <code>op_flags</code>.</li>
+  <li>Implement parsing (<code>cst_parser.rs</code>, plus <code>op_syntax</code> for syntax-error boxes), conversion &amp; verification (<code>convert.rs</code>), pretty-printing (<code>dump.rs</code>), and builder helpers (<code>crates/dil/src/builder/dialects/</code>) if the dialect exposes a Rust builder trait.</li>
+  <li>Add round-trip parse/convert/dump + negative validation tests in <code>crates/dil/src/testing/convert.rs</code>.</li>
+</ul>
+<p>2. <strong>VM Execution (<code>crates/dil</code>)</strong>:</p>
+<ul>
+  <li>Add a lowering pattern in <code>lowering_patterns(&quot;llvm&quot;, ...)</code> (or direct VM execution hook) and ownership classification in <code>parser/passes/ownership/</code> if the op produces/consumes handles.</li>
+  <li>Add a runtime VM test in <code>crates/dil/src/vm/tests.rs</code>.</li>
+</ul>
+<p>3. <strong>MLIR Lowering &amp; JIT (<code>crates/dil</code> + <code>crates/mlir</code>)</strong>:</p>
+<ul>
+  <li>Either list the op in <code>MLIR_OPS</code> (handling any attribute rewrites/stripping in <code>mlir_op_attrs</code>) or convert it directly in <code>mlir_convert</code> / <code>mlir_patterns</code> so <code>check-mlir</code> reports no fallback warning (<code>E190</code>).</li>
+  <li>Add a lowering test in <code>crates/mlir/src/lowering_tests.rs</code> (enforced by <code>&lt;dialect&gt;_ops_lower</code> and <code>every_op_has_a_case</code>) and an execution agreement case in <code>the_ops_lowered_for_mlir_agree_with_the_vm</code>.</li>
+</ul>
+<p>4. <strong>LSP Support (<code>DialectLsp</code> + <code>crates/lsp</code>)</strong>:</p>
+<ul>
+  <li>Add hover documentation in <code>DialectLsp::hover_op</code>, any keyword/attribute completions in <code>DialectLsp::completions</code>, and parameter hints in <code>DialectLsp::signature_help</code>.</li>
+  <li>Add integration assertions (hover, completions, signature help, diagnostics) in <code>crates/lsp/tests/lsp_integration.rs</code>.</li>
+</ul>
+<p>5. <strong>Documentation (<code>crates/dil/src/doc/</code>)</strong>:</p>
+<ul>
+  <li>Update the dialect's <code>mod.rs</code> syntax summary and the relevant reference docs (<code>stdlib.md</code>, <code>verify.md</code>, etc.).</li>
+</ul>
+
+      </article>
+      <nav class="prev-next" aria-label="Chapter pagination">
+  <a class="pager-card" href="irref-declarative.html"><span class="pager-dir">← Previous</span><span class="pager-label">Declarative op descriptions</span></a>
+  <a class="pager-card is-next" href="irref-builder.html"><span class="pager-dir">Next →</span><span class="pager-label">The builder</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#the-three-hooks-ircstparser">The three hooks (`IrCstParser`)</a></li>
+    <li><a class="toc-link" href="#parser-helpers">Parser helpers</a></li>
+    <li><a class="toc-link" href="#syntax-help">Syntax help</a></li>
+    <li><a class="toc-link" href="#test-dialect">Test dialect</a></li>
+    <li><a class="toc-link" href="#generic-symbols">Generic symbols</a></li>
+    <li><a class="toc-link" href="#converting-custom-syntax-to-ir">Converting custom syntax to IR</a></li>
+    <li><a class="toc-link" href="#checklist-when-adding-an-op-to-a-dialect">Checklist when adding an op to a dialect</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

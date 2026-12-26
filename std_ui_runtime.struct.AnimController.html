@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.ui.runtime.AnimController — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_ui_runtime.html">ui.runtime</a><span class="crumb-sep">/</span><span class="crumb-current">AnimController</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_ui_runtime.html">← std.ui.runtime</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>AnimController</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-sessionPtr"><span class="nav-link-name">sessionPtr</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-trackIndex"><span class="nav-link-name">trackIndex</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">3</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-get-10229"><span class="nav-link-name">get</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-snapTo-10230"><span class="nav-link-name">snapTo</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-animateTo-10231"><span class="nav-link-name">animateTo</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Functions (UCS)</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-useAnimatable-10232"><span class="nav-link-name">useAnimatable</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.ui.runtime</span><span class="nav-group-count">14</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_ui_runtime.enum.UiNodeKind.html"><span class="nav-link-name">UiNodeKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.struct.UiNode.html"><span class="nav-link-name">UiNode</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.struct.PendingInput.html"><span class="nav-link-name">PendingInput</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.struct.UiFrame.html"><span class="nav-link-name">UiFrame</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.html#fn-activeFrame-10221"><span class="nav-link-name">activeFrame</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.html#fn-useState-10222"><span class="nav-link-name">useState</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.html#fn-useStateWith-10223"><span class="nav-link-name">useStateWith</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.html#fn-animateForId-10225"><span class="nav-link-name">animateForId</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.html#fn-useAnimate-10226"><span class="nav-link-name">useAnimate</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link is-current" href="std_ui_runtime.struct.AnimController.html"><span class="nav-link-name">AnimController</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.html#fn-useAnimatable-10232"><span class="nav-link-name">useAnimatable</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.html#fn-animatedVisibility-10233"><span class="nav-link-name">animatedVisibility</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.html#fn-viewTransition-10234"><span class="nav-link-name">viewTransition</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.struct.UiHarness.html"><span class="nav-link-name">UiHarness</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_ui_runtime.html">std.ui.runtime</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>AnimController</code></h1><a class="src-link" href="src/std_ui_runtime.html#L2316-L2319" title="Jump to source (L2316)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">AnimController</span> :: <span class="tok-kw">struct</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_ui_anim.trait.Animatable.html">Animatable</a>) {
+    sessionPtr: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_ui_state.struct.UiSession.html">UiSession</a>),
+    trackIndex: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Imperative controller handle returned by <a href="std_ui_runtime.html#fn-useAnimatable-10232"><code>useAnimatable</code></a> for gesture-driven motion (e.g. direct drag tracking followed by velocity hand-off into a spring).</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th></tr></thead><tbody>
+    <tr id="field-sessionPtr"><td class="col-name"><code>sessionPtr</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_ui_state.struct.UiSession.html">UiSession</a>)</code></td></tr>
+    <tr id="field-trackIndex"><td class="col-name"><code>trackIndex</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-10228">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">AnimController</span>(<span class="tok-type">$T</span>)</code><a class="anchor-link" href="#extend-10228" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-get-10229">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>get</code><a class="anchor-link" href="#fn-get-10229" aria-label="Link to get">#</a></h4><a class="src-link" href="src/std_ui_runtime.html#L2323" title="Jump to source (L2323)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">get</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reads the current animated value.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-snapTo-10230">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>snapTo</code><a class="anchor-link" href="#fn-snapTo-10230" aria-label="Link to snapTo">#</a></h4><a class="src-link" href="src/std_ui_runtime.html#L2326-L2337" title="Jump to source (L2326)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">snapTo</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, val: <span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Immediately jumps to <code>val</code> and stops motion (ideal during active pointer/touch drags).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-animateTo-10231">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>animateTo</code><a class="anchor-link" href="#fn-animateTo-10231" aria-label="Link to animateTo">#</a></h4><a class="src-link" href="src/std_ui_runtime.html#L2340-L2364" title="Jump to source (L2340)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">animateTo</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    target: <span class="tok-type">T</span>,
+    anim: <a class="tok-type tok-link" href="std_ui_anim.enum.Animation.html">Animation</a> = <a class="tok-type tok-link" href="std_ui_anim.enum.Animation.html">Animation</a>.spatialDefault(),
+    velocity: <span class="tok-type">f32x4</span> = <span class="tok-type">f32x4</span>.zero(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Animates smoothly toward <code>target</code> using <code>anim</code>, optionally preserving or injecting <code>velocity</code>.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="ucs-functions">Functions (Universal Call &amp; Related)</div>
+<div class="ext-block ucs-block">
+<section class="item method-item ucs-item" id="ucs-fn-useAnimatable-10232">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>useAnimatable</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_ui_runtime.html#fn-useAnimatable-10232">std.ui.runtime</a><a class="anchor-link" href="#ucs-fn-useAnimatable-10232" aria-label="Link to useAnimatable">#</a></h4><a class="src-link" href="src/std_ui_runtime.html#L2368-L2381" title="Jump to source (L2368)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">useAnimatable</span> :: <span class="tok-kw">fn</span>(
+    initial: <span class="tok-type">$T</span>,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+)
+-&gt; <span class="tok-type">AnimController</span>(<span class="tok-type">T</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_ui_anim.trait.Animatable.html">Animatable</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates a persisted imperative <a href="#main-content"><code>AnimController</code></a> for gesture-driven animations.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>initial</code></td><td class="col-type"><code><span class="tok-type">$T</span></code></td><td class="col-desc">Initial value on the first frame.</td></tr>
+    <tr><td class="col-name"><code>key</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></td><td class="col-desc">Optional stable key for dynamic siblings.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Imperative <a href="#main-content"><code>AnimController</code></a> handle.</p>
+  </div>
+</section>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

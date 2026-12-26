@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.os.raw.posix.Winsize — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_os_raw_posix.html">os.raw.posix</a><span class="crumb-sep">/</span><span class="crumb-current">Winsize</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_os_raw_posix.html">← std.os.raw.posix</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Winsize</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">4</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-row"><span class="nav-link-name">row</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-col"><span class="nav-link-name">col</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-xpixel"><span class="nav-link-name">xpixel</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-ypixel"><span class="nav-link-name">ypixel</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.os.raw.posix</span><span class="nav-group-count">139</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-STDIN_FILENO-7645"><span class="nav-link-name">STDIN_FILENO</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-STDOUT_FILENO-7646"><span class="nav-link-name">STDOUT_FILENO</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-STDERR_FILENO-7647"><span class="nav-link-name">STDERR_FILENO</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-SEEK_SET-7648"><span class="nav-link-name">SEEK_SET</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-SEEK_CUR-7649"><span class="nav-link-name">SEEK_CUR</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-SEEK_END-7650"><span class="nav-link-name">SEEK_END</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.struct.IoVec.html"><span class="nav-link-name">IoVec</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-read-7652"><span class="nav-link-name">read</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-write-7653"><span class="nav-link-name">write</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-readv-7654"><span class="nav-link-name">readv</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-writev-7655"><span class="nav-link-name">writev</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-pread-7656"><span class="nav-link-name">pread</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-pwrite-7657"><span class="nav-link-name">pwrite</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-close-7658"><span class="nav-link-name">close</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-lseek-7659"><span class="nav-link-name">lseek</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-fsync-7660"><span class="nav-link-name">fsync</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-ftruncate-7661"><span class="nav-link-name">ftruncate</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-isatty-7662"><span class="nav-link-name">isatty</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-getenv-7663"><span class="nav-link-name">getenv</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-setenv-7664"><span class="nav-link-name">setenv</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-unsetenv-7665"><span class="nav-link-name">unsetenv</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link is-current" href="std_os_raw_posix.struct.Winsize.html"><span class="nav-link-name">Winsize</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-ioctl-7667"><span class="nav-link-name">ioctl</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.struct.Timespec.html"><span class="nav-link-name">Timespec</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-clock_gettime-7669"><span class="nav-link-name">clock_gettime</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-nanosleep-7670"><span class="nav-link-name">nanosleep</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-pipe-7671"><span class="nav-link-name">pipe</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-dup-7672"><span class="nav-link-name">dup</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-dup2-7673"><span class="nav-link-name">dup2</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-F_OK-7674"><span class="nav-link-name">F_OK</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-X_OK-7675"><span class="nav-link-name">X_OK</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-W_OK-7676"><span class="nav-link-name">W_OK</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-R_OK-7677"><span class="nav-link-name">R_OK</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-access-7678"><span class="nav-link-name">access</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-unlink-7679"><span class="nav-link-name">unlink</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-rename-7680"><span class="nav-link-name">rename</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-mkdir-7681"><span class="nav-link-name">mkdir</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-rmdir-7682"><span class="nav-link-name">rmdir</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-getcwd-7683"><span class="nav-link-name">getcwd</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-chdir-7684"><span class="nav-link-name">chdir</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-chmod-7685"><span class="nav-link-name">chmod</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-fchmod-7686"><span class="nav-link-name">fchmod</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-link-7687"><span class="nav-link-name">link</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-symlink-7688"><span class="nav-link-name">symlink</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-readlink-7689"><span class="nav-link-name">readlink</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-realpath-7690"><span class="nav-link-name">realpath</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-closedir-7691"><span class="nav-link-name">closedir</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-S_IFMT-7692"><span class="nav-link-name">S_IFMT</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-S_IFIFO-7693"><span class="nav-link-name">S_IFIFO</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-S_IFCHR-7694"><span class="nav-link-name">S_IFCHR</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-S_IFDIR-7695"><span class="nav-link-name">S_IFDIR</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-S_IFBLK-7696"><span class="nav-link-name">S_IFBLK</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-S_IFREG-7697"><span class="nav-link-name">S_IFREG</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-S_IFLNK-7698"><span class="nav-link-name">S_IFLNK</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-S_IFSOCK-7699"><span class="nav-link-name">S_IFSOCK</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-DT_UNKNOWN-7700"><span class="nav-link-name">DT_UNKNOWN</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-DT_FIFO-7701"><span class="nav-link-name">DT_FIFO</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-DT_CHR-7702"><span class="nav-link-name">DT_CHR</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-DT_DIR-7703"><span class="nav-link-name">DT_DIR</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-DT_BLK-7704"><span class="nav-link-name">DT_BLK</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-DT_REG-7705"><span class="nav-link-name">DT_REG</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-DT_LNK-7706"><span class="nav-link-name">DT_LNK</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-DT_SOCK-7707"><span class="nav-link-name">DT_SOCK</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-exitImmediate-7708"><span class="nav-link-name">exitImmediate</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-pthreadCreate-7709"><span class="nav-link-name">pthreadCreate</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-pthreadJoin-7710"><span class="nav-link-name">pthreadJoin</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-pthreadDetach-7711"><span class="nav-link-name">pthreadDetach</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-pthreadSelf-7712"><span class="nav-link-name">pthreadSelf</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-schedYield-7713"><span class="nav-link-name">schedYield</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-sysconf-7714"><span class="nav-link-name">sysconf</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-WNOHANG-7715"><span class="nav-link-name">WNOHANG</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-SIGKILL-7716"><span class="nav-link-name">SIGKILL</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-SIGTERM-7717"><span class="nav-link-name">SIGTERM</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-POLLIN-7718"><span class="nav-link-name">POLLIN</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-POLLERR-7719"><span class="nav-link-name">POLLERR</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-POLLHUP-7720"><span class="nav-link-name">POLLHUP</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.struct.PollFd.html"><span class="nav-link-name">PollFd</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-getpid-7722"><span class="nav-link-name">getpid</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-getppid-7723"><span class="nav-link-name">getppid</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-exit-7724"><span class="nav-link-name">exit</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-abort-7725"><span class="nav-link-name">abort</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-kill-7726"><span class="nav-link-name">kill</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-waitpid-7727"><span class="nav-link-name">waitpid</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-poll-7728"><span class="nav-link-name">poll</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-posixSpawnFileActionsInit-7729"><span class="nav-link-name">posixSpawnFileActionsInit</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-posixSpawnFileActionsDestroy-7730"><span class="nav-link-name">posixSpawnFileActionsDestroy</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-posixSpawnFileActionsAddDup2-7731"><span class="nav-link-name">posixSpawnFileActionsAddDup2</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-posixSpawnFileActionsAddClose-7732"><span class="nav-link-name">posixSpawnFileActionsAddClose</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-posixSpawnFileActionsAddOpen-7733"><span class="nav-link-name">posixSpawnFileActionsAddOpen</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-posixSpawnFileActionsAddChdir-7734"><span class="nav-link-name">posixSpawnFileActionsAddChdir</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-posixSpawnAttrInit-7735"><span class="nav-link-name">posixSpawnAttrInit</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-posixSpawnAttrDestroy-7736"><span class="nav-link-name">posixSpawnAttrDestroy</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-posixSpawnp-7737"><span class="nav-link-name">posixSpawnp</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-AF_INET-7738"><span class="nav-link-name">AF_INET</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-SOCK_STREAM-7739"><span class="nav-link-name">SOCK_STREAM</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-SOCK_DGRAM-7740"><span class="nav-link-name">SOCK_DGRAM</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-IPPROTO_TCP-7741"><span class="nav-link-name">IPPROTO_TCP</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-TCP_NODELAY-7742"><span class="nav-link-name">TCP_NODELAY</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-SHUT_RD-7743"><span class="nav-link-name">SHUT_RD</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-SHUT_WR-7744"><span class="nav-link-name">SHUT_WR</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-SHUT_RDWR-7745"><span class="nav-link-name">SHUT_RDWR</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-socket-7746"><span class="nav-link-name">socket</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-bind-7747"><span class="nav-link-name">bind</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-listen-7748"><span class="nav-link-name">listen</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-accept-7749"><span class="nav-link-name">accept</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-connect-7750"><span class="nav-link-name">connect</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-shutdown-7751"><span class="nav-link-name">shutdown</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-setsockopt-7752"><span class="nav-link-name">setsockopt</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-getsockopt-7753"><span class="nav-link-name">getsockopt</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-getsockname-7754"><span class="nav-link-name">getsockname</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-getpeername-7755"><span class="nav-link-name">getpeername</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-send-7756"><span class="nav-link-name">send</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-recv-7757"><span class="nav-link-name">recv</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-sendto-7758"><span class="nav-link-name">sendto</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-recvfrom-7759"><span class="nav-link-name">recvfrom</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-TCSANOW-7760"><span class="nav-link-name">TCSANOW</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-tcgetattr-7761"><span class="nav-link-name">tcgetattr</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-tcsetattr-7762"><span class="nav-link-name">tcsetattr</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-cfmakeraw-7763"><span class="nav-link-name">cfmakeraw</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-PROT_NONE-7764"><span class="nav-link-name">PROT_NONE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-PROT_READ-7765"><span class="nav-link-name">PROT_READ</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-PROT_WRITE-7766"><span class="nav-link-name">PROT_WRITE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-MAP_PRIVATE-7767"><span class="nav-link-name">MAP_PRIVATE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-mmap-7768"><span class="nav-link-name">mmap</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-mprotect-7770"><span class="nav-link-name">mprotect</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-munmap-7771"><span class="nav-link-name">munmap</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-stat-70934"><span class="nav-link-name">stat</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-lstat-70935"><span class="nav-link-name">lstat</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-fstat-70936"><span class="nav-link-name">fstat</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-opendir-70937"><span class="nav-link-name">opendir</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-readdir-70938"><span class="nav-link-name">readdir</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-nsGetEnviron-70939"><span class="nav-link-name">nsGetEnviron</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#fn-nsGetExecutablePath-70940"><span class="nav-link-name">nsGetExecutablePath</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-AF_INET6-70941"><span class="nav-link-name">AF_INET6</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-SOL_SOCKET-70942"><span class="nav-link-name">SOL_SOCKET</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-SO_REUSEADDR-70943"><span class="nav-link-name">SO_REUSEADDR</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-SO_SNDTIMEO-70944"><span class="nav-link-name">SO_SNDTIMEO</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-SO_RCVTIMEO-70945"><span class="nav-link-name">SO_RCVTIMEO</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html#const-SO_NOSIGPIPE-70946"><span class="nav-link-name">SO_NOSIGPIPE</span><span class="nav-link-count">const</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_os_raw_posix.html">std.os.raw.posix</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Winsize</code></h1><a class="src-link" href="src/std_os_raw_posix.html#L196-L201" title="Jump to source (L196)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Winsize</span> :: <span class="tok-kw">struct</span> {
+    row: <span class="tok-type">u16</span>,
+    col: <span class="tok-type">u16</span>,
+    xpixel: <span class="tok-type">u16</span>,
+    ypixel: <span class="tok-type">u16</span>,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>POSIX terminal window size structure (<code>struct winsize</code>).</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th></tr></thead><tbody>
+    <tr id="field-row"><td class="col-name"><code>row</code></td><td class="col-type"><code><span class="tok-type">u16</span></code></td></tr>
+    <tr id="field-col"><td class="col-name"><code>col</code></td><td class="col-type"><code><span class="tok-type">u16</span></code></td></tr>
+    <tr id="field-xpixel"><td class="col-name"><code>xpixel</code></td><td class="col-type"><code><span class="tok-type">u16</span></code></td></tr>
+    <tr id="field-ypixel"><td class="col-name"><code>ypixel</code></td><td class="col-type"><code><span class="tok-type">u16</span></code></td></tr>
+  </tbody></table></div>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,952 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.mem — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-module">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><span class="crumb-current">core.mem</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><span>std</span><span class="nav-group-count">189</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_allocator.html"><span class="nav-link-name">allocator</span><span class="nav-link-count">56</span></a></li>
+    <li><a class="nav-link" href="std_any.html"><span class="nav-link-name">any</span><span class="nav-link-count">35</span></a></li>
+    <li><a class="nav-link" href="std_arena.html"><span class="nav-link-name">arena</span><span class="nav-link-count">25</span></a></li>
+    <li><a class="nav-link" href="std_async.html"><span class="nav-link-name">async</span><span class="nav-link-count">47</span></a></li>
+    <li><a class="nav-link" href="std_box.html"><span class="nav-link-name">box</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_build.html"><span class="nav-link-name">build</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_build_plugin.html"><span class="nav-link-name">build.plugin</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_build_workspace.html"><span class="nav-link-name">build.workspace</span><span class="nav-link-count">134</span></a></li>
+    <li><a class="nav-link" href="std_cli.html"><span class="nav-link-name">cli</span><span class="nav-link-count">115</span></a></li>
+    <li><a class="nav-link" href="std_collections.html"><span class="nav-link-name">collections</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_collections_binary_heap.html"><span class="nav-link-name">collections.binary_heap</span><span class="nav-link-count">19</span></a></li>
+    <li><a class="nav-link" href="std_collections_deque.html"><span class="nav-link-name">collections.deque</span><span class="nav-link-count">39</span></a></li>
+    <li><a class="nav-link" href="std_collections_dict.html"><span class="nav-link-name">collections.dict</span><span class="nav-link-count">30</span></a></li>
+    <li><a class="nav-link" href="std_collections_set.html"><span class="nav-link-name">collections.set</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_collections_vec.html"><span class="nav-link-name">collections.vec</span><span class="nav-link-count">64</span></a></li>
+    <li><a class="nav-link" href="std_context.html"><span class="nav-link-name">context</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_core_algo.html"><span class="nav-link-name">core.algo</span><span class="nav-link-count">107</span></a></li>
+    <li><a class="nav-link" href="std_core_arith.html"><span class="nav-link-name">core.arith</span><span class="nav-link-count">36</span></a></li>
+    <li><a class="nav-link" href="std_core_array.html"><span class="nav-link-name">core.array</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_core_ascii.html"><span class="nav-link-name">core.ascii</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_core_assert.html"><span class="nav-link-name">core.assert</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_core_atomic.html"><span class="nav-link-name">core.atomic</span><span class="nav-link-count">31</span></a></li>
+    <li><a class="nav-link" href="std_core_base.html"><span class="nav-link-name">core.base</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_core_char.html"><span class="nav-link-name">core.char</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_cmp.html"><span class="nav-link-name">core.cmp</span><span class="nav-link-count">27</span></a></li>
+    <li><a class="nav-link" href="std_core_compiler.html"><span class="nav-link-name">core.compiler</span><span class="nav-link-count">168</span></a></li>
+    <li><a class="nav-link" href="std_core_convert.html"><span class="nav-link-name">core.convert</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_core_cstr.html"><span class="nav-link-name">core.cstr</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_core_default.html"><span class="nav-link-name">core.default</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_core_deref.html"><span class="nav-link-name">core.deref</span><span class="nav-link-count">1</span></a></li>
+    <li><a class="nav-link" href="std_core_diag.html"><span class="nav-link-name">core.diag</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_core_dyn.html"><span class="nav-link-name">core.dyn</span><span class="nav-link-count">21</span></a></li>
+    <li><a class="nav-link" href="std_core_enum.html"><span class="nav-link-name">core.enum</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_core_error.html"><span class="nav-link-name">core.error</span><span class="nav-link-count">4</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html"><span class="nav-link-name">core.float</span><span class="nav-link-count">52</span></a></li>
+    <li><a class="nav-link" href="std_core_fmt.html"><span class="nav-link-name">core.fmt</span><span class="nav-link-count">44</span></a></li>
+    <li><a class="nav-link" href="std_core_geom.html"><span class="nav-link-name">core.geom</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_angle.html"><span class="nav-link-name">core.geom.angle</span><span class="nav-link-count">30</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_mat.html"><span class="nav-link-name">core.geom.mat</span><span class="nav-link-count">74</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_rect.html"><span class="nav-link-name">core.geom.rect</span><span class="nav-link-count">65</span></a></li>
+    <li><a class="nav-link" href="std_core_geom_vec.html"><span class="nav-link-name">core.geom.vec</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_index.html"><span class="nav-link-name">core.index</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_core_int.html"><span class="nav-link-name">core.int</span><span class="nav-link-count">194</span></a></li>
+    <li><a class="nav-link" href="std_core_io.html"><span class="nav-link-name">core.io</span><span class="nav-link-count">45</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.html"><span class="nav-link-name">core.iter</span><span class="nav-link-count">198</span></a></li>
+    <li><a class="nav-link" href="std_core_keypath.html"><span class="nav-link-name">core.keypath</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_core_literal.html"><span class="nav-link-name">core.literal</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_core_loc.html"><span class="nav-link-name">core.loc</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_core_loop.html"><span class="nav-link-name">core.loop</span><span class="nav-link-count">3</span></a></li>
+    <li><a class="nav-link" href="std_core_marker.html"><span class="nav-link-name">core.marker</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_core_math.html"><span class="nav-link-name">core.math</span><span class="nav-link-count">68</span></a></li>
+    <li><a class="nav-link is-active" href="std_core_mem.html"><span class="nav-link-name">core.mem</span><span class="nav-link-count">83</span></a></li>
+    <li><a class="nav-link" href="std_core_meta.html"><span class="nav-link-name">core.meta</span><span class="nav-link-count">154</span></a></li>
+    <li><a class="nav-link" href="std_core_num.html"><span class="nav-link-name">core.num</span><span class="nav-link-count">31</span></a></li>
+    <li><a class="nav-link" href="std_core_ops.html"><span class="nav-link-name">core.ops</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_option.html"><span class="nav-link-name">core.option</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_core_prelude.html"><span class="nav-link-name">core.prelude</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_core_ptr.html"><span class="nav-link-name">core.ptr</span><span class="nav-link-count">21</span></a></li>
+    <li><a class="nav-link" href="std_core_range.html"><span class="nav-link-name">core.range</span><span class="nav-link-count">40</span></a></li>
+    <li><a class="nav-link" href="std_core_reflection.html"><span class="nav-link-name">core.reflection</span><span class="nav-link-count">37</span></a></li>
+    <li><a class="nav-link" href="std_core_result.html"><span class="nav-link-name">core.result</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_core_schema.html"><span class="nav-link-name">core.schema</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_core_simd.html"><span class="nav-link-name">core.simd</span><span class="nav-link-count">91</span></a></li>
+    <li><a class="nav-link" href="std_core_slice.html"><span class="nav-link-name">core.slice</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_core_softfloat.html"><span class="nav-link-name">core.softfloat</span><span class="nav-link-count">60</span></a></li>
+    <li><a class="nav-link" href="std_core_str.html"><span class="nav-link-name">core.str</span><span class="nav-link-count">83</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.html"><span class="nav-link-name">core.syntax</span><span class="nav-link-count">103</span></a></li>
+    <li><a class="nav-link" href="std_core_tensor.html"><span class="nav-link-name">core.tensor</span><span class="nav-link-count">75</span></a></li>
+    <li><a class="nav-link" href="std_core_test.html"><span class="nav-link-name">core.test</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_core_time.html"><span class="nav-link-name">core.time</span><span class="nav-link-count">80</span></a></li>
+    <li><a class="nav-link" href="std_core_trait.html"><span class="nav-link-name">core.trait</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_core_unicode.html"><span class="nav-link-name">core.unicode</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_core_view.html"><span class="nav-link-name">core.view</span><span class="nav-link-count">1</span></a></li>
+    <li><a class="nav-link" href="std_coro.html"><span class="nav-link-name">coro</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_crypto.html"><span class="nav-link-name">crypto</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_crypto_cipher.html"><span class="nav-link-name">crypto.cipher</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_crypto_digest.html"><span class="nav-link-name">crypto.digest</span><span class="nav-link-count">36</span></a></li>
+    <li><a class="nav-link" href="std_crypto_ec.html"><span class="nav-link-name">crypto.ec</span><span class="nav-link-count">6</span></a></li>
+    <li><a class="nav-link" href="std_crypto_encoding.html"><span class="nav-link-name">crypto.encoding</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_db.html"><span class="nav-link-name">db</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_db_orm.html"><span class="nav-link-name">db.orm</span><span class="nav-link-count">74</span></a></li>
+    <li><a class="nav-link" href="std_db_prefs.html"><span class="nav-link-name">db.prefs</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_db_secure.html"><span class="nav-link-name">db.secure</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_db_sqlite.html"><span class="nav-link-name">db.sqlite</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_env.html"><span class="nav-link-name">env</span><span class="nav-link-count">25</span></a></li>
+    <li><a class="nav-link" href="std_fs.html"><span class="nav-link-name">fs</span><span class="nav-link-count">52</span></a></li>
+    <li><a class="nav-link" href="std_fs_watch.html"><span class="nav-link-name">fs_watch</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_gfx.html"><span class="nav-link-name">gfx</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_gfx_backend.html"><span class="nav-link-name">gfx.backend</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.html"><span class="nav-link-name">gfx.color</span><span class="nav-link-count">156</span></a></li>
+    <li><a class="nav-link" href="std_gfx_display_list.html"><span class="nav-link-name">gfx.display_list</span><span class="nav-link-count">32</span></a></li>
+    <li><a class="nav-link" href="std_gfx_image.html"><span class="nav-link-name">gfx.image</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_gfx_layout.html"><span class="nav-link-name">gfx.layout</span><span class="nav-link-count">31</span></a></li>
+    <li><a class="nav-link" href="std_gfx_path.html"><span class="nav-link-name">gfx.path</span><span class="nav-link-count">23</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform.html"><span class="nav-link-name">gfx.platform</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform_apple_coretext.html"><span class="nav-link-name">gfx.platform.apple.coretext</span><span class="nav-link-count">4</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform_apple_metal.html"><span class="nav-link-name">gfx.platform.apple.metal</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_gfx_platform_apple_renderer.html"><span class="nav-link-name">gfx.platform.apple.renderer</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_gfx_software.html"><span class="nav-link-name">gfx.software</span><span class="nav-link-count">16</span></a></li>
+    <li><a class="nav-link" href="std_gfx_svg.html"><span class="nav-link-name">gfx.svg</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_gfx_text.html"><span class="nav-link-name">gfx.text</span><span class="nav-link-count">72</span></a></li>
+    <li><a class="nav-link" href="std_gpu.html"><span class="nav-link-name">gpu</span><span class="nav-link-count">82</span></a></li>
+    <li><a class="nav-link" href="std_gpu_rt.html"><span class="nav-link-name">gpu.rt</span><span class="nav-link-count">24</span></a></li>
+    <li><a class="nav-link" href="std_hash.html"><span class="nav-link-name">hash</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_http.html"><span class="nav-link-name">http</span><span class="nav-link-count">93</span></a></li>
+    <li><a class="nav-link" href="std_io.html"><span class="nav-link-name">io</span><span class="nav-link-count">40</span></a></li>
+    <li><a class="nav-link" href="std_json.html"><span class="nav-link-name">json</span><span class="nav-link-count">53</span></a></li>
+    <li><a class="nav-link" href="std_logger.html"><span class="nav-link-name">logger</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_markdown.html"><span class="nav-link-name">markdown</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_net.html"><span class="nav-link-name">net</span><span class="nav-link-count">68</span></a></li>
+    <li><a class="nav-link" href="std_os.html"><span class="nav-link-name">os</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_os_error.html"><span class="nav-link-name">os.error</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_os_fd.html"><span class="nav-link-name">os.fd</span><span class="nav-link-count">45</span></a></li>
+    <li><a class="nav-link" href="std_os_fs.html"><span class="nav-link-name">os.fs</span><span class="nav-link-count">28</span></a></li>
+    <li><a class="nav-link" href="std_os_raw.html"><span class="nav-link-name">os.raw</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_apple.html"><span class="nav-link-name">os.raw.apple</span><span class="nav-link-count">93</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_bsd.html"><span class="nav-link-name">os.raw.bsd</span><span class="nav-link-count">87</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_linux.html"><span class="nav-link-name">os.raw.linux</span><span class="nav-link-count">93</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_posix.html"><span class="nav-link-name">os.raw.posix</span><span class="nav-link-count">139</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_wasi.html"><span class="nav-link-name">os.raw.wasi</span><span class="nav-link-count">83</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html"><span class="nav-link-name">os.raw.windows</span><span class="nav-link-count">47</span></a></li>
+    <li><a class="nav-link" href="std_path.html"><span class="nav-link-name">path</span><span class="nav-link-count">62</span></a></li>
+    <li><a class="nav-link" href="std_prelude.html"><span class="nav-link-name">prelude</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_process.html"><span class="nav-link-name">process</span><span class="nav-link-count">37</span></a></li>
+    <li><a class="nav-link" href="std_rand.html"><span class="nav-link-name">rand</span><span class="nav-link-count">34</span></a></li>
+    <li><a class="nav-link" href="std_semver.html"><span class="nav-link-name">semver</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_start.html"><span class="nav-link-name">start</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_string.html"><span class="nav-link-name">string</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_sync.html"><span class="nav-link-name">sync</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_sync_arc.html"><span class="nav-link-name">sync.arc</span><span class="nav-link-count">20</span></a></li>
+    <li><a class="nav-link" href="std_sync_barrier.html"><span class="nav-link-name">sync.barrier</span><span class="nav-link-count">5</span></a></li>
+    <li><a class="nav-link" href="std_sync_channel.html"><span class="nav-link-name">sync.channel</span><span class="nav-link-count">50</span></a></li>
+    <li><a class="nav-link" href="std_sync_condvar.html"><span class="nav-link-name">sync.condvar</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_sync_futex.html"><span class="nav-link-name">sync.futex</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_sync_latch.html"><span class="nav-link-name">sync.latch</span><span class="nav-link-count">7</span></a></li>
+    <li><a class="nav-link" href="std_sync_mpmc.html"><span class="nav-link-name">sync.mpmc</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_sync_mpsc.html"><span class="nav-link-name">sync.mpsc</span><span class="nav-link-count">10</span></a></li>
+    <li><a class="nav-link" href="std_sync_mutex.html"><span class="nav-link-name">sync.mutex</span><span class="nav-link-count">20</span></a></li>
+    <li><a class="nav-link" href="std_sync_once.html"><span class="nav-link-name">sync.once</span><span class="nav-link-count">12</span></a></li>
+    <li><a class="nav-link" href="std_sync_rc.html"><span class="nav-link-name">sync.rc</span><span class="nav-link-count">18</span></a></li>
+    <li><a class="nav-link" href="std_sync_rwlock.html"><span class="nav-link-name">sync.rwlock</span><span class="nav-link-count">25</span></a></li>
+    <li><a class="nav-link" href="std_sync_semaphore.html"><span class="nav-link-name">sync.semaphore</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_sync_signal_tree.html"><span class="nav-link-name">sync.signal_tree</span><span class="nav-link-count">42</span></a></li>
+    <li><a class="nav-link" href="std_sync_spsc.html"><span class="nav-link-name">sync.spsc</span><span class="nav-link-count">14</span></a></li>
+    <li><a class="nav-link" href="std_sync_stack.html"><span class="nav-link-name">sync.stack</span><span class="nav-link-count">16</span></a></li>
+    <li><a class="nav-link" href="std_sync_work_steal.html"><span class="nav-link-name">sync.work_steal</span><span class="nav-link-count">18</span></a></li>
+    <li><a class="nav-link" href="std_tensor.html"><span class="nav-link-name">tensor</span><span class="nav-link-count">57</span></a></li>
+    <li><a class="nav-link" href="std_term.html"><span class="nav-link-name">term</span><span class="nav-link-count">44</span></a></li>
+    <li><a class="nav-link" href="std_testing.html"><span class="nav-link-name">testing</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_thread.html"><span class="nav-link-name">thread</span><span class="nav-link-count">19</span></a></li>
+    <li><a class="nav-link" href="std_time.html"><span class="nav-link-name">time</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_ui.html"><span class="nav-link-name">ui</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_ui_a11y.html"><span class="nav-link-name">ui.a11y</span><span class="nav-link-count">24</span></a></li>
+    <li><a class="nav-link" href="std_ui_anim.html"><span class="nav-link-name">ui.anim</span><span class="nav-link-count">46</span></a></li>
+    <li><a class="nav-link" href="std_ui_annotated.html"><span class="nav-link-name">ui.annotated</span><span class="nav-link-count">43</span></a></li>
+    <li><a class="nav-link" href="std_ui_components.html"><span class="nav-link-name">ui.components</span><span class="nav-link-count">51</span></a></li>
+    <li><a class="nav-link" href="std_ui_doc.html"><span class="nav-link-name">ui.doc</span><span class="nav-link-count">11</span></a></li>
+    <li><a class="nav-link" href="std_ui_gesture.html"><span class="nav-link-name">ui.gesture</span><span class="nav-link-count">8</span></a></li>
+    <li><a class="nav-link" href="std_ui_inspector.html"><span class="nav-link-name">ui.inspector</span><span class="nav-link-count">23</span></a></li>
+    <li><a class="nav-link" href="std_ui_lifecycle.html"><span class="nav-link-name">ui.lifecycle</span><span class="nav-link-count">5</span></a></li>
+    <li><a class="nav-link" href="std_ui_navigation.html"><span class="nav-link-name">ui.navigation</span><span class="nav-link-count">13</span></a></li>
+    <li><a class="nav-link" href="std_ui_panel.html"><span class="nav-link-name">ui.panel</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform.html"><span class="nav-link-name">ui.platform</span><span class="nav-link-count">5</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_apple_a11y.html"><span class="nav-link-name">ui.platform.apple.a11y</span><span class="nav-link-count">4</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_apple_clipboard.html"><span class="nav-link-name">ui.platform.apple.clipboard</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_ios_clipboard.html"><span class="nav-link-name">ui.platform.ios.clipboard</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_ui_platform_windows_clipboard.html"><span class="nav-link-name">ui.platform.windows.clipboard</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_ui_preview.html"><span class="nav-link-name">ui.preview</span><span class="nav-link-count">2</span></a></li>
+    <li><a class="nav-link" href="std_ui_responsive.html"><span class="nav-link-name">ui.responsive</span><span class="nav-link-count">17</span></a></li>
+    <li><a class="nav-link" href="std_ui_runtime.html"><span class="nav-link-name">ui.runtime</span><span class="nav-link-count">44</span></a></li>
+    <li><a class="nav-link" href="std_ui_shell.html"><span class="nav-link-name">ui.shell</span><span class="nav-link-count">33</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html"><span class="nav-link-name">ui.state</span><span class="nav-link-count">90</span></a></li>
+    <li><a class="nav-link" href="std_ui_storage.html"><span class="nav-link-name">ui.storage</span><span class="nav-link-count">3</span></a></li>
+    <li><a class="nav-link" href="std_ui_style.html"><span class="nav-link-name">ui.style</span><span class="nav-link-count">3</span></a></li>
+    <li><a class="nav-link" href="std_ui_task.html"><span class="nav-link-name">ui.task</span><span class="nav-link-count">15</span></a></li>
+    <li><a class="nav-link" href="std_ui_theme.html"><span class="nav-link-name">ui.theme</span><span class="nav-link-count">27</span></a></li>
+    <li><a class="nav-link" href="std_ui_virtual_list.html"><span class="nav-link-name">ui.virtual_list</span><span class="nav-link-count">28</span></a></li>
+    <li><a class="nav-link" href="std_ui_widgets.html"><span class="nav-link-name">ui.widgets</span><span class="nav-link-count">43</span></a></li>
+    <li><a class="nav-link" href="std_uuid.html"><span class="nav-link-name">uuid</span><span class="nav-link-count">41</span></a></li>
+    <li><a class="nav-link" href="std_window.html"><span class="nav-link-name">window</span><span class="nav-link-count">22</span></a></li>
+    <li><a class="nav-link" href="std_window_platform.html"><span class="nav-link-name">window.platform</span><span class="nav-link-count">1</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_android.html"><span class="nav-link-name">window.platform.android</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_apple.html"><span class="nav-link-name">window.platform.apple</span><span class="nav-link-count">9</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_ios.html"><span class="nav-link-name">window.platform.ios</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_linux.html"><span class="nav-link-name">window.platform.linux</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_web.html"><span class="nav-link-name">window.platform.web</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_platform_windows.html"><span class="nav-link-name">window.platform.windows</span><span class="nav-link-count">0</span></a></li>
+    <li><a class="nav-link" href="std_window_types.html"><span class="nav-link-name">window.types</span><span class="nav-link-count">18</span></a></li>
+    <li><a class="nav-link" href="std_xml.html"><span class="nav-link-name">xml</span><span class="nav-link-count">62</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Package std</div>
+<div class="module-head-row"><h1><code>std.core.mem</code></h1><a class="src-link" href="src/std_core_mem.html" title="View full source file">source</a></div>
+<div class="lead">
+<p>Low-level raw memory operations, compile-time layout predicates, alignment/layout types, uninitialized buffers, safe zero-copy casting, volatile/security primitives, and target-native SIMD byte/subslice search.</p>
+<ul>
+  <li><strong>Type layout &amp; property queries</strong> (<a href="#fn-sizeOf-3930"><code>sizeOf</code></a>, <a href="#fn-alignOf-3931"><code>alignOf</code></a>, <a href="#fn-strideOf-3932"><code>strideOf</code></a>, <a href="std_core_keypath.html#fn-offsetOf-3806"><code>offsetOf</code></a>,</li>
+</ul>
+<p><a href="#fn-isZst-3933"><code>isZst</code></a>, <a href="#fn-isCopy-3934"><code>isCopy</code></a>, <a href="#fn-needsDrop-3935"><code>needsDrop</code></a>, <a href="#fn-ZeroValid-3936"><code>ZeroValid</code></a>, <a href="#fn-NoPadding-3937"><code>NoPadding</code></a>, <a href="#fn-AllBitPatternsValid-3938"><code>AllBitPatternsValid</code></a>) read directly from <code>T.Info</code> with zero runtime overhead.</p>
+<ul>
+  <li><strong>Bulk transfer ops</strong> (<a href="#fn-copy-3939"><code>copy</code></a>, <a href="#fn-copyNonOverlapping-3940"><code>copyNonOverlapping</code></a>, <a href="#fn-writeBytes-3941"><code>writeBytes</code></a>, <a href="#fn-zeroBytes-3942"><code>zeroBytes</code></a>,</li>
+</ul>
+<p><a href="#fn-fillBytes-3943"><code>fillBytes</code></a>, <a href="#fn-copyBytes-3946"><code>copyBytes</code></a>, <a href="#fn-secureZeroBytes-4020"><code>secureZeroBytes</code></a>) lower directly to LLVM memory intrinsics (<code>llvm.intr.memmove</code>, <code>llvm.intr.memcpy</code>, <code>llvm.intr.memset</code>) so both the DIL VM and MLIR/LLVM optimizer retain full alias, dead-store, and target-specific transfer optimizations.</p>
+<ul>
+  <li><strong>Alignment &amp; Layout</strong> (<a href="std_core_mem.struct.Align.html"><code>Align</code></a>, <a href="std_core_mem.struct.Layout.html"><code>Layout</code></a>, <a href="#fn-alignUp-3969"><code>alignUp</code></a>, <a href="#fn-alignDown-3968"><code>alignDown</code></a>, <a href="#fn-isAligned-3971"><code>isAligned</code></a>,</li>
+</ul>
+<p><a href="#fn-paddingFor-3972"><code>paddingFor</code></a>) encode power-of-two alignments in a 1-byte <code>u8 within 0..=63</code> niche type so invalid alignments are unrepresentable.</p>
+<ul>
+  <li><strong>Uninitialized buffer initialization</strong> (<a href="#fn-fill-3993"><code>fill</code></a>, <a href="#fn-copyInto-3994"><code>copyInto</code></a>) pair with Dark's <code>buf: [N]T = _</code></li>
+</ul>
+<p>uninitialized local syntax and <code>dst: out []T</code> slice parameter mode to initialize stack buffers without pre-zeroing and return the validly initialized <a href="std_core_slice.struct.Slice.html"><code>Slice</code></a> prefix.</p>
+<ul>
+  <li><strong>Value &amp; safe casting primitives</strong> (<a href="#fn-swap-4004"><code>swap</code></a>, <a href="#fn-replace-4005"><code>replace</code></a>, <a href="#fn-drop-4008"><code>drop</code></a>, <a href="#fn-zeroInit-4011"><code>zeroInit</code></a>,</li>
+</ul>
+<p><a href="#fn-bitCast-4012"><code>bitCast</code></a>, <a href="#fn-toBytes-4013"><code>toBytes</code></a>, <a href="#fn-fromBytes-4014"><code>fromBytes</code></a>, <a href="#fn-fromBytesExact-4015"><code>fromBytesExact</code></a>, <a href="#fn-sliceAsBytes-4016"><code>sliceAsBytes</code></a>, <a href="#fn-sliceFromBytes-4017"><code>sliceFromBytes</code></a>, <a href="#fn-zeroed-4006"><code>zeroed</code></a>, <a href="#fn-transmute-4007"><code>transmute</code></a>) use compile-time <code>TypeInfo</code> layout flags so safe bitcasting and zero-initialization require zero manual marker traits.</p>
+<ul>
+  <li><strong>Systems &amp; security primitives</strong> (<a href="#fn-volatileRead-4018"><code>volatileRead</code></a>, <a href="#fn-volatileWrite-4019"><code>volatileWrite</code></a>, <a href="#fn-secureZeroBytes-4020"><code>secureZeroBytes</code></a>,</li>
+</ul>
+<p><a href="#fn-eqBytesConstTime-4021"><code>eqBytesConstTime</code></a>, <a href="#fn-blackBox-4022"><code>blackBox</code></a>, <a href="#fn-prefetchRead-4025"><code>prefetchRead</code></a>, <a href="#fn-prefetchWrite-4026"><code>prefetchWrite</code></a>).</p>
+<ul>
+  <li><strong>Byte and subslice ops</strong> (<a href="#fn-eqBytes-3998"><code>eqBytes</code></a>, <a href="#fn-cmpBytes-3999"><code>cmpBytes</code></a>, <a href="#fn-findByte-4000"><code>findByte</code></a>, <a href="#fn-findNotByte-4001"><code>findNotByte</code></a>,</li>
+</ul>
+<p><a href="#fn-rfindByte-4002"><code>rfindByte</code></a>, <a href="#fn-findByte2-4027"><code>findByte2</code></a>, <a href="#fn-findByte3-4028"><code>findByte3</code></a>, <a href="#fn-countByte-4003"><code>countByte</code></a>, <a href="#fn-findBytes-4029"><code>findBytes</code></a>, <a href="#fn-rfindBytes-4030"><code>rfindBytes</code></a>) use 4x-unrolled <a href="std_core_compiler.html#fn-NativeSimd-2381"><code>NativeSimd</code></a><code>(u8)</code> SIMD loops (<code>128</code>-bit NEON/SSE2/Wasm, <code>256</code>-bit AVX2, <code>512</code>-bit AVX-512, scalable SVE/RVV) for long buffers and branchless unaligned word / SWAR operations for short buffers.</p>
+</div>
+<section class="dir-section" id="sec-structs">
+  <div class="section-divider">Structs</div>
+  <div class="item-dir">
+    <div class="item-dir-row">
+      <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_mem.struct.Align.html">Align</a></span><span class="item-dir-meta">14 methods · 3 traits</span></div>
+      <div class="item-dir-summary">A guaranteed power-of-two byte alignment (<code>1</code>, <code>2</code>, <code>4</code>, …, <code>2^63</code>).</div>
+    </div>
+    <div class="item-dir-row">
+      <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_mem.struct.Layout.html">Layout</a></span><span class="item-dir-meta">2 fields · 8 methods · 2 traits</span></div>
+      <div class="item-dir-summary">Memory layout (byte size and power-of-two <a href="std_core_mem.struct.Align.html"><code>Align</code></a>) of a value, array, or packed buffer.</div>
+    </div>
+  </div>
+</section>
+<section class="dir-section" id="sec-enums">
+  <div class="section-divider">Enums</div>
+  <div class="item-dir">
+    <div class="item-dir-row">
+      <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="enum">enum</span><a class="item-dir-name" href="std_core_mem.enum.Locality.html">Locality</a></span><span class="item-dir-meta">4 variants</span></div>
+      <div class="item-dir-summary">How long prefetched data is worth keeping in the cache: <a href="#fn-prefetchRead-4025"><code>prefetchRead</code></a> and <a href="#fn-prefetchWrite-4026"><code>prefetchWrite</code></a> take it.</div>
+    </div>
+    <div class="item-dir-row">
+      <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="enum">enum</span><a class="item-dir-name" href="std_core_mem.enum.CacheType.html">CacheType</a></span><span class="item-dir-meta">2 variants</span></div>
+      <div class="item-dir-summary">Which cache <a href="#fn-prefetchRead-4025"><code>prefetchRead</code></a> fills.</div>
+    </div>
+  </div>
+</section>
+<div class="section-divider" id="sec-functions">Functions</div>
+<section class="item" id="fn-sizeOf-3930">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>sizeOf</code><a class="anchor-link" href="#fn-sizeOf-3930" aria-label="Link to sizeOf">#</a></h2><a class="src-link" href="src/std_core_mem.html#L52-L53" title="Jump to source (L52)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sizeOf</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Byte size of type <code>T</code> on the current target (from <code>T.Info.size</code>).</p>
+  </div>
+</section>
+<section class="item" id="fn-alignOf-3931">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>alignOf</code><a class="anchor-link" href="#fn-alignOf-3931" aria-label="Link to alignOf">#</a></h2><a class="src-link" href="src/std_core_mem.html#L56-L57" title="Jump to source (L56)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">alignOf</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Byte alignment of type <code>T</code> on the current target (from <code>T.Info.align</code>).</p>
+  </div>
+</section>
+<section class="item" id="fn-strideOf-3932">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>strideOf</code><a class="anchor-link" href="#fn-strideOf-3932" aria-label="Link to strideOf">#</a></h2><a class="src-link" href="src/std_core_mem.html#L60-L61" title="Jump to source (L60)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">strideOf</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Array element stride of type <code>T</code> in bytes (<code>sizeOf(T)</code> rounded up to <code>alignOf(T)</code>).</p>
+  </div>
+</section>
+<section class="item" id="fn-isZst-3933">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>isZst</code><a class="anchor-link" href="#fn-isZst-3933" aria-label="Link to isZst">#</a></h2><a class="src-link" href="src/std_core_mem.html#L64-L65" title="Jump to source (L64)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isZst</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if <code>T</code> is a zero-sized type (<code>sizeOf(T) == 0</code>).</p>
+  </div>
+</section>
+<section class="item" id="fn-isCopy-3934">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>isCopy</code><a class="anchor-link" href="#fn-isCopy-3934" aria-label="Link to isCopy">#</a></h2><a class="src-link" href="src/std_core_mem.html#L68-L69" title="Jump to source (L68)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isCopy</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if <code>T</code> is trivially copyable (<code>T.Info.flags.copy</code>).</p>
+  </div>
+</section>
+<section class="item" id="fn-needsDrop-3935">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>needsDrop</code><a class="anchor-link" href="#fn-needsDrop-3935" aria-label="Link to needsDrop">#</a></h2><a class="src-link" href="src/std_core_mem.html#L72-L73" title="Jump to source (L72)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">needsDrop</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if <code>T</code> (or any owned field, element, or variant payload) has a <code>@drop</code> destructor.</p>
+  </div>
+</section>
+<section class="item" id="fn-ZeroValid-3936">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>ZeroValid</code><a class="anchor-link" href="#fn-ZeroValid-3936" aria-label="Link to ZeroValid">#</a></h2><a class="src-link" href="src/std_core_mem.html#L81-L82" title="Jump to source (L81)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">ZeroValid</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Compile-time layout predicate: <code>true</code> iff an all-zero byte pattern is a valid value of <code>T</code>.</p>
+<p>Automatically derived from <code>T.Info</code>: holds for integers, floats, <code>bool</code>, <code>char</code>, <code>Align</code>, <code>Option(Ptr(T))</code> / <code>Option(Slice(T))</code> / <code>Option(NonZero(T))</code> (where <code>0</code> is <code>.none</code>), arrays, and structs of zero-valid fields; <code>false</code> for non-null <code>Ptr</code>, <code>Slice</code>, <code>str</code>, <code>NonZero</code>, and pinned types.</p>
+  </div>
+</section>
+<section class="item" id="fn-NoPadding-3937">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>NoPadding</code><a class="anchor-link" href="#fn-NoPadding-3937" aria-label="Link to NoPadding">#</a></h2><a class="src-link" href="src/std_core_mem.html#L88-L89" title="Jump to source (L88)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">NoPadding</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Compile-time layout predicate: <code>true</code> iff <code>T</code> contains zero uninitialized padding bytes.</p>
+<p>Automatically derived from <code>T.Info</code> so <a href="#fn-toBytes-4013"><code>toBytes</code></a> and <a href="#fn-sliceAsBytes-4016"><code>sliceAsBytes</code></a> never expose uninitialized padding memory.</p>
+  </div>
+</section>
+<section class="item" id="fn-AllBitPatternsValid-3938">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>AllBitPatternsValid</code><a class="anchor-link" href="#fn-AllBitPatternsValid-3938" aria-label="Link to AllBitPatternsValid">#</a></h2><a class="src-link" href="src/std_core_mem.html#L96-L97" title="Jump to source (L96)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">AllBitPatternsValid</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Compile-time layout predicate: <code>true</code> iff every arbitrary byte sequence of length <code>sizeOf(T)</code> is a valid value of <code>T</code> (no niches, no invalid discriminants, no pointers, no padding).</p>
+<p>Automatically derived from <code>T.Info</code> so <a href="#fn-bitCast-4012"><code>bitCast</code></a>, <a href="#fn-fromBytes-4014"><code>fromBytes</code></a>, and <a href="#fn-sliceFromBytes-4017"><code>sliceFromBytes</code></a> require zero manual marker traits or <code>unsafe</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-copy-3939">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>copy</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-copy-3939" aria-label="Link to copy">#</a></h2><a class="src-link" href="src/std_core_mem.html#L114-L125" title="Jump to source (L114)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-fn">copy</span> :: <span class="tok-kw">fn</span>(dst: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">$T</span>), src: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">T</span>), count: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Copies <code>count</code> elements of type <code>T</code> from <code>src</code> to <code>dst</code>.</p>
+<p>The source and destination regions may overlap (lowers to <code>llvm.intr.memmove</code>). Returns immediately without touching memory when <code>count == 0</code> or <code>sizeOf(T) == 0</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>- <code>src</code> must be valid for reads of <code>count * sizeOf(T)</code> bytes.
+- <code>dst</code> must be valid for writes of <code>count * sizeOf(T)</code> bytes.
+- Both pointers must be properly aligned for <code>T</code>.
+- If <code>T</code> is not <code>Copy</code>, using the original values after copying may cause double-drops
+  unless ownership is carefully transferred.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-copyNonOverlapping-3940">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>copyNonOverlapping</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-copyNonOverlapping-3940" aria-label="Link to copyNonOverlapping">#</a></h2><a class="src-link" href="src/std_core_mem.html#L138-L149" title="Jump to source (L138)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-fn">copyNonOverlapping</span> :: <span class="tok-kw">fn</span>(dst: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">$T</span>), src: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">T</span>), count: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Copies <code>count</code> elements of type <code>T</code> from <code>src</code> to <code>dst</code>, assuming the two memory regions do not overlap.</p>
+<p>Lowers to <code>llvm.intr.memcpy</code>, which allows stronger alias optimizations than <a href="#fn-copy-3939"><code>copy</code></a>. Returns immediately without touching memory when <code>count == 0</code> or <code>sizeOf(T) == 0</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>- <code>src</code> must be valid for reads of <code>count * sizeOf(T)</code> bytes.
+- <code>dst</code> must be valid for writes of <code>count * sizeOf(T)</code> bytes.
+- Both pointers must be properly aligned for <code>T</code>.
+- The <code>[src, src + count)</code> and <code>[dst, dst + count)</code> ranges must <strong>not</strong> overlap.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-writeBytes-3941">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>writeBytes</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-writeBytes-3941" aria-label="Link to writeBytes">#</a></h2><a class="src-link" href="src/std_core_mem.html#L160-L171" title="Jump to source (L160)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-fn">writeBytes</span> :: <span class="tok-kw">fn</span>(dst: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">$T</span>), val: <span class="tok-type">u8</span>, count: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sets <code>count * sizeOf(T)</code> contiguous bytes starting at <code>dst</code> to <code>val</code>.</p>
+<p>Lowers to <code>llvm.intr.memset</code>. Returns immediately without touching memory when <code>count == 0</code> or <code>sizeOf(T) == 0</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>- <code>dst</code> must be valid for writes of <code>count * sizeOf(T)</code> bytes and properly aligned for <code>T</code>.
+- Writing arbitrary repeated bytes does not necessarily produce a valid value of <code>T</code>
+  (e.g., <code>bool</code>, <code>char</code>, <code>NonZero</code>, <code>Ptr</code>, or enums with niches).</p></div>
+  </div>
+</section>
+<section class="item" id="fn-zeroBytes-3942">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>zeroBytes</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-zeroBytes-3942" aria-label="Link to zeroBytes">#</a></h2><a class="src-link" href="src/std_core_mem.html#L180-L182" title="Jump to source (L180)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-fn">zeroBytes</span> :: <span class="tok-kw">fn</span>(dst: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">$T</span>), count: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sets <code>count * sizeOf(T)</code> contiguous bytes starting at <code>dst</code> to <code>0</code>.</p>
+<p>Convenience wrapper around <a href="#fn-writeBytes-3941"><code>writeBytes</code></a> with <code>val = 0</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>- <code>dst</code> must be valid for writes of <code>count * sizeOf(T)</code> bytes and properly aligned for <code>T</code>.
+- All-zero bytes must be a valid bit pattern before reading the memory as <code>T</code>.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-fillBytes-3943">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>fillBytes</code><a class="anchor-link" href="#fn-fillBytes-3943" aria-label="Link to fillBytes">#</a></h2><a class="src-link" href="src/std_core_mem.html#L196-L199" title="Jump to source (L196)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fillBytes</span> :: <span class="tok-kw">fn</span>(dst: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>), val: <span class="tok-type">u8</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Fills every byte in <code>dst</code> with <code>val</code> (safe wrapper over <a href="#fn-writeBytes-3941"><code>writeBytes</code></a>).</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">mem</span> :: <span class="tok-kw">use</span> std.core.mem
+<span class="tok-kw">use</span> std.core.slice.{ <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a> }
+buf: [<span class="tok-num">4</span>]<span class="tok-type">u8</span> = [<span class="tok-num">0</span>, <span class="tok-num">0</span>, <span class="tok-num">0</span>, <span class="tok-num">0</span>]
+sl: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>) = buf
+mem.fillBytes(<span class="tok-kw">inout</span> sl, <span class="tok-num">0xAAu8</span>)
+assert(buf[<span class="tok-num">0</span>] == <span class="tok-num">0xAAu8</span> &amp;&amp; buf[<span class="tok-num">3</span>] == <span class="tok-num">0xAAu8</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-memmove-3944">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>memmove</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-memmove-3944" aria-label="Link to memmove">#</a></h2><a class="src-link" href="src/std_core_mem.html#L214-L220" title="Jump to source (L214)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@contract</span>(may_overlap(dst, src))
+<span class="tok-fn">memmove</span> :: <span class="tok-kw">fn</span>(dst: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), src: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Copies all bytes from <code>src</code> into <code>dst</code> (<code>llvm.intr.memcpy</code>).</p>
+<p>The two cannot overlap: <code>dst</code> is borrowed exclusively for the call. To move bytes within one slice use <a href="std_core_slice.struct.Slice.html#fn-copyWithin-4649"><code>Slice.copyWithin</code></a>.</p>
+<p>Traps if <code>dst.len() != src.len()</code>. Copies <code>src</code> into <code>dst</code> where the two slices may overlap (the bytes are moved as if through a temporary).</p>
+<p>Unlike <a href="#fn-copyBytes-3946"><code>copyBytes</code></a>, which borrows <code>dst</code> exclusively and so can never alias <code>src</code>, the contract <code>may_overlap(dst, src)</code> lets a caller pass views of the same memory. Traps if <code>dst.len() != src.len()</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>Both slices must be valid for their length. Nothing else may be using the memory at the same time.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-copyBytes-3946">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>copyBytes</code><a class="anchor-link" href="#fn-copyBytes-3946" aria-label="Link to copyBytes">#</a></h2><a class="src-link" href="src/std_core_mem.html#L222-L226" title="Jump to source (L222)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">copyBytes</span> :: <span class="tok-kw">fn</span>(dst: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>), src: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item" id="fn-alignDown-3968">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>alignDown</code><a class="anchor-link" href="#fn-alignDown-3968" aria-label="Link to alignDown">#</a></h2><a class="src-link" href="src/std_core_mem.html#L368-L369" title="Jump to source (L368)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">alignDown</span> :: <span class="tok-kw">fn</span>(addr: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, align: <a class="tok-type tok-link" href="std_core_mem.struct.Align.html">Align</a>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Rounds <code>addr</code> down to the nearest multiple of <code>align</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-alignUp-3969">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>alignUp</code><a class="anchor-link" href="#fn-alignUp-3969" aria-label="Link to alignUp">#</a></h2><a class="src-link" href="src/std_core_mem.html#L372-L379" title="Jump to source (L372)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">alignUp</span> :: <span class="tok-kw">fn</span>(addr: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, align: <a class="tok-type tok-link" href="std_core_mem.struct.Align.html">Align</a>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Rounds <code>addr</code> up to the nearest multiple of <code>align</code>, returning <code>.none</code> on overflow.</p>
+  </div>
+</section>
+<section class="item" id="fn-alignUpUnchecked-3970">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>alignUpUnchecked</code><a class="anchor-link" href="#fn-alignUpUnchecked-3970" aria-label="Link to alignUpUnchecked">#</a></h2><a class="src-link" href="src/std_core_mem.html#L382-L386" title="Jump to source (L382)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">alignUpUnchecked</span> :: <span class="tok-kw">fn</span>(addr: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, align: <a class="tok-type tok-link" href="std_core_mem.struct.Align.html">Align</a>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Rounds <code>addr</code> up to the nearest multiple of <code>align</code> without checking for overflow.</p>
+  </div>
+</section>
+<section class="item" id="fn-isAligned-3971">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>isAligned</code><a class="anchor-link" href="#fn-isAligned-3971" aria-label="Link to isAligned">#</a></h2><a class="src-link" href="src/std_core_mem.html#L389-L390" title="Jump to source (L389)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isAligned</span> :: <span class="tok-kw">fn</span>(addr: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, align: <a class="tok-type tok-link" href="std_core_mem.struct.Align.html">Align</a>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if <code>addr</code> is an exact multiple of <code>align</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-paddingFor-3972">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>paddingFor</code><a class="anchor-link" href="#fn-paddingFor-3972" aria-label="Link to paddingFor">#</a></h2><a class="src-link" href="src/std_core_mem.html#L394-L395" title="Jump to source (L394)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">paddingFor</span> :: <span class="tok-kw">fn</span>(offset: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, align: <a class="tok-type tok-link" href="std_core_mem.struct.Align.html">Align</a>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the number of padding bytes (<code>0 .. align.bytes()</code>) needed after <code>offset</code> to reach the next multiple of <code>align</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-fill-3993">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>fill</code><a class="anchor-link" href="#fn-fill-3993" aria-label="Link to fill">#</a></h2><a class="src-link" href="src/std_core_mem.html#L564-L578" title="Jump to source (L564)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@borrows</span>(dst)
+<span class="tok-fn">fill</span> :: <span class="tok-kw">fn</span>(dst: <span class="tok-kw">out</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), val: <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>) <span class="tok-kw">where</span> isCopy(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Initializes every element of <code>out</code> slice <code>dst</code> with <code>val</code> and returns the initialized slice.</p>
+  </div>
+</section>
+<section class="item" id="fn-copyInto-3994">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>copyInto</code><a class="anchor-link" href="#fn-copyInto-3994" aria-label="Link to copyInto">#</a></h2><a class="src-link" href="src/std_core_mem.html#L583-L590" title="Jump to source (L583)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@borrows</span>(dst)
+<span class="tok-fn">copyInto</span> :: <span class="tok-kw">fn</span>(dst: <span class="tok-kw">out</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>), src: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>)) -&gt; <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>) <span class="tok-kw">where</span> isCopy(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Copies all elements from <code>src</code> into the prefix of <code>out</code> slice <code>dst</code> and returns the initialized prefix.</p>
+<p>Traps if <code>src.len() &gt; dst.len()</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-eqBytes-3998">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>eqBytes</code> <span class="badge" data-badge="pure">pure</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-eqBytes-3998" aria-label="Link to eqBytes">#</a></h2><a class="src-link" href="src/std_core_mem.html#L627-L722" title="Jump to source (L627)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@pure</span>
+<span class="tok-fn">eqBytes</span> :: <span class="tok-kw">fn</span>(a: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>), b: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if byte slices <code>a</code> and <code>b</code> have identical lengths and byte contents.</p>
+<p>Uses 4x-unrolled <a href="std_core_compiler.html#fn-NativeSimd-2381"><code>NativeSimd</code></a><code>(u8)</code> XOR-OR probing for long slices, 128-bit <code>u8x16</code> for medium slices on wide-SIMD targets, and unaligned overlapping word loads for short slices.</p>
+  </div>
+</section>
+<section class="item" id="fn-cmpBytes-3999">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>cmpBytes</code> <span class="badge" data-badge="pure">pure</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-cmpBytes-3999" aria-label="Link to cmpBytes">#</a></h2><a class="src-link" href="src/std_core_mem.html#L729-L893" title="Jump to source (L729)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@pure</span>
+<span class="tok-fn">cmpBytes</span> :: <span class="tok-kw">fn</span>(a: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>), b: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)) -&gt; <span class="tok-type">Ordering</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Lexicographically compares byte slices <code>a</code> and <code>b</code> by unsigned byte value.</p>
+<p>Uses 4x-unrolled <a href="std_core_compiler.html#fn-NativeSimd-2381"><code>NativeSimd</code></a><code>(u8)</code> probing for long slices, 128-bit <code>u8x16</code> for medium slices on wide-SIMD targets, and big-endian unaligned word comparisons (<code>fromBe</code>) for short slices, breaking ties by slice length.</p>
+  </div>
+</section>
+<section class="item" id="fn-findByte-4000">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>findByte</code> <span class="badge" data-badge="pure">pure</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-findByte-4000" aria-label="Link to findByte">#</a></h2><a class="src-link" href="src/std_core_mem.html#L899-L1009" title="Jump to source (L899)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@pure</span>
+<span class="tok-fn">findByte</span> :: <span class="tok-kw">fn</span>(haystack: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>), needle: <span class="tok-type">u8</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the index of the first occurrence of <code>needle</code> in <code>haystack</code>, or <code>.none</code>.</p>
+<p>Uses 4x-unrolled <a href="std_core_compiler.html#fn-NativeSimd-2381"><code>NativeSimd</code></a><code>(u8)</code> XOR-min probing for long slices, 128-bit <code>u8x16</code> for medium slices on wide-SIMD targets, and branchless SWAR word probing for 4..15 byte slices.</p>
+  </div>
+</section>
+<section class="item" id="fn-findNotByte-4001">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>findNotByte</code> <span class="badge" data-badge="pure">pure</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-findNotByte-4001" aria-label="Link to findNotByte">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1016-L1115" title="Jump to source (L1016)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@pure</span>
+<span class="tok-fn">findNotByte</span> :: <span class="tok-kw">fn</span>(haystack: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>), byte: <span class="tok-type">u8</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the index of the first byte in <code>haystack</code> not equal to <code>byte</code>, or <code>.none</code> if every byte equals <code>byte</code>.</p>
+<p>Uses 4x-unrolled <a href="std_core_compiler.html#fn-NativeSimd-2381"><code>NativeSimd</code></a><code>(u8)</code> XOR-OR probing for long slices, 128-bit <code>u8x16</code> for medium slices on wide-SIMD targets, and unaligned word probing for short slices.</p>
+  </div>
+</section>
+<section class="item" id="fn-rfindByte-4002">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>rfindByte</code> <span class="badge" data-badge="pure">pure</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-rfindByte-4002" aria-label="Link to rfindByte">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1122-L1232" title="Jump to source (L1122)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@pure</span>
+<span class="tok-fn">rfindByte</span> :: <span class="tok-kw">fn</span>(haystack: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>), needle: <span class="tok-type">u8</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the index of the last occurrence of <code>needle</code> in <code>haystack</code>, or <code>.none</code>.</p>
+<p>Scans backwards using 4x-unrolled <a href="std_core_compiler.html#fn-NativeSimd-2381"><code>NativeSimd</code></a><code>(u8)</code> probing (<code>lastSet()</code>) for long slices, 128-bit <code>u8x16</code> for medium slices on wide-SIMD targets, and borrow-free reversed SWAR word probing for 4..15 byte slices.</p>
+  </div>
+</section>
+<section class="item" id="fn-countByte-4003">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>countByte</code> <span class="badge" data-badge="pure">pure</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-countByte-4003" aria-label="Link to countByte">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1238-L1293" title="Jump to source (L1238)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@pure</span>
+<span class="tok-fn">countByte</span> :: <span class="tok-kw">fn</span>(haystack: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>), needle: <span class="tok-type">u8</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Counts the total number of occurrences of <code>needle</code> in <code>haystack</code>.</p>
+<p>Uses batched 4x-unrolled <a href="std_core_compiler.html#fn-NativeSimd-2381"><code>NativeSimd</code></a><code>(u8)</code> lane accumulators (reducing once per <code>252 * 4 * W</code> bytes) followed by a single-vector and scalar tail.</p>
+  </div>
+</section>
+<section class="item" id="fn-swap-4004">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>swap</code><a class="anchor-link" href="#fn-swap-4004" aria-label="Link to swap">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1310-L1329" title="Jump to source (L1310)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">swap</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> a: <span class="tok-type">$T</span>, <span class="tok-kw">inout</span> b: <span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Swaps the values stored in <code>a</code> and <code>b</code> in place.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">mem</span> :: <span class="tok-kw">use</span> std.core.mem
+x := <span class="tok-num">10</span>
+y := <span class="tok-num">20</span>
+mem.swap(<span class="tok-kw">inout</span> x, <span class="tok-kw">inout</span> y)
+assert(x == <span class="tok-num">20</span> &amp;&amp; y == <span class="tok-num">10</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-replace-4005">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>replace</code><a class="anchor-link" href="#fn-replace-4005" aria-label="Link to replace">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1341-L1356" title="Jump to source (L1341)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">replace</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> dst: <span class="tok-type">$T</span>, src: <span class="tok-kw">move</span> <span class="tok-type">T</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Replaces the value at <code>dst</code> with <code>src</code>, returning the previous value.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">mem</span> :: <span class="tok-kw">use</span> std.core.mem
+x := <span class="tok-num">42</span>
+prev := mem.replace(<span class="tok-kw">inout</span> x, <span class="tok-num">99</span>)
+assert(prev == <span class="tok-num">42</span> &amp;&amp; x == <span class="tok-num">99</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-zeroed-4006">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>zeroed</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-zeroed-4006" aria-label="Link to zeroed">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1372-L1383" title="Jump to source (L1372)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-fn">zeroed</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a value of type <code>T</code> whose memory representation is all zero bytes.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>An all-zero bit pattern must be a valid value of <code>T</code> (e.g., integers, floats,
+<code>bool</code>, arrays/structs of zero-valid fields — never <code>Ptr</code>, <code>NonZero</code>, or enums
+whose zero bit pattern is an invalid discriminant/niche).</p></div>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">mem</span> :: <span class="tok-kw">use</span> std.core.mem
+z := <span class="tok-kw">unsafe</span> { mem.zeroed(<span class="tok-type">u64</span>) }
+assert(z == <span class="tok-num">0u64</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-transmute-4007">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>transmute</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-transmute-4007" aria-label="Link to transmute">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1398-L1412" title="Jump to source (L1398)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-fn">transmute</span> :: <span class="tok-kw">fn</span>(val: <span class="tok-kw">move</span> <span class="tok-type">$T</span>, <span class="tok-type">$U</span>: <span class="tok-kw">type</span>) -&gt; <span class="tok-type">U</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reinterprets the raw bits of <code>val</code> (of type <code>T</code>) as a value of type <code>U</code> with identical size.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>The bit representation of <code>val</code> must be a valid value of <code>U</code>. Both types must
+have identical non-zero byte sizes.</p></div>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">mem</span> :: <span class="tok-kw">use</span> std.core.mem
+bits := <span class="tok-kw">unsafe</span> { mem.transmute(<span class="tok-num">1</span>.<span class="tok-num">0f32</span>, <span class="tok-type">u32</span>) }
+assert(bits == <span class="tok-num">0x3F80_0000u32</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-drop-4008">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>drop</code><a class="anchor-link" href="#fn-drop-4008" aria-label="Link to drop">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1423-L1424" title="Jump to source (L1423)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">drop</span> :: <span class="tok-kw">fn</span>(val: <span class="tok-kw">move</span> <span class="tok-type">$T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Consumes <code>val</code> and runs its destructor immediately.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">mem</span> :: <span class="tok-kw">use</span> std.core.mem
+x := <span class="tok-num">42</span>
+mem.drop(<span class="tok-kw">move</span> x)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-dropFn-4009">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>dropFn</code><a class="anchor-link" href="#fn-dropFn-4009" aria-label="Link to dropFn">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1428-L1429" title="Jump to source (L1428)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">dropFn</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-kw">fn</span>.thin(_: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>)) -&gt; ())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The function that drops a <code>T</code> through a pointer to it, for a container that holds values by address; <code>.none</code> when a <code>T</code> has nothing to drop.</p>
+  </div>
+</section>
+<section class="item" id="fn-forget-4010">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>forget</code><a class="anchor-link" href="#fn-forget-4010" aria-label="Link to forget">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1440-L1442" title="Jump to source (L1440)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">forget</span> :: <span class="tok-kw">fn</span>(val: <span class="tok-kw">move</span> <span class="tok-type">$T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Consumes <code>val</code> without running its <code>@drop</code> destructor (e.g. when transferring raw ownership).</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">mem</span> :: <span class="tok-kw">use</span> std.core.mem
+x := <span class="tok-num">42</span>
+mem.forget(<span class="tok-kw">move</span> x)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-zeroInit-4011">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>zeroInit</code><a class="anchor-link" href="#fn-zeroInit-4011" aria-label="Link to zeroInit">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1455-L1456" title="Jump to source (L1455)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">zeroInit</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <span class="tok-type">T</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="#fn-ZeroValid-3936">ZeroValid</a>(<span class="tok-type">T</span>) &amp;&amp; sizeOf(<span class="tok-type">T</span>) &gt; <span class="tok-num">0</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Safely returns an all-zero value of <code>T</code> when <a href="#fn-ZeroValid-3936"><code>ZeroValid</code></a><code>(T)</code> holds.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">mem</span> :: <span class="tok-kw">use</span> std.core.mem
+<span class="tok-kw">use</span> std.core.option.{ <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a> }
+<span class="tok-kw">use</span> std.core.ptr.{ <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a> }
+assert(mem.zeroInit(<span class="tok-type">u64</span>) == <span class="tok-num">0u64</span>)
+assert(mem.zeroInit(<a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">i32</span>))) <span class="tok-kw">is</span> .none)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-bitCast-4012">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>bitCast</code><a class="anchor-link" href="#fn-bitCast-4012" aria-label="Link to bitCast">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1468-L1474" title="Jump to source (L1468)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">bitCast</span> :: <span class="tok-kw">fn</span>(
+    val: <span class="tok-kw">move</span> <span class="tok-type">$T</span>,
+    <span class="tok-type">$U</span>: <span class="tok-kw">type</span>,
+) -&gt; <span class="tok-type">U</span> <span class="tok-kw">where</span> sizeOf(<span class="tok-type">T</span>) == sizeOf(<span class="tok-type">U</span>) &amp;&amp; sizeOf(<span class="tok-type">T</span>) &gt; <span class="tok-num">0</span> &amp;&amp; <a class="tok-type tok-link" href="#fn-AllBitPatternsValid-3938">AllBitPatternsValid</a>(<span class="tok-type">U</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Safely reinterprets the raw bits of <code>val</code> as type <code>U</code> when both types have identical non-zero byte sizes and <a href="#fn-AllBitPatternsValid-3938"><code>AllBitPatternsValid</code></a><code>(U)</code> holds.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">mem</span> :: <span class="tok-kw">use</span> std.core.mem
+assert(mem.bitCast(<span class="tok-num">1</span>.<span class="tok-num">0f32</span>, <span class="tok-type">u32</span>) == <span class="tok-num">0x3F80_0000u32</span>)
+assert(mem.bitCast(<span class="tok-num">0x3F80_0000u32</span>, <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) == <span class="tok-num">1</span>.<span class="tok-num">0f32</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-toBytes-4013">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>toBytes</code><a class="anchor-link" href="#fn-toBytes-4013" aria-label="Link to toBytes">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1485-L1488" title="Jump to source (L1485)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toBytes</span> :: <span class="tok-kw">fn</span>(val: <span class="tok-kw">in</span> <span class="tok-type">$T</span>) -&gt; <a class="tok-type tok-link" href="std_core_array.struct.FixedArray.html">FixedArray</a>(<span class="tok-type">u8</span>, sizeOf(<span class="tok-type">T</span>)) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="#fn-NoPadding-3937">NoPadding</a>(<span class="tok-type">T</span>) &amp;&amp; sizeOf(<span class="tok-type">T</span>) &gt; <span class="tok-num">0</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Safely copies <code>val</code> into an owned fixed byte array (<code>[sizeOf(T)]u8</code>) when <a href="#fn-NoPadding-3937"><code>NoPadding</code></a><code>(T)</code> holds.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">mem</span> :: <span class="tok-kw">use</span> std.core.mem
+bytes := mem.toBytes(<span class="tok-num">0x0102u16</span>.toLe())
+assert(bytes[<span class="tok-num">0</span>] == <span class="tok-num">0x02u8</span> &amp;&amp; bytes[<span class="tok-num">1</span>] == <span class="tok-num">0x01u8</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-fromBytes-4014">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>fromBytes</code><a class="anchor-link" href="#fn-fromBytes-4014" aria-label="Link to fromBytes">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1500-L1509" title="Jump to source (L1500)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromBytes</span> :: <span class="tok-kw">fn</span>(
+    bytes: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>),
+    <span class="tok-type">$T</span>: <span class="tok-kw">type</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="#fn-AllBitPatternsValid-3938">AllBitPatternsValid</a>(<span class="tok-type">T</span>) &amp;&amp; sizeOf(<span class="tok-type">T</span>) &gt; <span class="tok-num">0</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Safely decodes a value of <code>T</code> from the prefix of <code>bytes</code> (unaligned read) when <a href="#fn-AllBitPatternsValid-3938"><code>AllBitPatternsValid</code></a><code>(T)</code> holds, returning <code>.none</code> if <code>bytes.len() &lt; sizeOf(T)</code>.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">mem</span> :: <span class="tok-kw">use</span> std.core.mem
+raw := [<span class="tok-num">0x02u8</span>, <span class="tok-num">0x01u8</span>, <span class="tok-num">0xFFu8</span>]
+assert(mem.fromBytes(raw, <span class="tok-type">u16</span>) <span class="tok-kw">is</span> .some(v) &amp;&amp; <span class="tok-type">u16</span>.fromLe(v) == <span class="tok-num">0x0102u16</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-fromBytesExact-4015">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>fromBytesExact</code><a class="anchor-link" href="#fn-fromBytesExact-4015" aria-label="Link to fromBytesExact">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1513-L1522" title="Jump to source (L1513)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromBytesExact</span> :: <span class="tok-kw">fn</span>(
+    bytes: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>),
+    <span class="tok-type">$T</span>: <span class="tok-kw">type</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="#fn-AllBitPatternsValid-3938">AllBitPatternsValid</a>(<span class="tok-type">T</span>) &amp;&amp; sizeOf(<span class="tok-type">T</span>) &gt; <span class="tok-num">0</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Safely decodes a value of <code>T</code> from <code>bytes</code> when <code>bytes.len() == sizeOf(T)</code> and <a href="#fn-AllBitPatternsValid-3938"><code>AllBitPatternsValid</code></a><code>(T)</code> holds, returning <code>.none</code> if the length differs.</p>
+  </div>
+</section>
+<section class="item" id="fn-sliceAsBytes-4016">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>sliceAsBytes</code><a class="anchor-link" href="#fn-sliceAsBytes-4016" aria-label="Link to sliceAsBytes">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1525-L1526" title="Jump to source (L1525)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sliceAsBytes</span> :: <span class="tok-kw">fn</span>(s: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>)) -&gt; <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="#fn-NoPadding-3937">NoPadding</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Safely reinterprets a slice of <code>T</code> as raw bytes when <a href="#fn-NoPadding-3937"><code>NoPadding</code></a><code>(T)</code> holds.</p>
+  </div>
+</section>
+<section class="item" id="fn-sliceFromBytes-4017">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>sliceFromBytes</code><a class="anchor-link" href="#fn-sliceFromBytes-4017" aria-label="Link to sliceFromBytes">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1531-L1549" title="Jump to source (L1531)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sliceFromBytes</span> :: <span class="tok-kw">fn</span>(
+    bytes: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>),
+    <span class="tok-type">$T</span>: <span class="tok-kw">type</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>)) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="#fn-AllBitPatternsValid-3938">AllBitPatternsValid</a>(<span class="tok-type">T</span>) &amp;&amp; sizeOf(<span class="tok-type">T</span>) &gt; <span class="tok-num">0</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Safely reinterprets a byte slice as a <code>Slice(T)</code> when <a href="#fn-AllBitPatternsValid-3938"><code>AllBitPatternsValid</code></a><code>(T)</code> holds, returning <code>.none</code> if <code>bytes</code> is not aligned to <code>Align.of(T)</code> or its length is not a multiple of <code>sizeOf(T)</code>.</p>
+  </div>
+</section>
+<section class="item" id="fn-volatileRead-4018">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>volatileRead</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-volatileRead-4018" aria-label="Link to volatileRead">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1560-L1567" title="Jump to source (L1560)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-fn">volatileRead</span> :: <span class="tok-kw">fn</span>(ptr: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">$T</span>)) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Performs a volatile read of <code>T</code> from <code>ptr</code> (cannot be reordered, merged, or eliminated).</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>ptr</code> must be valid for reads of <code>sizeOf(T)</code> bytes, properly aligned for <code>T</code>, and point
+to a valid initialized value of <code>T</code>.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-volatileWrite-4019">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>volatileWrite</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-volatileWrite-4019" aria-label="Link to volatileWrite">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1573-L1579" title="Jump to source (L1573)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-fn">volatileWrite</span> :: <span class="tok-kw">fn</span>(ptr: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">$T</span>), val: <span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Performs a volatile write of <code>val</code> to <code>ptr</code> (cannot be reordered, merged, or eliminated).</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>ptr</code> must be valid for writes of <code>sizeOf(T)</code> bytes and properly aligned for <code>T</code>.</p></div>
+  </div>
+</section>
+<section class="item" id="fn-secureZeroBytes-4020">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>secureZeroBytes</code><a class="anchor-link" href="#fn-secureZeroBytes-4020" aria-label="Link to secureZeroBytes">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1592-L1604" title="Jump to source (L1592)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">secureZeroBytes</span> :: <span class="tok-kw">fn</span>(dst: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Overwrites every byte in <code>dst</code> with <code>0u8</code> using a volatile <code>memset</code> that the optimizer is forbidden from dead-store eliminating (suitable for scrubbing cryptographic keys and secrets).</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">mem</span> :: <span class="tok-kw">use</span> std.core.mem
+secret := [<span class="tok-num">0xAAu8</span>, <span class="tok-num">0xBBu8</span>, <span class="tok-num">0xCCu8</span>, <span class="tok-num">0xDDu8</span>]
+mem.secureZeroBytes(<span class="tok-kw">inout</span> secret)
+assert(secret[<span class="tok-num">0</span>] == <span class="tok-num">0u8</span> &amp;&amp; secret[<span class="tok-num">3</span>] == <span class="tok-num">0u8</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-eqBytesConstTime-4021">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>eqBytesConstTime</code><a class="anchor-link" href="#fn-eqBytesConstTime-4021" aria-label="Link to eqBytesConstTime">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1618-L1632" title="Jump to source (L1618)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">eqBytesConstTime</span> :: <span class="tok-kw">fn</span>(a: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>), b: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constant-time byte-slice equality (no early exit or data-dependent branches on byte contents).</p>
+<p>Returns <code>false</code> immediately only when <code>a.len() != b.len()</code>. Suitable for comparing MACs, hashes, authentication tags, and secrets without timing side channels.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">mem</span> :: <span class="tok-kw">use</span> std.core.mem
+assert(mem.eqBytesConstTime(<span class="tok-str">&quot;secret&quot;</span>.asBytes(), <span class="tok-str">&quot;secret&quot;</span>.asBytes()))
+assert(!mem.eqBytesConstTime(<span class="tok-str">&quot;secret&quot;</span>.asBytes(), <span class="tok-str">&quot;secreT&quot;</span>.asBytes()))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-blackBox-4022">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>blackBox</code><a class="anchor-link" href="#fn-blackBox-4022" aria-label="Link to blackBox">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1643-L1655" title="Jump to source (L1643)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">blackBox</span> :: <span class="tok-kw">fn</span>(val: <span class="tok-type">$T</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Identity function that prevents the optimizer from constant-folding, forwarding, or eliminating computations producing <code>val</code> (useful for microbenchmarks and timing-resistant checks).</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-fn">mem</span> :: <span class="tok-kw">use</span> std.core.mem
+assert(mem.blackBox(<span class="tok-num">42</span>) == <span class="tok-num">42</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-prefetchRead-4025">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>prefetchRead</code><a class="anchor-link" href="#fn-prefetchRead-4025" aria-label="Link to prefetchRead">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1687-L1692" title="Jump to source (L1687)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">prefetchRead</span> :: <span class="tok-kw">fn</span>(
+    ptr: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">$T</span>),
+    <span class="tok-type">$locality</span>: <a class="tok-type tok-link" href="std_core_mem.enum.Locality.html">Locality</a> = .high,
+    <span class="tok-type">$cacheType</span>: <a class="tok-type tok-link" href="std_core_mem.enum.CacheType.html">CacheType</a> = .dcache,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Issues a non-faulting hardware cache prefetch hint for reading <code>ptr</code>. <code>locality</code> and <code>cacheType</code> are part of the instruction, so they are known while compiling.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-text">mem.prefetchRead(p)                     // into the data cache, to stay
+mem.prefetchRead(p, .none)              // read once
+mem.prefetchRead(code, .high, .icache)  // instructions about to run</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  </div>
+</section>
+<section class="item" id="fn-prefetchWrite-4026">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>prefetchWrite</code><a class="anchor-link" href="#fn-prefetchWrite-4026" aria-label="Link to prefetchWrite">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1696-L1701" title="Jump to source (L1696)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">prefetchWrite</span> :: <span class="tok-kw">fn</span>(ptr: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">$T</span>), <span class="tok-type">$locality</span>: <a class="tok-type tok-link" href="std_core_mem.enum.Locality.html">Locality</a> = .high)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Issues a non-faulting hardware cache prefetch hint for writing <code>ptr</code> into the data cache. <code>locality</code> is known while compiling, as in <a href="#fn-prefetchRead-4025"><code>prefetchRead</code></a>.</p>
+  </div>
+</section>
+<section class="item" id="fn-findByte2-4027">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>findByte2</code> <span class="badge" data-badge="pure">pure</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-findByte2-4027" aria-label="Link to findByte2">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1711-L1836" title="Jump to source (L1711)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@pure</span>
+<span class="tok-fn">findByte2</span> :: <span class="tok-kw">fn</span>(haystack: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>), b0: <span class="tok-type">u8</span>, b1: <span class="tok-type">u8</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the index of the first occurrence of either <code>b0</code> or <code>b1</code> in <code>haystack</code>, or <code>.none</code>.</p>
+<p>Uses 4x-unrolled <a href="std_core_compiler.html#fn-NativeSimd-2381"><code>NativeSimd</code></a><code>(u8)</code> probing for long slices, 128-bit <code>u8x16</code> for medium slices on wide-SIMD targets, and branchless SWAR word probing for 4..15 byte slices.</p>
+  </div>
+</section>
+<section class="item" id="fn-findByte3-4028">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>findByte3</code> <span class="badge" data-badge="pure">pure</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-findByte3-4028" aria-label="Link to findByte3">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1842-L1969" title="Jump to source (L1842)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@pure</span>
+<span class="tok-fn">findByte3</span> :: <span class="tok-kw">fn</span>(haystack: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>), b0: <span class="tok-type">u8</span>, b1: <span class="tok-type">u8</span>, b2: <span class="tok-type">u8</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the index of the first occurrence of <code>b0</code>, <code>b1</code>, or <code>b2</code> in <code>haystack</code>, or <code>.none</code>.</p>
+<p>Uses 4x-unrolled <a href="std_core_compiler.html#fn-NativeSimd-2381"><code>NativeSimd</code></a><code>(u8)</code> probing for long slices, 128-bit <code>u8x16</code> for medium slices on wide-SIMD targets, and branchless SWAR word probing for 4..15 byte slices.</p>
+  </div>
+</section>
+<section class="item" id="fn-findBytes-4029">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>findBytes</code> <span class="badge" data-badge="pure">pure</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-findBytes-4029" aria-label="Link to findBytes">#</a></h2><a class="src-link" href="src/std_core_mem.html#L1976-L2073" title="Jump to source (L1976)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@pure</span>
+<span class="tok-fn">findBytes</span> :: <span class="tok-kw">fn</span>(haystack: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>), needle: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the starting index of the first occurrence of <code>needle</code> in <code>haystack</code>, or <code>.none</code>.</p>
+<p>An empty <code>needle</code> always matches at index <code>0</code>. For needles of length <code>&gt;= 2</code>, uses 2x-unrolled <a href="std_core_compiler.html#fn-NativeSimd-2381"><code>NativeSimd</code></a><code>(u8)</code> first-and-last byte prefiltering before verifying interior bytes with <a href="#fn-eqBytes-3998"><code>eqBytes</code></a>.</p>
+  </div>
+</section>
+<section class="item" id="fn-rfindBytes-4030">
+  <div class="item-head"><h2><span class="kind" data-kind="fn">fn</span><code>rfindBytes</code> <span class="badge" data-badge="pure">pure</span> <span class="badge" data-badge="noexit">noexit</span><a class="anchor-link" href="#fn-rfindBytes-4030" aria-label="Link to rfindBytes">#</a></h2><a class="src-link" href="src/std_core_mem.html#L2080-L2177" title="Jump to source (L2080)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@pure</span>
+<span class="tok-fn">rfindBytes</span> :: <span class="tok-kw">fn</span>(haystack: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>), needle: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the starting index of the last occurrence of <code>needle</code> in <code>haystack</code>, or <code>.none</code>.</p>
+<p>An empty <code>needle</code> always matches at index <code>haystack.len()</code>. For needles of length <code>&gt;= 2</code>, scans backwards using 2x-unrolled <a href="std_core_compiler.html#fn-NativeSimd-2381"><code>NativeSimd</code></a><code>(u8)</code> first-and-last byte prefiltering before verifying interior bytes with <a href="#fn-eqBytes-3998"><code>eqBytes</code></a>.</p>
+  </div>
+</section>
+
+      </article>
+      <nav class="prev-next" aria-label="Module pagination">
+  <a class="pager-card" href="std_core_math.html"><span class="pager-dir">← Previous</span><span class="pager-label">std.core.math</span></a>
+  <a class="pager-card is-next" href="std_core_meta.html"><span class="pager-dir">Next →</span><span class="pager-label">std.core.meta</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#sec-structs">Structs</a></li>
+    <li><a class="toc-link" href="#sec-enums">Enums</a></li>
+    <li><a class="toc-link" href="#sec-functions">Functions</a></li>
+    <li><a class="toc-link is-sub" href="#fn-sizeOf-3930">sizeOf</a></li>
+    <li><a class="toc-link is-sub" href="#fn-alignOf-3931">alignOf</a></li>
+    <li><a class="toc-link is-sub" href="#fn-strideOf-3932">strideOf</a></li>
+    <li><a class="toc-link is-sub" href="#fn-isZst-3933">isZst</a></li>
+    <li><a class="toc-link is-sub" href="#fn-isCopy-3934">isCopy</a></li>
+    <li><a class="toc-link is-sub" href="#fn-needsDrop-3935">needsDrop</a></li>
+    <li><a class="toc-link is-sub" href="#fn-ZeroValid-3936">ZeroValid</a></li>
+    <li><a class="toc-link is-sub" href="#fn-NoPadding-3937">NoPadding</a></li>
+    <li><a class="toc-link is-sub" href="#fn-AllBitPatternsValid-3938">AllBitPatternsValid</a></li>
+    <li><a class="toc-link is-sub" href="#fn-copy-3939">copy</a></li>
+    <li><a class="toc-link is-sub" href="#fn-copyNonOverlapping-3940">copyNonOverlapping</a></li>
+    <li><a class="toc-link is-sub" href="#fn-writeBytes-3941">writeBytes</a></li>
+    <li><a class="toc-link is-sub" href="#fn-zeroBytes-3942">zeroBytes</a></li>
+    <li><a class="toc-link is-sub" href="#fn-fillBytes-3943">fillBytes</a></li>
+    <li><a class="toc-link is-sub" href="#fn-memmove-3944">memmove</a></li>
+    <li><a class="toc-link is-sub" href="#fn-copyBytes-3946">copyBytes</a></li>
+    <li><a class="toc-link is-sub" href="#fn-alignDown-3968">alignDown</a></li>
+    <li><a class="toc-link is-sub" href="#fn-alignUp-3969">alignUp</a></li>
+    <li><a class="toc-link is-sub" href="#fn-alignUpUnchecked-3970">alignUpUnchecked</a></li>
+    <li><a class="toc-link is-sub" href="#fn-isAligned-3971">isAligned</a></li>
+    <li><a class="toc-link is-sub" href="#fn-paddingFor-3972">paddingFor</a></li>
+    <li><a class="toc-link is-sub" href="#fn-fill-3993">fill</a></li>
+    <li><a class="toc-link is-sub" href="#fn-copyInto-3994">copyInto</a></li>
+    <li><a class="toc-link is-sub" href="#fn-eqBytes-3998">eqBytes</a></li>
+    <li><a class="toc-link is-sub" href="#fn-cmpBytes-3999">cmpBytes</a></li>
+    <li><a class="toc-link is-sub" href="#fn-findByte-4000">findByte</a></li>
+    <li><a class="toc-link is-sub" href="#fn-findNotByte-4001">findNotByte</a></li>
+    <li><a class="toc-link is-sub" href="#fn-rfindByte-4002">rfindByte</a></li>
+    <li><a class="toc-link is-sub" href="#fn-countByte-4003">countByte</a></li>
+    <li><a class="toc-link is-sub" href="#fn-swap-4004">swap</a></li>
+    <li><a class="toc-link is-sub" href="#fn-replace-4005">replace</a></li>
+    <li><a class="toc-link is-sub" href="#fn-zeroed-4006">zeroed</a></li>
+    <li><a class="toc-link is-sub" href="#fn-transmute-4007">transmute</a></li>
+    <li><a class="toc-link is-sub" href="#fn-drop-4008">drop</a></li>
+    <li><a class="toc-link is-sub" href="#fn-dropFn-4009">dropFn</a></li>
+    <li><a class="toc-link is-sub" href="#fn-forget-4010">forget</a></li>
+    <li><a class="toc-link is-sub" href="#fn-zeroInit-4011">zeroInit</a></li>
+    <li><a class="toc-link is-sub" href="#fn-bitCast-4012">bitCast</a></li>
+    <li><a class="toc-link is-sub" href="#fn-toBytes-4013">toBytes</a></li>
+    <li><a class="toc-link is-sub" href="#fn-fromBytes-4014">fromBytes</a></li>
+    <li><a class="toc-link is-sub" href="#fn-fromBytesExact-4015">fromBytesExact</a></li>
+    <li><a class="toc-link is-sub" href="#fn-sliceAsBytes-4016">sliceAsBytes</a></li>
+    <li><a class="toc-link is-sub" href="#fn-sliceFromBytes-4017">sliceFromBytes</a></li>
+    <li><a class="toc-link is-sub" href="#fn-volatileRead-4018">volatileRead</a></li>
+    <li><a class="toc-link is-sub" href="#fn-volatileWrite-4019">volatileWrite</a></li>
+    <li><a class="toc-link is-sub" href="#fn-secureZeroBytes-4020">secureZeroBytes</a></li>
+    <li><a class="toc-link is-sub" href="#fn-eqBytesConstTime-4021">eqBytesConstTime</a></li>
+    <li><a class="toc-link is-sub" href="#fn-blackBox-4022">blackBox</a></li>
+    <li><a class="toc-link is-sub" href="#fn-prefetchRead-4025">prefetchRead</a></li>
+    <li><a class="toc-link is-sub" href="#fn-prefetchWrite-4026">prefetchWrite</a></li>
+    <li><a class="toc-link is-sub" href="#fn-findByte2-4027">findByte2</a></li>
+    <li><a class="toc-link is-sub" href="#fn-findByte3-4028">findByte3</a></li>
+    <li><a class="toc-link is-sub" href="#fn-findBytes-4029">findBytes</a></li>
+    <li><a class="toc-link is-sub" href="#fn-rfindBytes-4030">rfindBytes</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

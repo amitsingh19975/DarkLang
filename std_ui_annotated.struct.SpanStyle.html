@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.ui.annotated.SpanStyle — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_ui_annotated.html">ui.annotated</a><span class="crumb-sep">/</span><span class="crumb-current">SpanStyle</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_ui_annotated.html">← std.ui.annotated</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>SpanStyle</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">11</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-color"><span class="nav-link-name">color</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-background"><span class="nav-link-name">background</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-backgroundRadius"><span class="nav-link-name">backgroundRadius</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-fontSize"><span class="nav-link-name">fontSize</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-fontScale"><span class="nav-link-name">fontScale</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-weight"><span class="nav-link-name">weight</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-slant"><span class="nav-link-name">slant</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-underline"><span class="nav-link-name">underline</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-strikethrough"><span class="nav-link-name">strikethrough</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-letterSpacing"><span class="nav-link-name">letterSpacing</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-baselineShift"><span class="nav-link-name">baselineShift</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">10</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-merge-9492"><span class="nav-link-name">merge</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-bold-9493"><span class="nav-link-name">bold</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-semibold-9494"><span class="nav-link-name">semibold</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-italic-9495"><span class="nav-link-name">italic</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-colored-9496"><span class="nav-link-name">colored</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-highlighted-9497"><span class="nav-link-name">highlighted</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-underlined-9498"><span class="nav-link-name">underlined</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-struck-9499"><span class="nav-link-name">struck</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-superscript-9500"><span class="nav-link-name">superscript</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-subscript-9501"><span class="nav-link-name">subscript</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.ui.annotated</span><span class="nav-group-count">10</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link is-current" href="std_ui_annotated.struct.SpanStyle.html"><span class="nav-link-name">SpanStyle</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_annotated.struct.StyleRange.html"><span class="nav-link-name">StyleRange</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_annotated.struct.StringAnnotation.html"><span class="nav-link-name">StringAnnotation</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_annotated.struct.AnnotatedString.html"><span class="nav-link-name">AnnotatedString</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_annotated.struct.AnnotatedStringBuilder.html"><span class="nav-link-name">AnnotatedStringBuilder</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_annotated.html#fn-buildAnnotatedString-9533"><span class="nav-link-name">buildAnnotatedString</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_annotated.struct.StyledRun.html"><span class="nav-link-name">StyledRun</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_annotated.struct.AnnotatedLayout.html"><span class="nav-link-name">AnnotatedLayout</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_annotated.html#fn-layoutAnnotatedText-9540"><span class="nav-link-name">layoutAnnotatedText</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_annotated.html#fn-drawAnnotatedText-9541"><span class="nav-link-name">drawAnnotatedText</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_ui_annotated.html">std.ui.annotated</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>SpanStyle</code></h1><a class="src-link" href="src/std_ui_annotated.html#L36-L49" title="Jump to source (L36)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">SpanStyle</span> :: <span class="tok-kw">struct</span> {
+    color: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Color</span>) = .none,
+    background: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Color</span>) = .none,
+    backgroundRadius: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">4</span>.<span class="tok-num">0</span>,
+    fontSize: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) = .none,
+    fontScale: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">0</span>,
+    weight: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_gfx_text.struct.FontWeight.html">FontWeight</a>) = .none,
+    slant: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_gfx_text.enum.FontSlant.html">FontSlant</a>) = .none,
+    underline: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    strikethrough: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    letterSpacing: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) = .none,
+    baselineShift: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Inline visual style applied to a byte range <code>[start, end)</code> of an <a href="std_ui_annotated.struct.AnnotatedString.html"><code>AnnotatedString</code></a>. Any <code>Option</code> field left <code>.none</code> inherits from the parent span or base widget text style.</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="field-color"><td class="col-name"><code>color</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Color</span>)</code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-background"><td class="col-name"><code>background</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Color</span>)</code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-backgroundRadius"><td class="col-name"><code>backgroundRadius</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-fontSize"><td class="col-name"><code>fontSize</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>)</code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-fontScale"><td class="col-name"><code>fontScale</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-weight"><td class="col-name"><code>weight</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_gfx_text.struct.FontWeight.html">FontWeight</a>)</code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-slant"><td class="col-name"><code>slant</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_gfx_text.enum.FontSlant.html">FontSlant</a>)</code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-underline"><td class="col-name"><code>underline</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-strikethrough"><td class="col-name"><code>strikethrough</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-letterSpacing"><td class="col-name"><code>letterSpacing</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>)</code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-baselineShift"><td class="col-name"><code>baselineShift</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Vertical baseline offset in logical pixels (negative raises superscript, positive lowers subscript).</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-9491">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">SpanStyle</span></code><a class="anchor-link" href="#extend-9491" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-merge-9492">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>merge</code><a class="anchor-link" href="#fn-merge-9492" aria-label="Link to merge">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L53-L65" title="Jump to source (L53)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">merge</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, overlay: <span class="tok-type">SpanStyle</span>) -&gt; <span class="tok-type">SpanStyle</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Merges <code>overlay</code> on top of <code>self</code>, overriding any set fields while preserving inherited ones.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-bold-9493">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>bold</code><a class="anchor-link" href="#fn-bold-9493" aria-label="Link to bold">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L68" title="Jump to source (L68)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">bold</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">SpanStyle</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Shorthand for bold text.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-semibold-9494">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>semibold</code><a class="anchor-link" href="#fn-semibold-9494" aria-label="Link to semibold">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L70" title="Jump to source (L70)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">semibold</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">SpanStyle</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Shorthand for semi-bold text.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-italic-9495">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>italic</code><a class="anchor-link" href="#fn-italic-9495" aria-label="Link to italic">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L72" title="Jump to source (L72)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">italic</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">SpanStyle</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Shorthand for italic text.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-colored-9496">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>colored</code><a class="anchor-link" href="#fn-colored-9496" aria-label="Link to colored">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L74" title="Jump to source (L74)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">colored</span> :: <span class="tok-kw">fn</span>(c: <span class="tok-type">Color</span>) -&gt; <span class="tok-type">SpanStyle</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Shorthand for colored text.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-highlighted-9497">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>highlighted</code><a class="anchor-link" href="#fn-highlighted-9497" aria-label="Link to highlighted">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L76-L80" title="Jump to source (L76)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">highlighted</span> :: <span class="tok-kw">fn</span>(
+    bg: <span class="tok-type">Color</span>,
+    fg: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Color</span>) = .none,
+    radius: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">4</span>.<span class="tok-num">0</span>,
+) -&gt; <span class="tok-type">SpanStyle</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Shorthand for highlighted text with background pill.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-underlined-9498">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>underlined</code><a class="anchor-link" href="#fn-underlined-9498" aria-label="Link to underlined">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L82" title="Jump to source (L82)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">underlined</span> :: <span class="tok-kw">fn</span>(color: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Color</span>) = .none) -&gt; <span class="tok-type">SpanStyle</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Shorthand for underlined text.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-struck-9499">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>struck</code><a class="anchor-link" href="#fn-struck-9499" aria-label="Link to struck">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L84" title="Jump to source (L84)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">struck</span> :: <span class="tok-kw">fn</span>(color: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Color</span>) = .none) -&gt; <span class="tok-type">SpanStyle</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Shorthand for struck-through text.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-superscript-9500">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>superscript</code><a class="anchor-link" href="#fn-superscript-9500" aria-label="Link to superscript">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L86" title="Jump to source (L86)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">superscript</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">SpanStyle</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Shorthand for superscript text.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-subscript-9501">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>subscript</code><a class="anchor-link" href="#fn-subscript-9501" aria-label="Link to subscript">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L88" title="Jump to source (L88)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">subscript</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">SpanStyle</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Shorthand for subscript text.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

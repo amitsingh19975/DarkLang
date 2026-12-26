@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.window.Window — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_window.html">window</a><span class="crumb-sep">/</span><span class="crumb-current">Window</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_window.html">← std.window</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Window</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">21</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-open-11230"><span class="nav-link-name">open</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-headless-11231"><span class="nav-link-name">headless</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isOpen-11232"><span class="nav-link-name">isOpen</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-width-11233"><span class="nav-link-name">width</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-height-11234"><span class="nav-link-name">height</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-size-11235"><span class="nav-link-name">size</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-scaleFactor-11236"><span class="nav-link-name">scaleFactor</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-safeAreaInsets-11237"><span class="nav-link-name">safeAreaInsets</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-framesPresented-11238"><span class="nav-link-name">framesPresented</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-rawHandle-11239"><span class="nav-link-name">rawHandle</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-setTitle-11240"><span class="nav-link-name">setTitle</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-setCursor-11241"><span class="nav-link-name">setCursor</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pollEvent-11242"><span class="nav-link-name">pollEvent</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pushEvent-11243"><span class="nav-link-name">pushEvent</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-present-11244"><span class="nav-link-name">present</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-presentBgra8-11245"><span class="nav-link-name">presentBgra8</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-presentRgba8-11246"><span class="nav-link-name">presentRgba8</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-renderAndPresent-11247"><span class="nav-link-name">renderAndPresent</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-presentedPixels-11248"><span class="nav-link-name">presentedPixels</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-close-11249"><span class="nav-link-name">close</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-drop-11250"><span class="nav-link-name">drop</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_window.html">std.window</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Window</code> <span class="badge" data-badge="info">@drop</span></h1><a class="src-link" href="src/std_window.html#L170-L181" title="Jump to source (L170)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Window</span> :: <span class="tok-kw">struct</span> { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Cross-platform OS window with input event polling and direct <a href="std_gfx.html"><code>std.gfx</code></a> framebuffer presentation.</p>
+<p>Automatically closes and releases native OS window resources when dropped.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-11229">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Window</span></code><a class="anchor-link" href="#extend-11229" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-open-11230">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>open</code><a class="anchor-link" href="#fn-open-11230" aria-label="Link to open">#</a></h4><a class="src-link" href="src/std_window.html#L188-L210" title="Jump to source (L188)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">open</span> :: <span class="tok-kw">fn</span>(config: <a class="tok-type tok-link" href="std_window_types.struct.WindowConfig.html">WindowConfig</a> = <a class="tok-type tok-link" href="std_window_types.struct.WindowConfig.html">WindowConfig</a>.default()) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-kw">Self</span>, <a class="tok-type tok-link" href="std_window_types.enum.WindowError.html">WindowError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Opens a window with the given <code>config</code>.</p>
+<p>Pass <code>WindowConfig.headlessSize(w, h)</code> (or <code>headless = true</code>) to create an in-memory headless window without contacting the OS display server.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-headless-11231">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>headless</code><a class="anchor-link" href="#fn-headless-11231" aria-label="Link to headless">#</a></h4><a class="src-link" href="src/std_window.html#L213-L215" title="Jump to source (L213)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">headless</span> :: <span class="tok-kw">fn</span>(
+    width: <span class="tok-type">u32</span>,
+    height: <span class="tok-type">u32</span>,
+    title: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;Headless&quot;</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-kw">Self</span>, <a class="tok-type tok-link" href="std_window_types.enum.WindowError.html">WindowError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Convenience constructor for an in-memory headless window of size <code>width</code> × <code>height</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isOpen-11232">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isOpen</code><a class="anchor-link" href="#fn-isOpen-11232" aria-label="Link to isOpen">#</a></h4><a class="src-link" href="src/std_window.html#L218-L219" title="Jump to source (L218)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isOpen</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> while the window has not been closed.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-width-11233">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>width</code><a class="anchor-link" href="#fn-width-11233" aria-label="Link to width">#</a></h4><a class="src-link" href="src/std_window.html#L222-L223" title="Jump to source (L222)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">width</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-type">u32</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the current content area width in logical pixels.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-height-11234">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>height</code><a class="anchor-link" href="#fn-height-11234" aria-label="Link to height">#</a></h4><a class="src-link" href="src/std_window.html#L226-L227" title="Jump to source (L226)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">height</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-type">u32</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the current content area height in logical pixels.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-size-11235">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>size</code><a class="anchor-link" href="#fn-size-11235" aria-label="Link to size">#</a></h4><a class="src-link" href="src/std_window.html#L230-L231" title="Jump to source (L230)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">size</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-type">Size</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the current content area dimensions as a <a href="std_core_geom_rect.struct.Size.html"><code>Size</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-scaleFactor-11236">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>scaleFactor</code><a class="anchor-link" href="#fn-scaleFactor-11236" aria-label="Link to scaleFactor">#</a></h4><a class="src-link" href="src/std_window.html#L234-L235" title="Jump to source (L234)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">scaleFactor</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the display DPI scale factor (<code>1.0</code> on standard displays, <code>2.0</code> on Retina/HiDPI).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-safeAreaInsets-11237">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>safeAreaInsets</code><a class="anchor-link" href="#fn-safeAreaInsets-11237" aria-label="Link to safeAreaInsets">#</a></h4><a class="src-link" href="src/std_window.html#L238-L239" title="Jump to source (L238)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">safeAreaInsets</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_geom_rect.struct.Insets.html">Insets</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the OS safe-area insets (notch / Dynamic Island / status &amp; navigation bars; zero on desktop).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-framesPresented-11238">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>framesPresented</code><a class="anchor-link" href="#fn-framesPresented-11238" aria-label="Link to framesPresented">#</a></h4><a class="src-link" href="src/std_window.html#L242-L243" title="Jump to source (L242)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">framesPresented</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-type">u64</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the total number of frames presented to this window.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-rawHandle-11239">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>rawHandle</code><a class="anchor-link" href="#fn-rawHandle-11239" aria-label="Link to rawHandle">#</a></h4><a class="src-link" href="src/std_window.html#L246-L247" title="Jump to source (L246)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">rawHandle</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_window_types.enum.RawWindowHandle.html">RawWindowHandle</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the platform-native handle for attaching GPU backends (Metal, Vulkan, Direct3D, OpenGL).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-setTitle-11240">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>setTitle</code><a class="anchor-link" href="#fn-setTitle-11240" aria-label="Link to setTitle">#</a></h4><a class="src-link" href="src/std_window.html#L250-L256" title="Jump to source (L250)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">setTitle</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, title: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Updates the window title bar text.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-setCursor-11241">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>setCursor</code><a class="anchor-link" href="#fn-setCursor-11241" aria-label="Link to setCursor">#</a></h4><a class="src-link" href="src/std_window.html#L259-L265" title="Jump to source (L259)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">setCursor</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, shape: <a class="tok-type tok-link" href="std_window_types.enum.CursorShape.html">CursorShape</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Sets the pointer's shape while it is over this window. Call it after polling events: the system resets it.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-pollEvent-11242">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pollEvent</code><a class="anchor-link" href="#fn-pollEvent-11242" aria-label="Link to pollEvent">#</a></h4><a class="src-link" href="src/std_window.html#L268-L273" title="Jump to source (L268)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pollEvent</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Event</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Polls the next pending OS or synthetic <a href="std_window_types.enum.Event.html"><code>Event</code></a> without blocking, or returns <code>.none</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-pushEvent-11243">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pushEvent</code><a class="anchor-link" href="#fn-pushEvent-11243" aria-label="Link to pushEvent">#</a></h4><a class="src-link" href="src/std_window.html#L276-L280" title="Jump to source (L276)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pushEvent</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, ev: <span class="tok-kw">move</span> <span class="tok-type">Event</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Injects a synthetic <a href="std_window_types.enum.Event.html"><code>Event</code></a> into a headless window's event queue (no-op on native windows).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-present-11244">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>present</code><a class="anchor-link" href="#fn-present-11244" aria-label="Link to present">#</a></h4><a class="src-link" href="src/std_window.html#L283-L289" title="Jump to source (L283)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">present</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, <span class="tok-kw">in</span> renderer: <a class="tok-type tok-link" href="std_gfx_software.struct.SoftwareRenderer.html">SoftwareRenderer</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Presents a <a href="std_gfx_software.struct.SoftwareRenderer.html"><code>SoftwareRenderer</code></a> linear HDR framebuffer to the window with zero per-frame allocations.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-presentBgra8-11245">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>presentBgra8</code><a class="anchor-link" href="#fn-presentBgra8-11245" aria-label="Link to presentBgra8">#</a></h4><a class="src-link" href="src/std_window.html#L292-L300" title="Jump to source (L292)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">presentBgra8</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, pixels: []<a class="tok-type tok-link" href="std_gfx_color.struct.Bgra8.html">Bgra8</a>, width: <span class="tok-type">u32</span>, height: <span class="tok-type">u32</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Presents a top-down <a href="std_gfx_color.struct.Bgra8.html"><code>Bgra8</code></a> pixel buffer of dimensions <code>width</code> × <code>height</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-presentRgba8-11246">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>presentRgba8</code><a class="anchor-link" href="#fn-presentRgba8-11246" aria-label="Link to presentRgba8">#</a></h4><a class="src-link" href="src/std_window.html#L303-L314" title="Jump to source (L303)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">presentRgba8</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, pixels: []<a class="tok-type tok-link" href="std_gfx_color.struct.Rgba8.html">Rgba8</a>, width: <span class="tok-type">u32</span>, height: <span class="tok-type">u32</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Presents a top-down <a href="std_gfx_color.struct.Rgba8.html"><code>Rgba8</code></a> pixel buffer of dimensions <code>width</code> × <code>height</code>, converting to native BGRA8.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-renderAndPresent-11247">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>renderAndPresent</code><a class="anchor-link" href="#fn-renderAndPresent-11247" aria-label="Link to renderAndPresent">#</a></h4><a class="src-link" href="src/std_window.html#L317-L331" title="Jump to source (L317)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">renderAndPresent</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    renderer: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_gfx_software.struct.SoftwareRenderer.html">SoftwareRenderer</a>,
+    <span class="tok-kw">in</span> list: <a class="tok-type tok-link" href="std_gfx_display_list.struct.DisplayList.html">DisplayList</a>,
+    textBackend: <span class="tok-kw">inout</span> some <a class="tok-type tok-link" href="std_gfx_text.trait.TextBackend.html">TextBackend</a>,
+    atlas: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_gfx_text.struct.GlyphAtlas.html">GlyphAtlas</a>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Resizes <code>renderer</code> if needed, renders <code>list</code> for the window's viewport, and presents the frame.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-presentedPixels-11248">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>presentedPixels</code><a class="anchor-link" href="#fn-presentedPixels-11248" aria-label="Link to presentedPixels">#</a></h4><a class="src-link" href="src/std_window.html#L334-L335" title="Jump to source (L334)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">presentedPixels</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; []<a class="tok-type tok-link" href="std_gfx_color.struct.Bgra8.html">Bgra8</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the most recently presented <a href="std_gfx_color.struct.Bgra8.html"><code>Bgra8</code></a> pixel buffer (populated by <a href="#fn-present-11244"><code>Window.present</code></a> and headless presents).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-close-11249">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>close</code><a class="anchor-link" href="#fn-close-11249" aria-label="Link to close">#</a></h4><a class="src-link" href="src/std_window.html#L338-L344" title="Jump to source (L338)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">close</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Closes the window and releases native OS resources. Safe to call multiple times.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-drop-11250">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>drop</code> <span class="badge" data-badge="info">@drop</span><a class="anchor-link" href="#fn-drop-11250" aria-label="Link to drop">#</a></h4><a class="src-link" href="src/std_window.html#L346-L352" title="Jump to source (L346)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@drop</span>
+<span class="tok-fn">drop</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.allocator.HeapAllocator — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_allocator.html">allocator</a><span class="crumb-sep">/</span><span class="crumb-current">HeapAllocator</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_allocator.html">← std.allocator</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>HeapAllocator</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-516"><span class="nav-link-name">Allocator</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-523"><span class="nav-link-name">TempAllocator</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.allocator</span><span class="nav-group-count">10</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_allocator.trait.Allocator.html"><span class="nav-link-name">Allocator</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link is-current" href="std_allocator.struct.HeapAllocator.html"><span class="nav-link-name">HeapAllocator</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_allocator.html#const-heap-520"><span class="nav-link-name">heap</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_allocator.struct.ArenaMark.html"><span class="nav-link-name">ArenaMark</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_allocator.trait.TempAllocator.html"><span class="nav-link-name">TempAllocator</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_allocator.html#fn-dropDefaultTempAllocator-534"><span class="nav-link-name">dropDefaultTempAllocator</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_allocator.struct.TempRegion.html"><span class="nav-link-name">TempRegion</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_allocator.struct.DefaultTempAllocator.html"><span class="nav-link-name">DefaultTempAllocator</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_allocator.html#const-defaultTemp-548"><span class="nav-link-name">defaultTemp</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_allocator.struct.Region.html"><span class="nav-link-name">Region</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_allocator.html">std.allocator</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>HeapAllocator</code></h1><a class="src-link" href="src/std_allocator.html#L351" title="Jump to source (L351)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">HeapAllocator</span> :: <span class="tok-kw">struct</span> {}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Zero-sized default system <a href="std_allocator.trait.Allocator.html"><code>Allocator</code></a> backed by DIL <code>memref.alloc</code> / <code>memref.realloc</code> / <code>memref.dealloc</code>.</p>
+<p>When devirtualized, allocations expose <code>memref.alloc</code> / <code>memref.dealloc</code> directly to DIL's <code>promote-allocs</code> (stack promotion) and <code>pea</code> (partial escape analysis) passes.</p>
+</div>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-516">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">HeapAllocator</span>: <a class="tok-type tok-link" href="std_allocator.trait.Allocator.html">Allocator</a></code> <a class="origin-pill is-trait" href="std_allocator.trait.Allocator.html">trait Allocator</a><a class="anchor-link" href="#extend-516" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-alloc-517">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>alloc</code><a class="anchor-link" href="#fn-alloc-517" aria-label="Link to alloc">#</a></h4><a class="src-link" href="src/std_allocator.html#L355-L364" title="Jump to source (L355)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">alloc</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    size: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    align: <span class="tok-type">Align</span>,
+    at: <a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a> = <span class="tok-attr">#loc</span>,
+) -&gt; <span class="tok-kw">move</span> <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>([]<span class="tok-type">u8</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Allocates <code>size</code> bytes aligned to <code>align</code> from the runtime heap. (<code>@loans(keep)</code> is the trait's: an implementation inherits it.)</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-resize-518">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>resize</code><a class="anchor-link" href="#fn-resize-518" aria-label="Link to resize">#</a></h4><a class="src-link" href="src/std_allocator.html#L367-L382" title="Jump to source (L367)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">resize</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    buf: <span class="tok-kw">move</span> []<span class="tok-type">u8</span>,
+    newSize: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    align: <span class="tok-type">Align</span>,
+    at: <a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a> = <span class="tok-attr">#loc</span>,
+) -&gt; <span class="tok-kw">move</span> ([]<span class="tok-type">u8</span>, <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Resizes <code>buf</code> to <code>newSize</code> bytes via the runtime heap.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-free-519">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>free</code><a class="anchor-link" href="#fn-free-519" aria-label="Link to free">#</a></h4><a class="src-link" href="src/std_allocator.html#L385-L391" title="Jump to source (L385)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">free</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, buf: <span class="tok-kw">move</span> []<span class="tok-type">u8</span>, align: <span class="tok-type">Align</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Frees <code>buf</code> previously allocated from the runtime heap.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-523">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">HeapAllocator</span>: <a class="tok-type tok-link" href="std_allocator.trait.TempAllocator.html">TempAllocator</a></code> <a class="origin-pill is-trait" href="std_allocator.trait.TempAllocator.html">trait TempAllocator</a><a class="anchor-link" href="#extend-523" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-regionStart-524">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>regionStart</code><a class="anchor-link" href="#fn-regionStart-524" aria-label="Link to regionStart">#</a></h4><a class="src-link" href="src/std_allocator.html#L424-L428" title="Jump to source (L424)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">regionStart</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_allocator.struct.ArenaMark.html">ArenaMark</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-regionEnd-525">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>regionEnd</code><a class="anchor-link" href="#fn-regionEnd-525" aria-label="Link to regionEnd">#</a></h4><a class="src-link" href="src/std_allocator.html#L430-L433" title="Jump to source (L430)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">regionEnd</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, saved: <a class="tok-type tok-link" href="std_allocator.struct.ArenaMark.html">ArenaMark</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-reset-526">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>reset</code><a class="anchor-link" href="#fn-reset-526" aria-label="Link to reset">#</a></h4><a class="src-link" href="src/std_allocator.html#L435-L438" title="Jump to source (L435)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">reset</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

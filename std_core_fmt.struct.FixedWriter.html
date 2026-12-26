@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.fmt.FixedWriter — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_core_fmt.html">core.fmt</a><span class="crumb-sep">/</span><span class="crumb-current">FixedWriter</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_core_fmt.html">← std.core.fmt</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>FixedWriter</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">7</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-fromBuf-2806"><span class="nav-link-name">fromBuf</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-written-2807"><span class="nav-link-name">written</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-remaining-2808"><span class="nav-link-name">remaining</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isTruncated-2809"><span class="nav-link-name">isTruncated</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-asBytes-2810"><span class="nav-link-name">asBytes</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-asStr-2811"><span class="nav-link-name">asStr</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-reset-2812"><span class="nav-link-name">reset</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-2813"><span class="nav-link-name">Writer</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.core.fmt</span><span class="nav-group-count">14</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_core_fmt.trait.Writer.html"><span class="nav-link-name">Writer</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_core_fmt.html#fn-writeRepeated-2802"><span class="nav-link-name">writeRepeated</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link is-current" href="std_core_fmt.struct.FixedWriter.html"><span class="nav-link-name">FixedWriter</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_fmt.struct.CountingWriter.html"><span class="nav-link-name">CountingWriter</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_fmt.html#fn-bufPrint-2822"><span class="nav-link-name">bufPrint</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_fmt.enum.TextAlign.html"><span class="nav-link-name">TextAlign</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_fmt.enum.Sign.html"><span class="nav-link-name">Sign</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_fmt.enum.Style.html"><span class="nav-link-name">Style</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_fmt.struct.Format.html"><span class="nav-link-name">Format</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_fmt.trait.Display.html"><span class="nav-link-name">Display</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_core_fmt.html#fn-showFields-2834"><span class="nav-link-name">showFields</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_fmt.html#const-debugFields-2835"><span class="nav-link-name">debugFields</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_core_fmt.struct.Text.html"><span class="nav-link-name">Text</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_fmt.trait.FromInterpolation.html"><span class="nav-link-name">FromInterpolation</span><span class="nav-link-count">trait</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_core_fmt.html">std.core.fmt</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>FixedWriter</code></h1><a class="src-link" href="src/std_core_fmt.html#L81-L89" title="Jump to source (L81)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@invariant</span>(<span class="tok-kw">self</span>.len &lt;= <span class="tok-kw">self</span>.buf.len())
+<span class="tok-type">FixedWriter</span> :: <span class="tok-kw">struct</span> { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Non-allocating <a href="std_core_fmt.trait.Writer.html"><code>Writer</code></a> that formats UTF-8 bytes directly into a caller-provided buffer.</p>
+<p>Bytes beyond capacity are discarded and <a href="#fn-isTruncated-2809"><code>FixedWriter.isTruncated</code></a> becomes <code>true</code>.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-2805">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">FixedWriter</span></code><a class="anchor-link" href="#extend-2805" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-fromBuf-2806">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromBuf</code><a class="anchor-link" href="#fn-fromBuf-2806" aria-label="Link to fromBuf">#</a></h4><a class="src-link" href="src/std_core_fmt.html#L93-L101" title="Jump to source (L93)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@borrows</span>(dst)
+<span class="tok-fn">fromBuf</span> :: <span class="tok-kw">fn</span>(dst: <span class="tok-kw">out</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates a <a href="#main-content"><code>FixedWriter</code></a> backed by caller-supplied buffer <code>dst</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-written-2807">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>written</code><a class="anchor-link" href="#fn-written-2807" aria-label="Link to written">#</a></h4><a class="src-link" href="src/std_core_fmt.html#L104-L105" title="Jump to source (L104)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">written</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the number of bytes written so far.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-remaining-2808">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>remaining</code><a class="anchor-link" href="#fn-remaining-2808" aria-label="Link to remaining">#</a></h4><a class="src-link" href="src/std_core_fmt.html#L108-L109" title="Jump to source (L108)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">remaining</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the remaining free capacity in bytes.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isTruncated-2809">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isTruncated</code><a class="anchor-link" href="#fn-isTruncated-2809" aria-label="Link to isTruncated">#</a></h4><a class="src-link" href="src/std_core_fmt.html#L112-L113" title="Jump to source (L112)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isTruncated</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if any written bytes did not fit in the backing buffer.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-asBytes-2810">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asBytes</code><a class="anchor-link" href="#fn-asBytes-2810" aria-label="Link to asBytes">#</a></h4><a class="src-link" href="src/std_core_fmt.html#L116-L117" title="Jump to source (L116)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asBytes</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the written prefix as a byte slice.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-asStr-2811">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asStr</code><a class="anchor-link" href="#fn-asStr-2811" aria-label="Link to asStr">#</a></h4><a class="src-link" href="src/std_core_fmt.html#L122-L125" title="Jump to source (L122)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asStr</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the written prefix as a UTF-8 <a href="std_core_str.struct.str.html"><code>str</code></a> view.</p>
+<p>Valid when all writes were valid UTF-8 and <a href="#fn-isTruncated-2809"><code>FixedWriter.isTruncated</code></a> is <code>false</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-reset-2812">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>reset</code><a class="anchor-link" href="#fn-reset-2812" aria-label="Link to reset">#</a></h4><a class="src-link" href="src/std_core_fmt.html#L128-L132" title="Jump to source (L128)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">reset</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Resets the write cursor to <code>0</code> and clears the truncation flag.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-2813">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">FixedWriter</span>: <a class="tok-type tok-link" href="std_core_fmt.trait.Writer.html">Writer</a></code> <a class="origin-pill is-trait" href="std_core_fmt.trait.Writer.html">trait Writer</a><a class="anchor-link" href="#extend-2813" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-write-2814">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>write</code><a class="anchor-link" href="#fn-write-2814" aria-label="Link to write">#</a></h4><a class="src-link" href="src/std_core_fmt.html#L137-L154" title="Jump to source (L137)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">write</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, bytes: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends <code>bytes</code> into the remaining buffer capacity via bulk copy, marking truncation on overflow.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

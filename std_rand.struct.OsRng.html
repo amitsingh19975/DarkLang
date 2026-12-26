@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.rand.OsRng — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_rand.html">rand</a><span class="crumb-sep">/</span><span class="crumb-current">OsRng</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_rand.html">← std.rand</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>OsRng</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">4</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-8083"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-tryFillBytes-8084"><span class="nav-link-name">tryFillBytes</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-nextU32-8089"><span class="nav-link-name">nextU32</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fillBytes-8090"><span class="nav-link-name">fillBytes</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-8086"><span class="nav-link-name">Rng</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.rand</span><span class="nav-group-count">7</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_rand.enum.RandError.html"><span class="nav-link-name">RandError</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_rand.html#fn-fillOsRandom-8080"><span class="nav-link-name">fillOsRandom</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link is-current" href="std_rand.struct.OsRng.html"><span class="nav-link-name">OsRng</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_rand.trait.Rng.html"><span class="nav-link-name">Rng</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_rand.struct.SplitMix64.html"><span class="nav-link-name">SplitMix64</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_rand.struct.Xoshiro256PlusPlus.html"><span class="nav-link-name">Xoshiro256PlusPlus</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_rand.html#const-DefaultRng-8119"><span class="nav-link-name">DefaultRng</span><span class="nav-link-count">const</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_rand.html">std.rand</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>OsRng</code></h1><a class="src-link" href="src/std_rand.html#L114" title="Jump to source (L114)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">OsRng</span> :: <span class="tok-kw">struct</span> {}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Cryptographically secure random number generator backed directly by the operating system.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-8082">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">OsRng</span></code><a class="anchor-link" href="#extend-8082" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-new-8083">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-8083" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_rand.html#L118-L119" title="Jump to source (L118)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates an <a href="#main-content"><code>OsRng</code></a> handle.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-tryFillBytes-8084">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tryFillBytes</code><a class="anchor-link" href="#fn-tryFillBytes-8084" aria-label="Link to tryFillBytes">#</a></h4><a class="src-link" href="src/std_rand.html#L122-L124" title="Jump to source (L122)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@borrows</span>(dst)
+<span class="tok-fn">tryFillBytes</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    dst: <span class="tok-kw">out</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>),
+) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>), <a class="tok-type tok-link" href="std_rand.enum.RandError.html">RandError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Fills <code>dst</code> with cryptographically secure random bytes, surfacing any OS failure.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-8088">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">OsRng</span></code><a class="anchor-link" href="#extend-8088" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-nextU32-8089">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>nextU32</code><a class="anchor-link" href="#fn-nextU32-8089" aria-label="Link to nextU32">#</a></h4><a class="src-link" href="src/std_rand.html#L153-L159" title="Jump to source (L153)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">nextU32</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-type">u32</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Generates a cryptographically secure <code>u32</code> directly from OS entropy.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fillBytes-8090">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fillBytes</code><a class="anchor-link" href="#fn-fillBytes-8090" aria-label="Link to fillBytes">#</a></h4><a class="src-link" href="src/std_rand.html#L162-L166" title="Jump to source (L162)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@borrows</span>(dst)
+<span class="tok-fn">fillBytes</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, dst: <span class="tok-kw">out</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)) -&gt; <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Fills <code>dst</code> directly from OS cryptographic entropy and returns the initialized slice.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-8086">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">OsRng</span>: <a class="tok-type tok-link" href="std_rand.trait.Rng.html">Rng</a></code> <a class="origin-pill is-trait" href="std_rand.trait.Rng.html">trait Rng</a><a class="anchor-link" href="#extend-8086" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-nextU64-8087">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>nextU64</code><a class="anchor-link" href="#fn-nextU64-8087" aria-label="Link to nextU64">#</a></h4><a class="src-link" href="src/std_rand.html#L142-L148" title="Jump to source (L142)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">nextU64</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-type">u64</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

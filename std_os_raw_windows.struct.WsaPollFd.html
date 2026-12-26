@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.os.raw.windows.WsaPollFd — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_os_raw_windows.html">os.raw.windows</a><span class="crumb-sep">/</span><span class="crumb-current">WsaPollFd</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_os_raw_windows.html">← std.os.raw.windows</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>WsaPollFd</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">3</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-fd"><span class="nav-link-name">fd</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-events"><span class="nav-link-name">events</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-revents"><span class="nav-link-name">revents</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.os.raw.windows</span><span class="nav-group-count">47</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_os_raw_windows.html#const-STD_INPUT_HANDLE-7859"><span class="nav-link-name">STD_INPUT_HANDLE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#const-STD_OUTPUT_HANDLE-7860"><span class="nav-link-name">STD_OUTPUT_HANDLE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#const-STD_ERROR_HANDLE-7861"><span class="nav-link-name">STD_ERROR_HANDLE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#const-FILE_TYPE_CHAR-7862"><span class="nav-link-name">FILE_TYPE_CHAR</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-GetStdHandle-7863"><span class="nav-link-name">GetStdHandle</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-ReadFile-7864"><span class="nav-link-name">ReadFile</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-WriteFile-7865"><span class="nav-link-name">WriteFile</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-CloseHandle-7866"><span class="nav-link-name">CloseHandle</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-FlushFileBuffers-7867"><span class="nav-link-name">FlushFileBuffers</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-GetFileType-7868"><span class="nav-link-name">GetFileType</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#const-ENABLE_VIRTUAL_TERMINAL_PROCESSING-7869"><span class="nav-link-name">ENABLE_VIRTUAL_TERMINAL_PROCESSING</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-GetConsoleMode-7870"><span class="nav-link-name">GetConsoleMode</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-SetConsoleMode-7871"><span class="nav-link-name">SetConsoleMode</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-GetEnvironmentVariableA-7872"><span class="nav-link-name">GetEnvironmentVariableA</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-QueryPerformanceCounter-7873"><span class="nav-link-name">QueryPerformanceCounter</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-QueryPerformanceFrequency-7874"><span class="nav-link-name">QueryPerformanceFrequency</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-GetSystemTimePreciseAsFileTime-7875"><span class="nav-link-name">GetSystemTimePreciseAsFileTime</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-Sleep-7876"><span class="nav-link-name">Sleep</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-GetLastError-7877"><span class="nav-link-name">GetLastError</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#const-INFINITE-7879"><span class="nav-link-name">INFINITE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#const-ERROR_TIMEOUT-7880"><span class="nav-link-name">ERROR_TIMEOUT</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-WaitOnAddress-7881"><span class="nav-link-name">WaitOnAddress</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-WakeByAddressSingle-7882"><span class="nav-link-name">WakeByAddressSingle</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-WakeByAddressAll-7883"><span class="nav-link-name">WakeByAddressAll</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-CreateThread-7884"><span class="nav-link-name">CreateThread</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-WaitForSingleObject-7885"><span class="nav-link-name">WaitForSingleObject</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-SwitchToThread-7886"><span class="nav-link-name">SwitchToThread</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-GetCurrentProcessId-7887"><span class="nav-link-name">GetCurrentProcessId</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-ExitProcess-7888"><span class="nav-link-name">ExitProcess</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-SetEnvironmentVariableA-7889"><span class="nav-link-name">SetEnvironmentVariableA</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-GetCurrentDirectoryA-7890"><span class="nav-link-name">GetCurrentDirectoryA</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-SetCurrentDirectoryA-7891"><span class="nav-link-name">SetCurrentDirectoryA</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-GetTempPathA-7892"><span class="nav-link-name">GetTempPathA</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-GetModuleFileNameA-7893"><span class="nav-link-name">GetModuleFileNameA</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#const-BCRYPT_USE_SYSTEM_PREFERRED_RNG-7895"><span class="nav-link-name">BCRYPT_USE_SYSTEM_PREFERRED_RNG</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-BCryptGenRandom-7896"><span class="nav-link-name">BCryptGenRandom</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#const-POLLRDNORM-7898"><span class="nav-link-name">POLLRDNORM</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#const-POLLWRNORM-7899"><span class="nav-link-name">POLLWRNORM</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link is-current" href="std_os_raw_windows.struct.WsaPollFd.html"><span class="nav-link-name">WsaPollFd</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-WSAPoll-7901"><span class="nav-link-name">WSAPoll</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#const-MEM_COMMIT-7902"><span class="nav-link-name">MEM_COMMIT</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#const-MEM_RESERVE-7903"><span class="nav-link-name">MEM_RESERVE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#const-MEM_RELEASE-7904"><span class="nav-link-name">MEM_RELEASE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#const-PAGE_NOACCESS-7905"><span class="nav-link-name">PAGE_NOACCESS</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#const-PAGE_READWRITE-7906"><span class="nav-link-name">PAGE_READWRITE</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-VirtualAlloc-7907"><span class="nav-link-name">VirtualAlloc</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_os_raw_windows.html#fn-VirtualFree-7908"><span class="nav-link-name">VirtualFree</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_os_raw_windows.html">std.os.raw.windows</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>WsaPollFd</code></h1><a class="src-link" href="src/std_os_raw_windows.html#L325-L332" title="Jump to source (L325)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">WsaPollFd</span> :: <span class="tok-kw">struct</span> {
+    fd: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    events: <span class="tok-type">i16</span>,
+    revents: <span class="tok-type">i16</span>,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Winsock <code>WSAPOLLFD</code> descriptor passed to <a href="std_os_raw_windows.html#fn-WSAPoll-7901"><code>WSAPoll</code></a>.</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="field-fd"><td class="col-name"><code>fd</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></td><td class="col-desc">Socket handle (<code>SOCKET</code>, pointer-sized unsigned integer).</td></tr>
+    <tr id="field-events"><td class="col-name"><code>events</code></td><td class="col-type"><code><span class="tok-type">i16</span></code></td><td class="col-desc">Requested event mask (<code>POLLRDNORM</code> / <code>POLLWRNORM</code>).</td></tr>
+    <tr id="field-revents"><td class="col-name"><code>revents</code></td><td class="col-type"><code><span class="tok-type">i16</span></code></td><td class="col-desc">Returned event mask populated by <a href="std_os_raw_windows.html#fn-WSAPoll-7901"><code>WSAPoll</code></a>.</td></tr>
+  </tbody></table></div>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

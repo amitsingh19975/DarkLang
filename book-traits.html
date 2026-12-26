@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Traits — The Dark Guide</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-book">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="book.html">The Dark Guide</a><span class="crumb-sep">/</span><span class="crumb-current">Traits</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><a href="book.html">The Dark Guide</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="book-getting-started.html"><span class="nav-link-name">Getting started</span></a></li>
+    <li><a class="nav-link" href="book-lexical.html"><span class="nav-link-name">Comments, names and literals</span></a></li>
+    <li><a class="nav-link" href="book-variables.html"><span class="nav-link-name">Declarations, variables and constants</span></a></li>
+    <li><a class="nav-link" href="book-types.html"><span class="nav-link-name">Types, tuples and layout</span></a></li>
+    <li><a class="nav-link" href="book-integers.html"><span class="nav-link-name">Numbers</span></a></li>
+    <li><a class="nav-link" href="book-text.html"><span class="nav-link-name">Text and formatting</span></a></li>
+    <li><a class="nav-link" href="book-functions.html"><span class="nav-link-name">Functions</span></a></li>
+    <li><a class="nav-link" href="book-operators.html"><span class="nav-link-name">Operators</span></a></li>
+    <li><a class="nav-link" href="book-control-flow.html"><span class="nav-link-name">Conditions, ranges and jumps</span></a></li>
+    <li><a class="nav-link" href="book-loops.html"><span class="nav-link-name">Loops</span></a></li>
+    <li><a class="nav-link" href="book-patterns.html"><span class="nav-link-name">Pattern matching</span></a></li>
+    <li><a class="nav-link" href="book-structs.html"><span class="nav-link-name">Structs and methods</span></a></li>
+    <li><a class="nav-link" href="book-enums.html"><span class="nav-link-name">Enums</span></a></li>
+    <li><a class="nav-link" href="book-arrays.html"><span class="nav-link-name">Arrays, slices and tensors</span></a></li>
+    <li><a class="nav-link" href="book-collections.html"><span class="nav-link-name">Collections</span></a></li>
+    <li><a class="nav-link" href="book-iterators.html"><span class="nav-link-name">Optionals and coroutines</span></a></li>
+    <li><a class="nav-link" href="book-errors.html"><span class="nav-link-name">Error handling</span></a></li>
+    <li><a class="nav-link" href="book-ownership.html"><span class="nav-link-name">Ownership and modes</span></a></li>
+    <li><a class="nav-link" href="book-generics.html"><span class="nav-link-name">Generics</span></a></li>
+    <li><a class="nav-link is-active" href="book-traits.html"><span class="nav-link-name">Traits</span></a></li>
+    <li><a class="nav-link" href="book-closures.html"><span class="nav-link-name">Closures and function types</span></a></li>
+    <li><a class="nav-link" href="book-context.html"><span class="nav-link-name">The context and allocators</span></a></li>
+    <li><a class="nav-link" href="book-contracts.html"><span class="nav-link-name">Contracts</span></a></li>
+    <li><a class="nav-link" href="book-attributes.html"><span class="nav-link-name">Attributes</span></a></li>
+    <li><a class="nav-link" href="book-concurrency.html"><span class="nav-link-name">Threads and synchronisation</span></a></li>
+    <li><a class="nav-link" href="book-async.html"><span class="nav-link-name">Async</span></a></li>
+    <li><a class="nav-link" href="book-parallel.html"><span class="nav-link-name">Parallel loops</span></a></li>
+    <li><a class="nav-link" href="book-simd.html"><span class="nav-link-name">Vectors (SIMD)</span></a></li>
+    <li><a class="nav-link" href="book-gpu.html"><span class="nav-link-name">GPU</span></a></li>
+    <li><a class="nav-link" href="book-modules.html"><span class="nav-link-name">Modules and packages</span></a></li>
+    <li><a class="nav-link" href="book-testing.html"><span class="nav-link-name">Testing and documentation</span></a></li>
+    <li><a class="nav-link" href="book-ui-inspector.html"><span class="nav-link-name">Inspecting a UI</span></a></li>
+    <li><a class="nav-link" href="book-docs.html"><span class="nav-link-name">Documentation</span></a></li>
+    <li><a class="nav-link" href="book-ffi.html"><span class="nav-link-name">Calling other languages</span></a></li>
+    <li><a class="nav-link" href="book-unsafe.html"><span class="nav-link-name">Unsafe code</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="comptime.html">Compile time</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="comptime-run.html"><span class="nav-link-name">Running code at compile time</span></a></li>
+    <li><a class="nav-link" href="comptime-if.html"><span class="nav-link-name">Compile-time decisions</span></a></li>
+    <li><a class="nav-link" href="comptime-reflection.html"><span class="nav-link-name">Type information</span></a></li>
+    <li><a class="nav-link" href="comptime-extend.html"><span class="nav-link-name">Extending the language</span></a></li>
+    <li><a class="nav-link" href="comptime-rewrite.html"><span class="nav-link-name">Rewrite laws</span></a></li>
+    <li><a class="nav-link" href="comptime-code.html"><span class="nav-link-name">Code as a value</span></a></li>
+    <li><a class="nav-link" href="comptime-tokens.html"><span class="nav-link-name">Token streams</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="project.html">Projects and packages</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="project-build.html"><span class="nav-link-name">build.dk: the build script</span></a></li>
+    <li><a class="nav-link" href="project-interceptors.html"><span class="nav-link-name">Compiler messages</span></a></li>
+    <li><a class="nav-link" href="project-packages.html"><span class="nav-link-name">pkg.dk: library packages</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="tutorial.html">Tutorial</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="tutorial-1-setup.html"><span class="nav-link-name">1. Set up the project</span></a></li>
+    <li><a class="nav-link" href="tutorial-2-model.html"><span class="nav-link-name">2. Model a task</span></a></li>
+    <li><a class="nav-link" href="tutorial-3-list.html"><span class="nav-link-name">3. Keep a list</span></a></li>
+    <li><a class="nav-link" href="tutorial-4-change.html"><span class="nav-link-name">4. Change the list</span></a></li>
+    <li><a class="nav-link" href="tutorial-5-errors.html"><span class="nav-link-name">5. Handle mistakes</span></a></li>
+    <li><a class="nav-link" href="tutorial-6-tests.html"><span class="nav-link-name">6. Add tests</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="reference.html">Reference</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="ref-cheatsheet.html"><span class="nav-link-name">Cheat sheet</span></a></li>
+    <li><a class="nav-link" href="ref-commands.html"><span class="nav-link-name">Commands</span></a></li>
+    <li><a class="nav-link" href="std-overview.html"><span class="nav-link-name">A tour of the standard library</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="ir.html">The IR (DIL) →</a></div>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">The Dark Guide</div>
+<h1>Traits</h1>
+<p>A trait describes what a type can do. A generic function uses a trait in <code>where</code> or <code>some</code> to say what it needs.</p>
+<h2 class="book-heading" id="declaring-and-conforming">Declaring and conforming</h2>
+<p><code>Name :: trait { ... }</code> lists the required functions. <code>extend Type: Name</code> supplies them and the compiler checks that nothing is missing.</p>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-kw">use</span> std.io.{ println }
+
+<span class="tok-type">Area</span> :: <span class="tok-kw">trait</span> {
+    <span class="tok-fn">area</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">f64</span>
+}
+
+<span class="tok-type">Square</span> :: <span class="tok-kw">struct</span> { side: <span class="tok-type">f64</span> }
+
+<span class="tok-kw">extend</span> <span class="tok-type">Square</span>: <span class="tok-type">Area</span> {
+    <span class="tok-fn">area</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">f64</span> = <span class="tok-kw">self</span>.side * <span class="tok-kw">self</span>.side
+}
+
+<span class="tok-fn">report</span> :: <span class="tok-kw">fn</span>(shape: some <span class="tok-type">Area</span>) { println(f<span class="tok-str">&quot;{shape.area()}&quot;</span>) }
+
+<span class="tok-fn">main</span> :: <span class="tok-kw">fn</span>() {
+    report(<span class="tok-type">Square</span>.{ side = <span class="tok-num">3</span>.<span class="tok-num">0</span> })
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="code-wrap is-output"><pre><code class="lang-output">9</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p><code>report(shape: $T) where Area(T)</code> means the same, with a name for the type.</p>
+<h2 class="book-heading" id="conformance-is-structural">Conformance is structural</h2>
+<p>A type satisfies a trait when it has the members with the required signatures. <code>extend T: Trait</code> checks and documents that, and is not needed unless the trait is marked <code>@explicit</code>.</p>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-kw">use</span> std.io.{ println }
+
+<span class="tok-type">Speaks</span> :: <span class="tok-kw">trait</span> { <span class="tok-fn">speak</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">str</span> }
+
+<span class="tok-type">Dog</span> :: <span class="tok-kw">struct</span> {}
+<span class="tok-kw">extend</span> <span class="tok-type">Dog</span> { <span class="tok-fn">speak</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">str</span> = <span class="tok-str">&quot;woof&quot;</span> }
+
+<span class="tok-fn">hear</span> :: <span class="tok-kw">fn</span>(a: some <span class="tok-type">Speaks</span>) { println(a.speak()) }
+
+<span class="tok-fn">main</span> :: <span class="tok-kw">fn</span>() { hear(<span class="tok-type">Dog</span>.{}) }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="code-wrap is-output"><pre><code class="lang-output">woof</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="associated-types">Associated types</h2>
+<p>A bodiless <code>Name: type</code> is a type each conforming type chooses. It is read as <code>Self.Name</code>, or <code>T.Name</code> outside.</p>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-kw">use</span> std.io.{ println }
+
+<span class="tok-type">Source</span> :: <span class="tok-kw">trait</span> {
+    <span class="tok-type">Item</span>: <span class="tok-kw">type</span>
+    <span class="tok-fn">get</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-kw">Self</span>.<span class="tok-type">Item</span>
+}
+
+<span class="tok-type">Seven</span> :: <span class="tok-kw">struct</span> {}
+<span class="tok-kw">extend</span> <span class="tok-type">Seven</span>: <span class="tok-type">Source</span> { <span class="tok-fn">get</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">i64</span> = <span class="tok-num">7</span> }
+
+<span class="tok-fn">read</span> :: <span class="tok-kw">fn</span>(s: some <span class="tok-type">Source</span>) -&gt; s.<span class="tok-type">Type</span>.<span class="tok-type">Item</span> = s.get()
+
+<span class="tok-fn">main</span> :: <span class="tok-kw">fn</span>() { println(f<span class="tok-str">&quot;{read(Seven.{})}&quot;</span>) }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="code-wrap is-output"><pre><code class="lang-output">7</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="refining-a-trait">Refining a trait</h2>
+<p>The traits after <code>:</code> are required too.</p>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-kw">use</span> std.io.{ println }
+
+<span class="tok-type">Named</span> :: <span class="tok-kw">trait</span> { <span class="tok-fn">name</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">str</span> }
+<span class="tok-type">Greeter</span> :: <span class="tok-kw">trait</span>: <span class="tok-type">Named</span> { <span class="tok-fn">greet</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">str</span> }
+
+<span class="tok-type">Bot</span> :: <span class="tok-kw">struct</span> {}
+<span class="tok-kw">extend</span> <span class="tok-type">Bot</span>: <span class="tok-type">Greeter</span> {
+    <span class="tok-fn">name</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">str</span> = <span class="tok-str">&quot;bot&quot;</span>
+    <span class="tok-fn">greet</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">str</span> = <span class="tok-str">&quot;beep&quot;</span>
+}
+
+<span class="tok-fn">both</span> :: <span class="tok-kw">fn</span>(x: some <span class="tok-type">Greeter</span>) { println(f<span class="tok-str">&quot;{x.name()}: {x.greet()}&quot;</span>) }
+
+<span class="tok-fn">main</span> :: <span class="tok-kw">fn</span>() { both(<span class="tok-type">Bot</span>.{}) }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="code-wrap is-output"><pre><code class="lang-output">bot: beep</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="shared-behaviour">Shared behaviour</h2>
+<p>A member with a body written inside a trait is not inherited yet. Give every conforming type a shared function with an extension over the trait.</p>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-kw">use</span> std.io.{ println }
+
+<span class="tok-type">Area</span> :: <span class="tok-kw">trait</span> { <span class="tok-fn">area</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">i64</span> }
+
+<span class="tok-kw">extend</span> <span class="tok-type">$T</span> <span class="tok-kw">where</span> <span class="tok-type">Area</span>(<span class="tok-type">T</span>) {
+    <span class="tok-fn">doubled</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">i64</span> = <span class="tok-kw">self</span>.area() * <span class="tok-num">2</span>
+}
+
+<span class="tok-type">Square</span> :: <span class="tok-kw">struct</span> { side: <span class="tok-type">i64</span> }
+<span class="tok-kw">extend</span> <span class="tok-type">Square</span>: <span class="tok-type">Area</span> { <span class="tok-fn">area</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">i64</span> = <span class="tok-kw">self</span>.side * <span class="tok-kw">self</span>.side }
+
+<span class="tok-fn">main</span> :: <span class="tok-kw">fn</span>() { println(f<span class="tok-str">&quot;{Square.{ side = 3 }.doubled()}&quot;</span>) }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="code-wrap is-output"><pre><code class="lang-output">18</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="traits-as-functions-fn-trait">Traits as functions: fn.trait</h2>
+<p><code>trait { ... }</code> is shorthand. A trait is a function of the flavour <code>fn.trait</code>, run while compiling. Its first parameter, <code>Requires($T)</code>, records what the type <code>T</code> must have.</p>
+<div class="table-wrap"><table><thead><tr><th>Call</th><th>Requires</th></tr></thead><tbody>
+<tr><td><code>r.method(&quot;name&quot;, fn() -&gt; R)</code></td><td>a method (the receiver is left out)</td></tr>
+<tr><td><code>r.field(&quot;name&quot;, T)</code></td><td>a field</td></tr>
+<tr><td><code>r.op(==, fn(T) -&gt; bool)</code></td><td>an operator</td></tr>
+<tr><td><code>r.extends(Other)</code></td><td>everything another trait requires</td></tr>
+<tr><td><code>r.require(condition, &quot;why&quot;)</code></td><td>a compile-time condition, with its message</td></tr>
+</tbody></table></div>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-kw">use</span> std.io.{ println }
+<span class="tok-kw">use</span> std.core.<span class="tok-kw">trait</span>.{ <span class="tok-type">Requires</span> }
+
+<span class="tok-type">Barks</span> :: <span class="tok-kw">fn</span>.<span class="tok-kw">trait</span>(r: <span class="tok-type">Requires</span>(<span class="tok-type">$T</span>)) {
+    r.method(<span class="tok-str">&quot;bark&quot;</span>, <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">str</span>)
+}
+
+<span class="tok-type">Dog</span> :: <span class="tok-kw">struct</span> {}
+<span class="tok-kw">extend</span> <span class="tok-type">Dog</span> { <span class="tok-fn">bark</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">str</span> = <span class="tok-str">&quot;woof&quot;</span> }
+
+<span class="tok-fn">play</span> :: <span class="tok-kw">fn</span>(x: <span class="tok-type">$T</span>) <span class="tok-kw">where</span> <span class="tok-type">Barks</span>(<span class="tok-type">T</span>) { println(x.bark()) }
+
+<span class="tok-fn">main</span> :: <span class="tok-kw">fn</span>() { play(<span class="tok-type">Dog</span>.{}) }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="code-wrap is-output"><pre><code class="lang-output">woof</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>Because it is a function, it can test anything known about the type, and it can take more parameters, which a use writes after the type.</p>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-kw">use</span> std.io.{ println }
+<span class="tok-kw">use</span> std.core.<span class="tok-kw">trait</span>.{ <span class="tok-type">Requires</span> }
+
+<span class="tok-type">FitsIn</span> :: <span class="tok-kw">fn</span>.<span class="tok-kw">trait</span>(r: <span class="tok-type">Requires</span>(<span class="tok-type">$T</span>), <span class="tok-type">$N</span>: <span class="tok-type">usize</span>) {
+    r.require(<span class="tok-type">T</span>.<span class="tok-type">Info</span>.size &lt;= <span class="tok-type">N</span>, <span class="tok-str">&quot;the type is too large&quot;</span>)
+}
+
+<span class="tok-fn">store</span> :: <span class="tok-kw">fn</span>(x: <span class="tok-type">$T</span>) -&gt; <span class="tok-type">T</span> <span class="tok-kw">where</span> <span class="tok-type">FitsIn</span>(<span class="tok-type">T</span>, <span class="tok-num">8</span>) { <span class="tok-kw">return</span> x }
+
+<span class="tok-fn">main</span> :: <span class="tok-kw">fn</span>() { println(f<span class="tok-str">&quot;{store(5i64)}&quot;</span>) }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="code-wrap is-output"><pre><code class="lang-output">5</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>A predicate that only answers yes or no may be written as a <code>bool</code> function.</p>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-kw">use</span> std.io.{ println }
+
+<span class="tok-type">Small</span> :: <span class="tok-kw">fn</span>.<span class="tok-kw">trait</span>(<span class="tok-type">T</span>: <span class="tok-kw">type</span>) -&gt; <span class="tok-type">bool</span> = <span class="tok-type">T</span>.<span class="tok-type">Info</span>.size &lt; <span class="tok-num">4</span>
+
+<span class="tok-fn">pack</span> :: <span class="tok-kw">fn</span>(x: <span class="tok-type">$T</span>) -&gt; <span class="tok-type">T</span> <span class="tok-kw">where</span> <span class="tok-type">Small</span>(<span class="tok-type">T</span>) { <span class="tok-kw">return</span> x }
+
+<span class="tok-fn">main</span> :: <span class="tok-kw">fn</span>() { println(f<span class="tok-str">&quot;{pack(3u8)}&quot;</span>) }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="code-wrap is-output"><pre><code class="lang-output">3</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="traits-from-the-standard-library">Traits from the standard library</h2>
+<p><code>Copy</code>, <code>Move</code>, <code>Send</code>, <code>Sync</code>, <code>Sized</code>, <code>Pod</code> and <code>NeedsDrop</code> describe what a value can do. <code>Eq</code>, <code>Hash</code>, <code>PartialOrd</code>, <code>Integer</code> and <code>Numeric</code> describe its operations. <code>Display</code> and <code>Debug</code> control printing, see <a href="book-text.html">Text</a>.</p>
+<h2 class="book-heading" id="returning-some-trait">Returning some Trait</h2>
+<p><code>some Trait</code> as a result hides the type while still being one fixed type, with no run-time cost.</p>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-kw">use</span> std.io.{ println }
+
+<span class="tok-type">Area</span> :: <span class="tok-kw">trait</span> { <span class="tok-fn">area</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">i64</span> }
+
+<span class="tok-type">Unit</span> :: <span class="tok-kw">struct</span> {}
+<span class="tok-kw">extend</span> <span class="tok-type">Unit</span>: <span class="tok-type">Area</span> { <span class="tok-fn">area</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">i64</span> = <span class="tok-num">1</span> }
+
+<span class="tok-fn">make</span> :: <span class="tok-kw">fn</span>() -&gt; some <span class="tok-type">Area</span> = <span class="tok-type">Unit</span>.{}
+
+<span class="tok-fn">main</span> :: <span class="tok-kw">fn</span>() { println(f<span class="tok-str">&quot;{make().area()}&quot;</span>) }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="code-wrap is-output"><pre><code class="lang-output">1</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="dynamic-dispatch">Dynamic dispatch</h2>
+<p><code>Dyn(Trait)</code> holds any type that satisfies the trait, chosen at run time, and calls go through a table.</p>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-kw">use</span> std.io.{ println }
+<span class="tok-kw">use</span> std.core.dyn.{ <span class="tok-type">Dyn</span> }
+
+<span class="tok-type">Shape</span> :: <span class="tok-kw">trait</span> { <span class="tok-fn">area</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">i64</span> }
+
+<span class="tok-type">Square</span> :: <span class="tok-kw">struct</span> { side: <span class="tok-type">i64</span> }
+<span class="tok-kw">extend</span> <span class="tok-type">Square</span>: <span class="tok-type">Shape</span> { <span class="tok-fn">area</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">i64</span> = <span class="tok-kw">self</span>.side * <span class="tok-kw">self</span>.side }
+
+<span class="tok-type">Line</span> :: <span class="tok-kw">struct</span> { length: <span class="tok-type">i64</span> }
+<span class="tok-kw">extend</span> <span class="tok-type">Line</span>: <span class="tok-type">Shape</span> { <span class="tok-fn">area</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">i64</span> = <span class="tok-num">0</span> }
+
+<span class="tok-fn">show</span> :: <span class="tok-kw">fn</span>(s: <span class="tok-type">Dyn</span>(<span class="tok-type">Shape</span>)) { println(f<span class="tok-str">&quot;{s.area()}&quot;</span>) }
+
+<span class="tok-fn">main</span> :: <span class="tok-kw">fn</span>() {
+    show(<span class="tok-type">Square</span>.{ side = <span class="tok-num">3</span> })
+    show(<span class="tok-type">Line</span>.{ length = <span class="tok-num">4</span> })
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="code-wrap is-output"><pre><code class="lang-output">9
+0</code></pre><button class="copy-btn" type="button">Copy</button></div>
+
+      </article>
+      <nav class="prev-next" aria-label="Chapter pagination">
+  <a class="pager-card" href="book-generics.html"><span class="pager-dir">← Previous</span><span class="pager-label">Generics</span></a>
+  <a class="pager-card is-next" href="book-closures.html"><span class="pager-dir">Next →</span><span class="pager-label">Closures and function types</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#declaring-and-conforming">Declaring and conforming</a></li>
+    <li><a class="toc-link" href="#conformance-is-structural">Conformance is structural</a></li>
+    <li><a class="toc-link" href="#associated-types">Associated types</a></li>
+    <li><a class="toc-link" href="#refining-a-trait">Refining a trait</a></li>
+    <li><a class="toc-link" href="#shared-behaviour">Shared behaviour</a></li>
+    <li><a class="toc-link" href="#traits-as-functions-fn-trait">Traits as functions: fn.trait</a></li>
+    <li><a class="toc-link" href="#traits-from-the-standard-library">Traits from the standard library</a></li>
+    <li><a class="toc-link" href="#returning-some-trait">Returning some Trait</a></li>
+    <li><a class="toc-link" href="#dynamic-dispatch">Dynamic dispatch</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.iter.FastIterator — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_core_iter.html">core.iter</a><span class="crumb-sep">/</span><span class="crumb-current">FastIterator</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_core_iter.html">← std.core.iter</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="trait">trait</span><code>FastIterator</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Members</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#member-internalFold"><span class="nav-link-name">internalFold</span><span class="nav-link-count">required</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Implementors</span><span class="nav-group-count">16</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_core_iter.struct.OptionIter.html"><span class="nav-link-name">OptionIter</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.IndexedIter1D.html"><span class="nav-link-name">IndexedIter1D</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.IterMap.html"><span class="nav-link-name">IterMap</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.Filter.html"><span class="nav-link-name">Filter</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.FilterMap.html"><span class="nav-link-name">FilterMap</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.IterTake.html"><span class="nav-link-name">IterTake</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.IterSkip.html"><span class="nav-link-name">IterSkip</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.IterStepBy.html"><span class="nav-link-name">IterStepBy</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.SkipWhile.html"><span class="nav-link-name">SkipWhile</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.IterEnumerate.html"><span class="nav-link-name">IterEnumerate</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.IterZip.html"><span class="nav-link-name">IterZip</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.IterChain.html"><span class="nav-link-name">IterChain</span></a></li>
+    <li><a class="nav-link" href="std_core_range.struct.Step.html"><span class="nav-link-name">Step</span></a></li>
+    <li><a class="nav-link" href="std_core_range.struct.Step.html"><span class="nav-link-name">Step</span></a></li>
+    <li><a class="nav-link" href="std_core_range.struct.Range.html"><span class="nav-link-name">Range</span></a></li>
+    <li><a class="nav-link" href="std_core_range.struct.RangeInclusive.html"><span class="nav-link-name">RangeInclusive</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.core.iter</span><span class="nav-group-count">35</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_core_iter.trait.FromIterator.html"><span class="nav-link-name">FromIterator</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.trait.Iterator.html"><span class="nav-link-name">Iterator</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link is-current" href="std_core_iter.trait.FastIterator.html"><span class="nav-link-name">FastIterator</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.trait.Shaped.html"><span class="nav-link-name">Shaped</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.trait.IndexedIterator.html"><span class="nav-link-name">IndexedIterator</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.trait.MutableIndexed.html"><span class="nav-link-name">MutableIndexed</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.trait.Contiguous.html"><span class="nav-link-name">Contiguous</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.trait.Iterable.html"><span class="nav-link-name">Iterable</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.Indices.html"><span class="nav-link-name">Indices</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.Enumerate.html"><span class="nav-link-name">Enumerate</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.Zip.html"><span class="nav-link-name">Zip</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.Map.html"><span class="nav-link-name">Map</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.Rev.html"><span class="nav-link-name">Rev</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.Take.html"><span class="nav-link-name">Take</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.Skip.html"><span class="nav-link-name">Skip</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.StepBy.html"><span class="nav-link-name">StepBy</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.Chain.html"><span class="nav-link-name">Chain</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.IndexedIter1D.html"><span class="nav-link-name">IndexedIter1D</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.OptionIter.html"><span class="nav-link-name">OptionIter</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.OnceWith.html"><span class="nav-link-name">OnceWith</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.html#fn-onceWith-3599"><span class="nav-link-name">onceWith</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.IterMap.html"><span class="nav-link-name">IterMap</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.Filter.html"><span class="nav-link-name">Filter</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.FilterMap.html"><span class="nav-link-name">FilterMap</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.IterTake.html"><span class="nav-link-name">IterTake</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.IterSkip.html"><span class="nav-link-name">IterSkip</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.IterStepBy.html"><span class="nav-link-name">IterStepBy</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.TakeWhile.html"><span class="nav-link-name">TakeWhile</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.SkipWhile.html"><span class="nav-link-name">SkipWhile</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.IterEnumerate.html"><span class="nav-link-name">IterEnumerate</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.IterZip.html"><span class="nav-link-name">IterZip</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.IterChain.html"><span class="nav-link-name">IterChain</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.IndexRef.html"><span class="nav-link-name">IndexRef</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.struct.IterRef.html"><span class="nav-link-name">IterRef</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_iter.html#fn-compose-3788"><span class="nav-link-name">compose</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Trait <a href="std_core_iter.html">std.core.iter</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="trait">trait</span><code>FastIterator</code></h1><a class="src-link" href="src/std_core_iter.html#L44-L46" title="Jump to source (L44)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">FastIterator</span> :: <span class="tok-kw">trait</span>: <a class="tok-type tok-link" href="std_core_iter.trait.Iterator.html">Iterator</a> {
+    <span class="tok-fn">internalFold</span> :: <span class="tok-kw">fn</span>(
+        <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+        init: <span class="tok-type">$Acc</span>,
+        f: <span class="tok-kw">fn</span>(<span class="tok-type">Acc</span>, <span class="tok-kw">Self</span>.<span class="tok-type">Item</span>) -&gt; <span class="tok-type">Acc</span>,
+    ) -&gt; <span class="tok-type">Acc</span>
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Internal-iteration specialization for pull adapters backed by a counted <a href="std_core_iter.trait.IndexedIterator.html"><code>IndexedIterator</code></a>.</p>
+<p>Adapters implementing <a href="#main-content"><code>FastIterator</code></a> (<a href="std_core_iter.struct.IndexedIter1D.html"><code>IndexedIter1D</code></a>, <a href="std_core_iter.struct.Filter.html"><code>Filter</code></a>, <a href="std_core_iter.struct.IterMap.html"><code>IterMap</code></a>, <a href="std_core_iter.struct.FilterMap.html"><code>FilterMap</code></a>) collapse arbitrary chains of <code>.filter</code>, <code>.map</code>, and <code>.filterMap</code> into a single counted <code>affine.for</code> loop via <code>#if FastIterator(T)</code> inside <code>Iterator.fold</code>, enabling branchless SIMD vectorization.</p>
+</div>
+<section id="trait-members">
+  <h3 class="sub-heading">Trait Members</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Signature</th></tr></thead><tbody>
+    <tr id="member-internalFold"><td class="col-name"><code>internalFold</code><span class="trait-tag">required</span></td><td class="col-type"><code><span class="tok-fn">internalFold</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, init: <span class="tok-type">$Acc</span>, f: <span class="tok-kw">fn</span>(<span class="tok-type">Acc</span>, <span class="tok-kw">Self</span>.<span class="tok-type">Item</span>) -&gt; <span class="tok-type">Acc</span>) -&gt; <span class="tok-type">Acc</span></code></td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="implementors">Implementors</div>
+<div class="item-dir">
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_iter.struct.OptionIter.html">std.core.iter.OptionIter</a></span><span class="item-dir-meta">extend OptionIter($T): Iterator, FastIterator</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_iter.struct.IndexedIter1D.html">std.core.iter.IndexedIter1D</a></span><span class="item-dir-meta">extend IndexedIter1D($S): Iterator, FastIterator where IndexedIterator(S) &amp;&amp; S.Rank == 1</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_iter.struct.IterMap.html">std.core.iter.IterMap</a></span><span class="item-dir-meta">extend IterMap($S, $In, $Out): FastIterator where FastIterator(S) &amp;&amp; S.Item == In</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_iter.struct.Filter.html">std.core.iter.Filter</a></span><span class="item-dir-meta">extend Filter($S, $Elem): FastIterator where FastIterator(S) &amp;&amp; S.Item == Elem</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_iter.struct.FilterMap.html">std.core.iter.FilterMap</a></span><span class="item-dir-meta">extend FilterMap($S, $In, $Out): FastIterator where FastIterator(S) &amp;&amp; S.Item == In</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_iter.struct.IterTake.html">std.core.iter.IterTake</a></span><span class="item-dir-meta">extend IterTake(IndexedIter1D($S)): FastIterator where IndexedIterator(S) &amp;&amp; S.Rank == 1</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_iter.struct.IterSkip.html">std.core.iter.IterSkip</a></span><span class="item-dir-meta">extend IterSkip($S): FastIterator where FastIterator(S)</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_iter.struct.IterStepBy.html">std.core.iter.IterStepBy</a></span><span class="item-dir-meta">extend IterStepBy($S): FastIterator where FastIterator(S)</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_iter.struct.SkipWhile.html">std.core.iter.SkipWhile</a></span><span class="item-dir-meta">extend SkipWhile($S, $Elem): FastIterator where FastIterator(S) &amp;&amp; S.Item == Elem</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_iter.struct.IterEnumerate.html">std.core.iter.IterEnumerate</a></span><span class="item-dir-meta">extend IterEnumerate($S): FastIterator where FastIterator(S)</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_iter.struct.IterZip.html">std.core.iter.IterZip</a></span><span class="item-dir-meta">extend IterZip(
+    IndexedIter1D($A),
+    IndexedIter1D($B),
+): FastIterator where IndexedIterator(A) &amp;&amp; A.Rank == 1 &amp;&amp; IndexedIterator(B) &amp;&amp; B.Rank == 1</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_iter.struct.IterChain.html">std.core.iter.IterChain</a></span><span class="item-dir-meta">extend IterChain(
+    $A,
+    $B,
+): FastIterator where FastIterator(A) &amp;&amp; FastIterator(B) &amp;&amp; A.Item == B.Item</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_range.struct.Step.html">std.core.range.Step</a></span><span class="item-dir-meta">extend Step(Range($T), $S): Iterator, FastIterator where Integer(T) &amp;&amp; Integer(S)</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_range.struct.Step.html">std.core.range.Step</a></span><span class="item-dir-meta">extend Step(RangeInclusive($T), $S): Iterator, FastIterator where Integer(T) &amp;&amp; Integer(S)</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_range.struct.Range.html">std.core.range.Range</a></span><span class="item-dir-meta">extend Range($T): Iterator, FastIterator where Integer(T)</span></div>
+  </div>
+  <div class="item-dir-row">
+    <div class="item-dir-head"><span class="item-dir-left"><span class="kind" data-kind="struct">struct</span><a class="item-dir-name" href="std_core_range.struct.RangeInclusive.html">std.core.range.RangeInclusive</a></span><span class="item-dir-meta">extend RangeInclusive($T): Iterator, FastIterator where Integer(T)</span></div>
+  </div>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

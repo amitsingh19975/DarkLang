@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.async.Scope — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_async.html">async</a><span class="crumb-sep">/</span><span class="crumb-current">Scope</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_async.html">← std.async</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Scope</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">3</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-cancel-812"><span class="nav-link-name">cancel</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-launch-813"><span class="nav-link-name">launch</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-async-814"><span class="nav-link-name">async</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.async</span><span class="nav-group-count">34</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_async.html#fn-dark_async_is_active-780"><span class="nav-link-name">dark_async_is_active</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-dark_async_is_suspended-781"><span class="nav-link-name">dark_async_is_suspended</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-dark_async_push_frame-782"><span class="nav-link-name">dark_async_push_frame</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-dark_async_frame_alloc-783"><span class="nav-link-name">dark_async_frame_alloc</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-dark_async_frame_free-784"><span class="nav-link-name">dark_async_frame_free</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-dark_async_set_ret_slot-785"><span class="nav-link-name">dark_async_set_ret_slot</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-dark_async_take_ret_slot-786"><span class="nav-link-name">dark_async_take_ret_slot</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-isActive-788"><span class="nav-link-name">isActive</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-yieldNow-789"><span class="nav-link-name">yieldNow</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-isCancelled-790"><span class="nav-link-name">isCancelled</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-sleep-791"><span class="nav-link-name">sleep</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-waitReadable-792"><span class="nav-link-name">waitReadable</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-waitWritable-793"><span class="nav-link-name">waitWritable</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-parkAddr-794"><span class="nav-link-name">parkAddr</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-parkAddrTimeout-795"><span class="nav-link-name">parkAddrTimeout</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-wakeOneAddr-796"><span class="nav-link-name">wakeOneAddr</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-wakeAllAddr-797"><span class="nav-link-name">wakeAllAddr</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-consumeBudget-798"><span class="nav-link-name">consumeBudget</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-run-799"><span class="nav-link-name">run</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-detach-800"><span class="nav-link-name">detach</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.struct.Task.html"><span class="nav-link-name">Task</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_async.struct.Scope.html"><span class="nav-link-name">Scope</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-scope-815"><span class="nav-link-name">scope</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-all-816"><span class="nav-link-name">all</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-tryAll-817"><span class="nav-link-name">tryAll</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-race-818"><span class="nav-link-name">race</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-timeout-819"><span class="nav-link-name">timeout</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-tryMap-820"><span class="nav-link-name">tryMap</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-spawnBlocking-822"><span class="nav-link-name">spawnBlocking</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.struct.PoolHandle.html"><span class="nav-link-name">PoolHandle</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-currentPool-838"><span class="nav-link-name">currentPool</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.struct.Pool.html"><span class="nav-link-name">Pool</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-runMulti-848"><span class="nav-link-name">runMulti</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_async.html#fn-runShards-849"><span class="nav-link-name">runShards</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_async.html">std.async</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Scope</code></h1><a class="src-link" href="src/std_async.html#L1842-L1847" title="Jump to source (L1842)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Scope</span> :: <span class="tok-kw">struct</span>: ~<a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>, ~<a class="tok-type tok-link" href="std_core_marker.html#fn-Move-131">Move</a> { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Structured concurrency scope created by <a href="std_async.html#fn-scope-815"><code>scope</code></a>.</p>
+<p>All tasks spawned with <a href="#fn-launch-813"><code>Scope.launch</code></a> or <a href="#fn-async-814"><code>Scope.async</code></a> are guaranteed to complete before <a href="std_async.html#fn-scope-815"><code>scope</code></a> returns; calling <a href="#fn-cancel-812"><code>Scope.cancel</code></a> cooperatively cancels every child in the scope.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-811">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Scope</span></code><a class="anchor-link" href="#extend-811" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-cancel-812">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>cancel</code><a class="anchor-link" href="#fn-cancel-812" aria-label="Link to cancel">#</a></h4><a class="src-link" href="src/std_async.html#L1851-L1856" title="Jump to source (L1851)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">cancel</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Cooperatively cancels all tasks spawned inside this scope and wakes any parked children.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-launch-813">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>launch</code><a class="anchor-link" href="#fn-launch-813" aria-label="Link to launch">#</a></h4><a class="src-link" href="src/std_async.html#L1859-L1918" title="Jump to source (L1859)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@semantics</span>(spawns_task)
+<span class="tok-fn">launch</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, body: <span class="tok-kw">move</span> <span class="tok-kw">fn</span>.once() -&gt; ())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Spawns a fire-and-forget child coroutine owned by this scope.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-async-814">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>async</code><a class="anchor-link" href="#fn-async-814" aria-label="Link to async">#</a></h4><a class="src-link" href="src/std_async.html#L1922-L1991" title="Jump to source (L1922)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@semantics</span>(spawns_task)
+<span class="tok-fn">async</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, body: <span class="tok-kw">move</span> <span class="tok-kw">fn</span>.once() -&gt; <span class="tok-type">$T</span>) -&gt; <a class="tok-type tok-link" href="std_async.struct.Task.html">Task</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Spawns a concurrent child coroutine returning a <a href="std_async.struct.Task.html"><code>Task</code></a> handle whose result can be awaited via <a href="std_async.struct.Task.html#fn-await-809"><code>Task.await</code></a>.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,30 @@
+window.DARK_SRC_FILE = {
+  "module": "std.core.view",
+  "file": "std/core/view.dk",
+  "docHref": "std_core_view.html",
+  "lines": [
+    "<span class=\"tok-cmt\">//! Mode-polymorphic implicit view coercion ([`View`]).</span>",
+    "<span class=\"tok-cmt\">//!</span>",
+    "<span class=\"tok-cmt\">//! Any type implementing `View(Target)` automatically coerces to `Target` when passed to</span>",
+    "<span class=\"tok-cmt\">//! `in Target` (or by-value `Target`) parameters and typed bindings. When its `asView` method</span>",
+    "<span class=\"tok-cmt\">//! also accepts `.inout` (`asView :: fn($m self) -&gt; Target where m != .move`), `&amp;x` / `inout x`</span>",
+    "<span class=\"tok-cmt\">//! automatically coerces to `inout Target` so mutations through the view write directly into</span>",
+    "<span class=\"tok-cmt\">//! `x`'s backing storage.</span>",
+    "",
+    "<span class=\"tok-kw\">use</span> .base",
+    "<span class=\"tok-kw\">use</span> .ops",
+    "<span class=\"tok-kw\">use</span> .<span class=\"tok-kw\">trait</span>.{ <span class=\"tok-type\">Access</span> }",
+    "",
+    "<span class=\"tok-cmt\">/// Implicit borrowed view coercion (`mode Self` -&gt; `Target`).</span>",
+    "<span class=\"tok-cmt\">///</span>",
+    "<span class=\"tok-cmt\">/// Implement `View(Target)` to let a container or wrapper automatically coerce into a</span>",
+    "<span class=\"tok-cmt\">/// borrowed view type such as `[]T` (`Slice(T)`) or `str`:</span>",
+    "<span class=\"tok-cmt\">/// - Read-only (`String -&gt; str`): `asView :: fn(in self) -&gt; str`</span>",
+    "<span class=\"tok-cmt\">/// - Read + Mut (`Vec(T) -&gt; []T`, `FixedArray(T, N) -&gt; []T`): `asView :: fn($m self) -&gt; []T where m != .move`</span>",
+    "<span class=\"tok-attr\">@compiler</span>(<span class=\"tok-type\">View</span>)",
+    "<span class=\"tok-type\">View</span> :: <span class=\"tok-kw\">trait</span>(<span class=\"tok-type\">$Target</span>: <span class=\"tok-kw\">type</span>, <span class=\"tok-type\">$mode</span>: <span class=\"tok-type\">Access</span> = .<span class=\"tok-kw\">in</span>) {",
+    "    <span class=\"tok-cmt\">/// Borrows a view of `self` as [`Target`] with access [`mode`].</span>",
+    "    <span class=\"tok-fn\">asView</span> :: <span class=\"tok-kw\">fn</span>(mode <span class=\"tok-kw\">self</span>) -&gt; <span class=\"tok-type\">Target</span>",
+    "}"
+  ]
+};

@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.collections.binary_heap.BinaryHeap — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_collections_binary_heap.html">collections.binary_heap</a><span class="crumb-sep">/</span><span class="crumb-current">BinaryHeap</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_collections_binary_heap.html">← std.collections.binary_heap</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>BinaryHeap</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">16</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-1519"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withCapacity-1520"><span class="nav-link-name">withCapacity</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fromVec-1521"><span class="nav-link-name">fromVec</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-len-1522"><span class="nav-link-name">len</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-cap-1523"><span class="nav-link-name">cap</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isEmpty-1524"><span class="nav-link-name">isEmpty</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-asSlice-1525"><span class="nav-link-name">asSlice</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-peek-1526"><span class="nav-link-name">peek</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-reserve-1527"><span class="nav-link-name">reserve</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-shrinkToFit-1528"><span class="nav-link-name">shrinkToFit</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-clear-1529"><span class="nav-link-name">clear</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-push-1530"><span class="nav-link-name">push</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pop-1531"><span class="nav-link-name">pop</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-replace-1532"><span class="nav-link-name">replace</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-intoSortedVec-1533"><span class="nav-link-name">intoSortedVec</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-intoVec-1534"><span class="nav-link-name">intoVec</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-1537"><span class="nav-link-name">Clone</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-1539"><span class="nav-link-name">Default</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_collections_binary_heap.html">std.collections.binary_heap</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>BinaryHeap</code></h1><a class="src-link" href="src/std_collections_binary_heap.html#L23-L26" title="Jump to source (L23)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">BinaryHeap</span> :: <span class="tok-kw">struct</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>A priority queue implemented with a binary max-heap.</p>
+<p>The greatest element (according to <a href="std_core_cmp.trait.PartialOrd.html"><code>PartialOrd</code></a>) is always at the top of the heap and returned by <a href="#fn-peek-1526"><code>BinaryHeap.peek</code></a> and <a href="#fn-pop-1531"><code>BinaryHeap.pop</code></a>.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-1518">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">BinaryHeap</span>(<span class="tok-type">$T</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code><a class="anchor-link" href="#extend-1518" aria-label="Link to implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Priority queue operations on <a href="#main-content"><code>BinaryHeap</code></a>.</p>
+</div>
+<section class="item method-item" id="fn-new-1519">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-1519" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_collections_binary_heap.html#L31-L32" title="Jump to source (L31)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates an empty <a href="#main-content"><code>BinaryHeap</code></a> bound to <code>context.allocator</code> without allocating memory.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-withCapacity-1520">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withCapacity</code><a class="anchor-link" href="#fn-withCapacity-1520" aria-label="Link to withCapacity">#</a></h4><a class="src-link" href="src/std_collections_binary_heap.html#L35-L36" title="Jump to source (L35)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withCapacity</span> :: <span class="tok-kw">fn</span>(cap: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates an empty <a href="#main-content"><code>BinaryHeap</code></a> with pre-allocated capacity for at least <code>cap</code> elements.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fromVec-1521">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromVec</code><a class="anchor-link" href="#fn-fromVec-1521" aria-label="Link to fromVec">#</a></h4><a class="src-link" href="src/std_collections_binary_heap.html#L39-L50" title="Jump to source (L39)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromVec</span> :: <span class="tok-kw">fn</span>(vec: <span class="tok-kw">move</span> <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">T</span>)) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Builds a <a href="#main-content"><code>BinaryHeap</code></a> in-place from an existing <a href="std_collections_vec.struct.Vec.html"><code>Vec</code></a> in $O(n)$ time (Floyd's heapify).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-len-1522">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>len</code><a class="anchor-link" href="#fn-len-1522" aria-label="Link to len">#</a></h4><a class="src-link" href="src/std_collections_binary_heap.html#L53-L54" title="Jump to source (L53)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">len</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the number of elements in the heap.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-cap-1523">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>cap</code><a class="anchor-link" href="#fn-cap-1523" aria-label="Link to cap">#</a></h4><a class="src-link" href="src/std_collections_binary_heap.html#L57-L58" title="Jump to source (L57)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">cap</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the allocated capacity of the backing buffer.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isEmpty-1524">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isEmpty</code><a class="anchor-link" href="#fn-isEmpty-1524" aria-label="Link to isEmpty">#</a></h4><a class="src-link" href="src/std_collections_binary_heap.html#L61-L62" title="Jump to source (L61)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isEmpty</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if the heap contains zero elements.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-asSlice-1525">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asSlice</code><a class="anchor-link" href="#fn-asSlice-1525" aria-label="Link to asSlice">#</a></h4><a class="src-link" href="src/std_collections_binary_heap.html#L65-L66" title="Jump to source (L65)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asSlice</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; []<span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Borrows the underlying heap array in arbitrary heap order.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-peek-1526">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>peek</code><a class="anchor-link" href="#fn-peek-1526" aria-label="Link to peek">#</a></h4><a class="src-link" href="src/std_collections_binary_heap.html#L69-L70" title="Jump to source (L69)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">peek</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a copy of the greatest element in the heap, or <code>.none</code> if empty ($O(1)$).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-reserve-1527">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>reserve</code><a class="anchor-link" href="#fn-reserve-1527" aria-label="Link to reserve">#</a></h4><a class="src-link" href="src/std_collections_binary_heap.html#L73-L76" title="Jump to source (L73)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">reserve</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, additional: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Ensures capacity for at least <code>additional</code> more elements without reallocating.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-shrinkToFit-1528">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>shrinkToFit</code><a class="anchor-link" href="#fn-shrinkToFit-1528" aria-label="Link to shrinkToFit">#</a></h4><a class="src-link" href="src/std_collections_binary_heap.html#L79-L82" title="Jump to source (L79)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">shrinkToFit</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Shrinks the backing buffer to fit the current number of elements.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-clear-1529">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>clear</code><a class="anchor-link" href="#fn-clear-1529" aria-label="Link to clear">#</a></h4><a class="src-link" href="src/std_collections_binary_heap.html#L85-L88" title="Jump to source (L85)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">clear</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Removes all elements (running destructors if <code>T</code> needs drop) while keeping capacity.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-push-1530">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>push</code><a class="anchor-link" href="#fn-push-1530" aria-label="Link to push">#</a></h4><a class="src-link" href="src/std_collections_binary_heap.html#L91-L95" title="Jump to source (L91)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">push</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, value: <span class="tok-kw">move</span> <span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Pushes <code>value</code> onto the heap in $O(\log n)$ time.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-pop-1531">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pop</code><a class="anchor-link" href="#fn-pop-1531" aria-label="Link to pop">#</a></h4><a class="src-link" href="src/std_collections_binary_heap.html#L98-L110" title="Jump to source (L98)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pop</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-kw">move</span> <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Removes and returns the greatest element from the heap, or <code>.none</code> if empty ($O(\log n)$).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-replace-1532">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>replace</code><a class="anchor-link" href="#fn-replace-1532" aria-label="Link to replace">#</a></h4><a class="src-link" href="src/std_collections_binary_heap.html#L115-L131" title="Jump to source (L115)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">replace</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, value: <span class="tok-kw">move</span> <span class="tok-type">T</span>) -&gt; <span class="tok-kw">move</span> <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Replaces the greatest element with <code>value</code> and returns the previous greatest element in a single sift-down ($O(\log n)$).</p>
+<p>If the heap is empty, pushes <code>value</code> and returns <code>.none</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-intoSortedVec-1533">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>intoSortedVec</code><a class="anchor-link" href="#fn-intoSortedVec-1533" aria-label="Link to intoSortedVec">#</a></h4><a class="src-link" href="src/std_collections_binary_heap.html#L134-L143" title="Jump to source (L134)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">intoSortedVec</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Consumes the heap and returns a <a href="std_collections_vec.struct.Vec.html"><code>Vec</code></a> sorted in ascending order via in-place heapsort ($O(n \log n)$, zero extra allocations).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-intoVec-1534">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>intoVec</code><a class="anchor-link" href="#fn-intoVec-1534" aria-label="Link to intoVec">#</a></h4><a class="src-link" href="src/std_collections_binary_heap.html#L146-L147" title="Jump to source (L146)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">intoVec</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Consumes the heap and returns its underlying <a href="std_collections_vec.struct.Vec.html"><code>Vec</code></a> in arbitrary heap order ($O(1)$).</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-1537">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">BinaryHeap</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_marker.trait.Clone.html">Clone</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>) &amp;&amp; <a class="tok-type tok-link" href="std_core_marker.trait.Clone.html">Clone</a>(<span class="tok-type">T</span>)</code> <a class="origin-pill is-trait" href="std_core_marker.trait.Clone.html">trait Clone</a><a class="anchor-link" href="#extend-1537" aria-label="Link to trait implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Deep copy of <a href="#main-content"><code>BinaryHeap</code></a> into a newly allocated buffer.</p>
+</div>
+<section class="item method-item" id="fn-clone-1538">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>clone</code><a class="anchor-link" href="#fn-clone-1538" aria-label="Link to clone">#</a></h4><a class="src-link" href="src/std_collections_binary_heap.html#L206-L207" title="Jump to source (L206)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">clone</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a freshly allocated heap containing clones of all elements in <code>self</code>.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-1539">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">BinaryHeap</span>(<span class="tok-type">$T</span>): <span class="tok-type">Default</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a>(<span class="tok-type">T</span>)</code> <a class="origin-pill is-trait" href="std_core_default.trait.Default.html">trait Default</a><a class="anchor-link" href="#extend-1539" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-default-1540">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>default</code><a class="anchor-link" href="#fn-default-1540" aria-label="Link to default">#</a></h4><a class="src-link" href="src/std_collections_binary_heap.html#L212-L213" title="Jump to source (L212)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">default</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns an empty <a href="#main-content"><code>BinaryHeap</code></a> with no heap allocation.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.ui.style.Style — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_ui_style.html">ui.style</a><span class="crumb-sep">/</span><span class="crumb-current">Style</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_ui_style.html">← std.ui.style</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Style</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">35</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-display"><span class="nav-link-name">display</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-gridColumns"><span class="nav-link-name">gridColumns</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-width"><span class="nav-link-name">width</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-height"><span class="nav-link-name">height</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-minWidth"><span class="nav-link-name">minWidth</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-minHeight"><span class="nav-link-name">minHeight</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-maxWidth"><span class="nav-link-name">maxWidth</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-maxHeight"><span class="nav-link-name">maxHeight</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-aspectRatio"><span class="nav-link-name">aspectRatio</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-padding"><span class="nav-link-name">padding</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-margin"><span class="nav-link-name">margin</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-inset"><span class="nav-link-name">inset</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-gap"><span class="nav-link-name">gap</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-crossGap"><span class="nav-link-name">crossGap</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-flexGrow"><span class="nav-link-name">flexGrow</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-flexShrink"><span class="nav-link-name">flexShrink</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-alignItems"><span class="nav-link-name">alignItems</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-alignSelf"><span class="nav-link-name">alignSelf</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-justifyContent"><span class="nav-link-name">justifyContent</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-wrap"><span class="nav-link-name">wrap</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-position"><span class="nav-link-name">position</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-zIndex"><span class="nav-link-name">zIndex</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-modal"><span class="nav-link-name">modal</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-overflow"><span class="nav-link-name">overflow</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-bg"><span class="nav-link-name">bg</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-borderColor"><span class="nav-link-name">borderColor</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-borderWidth"><span class="nav-link-name">borderWidth</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-radius"><span class="nav-link-name">radius</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-shadow"><span class="nav-link-name">shadow</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-glass"><span class="nav-link-name">glass</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-opacity"><span class="nav-link-name">opacity</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-scale"><span class="nav-link-name">scale</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-offset"><span class="nav-link-name">offset</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-transitionId"><span class="nav-link-name">transitionId</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-transitionAnim"><span class="nav-link-name">transitionAnim</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-default-10503"><span class="nav-link-name">default</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toLayoutStyle-10504"><span class="nav-link-name">toLayoutStyle</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_ui_style.html">std.ui.style</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Style</code></h1><a class="src-link" href="src/std_ui_style.html#L13-L92" title="Jump to source (L13)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Style</span> :: <span class="tok-kw">struct</span> {
+    display: <a class="tok-type tok-link" href="std_gfx_layout.enum.DisplayMode.html">DisplayMode</a> = .flex,
+    gridColumns: <span class="tok-type">u32</span> = <span class="tok-num">1u32</span>,
+    width: <a class="tok-type tok-link" href="std_gfx_layout.enum.Length.html">Length</a> = .auto,
+    height: <a class="tok-type tok-link" href="std_gfx_layout.enum.Length.html">Length</a> = .auto,
+    minWidth: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    minHeight: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    maxWidth: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    maxHeight: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    aspectRatio: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+
+    padding: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Insets.html">Insets</a> = .zero(),
+    margin: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Insets.html">Insets</a> = .zero(),
+    inset: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Insets.html">Insets</a> = .zero(),
+    gap: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    crossGap: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+
+    flexGrow: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    flexShrink: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">0</span>,
+    alignItems: <span class="tok-type">Align</span> = .stretch,
+    alignSelf: <a class="tok-type tok-link" href="std_gfx_layout.enum.AlignSelf.html">AlignSelf</a> = .auto,
+    justifyContent: <a class="tok-type tok-link" href="std_gfx_layout.enum.Justify.html">Justify</a> = .start,
+    wrap: <a class="tok-type tok-link" href="std_gfx_layout.enum.FlexWrap.html">FlexWrap</a> = .noWrap,
+    position: <a class="tok-type tok-link" href="std_gfx_layout.enum.PositionMode.html">PositionMode</a> = .relative,
+    zIndex: <span class="tok-type">i32</span> = <span class="tok-num">0</span>,
+    modal: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    overflow: <a class="tok-type tok-link" href="std_gfx_layout.enum.Overflow.html">Overflow</a> = .visible,
+
+    bg: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_gfx_color.enum.Paint.html">Paint</a>) = .none,
+    borderColor: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Color</span>) = .none,
+    borderWidth: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    radius: <a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a> = .zero(),
+    shadow: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_gfx_color.struct.Shadow.html">Shadow</a>) = .none,
+    glass: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_gfx_color.struct.GlassStyle.html">GlassStyle</a>) = .none,
+    opacity: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">0</span>,
+    scale: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">0</span>,
+    offset: <span class="tok-type">f32x2</span> = <span class="tok-type">f32x2</span>.zero(),
+    transitionId: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    transitionAnim: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_ui_anim.enum.Animation.html">Animation</a>) = .none,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Unified layout and visual styling modifier accepted by <code>std.ui</code> containers and widgets.</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="field-display"><td class="col-name"><code>display</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_gfx_layout.enum.DisplayMode.html">DisplayMode</a></code></td><td class="col-desc">Layout algorithm (<code>flex</code>, <code>grid</code>, or <code>stack</code>).</td></tr>
+    <tr id="field-gridColumns"><td class="col-name"><code>gridColumns</code></td><td class="col-type"><code><span class="tok-type">u32</span></code></td><td class="col-desc">Number of equal-width columns when <code>display == .grid</code>.</td></tr>
+    <tr id="field-width"><td class="col-name"><code>width</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_gfx_layout.enum.Length.html">Length</a></code></td><td class="col-desc">Width sizing rule (<code>auto</code>, <code>px</code>, <code>percent</code>).</td></tr>
+    <tr id="field-height"><td class="col-name"><code>height</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_gfx_layout.enum.Length.html">Length</a></code></td><td class="col-desc">Height sizing rule (<code>auto</code>, <code>px</code>, <code>percent</code>).</td></tr>
+    <tr id="field-minWidth"><td class="col-name"><code>minWidth</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Minimum width in logical pixels.</td></tr>
+    <tr id="field-minHeight"><td class="col-name"><code>minHeight</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Minimum height in logical pixels.</td></tr>
+    <tr id="field-maxWidth"><td class="col-name"><code>maxWidth</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Maximum width in logical pixels (<code>&lt;= 0</code> means unbounded).</td></tr>
+    <tr id="field-maxHeight"><td class="col-name"><code>maxHeight</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Maximum height in logical pixels (<code>&lt;= 0</code> means unbounded).</td></tr>
+    <tr id="field-aspectRatio"><td class="col-name"><code>aspectRatio</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Optional <code>width / height</code> aspect ratio (<code>&lt;= 0</code> disables).</td></tr>
+    <tr id="field-padding"><td class="col-name"><code>padding</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_geom_rect.struct.Insets.html">Insets</a></code></td><td class="col-desc">Inner padding around children.</td></tr>
+    <tr id="field-margin"><td class="col-name"><code>margin</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_geom_rect.struct.Insets.html">Insets</a></code></td><td class="col-desc">Outer margin outside border box.</td></tr>
+    <tr id="field-inset"><td class="col-name"><code>inset</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_geom_rect.struct.Insets.html">Insets</a></code></td><td class="col-desc">Absolute offset insets (when <code>position == .absolute</code>).</td></tr>
+    <tr id="field-gap"><td class="col-name"><code>gap</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Main-axis gap between children.</td></tr>
+    <tr id="field-crossGap"><td class="col-name"><code>crossGap</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Cross-axis gap between wrapped lines (<code>&lt;= 0</code> falls back to <code>gap</code>).</td></tr>
+    <tr id="field-flexGrow"><td class="col-name"><code>flexGrow</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Flex grow factor.</td></tr>
+    <tr id="field-flexShrink"><td class="col-name"><code>flexShrink</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Flex shrink factor.</td></tr>
+    <tr id="field-alignItems"><td class="col-name"><code>alignItems</code></td><td class="col-type"><code><span class="tok-type">Align</span></code></td><td class="col-desc">Cross-axis alignment for children.</td></tr>
+    <tr id="field-alignSelf"><td class="col-name"><code>alignSelf</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_gfx_layout.enum.AlignSelf.html">AlignSelf</a></code></td><td class="col-desc">Per-child cross-axis alignment override.</td></tr>
+    <tr id="field-justifyContent"><td class="col-name"><code>justifyContent</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_gfx_layout.enum.Justify.html">Justify</a></code></td><td class="col-desc">Main-axis free-space distribution.</td></tr>
+    <tr id="field-wrap"><td class="col-name"><code>wrap</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_gfx_layout.enum.FlexWrap.html">FlexWrap</a></code></td><td class="col-desc">Multi-line wrapping mode.</td></tr>
+    <tr id="field-position"><td class="col-name"><code>position</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_gfx_layout.enum.PositionMode.html">PositionMode</a></code></td><td class="col-desc">Relative or absolute positioning.</td></tr>
+    <tr id="field-zIndex"><td class="col-name"><code>zIndex</code></td><td class="col-type"><code><span class="tok-type">i32</span></code></td><td class="col-desc">Paint &amp; hit-test stacking layer (<code>&gt; 0</code> floats above normal siblings for dropdowns/popovers/overlays).</td></tr>
+    <tr id="field-modal"><td class="col-name"><code>modal</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">Makes this subtree a modal layer, like an HTML <code>&lt;dialog&gt;</code> opened with <code>showModal()</code>: while it is shown, everything outside it is inert
+(no pointer, scroll, keyboard or assistive-technology input, and Tab stays inside). It is drawn above everything else and sized against the
+window, wherever it is declared. Several stack by <code>zIndex</code>, then by the order they opened; only the top one takes input.</td></tr>
+    <tr id="field-overflow"><td class="col-name"><code>overflow</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_gfx_layout.enum.Overflow.html">Overflow</a></code></td><td class="col-desc">Content overflow policy.</td></tr>
+    <tr id="field-bg"><td class="col-name"><code>bg</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_gfx_color.enum.Paint.html">Paint</a>)</code></td><td class="col-desc">Optional background fill paint.</td></tr>
+    <tr id="field-borderColor"><td class="col-name"><code>borderColor</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Color</span>)</code></td><td class="col-desc">Optional border stroke color.</td></tr>
+    <tr id="field-borderWidth"><td class="col-name"><code>borderWidth</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Border stroke width in logical pixels.</td></tr>
+    <tr id="field-radius"><td class="col-name"><code>radius</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a></code></td><td class="col-desc">Per-corner border radius.</td></tr>
+    <tr id="field-shadow"><td class="col-name"><code>shadow</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_gfx_color.struct.Shadow.html">Shadow</a>)</code></td><td class="col-desc">Optional drop shadow.</td></tr>
+    <tr id="field-glass"><td class="col-name"><code>glass</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_gfx_color.struct.GlassStyle.html">GlassStyle</a>)</code></td><td class="col-desc">Optional per-widget Adaptive Liquid Glass configuration override (for <code>Elevation.glass</code> / <code>Variant.glass</code>).</td></tr>
+    <tr id="field-opacity"><td class="col-name"><code>opacity</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Group opacity multiplier (<code>0.0..=1.0</code>).</td></tr>
+    <tr id="field-scale"><td class="col-name"><code>scale</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Centered uniform scale transform (<code>1.0</code> = identity, great for spring press/enter effects).</td></tr>
+    <tr id="field-offset"><td class="col-name"><code>offset</code></td><td class="col-type"><code><span class="tok-type">f32x2</span></code></td><td class="col-desc">Translation offset in logical pixels (<code>f32x2.zero()</code> = identity).</td></tr>
+    <tr id="field-transitionId"><td class="col-name"><code>transitionId</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></td><td class="col-desc">CSS-style shared-element view transition name (<code>view-transition-name</code>).
+
+Any two widgets on different pages/routes sharing the same non-empty <code>transitionId</code>
+automatically morph their bounds (<code>Rect</code>) and corner radius via interruptible spring physics.</td></tr>
+    <tr id="field-transitionAnim"><td class="col-name"><code>transitionAnim</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_ui_anim.enum.Animation.html">Animation</a>)</code></td><td class="col-desc">Optional custom <code>Animation</code> for <code>Style.transitionId</code> morphs (defaults to <code>Animation.spatialDefault()</code>).</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-10502">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Style</span></code><a class="anchor-link" href="#extend-10502" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-default-10503">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>default</code><a class="anchor-link" href="#fn-default-10503" aria-label="Link to default">#</a></h4><a class="src-link" href="src/std_ui_style.html#L96" title="Jump to source (L96)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">default</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the default empty <a href="#main-content"><code>Style</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-toLayoutStyle-10504">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toLayoutStyle</code><a class="anchor-link" href="#fn-toLayoutStyle-10504" aria-label="Link to toLayoutStyle">#</a></h4><a class="src-link" href="src/std_ui_style.html#L99-L130" title="Jump to source (L99)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toLayoutStyle</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    direction: <a class="tok-type tok-link" href="std_gfx_layout.enum.FlexDirection.html">FlexDirection</a> = .column,
+)
+-&gt; <a class="tok-type tok-link" href="std_gfx_layout.struct.LayoutStyle.html">LayoutStyle</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Converts layout fields of <code>self</code> into a <code>std.gfx.layout.LayoutStyle</code> for <code>direction</code>.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>direction</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_gfx_layout.enum.FlexDirection.html">FlexDirection</a></code></td><td class="col-desc">Flex main-axis direction.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Equivalent <code>LayoutStyle</code>.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

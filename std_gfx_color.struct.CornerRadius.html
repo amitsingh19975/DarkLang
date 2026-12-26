@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.gfx.color.CornerRadius — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_gfx_color.html">gfx.color</a><span class="crumb-sep">/</span><span class="crumb-current">CornerRadius</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_gfx_color.html">← std.gfx.color</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>CornerRadius</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">4</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-tl"><span class="nav-link-name">tl</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-tr"><span class="nav-link-name">tr</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-br"><span class="nav-link-name">br</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-bl"><span class="nav-link-name">bl</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">6</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-zero-5928"><span class="nav-link-name">zero</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-all-5929"><span class="nav-link-name">all</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-top-5930"><span class="nav-link-name">top</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-bottom-5931"><span class="nav-link-name">bottom</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isZero-5932"><span class="nav-link-name">isZero</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-maxRadius-5933"><span class="nav-link-name">maxRadius</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-9453"><span class="nav-link-name">Animatable</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.gfx.color</span><span class="nav-group-count">30</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_gfx_color.enum.ColorSpace.html"><span class="nav-link-name">ColorSpace</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.PixelFormat.html"><span class="nav-link-name">PixelFormat</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.SurfaceFormat.html"><span class="nav-link-name">SurfaceFormat</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.html#fn-srgbToLinear4-5788"><span class="nav-link-name">srgbToLinear4</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.html#fn-linearToSrgb4-5789"><span class="nav-link-name">linearToSrgb4</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Rgba8.html"><span class="nav-link-name">Rgba8</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Bgra8.html"><span class="nav-link-name">Bgra8</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Rgba16F.html"><span class="nav-link-name">Rgba16F</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.PremulRgba.html"><span class="nav-link-name">PremulRgba</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Srgb.html"><span class="nav-link-name">Srgb</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.DisplayP3.html"><span class="nav-link-name">DisplayP3</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.LinearP3.html"><span class="nav-link-name">LinearP3</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Oklab.html"><span class="nav-link-name">Oklab</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Oklch.html"><span class="nav-link-name">Oklch</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Hsl.html"><span class="nav-link-name">Hsl</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Hsv.html"><span class="nav-link-name">Hsv</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.LinearSrgb.html"><span class="nav-link-name">LinearSrgb</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.html#const-Color-5882"><span class="nav-link-name">Color</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.LinearGradient.html"><span class="nav-link-name">LinearGradient</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.Paint.html"><span class="nav-link-name">Paint</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link is-current" href="std_gfx_color.struct.CornerRadius.html"><span class="nav-link-name">CornerRadius</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.LineCap.html"><span class="nav-link-name">LineCap</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.LineJoin.html"><span class="nav-link-name">LineJoin</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Stroke.html"><span class="nav-link-name">Stroke</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.Shadow.html"><span class="nav-link-name">Shadow</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.BlendMode.html"><span class="nav-link-name">BlendMode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.BlurMaterial.html"><span class="nav-link-name">BlurMaterial</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.BlurDirection.html"><span class="nav-link-name">BlurDirection</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.enum.GlassVariant.html"><span class="nav-link-name">GlassVariant</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_gfx_color.struct.GlassStyle.html"><span class="nav-link-name">GlassStyle</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_gfx_color.html">std.gfx.color</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>CornerRadius</code></h1><a class="src-link" href="src/std_gfx_color.html#L801-L806" title="Jump to source (L801)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">CornerRadius</span> :: <span class="tok-kw">struct</span> {
+    tl: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    tr: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    br: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    bl: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Per-corner border radii (<code>topLeft</code>, <code>topRight</code>, <code>bottomRight</code>, <code>bottomLeft</code>).</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th></tr></thead><tbody>
+    <tr id="field-tl"><td class="col-name"><code>tl</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td></tr>
+    <tr id="field-tr"><td class="col-name"><code>tr</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td></tr>
+    <tr id="field-br"><td class="col-name"><code>br</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td></tr>
+    <tr id="field-bl"><td class="col-name"><code>bl</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-5927">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">CornerRadius</span></code><a class="anchor-link" href="#extend-5927" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-zero-5928">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>zero</code><a class="anchor-link" href="#fn-zero-5928" aria-label="Link to zero">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L809" title="Jump to source (L809)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">zero</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-all-5929">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>all</code><a class="anchor-link" href="#fn-all-5929" aria-label="Link to all">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L810" title="Jump to source (L810)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">all</span> :: <span class="tok-kw">fn</span>(r: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-top-5930">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>top</code><a class="anchor-link" href="#fn-top-5930" aria-label="Link to top">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L811" title="Jump to source (L811)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">top</span> :: <span class="tok-kw">fn</span>(r: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-bottom-5931">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>bottom</code><a class="anchor-link" href="#fn-bottom-5931" aria-label="Link to bottom">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L812" title="Jump to source (L812)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">bottom</span> :: <span class="tok-kw">fn</span>(r: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-isZero-5932">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isZero</code><a class="anchor-link" href="#fn-isZero-5932" aria-label="Link to isZero">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L813" title="Jump to source (L813)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isZero</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-maxRadius-5933">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>maxRadius</code><a class="anchor-link" href="#fn-maxRadius-5933" aria-label="Link to maxRadius">#</a></h4><a class="src-link" href="src/std_gfx_color.html#L814" title="Jump to source (L814)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">maxRadius</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-9453">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">CornerRadius</span>: <a class="tok-type tok-link" href="std_ui_anim.trait.Animatable.html">Animatable</a></code> <a class="origin-pill is-trait" href="std_ui_anim.trait.Animatable.html">trait Animatable</a> <a class="origin-pill" href="std_ui_anim.html">in std.ui.anim</a><a class="anchor-link" href="#extend-9453" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-toAnimVec-9454">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toAnimVec</code><a class="anchor-link" href="#fn-toAnimVec-9454" aria-label="Link to toAnimVec">#</a></h4><a class="src-link" href="src/std_ui_anim.html#L241" title="Jump to source (L241)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toAnimVec</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-type">f32x4</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-fromAnimVec-9455">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromAnimVec</code><a class="anchor-link" href="#fn-fromAnimVec-9455" aria-label="Link to fromAnimVec">#</a></h4><a class="src-link" href="src/std_ui_anim.html#L242-L247" title="Jump to source (L242)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromAnimVec</span> :: <span class="tok-kw">fn</span>(v: <span class="tok-type">f32x4</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-animEpsilon-9456">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>animEpsilon</code><a class="anchor-link" href="#fn-animEpsilon-9456" aria-label="Link to animEpsilon">#</a></h4><a class="src-link" href="src/std_ui_anim.html#L248" title="Jump to source (L248)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">animEpsilon</span> :: <span class="tok-kw">fn</span>() -&gt; <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.io.Reader — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_core_io.html">core.io</a><span class="crumb-sep">/</span><span class="crumb-current">Reader</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_core_io.html">← std.core.io</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Reader</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">14</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-fromRaw-3507"><span class="nav-link-name">fromRaw</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fromSlice-3508"><span class="nav-link-name">fromSlice</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fromStr-3509"><span class="nav-link-name">fromStr</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-buffered-3510"><span class="nav-link-name">buffered</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-bufferedLen-3511"><span class="nav-link-name">bufferedLen</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-consume-3512"><span class="nav-link-name">consume</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fillMore-3513"><span class="nav-link-name">fillMore</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-peekByte-3514"><span class="nav-link-name">peekByte</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-readByte-3515"><span class="nav-link-name">readByte</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-read-3517"><span class="nav-link-name">read</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-readExact-3518"><span class="nav-link-name">readExact</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-readUntil-3519"><span class="nav-link-name">readUntil</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-readLine-3520"><span class="nav-link-name">readLine</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-skip-3521"><span class="nav-link-name">skip</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Functions (UCS)</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-copy-3522"><span class="nav-link-name">copy</span><span class="nav-link-count">ucs</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.core.io</span><span class="nav-group-count">6</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_core_io.enum.IoErrorKind.html"><span class="nav-link-name">IoErrorKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_io.struct.IoError.html"><span class="nav-link-name">IoError</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_io.struct.Writer.html"><span class="nav-link-name">Writer</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_io.struct.CountingWriter.html"><span class="nav-link-name">CountingWriter</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_core_io.struct.Reader.html"><span class="nav-link-name">Reader</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_io.html#fn-copy-3522"><span class="nav-link-name">copy</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_core_io.html">std.core.io</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Reader</code></h1><a class="src-link" href="src/std_core_io.html#L473-L484" title="Jump to source (L473)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Reader</span> :: <span class="tok-kw">struct</span> { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Concrete buffered byte reader with the buffer embedded directly in the interface.</p>
+<p>Unread bytes occupy <code>buf[seek..end]</code>. Hot paths (<code>readByte</code>, <code>peekByte</code>, <code>readLine</code>) consume directly from <code>buf[seek..end]</code> with zero indirect calls and SIMD delimiter scanning (<code>findByte</code>).</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-3506">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Reader</span></code><a class="anchor-link" href="#extend-3506" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-fromRaw-3507">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromRaw</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-fromRaw-3507" aria-label="Link to fromRaw">#</a></h4><a class="src-link" href="src/std_core_io.html#L492-L505" title="Jump to source (L492)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@borrows</span>(buf)
+<span class="tok-fn">fromRaw</span> :: <span class="tok-kw">fn</span>(
+    buf: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>),
+    ctx: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>),
+    fillFn: <span class="tok-kw">fn</span>.thin(<a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>), <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, <a class="tok-type tok-link" href="std_core_io.struct.IoError.html">IoError</a>),
+) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs a <a href="#main-content"><code>Reader</code></a> backed by buffer <code>buf</code>, opaque context pointer <code>ctx</code>, and <code>fillFn</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>ctx</code> and <code>buf</code> must remain valid for the entire lifetime of the returned <a href="#main-content"><code>Reader</code></a>
+and must uphold the pointer contract expected by <code>fillFn</code>.</p></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-fromSlice-3508">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromSlice</code><a class="anchor-link" href="#fn-fromSlice-3508" aria-label="Link to fromSlice">#</a></h4><a class="src-link" href="src/std_core_io.html#L508-L515" title="Jump to source (L508)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromSlice</span> :: <span class="tok-kw">fn</span>(data: <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs a zero-copy in-memory <a href="#main-content"><code>Reader</code></a> over <code>data</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fromStr-3509">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromStr</code><a class="anchor-link" href="#fn-fromStr-3509" aria-label="Link to fromStr">#</a></h4><a class="src-link" href="src/std_core_io.html#L518-L519" title="Jump to source (L518)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromStr</span> :: <span class="tok-kw">fn</span>(s: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs a zero-copy in-memory <a href="#main-content"><code>Reader</code></a> over UTF-8 string <code>s</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-buffered-3510">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>buffered</code><a class="anchor-link" href="#fn-buffered-3510" aria-label="Link to buffered">#</a></h4><a class="src-link" href="src/std_core_io.html#L522-L523" title="Jump to source (L522)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">buffered</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the slice of currently buffered unread bytes <code>buf[seek..end]</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-bufferedLen-3511">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>bufferedLen</code><a class="anchor-link" href="#fn-bufferedLen-3511" aria-label="Link to bufferedLen">#</a></h4><a class="src-link" href="src/std_core_io.html#L526-L527" title="Jump to source (L526)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">bufferedLen</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the number of unread bytes currently buffered in memory.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-consume-3512">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>consume</code><a class="anchor-link" href="#fn-consume-3512" aria-label="Link to consume">#</a></h4><a class="src-link" href="src/std_core_io.html#L532-L540" title="Jump to source (L532)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">consume</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, n: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Advances the read cursor by <code>n</code> bytes within the currently buffered slice.</p>
+<p>Traps if <code>n &gt; self.bufferedLen()</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fillMore-3513">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fillMore</code><a class="anchor-link" href="#fn-fillMore-3513" aria-label="Link to fillMore">#</a></h4><a class="src-link" href="src/std_core_io.html#L543-L564" title="Jump to source (L543)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fillMore</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, <a class="tok-type tok-link" href="std_core_io.struct.IoError.html">IoError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Refills the internal buffer by invoking <code>fillFn</code>, returning the number of new bytes added (<code>0</code> on EOF).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-peekByte-3514">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>peekByte</code><a class="anchor-link" href="#fn-peekByte-3514" aria-label="Link to peekByte">#</a></h4><a class="src-link" href="src/std_core_io.html#L567-L580" title="Jump to source (L567)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">peekByte</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">u8</span>), <a class="tok-type tok-link" href="std_core_io.struct.IoError.html">IoError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the next byte without consuming it, or <code>.none</code> on end-of-file.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-readByte-3515">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>readByte</code><a class="anchor-link" href="#fn-readByte-3515" aria-label="Link to readByte">#</a></h4><a class="src-link" href="src/std_core_io.html#L583-L591" title="Jump to source (L583)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">readByte</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">u8</span>), <a class="tok-type tok-link" href="std_core_io.struct.IoError.html">IoError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reads and consumes a single byte, returning <code>.none</code> on end-of-file.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-read-3517">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>read</code><a class="anchor-link" href="#fn-read-3517" aria-label="Link to read">#</a></h4><a class="src-link" href="src/std_core_io.html#L615-L642" title="Jump to source (L615)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@borrows</span>(dst)
+<span class="tok-fn">read</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, dst: <span class="tok-kw">out</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>), <a class="tok-type tok-link" href="std_core_io.struct.IoError.html">IoError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reads up to <code>dst.len()</code> bytes into <code>dst</code> and returns the initialized prefix slice (<code>len == 0</code> on EOF).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-readExact-3518">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>readExact</code><a class="anchor-link" href="#fn-readExact-3518" aria-label="Link to readExact">#</a></h4><a class="src-link" href="src/std_core_io.html#L647-L661" title="Jump to source (L647)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@borrows</span>(dst)
+<span class="tok-fn">readExact</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, dst: <span class="tok-kw">out</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>), <a class="tok-type tok-link" href="std_core_io.struct.IoError.html">IoError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reads exactly <code>dst.len()</code> bytes into <code>dst</code> and returns the initialized slice.</p>
+<p>Fails with <a href="std_core_io.enum.IoErrorKind.html#variant-unexpectedEof"><code>IoErrorKind.unexpectedEof</code></a> on premature EOF.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-readUntil-3519">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>readUntil</code><a class="anchor-link" href="#fn-readUntil-3519" aria-label="Link to readUntil">#</a></h4><a class="src-link" href="src/std_core_io.html#L667-L732" title="Jump to source (L667)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@borrows</span>(dst)
+<span class="tok-fn">readUntil</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    delim: <span class="tok-type">u8</span>,
+    dst: <span class="tok-kw">out</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>),
+) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)), <a class="tok-type tok-link" href="std_core_io.struct.IoError.html">IoError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reads bytes up to (and consuming) delimiter byte <code>delim</code> into <code>dst</code>, returning <code>.some(slice)</code> without the delimiter, or <code>.none</code> on clean EOF with 0 bytes read.</p>
+<p>Fails with <a href="std_core_io.enum.IoErrorKind.html#variant-noSpace"><code>IoErrorKind.noSpace</code></a> if a record exceeds <code>dst.len()</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-readLine-3520">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>readLine</code><a class="anchor-link" href="#fn-readLine-3520" aria-label="Link to readLine">#</a></h4><a class="src-link" href="src/std_core_io.html#L737-L752" title="Jump to source (L737)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@borrows</span>(dst)
+<span class="tok-fn">readLine</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    dst: <span class="tok-kw">out</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>),
+) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)), <a class="tok-type tok-link" href="std_core_io.struct.IoError.html">IoError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reads one line into <code>dst</code>, stripping trailing <code>'\n'</code> and optional <code>'\r'</code>.</p>
+<p>Returns <code>.none</code> on clean EOF with 0 bytes read, or <code>.some(line)</code> (zero heap allocation).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-skip-3521">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>skip</code><a class="anchor-link" href="#fn-skip-3521" aria-label="Link to skip">#</a></h4><a class="src-link" href="src/std_core_io.html#L755-L781" title="Jump to source (L755)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">skip</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, count: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, <a class="tok-type tok-link" href="std_core_io.struct.IoError.html">IoError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Discards up to <code>count</code> bytes from this reader, returning the actual number of bytes skipped.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="ucs-functions">Functions (Universal Call &amp; Related)</div>
+<div class="ext-block ucs-block">
+<section class="item method-item ucs-item" id="ucs-fn-copy-3522">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>copy</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_core_io.html#fn-copy-3522">std.core.io</a><a class="anchor-link" href="#ucs-fn-copy-3522" aria-label="Link to copy">#</a></h4><a class="src-link" href="src/std_core_io.html#L792-L819" title="Jump to source (L792)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">copy</span> :: <span class="tok-kw">fn</span>(r: <span class="tok-kw">inout</span> <span class="tok-type">Reader</span>, w: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_io.struct.Writer.html">Writer</a>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-type">u64</span>, <a class="tok-type tok-link" href="std_core_io.struct.IoError.html">IoError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Copies all bytes from <code>r</code> into <code>w</code> until end-of-file, returning total bytes copied.</p>
+<p>Streams directly out of <code>r</code>'s internal buffer into <code>w</code> without allocating an extra copy buffer. Call <code>w.flush()?</code> afterwards when all writes are complete.</p>
+  </div>
+</section>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

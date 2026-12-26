@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.float.FloatFormat — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_core_float.html">core.float</a><span class="crumb-sep">/</span><span class="crumb-current">FloatFormat</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_core_float.html">← std.core.float</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="enum">enum</span><code>FloatFormat</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Variants</span><span class="nav-group-count">5</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#variant-f16"><span class="nav-link-name">f16</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-bf16"><span class="nav-link-name">bf16</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-f32"><span class="nav-link-name">f32</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-f64"><span class="nav-link-name">f64</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-f128"><span class="nav-link-name">f128</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Functions (UCS)</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-Float-2714"><span class="nav-link-name">Float</span><span class="nav-link-count">ucs</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.core.float</span><span class="nav-group-count">26</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link is-current" href="std_core_float.enum.FloatFormat.html"><span class="nav-link-name">FloatFormat</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html#fn-Float-2714"><span class="nav-link-name">Float</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html#const-f16-2715"><span class="nav-link-name">f16</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html#const-bf16-2716"><span class="nav-link-name">bf16</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html#const-f32-2717"><span class="nav-link-name">f32</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html#const-f64-2718"><span class="nav-link-name">f64</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html#const-f128-2719"><span class="nav-link-name">f128</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html#fn-f16Vec-2720"><span class="nav-link-name">f16Vec</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html#fn-bf16Vec-2721"><span class="nav-link-name">bf16Vec</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html#fn-f32Vec-2722"><span class="nav-link-name">f32Vec</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html#fn-f64Vec-2723"><span class="nav-link-name">f64Vec</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html#fn-f128Vec-2724"><span class="nav-link-name">f128Vec</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html#fn-f-2726"><span class="nav-link-name">f</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html#fn-Floating-2727"><span class="nav-link-name">Floating</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html#fn-__-2770"><span class="nav-link-name">==</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html#fn-__-2771"><span class="nav-link-name">!=</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html#fn-_-2772"><span class="nav-link-name">&lt;</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html#fn-__-2773"><span class="nav-link-name">&lt;=</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html#fn-_-2774"><span class="nav-link-name">&gt;</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html#fn-__-2775"><span class="nav-link-name">&gt;=</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html#fn-___-2776"><span class="nav-link-name">.==</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html#fn-___-2777"><span class="nav-link-name">.!=</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html#fn-__-2778"><span class="nav-link-name">.&lt;</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html#fn-___-2779"><span class="nav-link-name">.&lt;=</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html#fn-__-2780"><span class="nav-link-name">.&gt;</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_core_float.html#fn-___-2781"><span class="nav-link-name">.&gt;=</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Enum <a href="std_core_float.html">std.core.float</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="enum">enum</span><code>FloatFormat</code></h1><a class="src-link" href="src/std_core_float.html#L14-L26" title="Jump to source (L14)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">FloatFormat</span> :: <span class="tok-kw">enum</span> {
+    <a class="tok-type tok-link" href="std_core_float.html#const-f16-2715">f16</a>,
+    <a class="tok-type tok-link" href="std_core_float.html#const-bf16-2716">bf16</a>,
+    <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    <a class="tok-type tok-link" href="std_core_float.html#const-f64-2718">f64</a>,
+    <a class="tok-type tok-link" href="std_core_float.html#const-f128-2719">f128</a>,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>IEEE 754 / bfloat16 floating-point binary encoding format.</p>
+</div>
+<section id="variants">
+  <h3 class="sub-heading">Variants</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="variant-f16"><td class="col-name"><code>f16</code></td><td class="col-desc">IEEE 754 binary16 half-precision float.</td></tr>
+    <tr id="variant-bf16"><td class="col-name"><code>bf16</code></td><td class="col-desc">Brain floating-point 16-bit format (8-bit exponent, 7-bit mantissa).</td></tr>
+    <tr id="variant-f32"><td class="col-name"><code>f32</code></td><td class="col-desc">IEEE 754 binary32 single-precision float.</td></tr>
+    <tr id="variant-f64"><td class="col-name"><code>f64</code></td><td class="col-desc">IEEE 754 binary64 double-precision float.</td></tr>
+    <tr id="variant-f128"><td class="col-name"><code>f128</code></td><td class="col-desc">IEEE 754 binary128 quadruple-precision float.</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="ucs-functions">Functions (Universal Call &amp; Related)</div>
+<div class="ext-block ucs-block">
+<section class="item method-item ucs-item" id="ucs-fn-Float-2714">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>Float</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_core_float.html#fn-Float-2714">std.core.float</a><a class="anchor-link" href="#ucs-fn-Float-2714" aria-label="Link to Float">#</a></h4><a class="src-link" href="src/std_core_float.html#L29-L33" title="Jump to source (L29)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Float</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-type">$F</span>: <span class="tok-type">FloatFormat</span>,
+    <span class="tok-type">$Lanes</span>: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> = <span class="tok-num">1</span>,
+    <span class="tok-type">$Scalable</span>: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+) -&gt; <span class="tok-kw">type</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Builds a floating-point scalar or SIMD vector type with <a href="#main-content"><code>FloatFormat</code></a> <code>F</code> and <code>Lanes</code> lanes.</p>
+  </div>
+</section>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

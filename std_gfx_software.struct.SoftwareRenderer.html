@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.gfx.software.SoftwareRenderer — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_gfx_software.html">gfx.software</a><span class="crumb-sep">/</span><span class="crumb-current">SoftwareRenderer</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_gfx_software.html">← std.gfx.software</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>SoftwareRenderer</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">4</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-width"><span class="nav-link-name">width</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-height"><span class="nav-link-name">height</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-format"><span class="nav-link-name">format</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-pixels"><span class="nav-link-name">pixels</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">13</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-6327"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-resize-6328"><span class="nav-link-name">resize</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-clear-6329"><span class="nav-link-name">clear</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-linearPixelAt-6330"><span class="nav-link-name">linearPixelAt</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pixelAt-6331"><span class="nav-link-name">pixelAt</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-rasterLiquidGlassMorph-6335"><span class="nav-link-name">rasterLiquidGlassMorph</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-rasterLiquidGlass-6336"><span class="nav-link-name">rasterLiquidGlass</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toRgba8Pixels-6344"><span class="nav-link-name">toRgba8Pixels</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-writeBgra8Into-6345"><span class="nav-link-name">writeBgra8Into</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toBgra8Pixels-6346"><span class="nav-link-name">toBgra8Pixels</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toRgba16FPixels-6347"><span class="nav-link-name">toRgba16FPixels</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toPpm-6348"><span class="nav-link-name">toPpm</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-renderWithImages-6351"><span class="nav-link-name">renderWithImages</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-6352"><span class="nav-link-name">FrameRenderer</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-6354"><span class="nav-link-name">DisplayBackend</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_gfx_software.html">std.gfx.software</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>SoftwareRenderer</code></h1><a class="src-link" href="src/std_gfx_software.html#L111-L117" title="Jump to source (L111)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">SoftwareRenderer</span> :: <span class="tok-kw">struct</span> {
+    width: <span class="tok-type">u32</span>,
+    height: <span class="tok-type">u32</span>,
+    format: <a class="tok-type tok-link" href="std_gfx_color.struct.SurfaceFormat.html">SurfaceFormat</a>,
+    pixels: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_gfx_color.struct.PremulRgba.html">PremulRgba</a>),
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>CPU linear premultiplied <code>f32x4</code> framebuffer implementing <a href="std_gfx_backend.trait.DisplayBackend.html"><code>DisplayBackend</code></a>.</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="field-width"><td class="col-name"><code>width</code></td><td class="col-type"><code><span class="tok-type">u32</span></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-height"><td class="col-name"><code>height</code></td><td class="col-type"><code><span class="tok-type">u32</span></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-format"><td class="col-name"><code>format</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_gfx_color.struct.SurfaceFormat.html">SurfaceFormat</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-pixels"><td class="col-name"><code>pixels</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_gfx_color.struct.PremulRgba.html">PremulRgba</a>)</code></td><td class="col-desc">Linear premultiplied RGBA pixels (<code>f32x4</code> per pixel, HDR &amp; wide-gamut capable).</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-6326">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">SoftwareRenderer</span></code><a class="anchor-link" href="#extend-6326" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-new-6327">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-6327" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_gfx_software.html#L120-L127" title="Jump to source (L120)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>(
+    width: <span class="tok-type">u32</span>,
+    height: <span class="tok-type">u32</span>,
+    format: <a class="tok-type tok-link" href="std_gfx_color.struct.SurfaceFormat.html">SurfaceFormat</a> = <a class="tok-type tok-link" href="std_gfx_color.struct.SurfaceFormat.html">SurfaceFormat</a>.srgb8(),
+) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-resize-6328">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>resize</code><a class="anchor-link" href="#fn-resize-6328" aria-label="Link to resize">#</a></h4><a class="src-link" href="src/std_gfx_software.html#L130-L142" title="Jump to source (L130)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">resize</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, width: <span class="tok-type">u32</span>, height: <span class="tok-type">u32</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Resizes the framebuffer to <code>width</code> × <code>height</code> pixels, clearing newly allocated pixels to transparent black.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-clear-6329">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>clear</code><a class="anchor-link" href="#fn-clear-6329" aria-label="Link to clear">#</a></h4><a class="src-link" href="src/std_gfx_software.html#L145-L150" title="Jump to source (L145)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">clear</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, color: <span class="tok-type">Color</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Fills the entire framebuffer with <code>color</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-linearPixelAt-6330">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>linearPixelAt</code><a class="anchor-link" href="#fn-linearPixelAt-6330" aria-label="Link to linearPixelAt">#</a></h4><a class="src-link" href="src/std_gfx_software.html#L153-L155" title="Jump to source (L153)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">linearPixelAt</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, x: <span class="tok-type">u32</span>, y: <span class="tok-type">u32</span>) -&gt; <a class="tok-type tok-link" href="std_gfx_color.struct.PremulRgba.html">PremulRgba</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reads the linear premultiplied pixel at <code>(x, y)</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-pixelAt-6331">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pixelAt</code><a class="anchor-link" href="#fn-pixelAt-6331" aria-label="Link to pixelAt">#</a></h4><a class="src-link" href="src/std_gfx_software.html#L158-L160" title="Jump to source (L158)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pixelAt</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, x: <span class="tok-type">u32</span>, y: <span class="tok-type">u32</span>) -&gt; <a class="tok-type tok-link" href="std_gfx_color.struct.Rgba8.html">Rgba8</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reads the sRGB-encoded 8-bit pixel at <code>(x, y)</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-rasterLiquidGlassMorph-6335">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>rasterLiquidGlassMorph</code><a class="anchor-link" href="#fn-rasterLiquidGlassMorph-6335" aria-label="Link to rasterLiquidGlassMorph">#</a></h4><a class="src-link" href="src/std_gfx_software.html#L221-L387" title="Jump to source (L221)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">rasterLiquidGlassMorph</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    rectA: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>,
+    radA: <a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a>,
+    rectB: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>,
+    radB: <a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a>,
+    blendK: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    glass: <a class="tok-type tok-link" href="std_gfx_color.struct.GlassStyle.html">GlassStyle</a>,
+    transform: <a class="tok-type tok-link" href="std_core_geom_mat.struct.Affine2.html">Affine2</a>,
+    opacity: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    <span class="tok-kw">in</span> clip: <span class="tok-type">ClipState</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-rasterLiquidGlass-6336">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>rasterLiquidGlass</code><a class="anchor-link" href="#fn-rasterLiquidGlass-6336" aria-label="Link to rasterLiquidGlass">#</a></h4><a class="src-link" href="src/std_gfx_software.html#L389-L626" title="Jump to source (L389)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">rasterLiquidGlass</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    rect: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>,
+    radius: <a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a>,
+    glass: <a class="tok-type tok-link" href="std_gfx_color.struct.GlassStyle.html">GlassStyle</a>,
+    transform: <a class="tok-type tok-link" href="std_core_geom_mat.struct.Affine2.html">Affine2</a>,
+    opacity: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    <span class="tok-kw">in</span> clip: <span class="tok-type">ClipState</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-toRgba8Pixels-6344">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toRgba8Pixels</code><a class="anchor-link" href="#fn-toRgba8Pixels-6344" aria-label="Link to toRgba8Pixels">#</a></h4><a class="src-link" href="src/std_gfx_software.html#L1359-L1366" title="Jump to source (L1359)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toRgba8Pixels</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_gfx_color.struct.Rgba8.html">Rgba8</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Exports the linear framebuffer as 8-bit sRGB <a href="std_gfx_color.struct.Rgba8.html"><code>Rgba8</code></a> pixels.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-writeBgra8Into-6345">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>writeBgra8Into</code><a class="anchor-link" href="#fn-writeBgra8Into-6345" aria-label="Link to writeBgra8Into">#</a></h4><a class="src-link" href="src/std_gfx_software.html#L1370-L1400" title="Jump to source (L1370)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">writeBgra8Into</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, <span class="tok-kw">out</span>: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_gfx_color.struct.Bgra8.html">Bgra8</a>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Writes the linear framebuffer as 8-bit sRGB <a href="std_gfx_color.struct.Bgra8.html"><code>Bgra8</code></a> pixels into <code>out</code>, reusing its capacity and caching the last converted pixel across horizontal spans (skips sRGB transfer on &gt;90% of UI pixels).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-toBgra8Pixels-6346">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toBgra8Pixels</code><a class="anchor-link" href="#fn-toBgra8Pixels-6346" aria-label="Link to toBgra8Pixels">#</a></h4><a class="src-link" href="src/std_gfx_software.html#L1403-L1407" title="Jump to source (L1403)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toBgra8Pixels</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_gfx_color.struct.Bgra8.html">Bgra8</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Exports the linear framebuffer as 8-bit sRGB <a href="std_gfx_color.struct.Bgra8.html"><code>Bgra8</code></a> pixels (Metal / Windows swapchain order).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-toRgba16FPixels-6347">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toRgba16FPixels</code><a class="anchor-link" href="#fn-toRgba16FPixels-6347" aria-label="Link to toRgba16FPixels">#</a></h4><a class="src-link" href="src/std_gfx_software.html#L1410-L1417" title="Jump to source (L1410)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toRgba16FPixels</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_gfx_color.struct.Rgba16F.html">Rgba16F</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Exports the linear framebuffer as 16-bit half-float HDR <a href="std_gfx_color.struct.Rgba16F.html"><code>Rgba16F</code></a> pixels (unclamped).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-toPpm-6348">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toPpm</code><a class="anchor-link" href="#fn-toPpm-6348" aria-label="Link to toPpm">#</a></h4><a class="src-link" href="src/std_gfx_software.html#L1420-L1432" title="Jump to source (L1420)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toPpm</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">u8</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Encodes the framebuffer as a binary P6 PPM image (<code>Vec(u8)</code>, sRGB encoded).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-renderWithImages-6351">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>renderWithImages</code><a class="anchor-link" href="#fn-renderWithImages-6351" aria-label="Link to renderWithImages">#</a></h4><a class="src-link" href="src/std_gfx_software.html#L1609-L1741" title="Jump to source (L1609)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">renderWithImages</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    <span class="tok-kw">in</span> list: <a class="tok-type tok-link" href="std_gfx_display_list.struct.DisplayList.html">DisplayList</a>,
+    viewport: <span class="tok-type">Size</span>,
+    textBackend: <span class="tok-kw">inout</span> some <a class="tok-type tok-link" href="std_gfx_text.trait.TextBackend.html">TextBackend</a>,
+    atlas: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_gfx_text.struct.GlyphAtlas.html">GlyphAtlas</a>,
+    <span class="tok-kw">in</span> images: <a class="tok-type tok-link" href="std_gfx_image.struct.ImageStore.html">ImageStore</a>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Renders <code>list</code> with an explicit <a href="std_gfx_image.struct.ImageStore.html"><code>ImageStore</code></a> so <a href="std_gfx_display_list.enum.DrawCmd.html#variant-drawImage"><code>DrawCmd.drawImage</code></a> commands sample real pixels.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-6352">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">SoftwareRenderer</span>: <a class="tok-type tok-link" href="std_gfx_backend.trait.FrameRenderer.html">FrameRenderer</a></code> <a class="origin-pill is-trait" href="std_gfx_backend.trait.FrameRenderer.html">trait FrameRenderer</a><a class="anchor-link" href="#extend-6352" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-renderFrame-6353">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>renderFrame</code><a class="anchor-link" href="#fn-renderFrame-6353" aria-label="Link to renderFrame">#</a></h4><a class="src-link" href="src/std_gfx_software.html#L1745-L1758" title="Jump to source (L1745)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">renderFrame</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    <span class="tok-kw">in</span> list: <a class="tok-type tok-link" href="std_gfx_display_list.struct.DisplayList.html">DisplayList</a>,
+    width: <span class="tok-type">u32</span>,
+    height: <span class="tok-type">u32</span>,
+    clear: <span class="tok-type">Color</span>,
+    textBackend: <span class="tok-kw">inout</span> some <a class="tok-type tok-link" href="std_gfx_text.trait.TextBackend.html">TextBackend</a>,
+    atlas: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_gfx_text.struct.GlyphAtlas.html">GlyphAtlas</a>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-6354">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">SoftwareRenderer</span>: <a class="tok-type tok-link" href="std_gfx_backend.trait.DisplayBackend.html">DisplayBackend</a></code> <a class="origin-pill is-trait" href="std_gfx_backend.trait.DisplayBackend.html">trait DisplayBackend</a><a class="anchor-link" href="#extend-6354" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-render-6355">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>render</code><a class="anchor-link" href="#fn-render-6355" aria-label="Link to render">#</a></h4><a class="src-link" href="src/std_gfx_software.html#L1762-L1771" title="Jump to source (L1762)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">render</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    <span class="tok-kw">in</span> list: <a class="tok-type tok-link" href="std_gfx_display_list.struct.DisplayList.html">DisplayList</a>,
+    viewport: <span class="tok-type">Size</span>,
+    textBackend: <span class="tok-kw">inout</span> some <a class="tok-type tok-link" href="std_gfx_text.trait.TextBackend.html">TextBackend</a>,
+    atlas: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_gfx_text.struct.GlyphAtlas.html">GlyphAtlas</a>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

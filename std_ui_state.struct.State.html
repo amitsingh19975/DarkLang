@@ -1,0 +1,717 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.ui.state.State — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_ui_state.html">ui.state</a><span class="crumb-sep">/</span><span class="crumb-current">State</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_ui_state.html">← std.ui.state</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>State</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-ptr"><span class="nav-link-name">ptr</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">7</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-get-10383"><span class="nav-link-name">get</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-set-10384"><span class="nav-link-name">set</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-update-10385"><span class="nav-link-name">update</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-mutate-10386"><span class="nav-link-name">mutate</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withRef-10387"><span class="nav-link-name">withRef</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withMut-10388"><span class="nav-link-name">withMut</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-signalPtr-10389"><span class="nav-link-name">signalPtr</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Functions (UCS)</span><span class="nav-group-count">27</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-glassMorphDroplets-9609"><span class="nav-link-name">glassMorphDroplets</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-radioGroup-9610"><span class="nav-link-name">radioGroup</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-searchBar-9613"><span class="nav-link-name">searchBar</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-buttonGroup-9624"><span class="nav-link-name">buttonGroup</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-fabMenu-9625"><span class="nav-link-name">fabMenu</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-floatingTabBar-9626"><span class="nav-link-name">floatingTabBar</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-dynamicPill-9627"><span class="nav-link-name">dynamicPill</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-alertDialog-9628"><span class="nav-link-name">alertDialog</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-commandPalette-9630"><span class="nav-link-name">commandPalette</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-detentDrawer-9632"><span class="nav-link-name">detentDrawer</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-renderDoc-9708"><span class="nav-link-name">renderDoc</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-adaptiveSheet-10086"><span class="nav-link-name">adaptiveSheet</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-adaptiveActionSheet-10087"><span class="nav-link-name">adaptiveActionSheet</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-adaptiveNavigation-10088"><span class="nav-link-name">adaptiveNavigation</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-adaptiveSplitView-10089"><span class="nav-link-name">adaptiveSplitView</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-useState-10222"><span class="nav-link-name">useState</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-useStateWith-10223"><span class="nav-link-name">useStateWith</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-usePrefsValue-10479"><span class="nav-link-name">usePrefsValue</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-usePrefsModel-10480"><span class="nav-link-name">usePrefsModel</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-useDbWatch-10481"><span class="nav-link-name">useDbWatch</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-segmentedControl-10793"><span class="nav-link-name">segmentedControl</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-tabs-10794"><span class="nav-link-name">tabs</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-modalLayer-10795"><span class="nav-link-name">modalLayer</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-sheet-10796"><span class="nav-link-name">sheet</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-toast-10797"><span class="nav-link-name">toast</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-textField-10817"><span class="nav-link-name">textField</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-textArea-10819"><span class="nav-link-name">textArea</span><span class="nav-link-count">ucs</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.ui.state</span><span class="nav-group-count">28</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_ui_state.enum.AppPhase.html"><span class="nav-link-name">AppPhase</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.enum.AppLifecycleEvent.html"><span class="nav-link-name">AppLifecycleEvent</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.enum.RenderTarget.html"><span class="nav-link-name">RenderTarget</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.DetachedPanelSpec.html"><span class="nav-link-name">DetachedPanelSpec</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.UiCallback.html"><span class="nav-link-name">UiCallback</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.UiDispatcher.html"><span class="nav-link-name">UiDispatcher</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.MountEntry.html"><span class="nav-link-name">MountEntry</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.Signal.html"><span class="nav-link-name">Signal</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_ui_state.struct.State.html"><span class="nav-link-name">State</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.enum.ScrollMode.html"><span class="nav-link-name">ScrollMode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.ScrollMotion.html"><span class="nav-link-name">ScrollMotion</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.ModalEntry.html"><span class="nav-link-name">ModalEntry</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.TextPointer.html"><span class="nav-link-name">TextPointer</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.UiSession.html"><span class="nav-link-name">UiSession</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-activeSession-10444"><span class="nav-link-name">activeSession</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-activeTheme-10445"><span class="nav-link-name">activeTheme</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-safeAreaInsets-10446"><span class="nav-link-name">safeAreaInsets</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-markDirty-10447"><span class="nav-link-name">markDirty</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-announce-10448"><span class="nav-link-name">announce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-withSession-10449"><span class="nav-link-name">withSession</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-withTheme-10450"><span class="nav-link-name">withTheme</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-withAnimations-10451"><span class="nav-link-name">withAnimations</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-withAnimationsDisabled-10452"><span class="nav-link-name">withAnimationsDisabled</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-withGlass-10453"><span class="nav-link-name">withGlass</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-withGlassDisabled-10454"><span class="nav-link-name">withGlassDisabled</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-withViewport-10455"><span class="nav-link-name">withViewport</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-contentBottomInset-10456"><span class="nav-link-name">contentBottomInset</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-withContentInset-10457"><span class="nav-link-name">withContentInset</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_ui_state.html">std.ui.state</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>State</code></h1><a class="src-link" href="src/std_ui_state.html#L283-L286" title="Jump to source (L283)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">State</span> :: <span class="tok-kw">struct</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>): ~<a class="tok-type tok-link" href="std_core_marker.trait.Send.html">Send</a>, ~<a class="tok-type tok-link" href="std_core_marker.trait.Sync.html">Sync</a> {
+    ptr: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_ui_state.struct.Signal.html">Signal</a>(<span class="tok-type">T</span>)),
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Lightweight handle to view-local state persisted in <a href="std_ui_state.struct.UiSession.html"><code>UiSession</code></a> across frames (created via <code>useState</code>).</p>
+<p>Explicitly <code>: ~Send, ~Sync</code> — background threads cannot capture <code>State(T)</code> and must communicate via <a href="std_ui_state.struct.UiDispatcher.html"><code>UiDispatcher</code></a>, <code>UiSender</code>, <code>useTask</code>, or <code>spawnBg</code>.</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="field-ptr"><td class="col-name"><code>ptr</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_ui_state.struct.Signal.html">Signal</a>(<span class="tok-type">T</span>))</code></td><td class="col-desc">Pointer to the session-owned <code>Signal</code> backing this state cell.</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-10382">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">State</span>(<span class="tok-type">$T</span>)</code><a class="anchor-link" href="#extend-10382" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-get-10383">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>get</code><a class="anchor-link" href="#fn-get-10383" aria-label="Link to get">#</a></h4><a class="src-link" href="src/std_ui_state.html#L290" title="Jump to source (L290)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">get</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reads the current value of this state cell.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-set-10384">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>set</code><a class="anchor-link" href="#fn-set-10384" aria-label="Link to set">#</a></h4><a class="src-link" href="src/std_ui_state.html#L293-L299" title="Jump to source (L293)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">set</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    next: <span class="tok-kw">move</span> <span class="tok-type">T</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Replaces the stored value with <code>next</code> and marks the active <a href="std_ui_state.struct.UiSession.html"><code>UiSession</code></a> dirty.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>next</code></td><td class="col-type"><code><span class="tok-kw">move</span> <span class="tok-type">T</span></code></td><td class="col-desc">Replacement value.</td></tr>
+  </tbody></table></div>
+</section>
+<section class="item method-item" id="fn-update-10385">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>update</code><a class="anchor-link" href="#fn-update-10385" aria-label="Link to update">#</a></h4><a class="src-link" href="src/std_ui_state.html#L302-L309" title="Jump to source (L302)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">update</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    f: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(<span class="tok-type">T</span>) -&gt; <span class="tok-type">T</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Transforms the stored value via <code>f</code> and marks the active <a href="std_ui_state.struct.UiSession.html"><code>UiSession</code></a> dirty.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>f</code></td><td class="col-type"><code><span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(<span class="tok-type">T</span>) -&gt; <span class="tok-type">T</span></code></td><td class="col-desc">Pure update function receiving the current value and returning the next value.</td></tr>
+  </tbody></table></div>
+</section>
+<section class="item method-item" id="fn-mutate-10386">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>mutate</code><a class="anchor-link" href="#fn-mutate-10386" aria-label="Link to mutate">#</a></h4><a class="src-link" href="src/std_ui_state.html#L313-L320" title="Jump to source (L313)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">mutate</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    f: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-type">T</span>),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Mutates the stored value in place via <code>f</code> and marks the active <a href="std_ui_state.struct.UiSession.html"><code>UiSession</code></a> dirty (zero moves/drops — safe for non-<code>Copy</code> structs containing <code>String</code> or <code>Vec</code>).</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>f</code></td><td class="col-type"><code><span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-type">T</span>)</code></td><td class="col-desc">In-place mutation closure receiving <code>inout T</code>.</td></tr>
+  </tbody></table></div>
+</section>
+<section class="item method-item" id="fn-withRef-10387">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withRef</code><a class="anchor-link" href="#fn-withRef-10387" aria-label="Link to withRef">#</a></h4><a class="src-link" href="src/std_ui_state.html#L323-L329" title="Jump to source (L323)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withRef</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    f: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <span class="tok-type">$R</span>,
+) -&gt; <span class="tok-type">R</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Borrows the stored value read-only via <code>f</code> without copying or exposing raw pointers.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>f</code></td><td class="col-type"><code><span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <span class="tok-type">$R</span></code></td><td class="col-desc">Closure receiving <code>in T</code> and returning <code>R</code>.</td></tr>
+  </tbody></table></div>
+</section>
+<section class="item method-item" id="fn-withMut-10388">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withMut</code><a class="anchor-link" href="#fn-withMut-10388" aria-label="Link to withMut">#</a></h4><a class="src-link" href="src/std_ui_state.html#L333-L339" title="Jump to source (L333)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withMut</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    f: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-type">T</span>) -&gt; <span class="tok-type">$R</span>,
+) -&gt; <span class="tok-type">R</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Mutates the stored value in place via <code>f</code> without marking the session dirty (for internal per-frame registries or already-dirty drag updates).</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>f</code></td><td class="col-type"><code><span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-type">T</span>) -&gt; <span class="tok-type">$R</span></code></td><td class="col-desc">Closure receiving <code>inout T</code> and returning <code>R</code>.</td></tr>
+  </tbody></table></div>
+</section>
+<section class="item method-item" id="fn-signalPtr-10389">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>signalPtr</code><a class="anchor-link" href="#fn-signalPtr-10389" aria-label="Link to signalPtr">#</a></h4><a class="src-link" href="src/std_ui_state.html#L342" title="Jump to source (L342)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">signalPtr</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_ui_state.struct.Signal.html">Signal</a>(<span class="tok-type">T</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the raw <a href="std_core_ptr.struct.Ptr.html"><code>Ptr</code></a> to the underlying <a href="std_ui_state.struct.Signal.html"><code>Signal</code></a>.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="ucs-functions">Functions (Universal Call &amp; Related)</div>
+<div class="ext-block ucs-block">
+<section class="item method-item ucs-item" id="ucs-fn-glassMorphDroplets-9609">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>glassMorphDroplets</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_components.html#fn-glassMorphDroplets-9609">std.ui.components</a><a class="anchor-link" href="#ucs-fn-glassMorphDroplets-9609" aria-label="Link to glassMorphDroplets">#</a></h4><a class="src-link" href="src/std_ui_components.html#L286-L388" title="Jump to source (L286)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">glassMorphDroplets</span> :: <span class="tok-kw">fn</span>(
+    expanded: <span class="tok-type">State</span>(<a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>),
+    leftLabel: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;Edit&quot;</span>,
+    rightLabel: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;Share&quot;</span>,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+) -&gt; <span class="tok-type">i32</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>SwiftUI <code>GlassEffectContainer</code>-style Liquid Glass droplet morph: capsule droplets smoothly split from and merge into the center trigger via smooth-min SDF (<code>Canvas.drawLiquidGlassMorph</code>). Returns <code>0</code> (none), <code>1</code> (center toggled), <code>2</code> (left clicked), <code>3</code> (right clicked).</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-radioGroup-9610">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>radioGroup</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_components.html#fn-radioGroup-9610">std.ui.components</a><a class="anchor-link" href="#ucs-fn-radioGroup-9610" aria-label="Link to radioGroup">#</a></h4><a class="src-link" href="src/std_ui_components.html#L393-L446" title="Jump to source (L393)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">radioGroup</span> :: <span class="tok-kw">fn</span>(
+    selected: <span class="tok-type">State</span>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>),
+    options: []<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Material 3 Expressive + SwiftUI radio group with spring-pop inner dot and full-row clickable hitbox.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-searchBar-9613">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>searchBar</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_components.html#fn-searchBar-9613">std.ui.components</a><a class="anchor-link" href="#ucs-fn-searchBar-9613" aria-label="Link to searchBar">#</a></h4><a class="src-link" href="src/std_ui_components.html#L657-L722" title="Jump to source (L657)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">searchBar</span> :: <span class="tok-kw">fn</span>(
+    query: <span class="tok-type">State</span>(<a class="tok-type tok-link" href="std_string.struct.String.html">String</a>),
+    placeholder: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;SearchÃÂ¢ÃÂÃÂ¦&quot;</span>,
+    shortcut: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;ÃÂ¢ÃÂÃÂK&quot;</span>,
+    flex: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">0</span>.<span class="tok-num">0</span>,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>SwiftUI <code>.searchable</code> / Material 3 pill Search Bar with magnifying glass icon, live clear <code>×</code>, and shortcut badge.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-buttonGroup-9624">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>buttonGroup</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_components.html#fn-buttonGroup-9624">std.ui.components</a><a class="anchor-link" href="#ucs-fn-buttonGroup-9624" aria-label="Link to buttonGroup">#</a></h4><a class="src-link" href="src/std_ui_components.html#L1230-L1262" title="Jump to source (L1230)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">buttonGroup</span> :: <span class="tok-kw">fn</span>(
+    selected: <span class="tok-type">State</span>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>),
+    items: []<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    tone: <a class="tok-type tok-link" href="std_ui_theme.enum.Tone.html">Tone</a> = .accent,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Material 3 Expressive Connected Button Group: active item spring-expands while neighbors smoothly compress.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-fabMenu-9625">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fabMenu</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_components.html#fn-fabMenu-9625">std.ui.components</a><a class="anchor-link" href="#ucs-fn-fabMenu-9625" aria-label="Link to fabMenu">#</a></h4><a class="src-link" href="src/std_ui_components.html#L1265-L1354" title="Jump to source (L1265)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fabMenu</span> :: <span class="tok-kw">fn</span>(
+    open: <span class="tok-type">State</span>(<a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>),
+    items: []<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    tone: <a class="tok-type tok-link" href="std_ui_theme.enum.Tone.html">Tone</a> = .accent,
+    elevation: <a class="tok-type tok-link" href="std_ui_theme.enum.Elevation.html">Elevation</a> = .glass,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Material 3 Expressive FAB + floating upward Liquid Glass action menu with rotating vector <code>+ -&gt; ×</code>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-floatingTabBar-9626">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>floatingTabBar</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_components.html#fn-floatingTabBar-9626">std.ui.components</a><a class="anchor-link" href="#ucs-fn-floatingTabBar-9626" aria-label="Link to floatingTabBar">#</a></h4><a class="src-link" href="src/std_ui_components.html#L1361-L1517" title="Jump to source (L1361)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">floatingTabBar</span> :: <span class="tok-kw">fn</span>(
+    selected: <span class="tok-type">State</span>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>),
+    items: []<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    icons: []<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = [],
+    badgeIndex: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) = .none,
+    badgeText: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    stacked: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">true</span>,
+    elevation: <a class="tok-type tok-link" href="std_ui_theme.enum.Elevation.html">Elevation</a> = .glass,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>SwiftUI iOS 26 Floating Liquid Glass Tab Bar with spring-gliding active glass pill indicator and optional badge. iOS 26 Liquid Glass / Material 3 Expressive floating tab bar capsule with spring-sliding active pill.</p>
+<p>When <code>icons</code> are provided and <code>stacked</code> is <code>true</code> (default on mobile), renders authentic vertical icon-over-label tabs with corner notification badges, matching iOS 26 &amp; Android M3 Expressive.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-dynamicPill-9627">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>dynamicPill</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_components.html#fn-dynamicPill-9627">std.ui.components</a><a class="anchor-link" href="#ucs-fn-dynamicPill-9627" aria-label="Link to dynamicPill">#</a></h4><a class="src-link" href="src/std_ui_components.html#L1520-L1573" title="Jump to source (L1520)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">dynamicPill</span> :: <span class="tok-kw">fn</span>(
+    expanded: <span class="tok-type">State</span>(<a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>),
+    title: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    trailing: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    detail: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    elevation: <a class="tok-type tok-link" href="std_ui_theme.enum.Elevation.html">Elevation</a> = .glass,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>SwiftUI Dynamic Island-style Pill -&gt; Card Liquid Glass morph (animates width, height, and corner radius).</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-alertDialog-9628">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>alertDialog</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_components.html#fn-alertDialog-9628">std.ui.components</a><a class="anchor-link" href="#ucs-fn-alertDialog-9628" aria-label="Link to alertDialog">#</a></h4><a class="src-link" href="src/std_ui_components.html#L1576-L1629" title="Jump to source (L1576)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">alertDialog</span> :: <span class="tok-kw">fn</span>(
+    open: <span class="tok-type">State</span>(<a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>),
+    title: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    message: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    confirmLabel: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;Confirm&quot;</span>,
+    cancelLabel: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;Cancel&quot;</span>,
+    destructive: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">true</span>,
+    elevation: <a class="tok-type tok-link" href="std_ui_theme.enum.Elevation.html">Elevation</a> = .glass,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Centered Liquid Glass confirmation dialog (<code>alertDialog</code>). Returns <code>true</code> when confirmed.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-commandPalette-9630">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>commandPalette</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_components.html#fn-commandPalette-9630">std.ui.components</a><a class="anchor-link" href="#ucs-fn-commandPalette-9630" aria-label="Link to commandPalette">#</a></h4><a class="src-link" href="src/std_ui_components.html#L1697-L1811" title="Jump to source (L1697)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">commandPalette</span> :: <span class="tok-kw">fn</span>(
+    open: <span class="tok-type">State</span>(<a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>),
+    query: <span class="tok-type">State</span>(<a class="tok-type tok-link" href="std_string.struct.String.html">String</a>),
+    commands: []<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    shortcuts: []<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    elevation: <a class="tok-type tok-link" href="std_ui_theme.enum.Elevation.html">Elevation</a> = .glass,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Raycast / Shadcn <code>⌘K</code> Command Palette with live filtering and Liquid Glass modal surface.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-detentDrawer-9632">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>detentDrawer</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_components.html#fn-detentDrawer-9632">std.ui.components</a><a class="anchor-link" href="#ucs-fn-detentDrawer-9632" aria-label="Link to detentDrawer">#</a></h4><a class="src-link" href="src/std_ui_components.html#L1822-L1882" title="Jump to source (L1822)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">detentDrawer</span> :: <span class="tok-kw">fn</span>(
+    detent: <span class="tok-type">State</span>(<a class="tok-type tok-link" href="std_ui_components.enum.DrawerDetent.html">DrawerDetent</a>),
+    title: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    elevation: <a class="tok-type tok-link" href="std_ui_theme.enum.Elevation.html">Elevation</a> = .glass,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Vaul / SwiftUI-style spring detent drawer with a draggable handle and <code>.peek | .half | .full</code> snap controls. Drag up or down to move between detents.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-renderDoc-9708">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>renderDoc</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_doc.html#fn-renderDoc-9708">std.ui.doc</a><a class="anchor-link" href="#ucs-fn-renderDoc-9708" aria-label="Link to renderDoc">#</a></h4><a class="src-link" href="src/std_ui_doc.html#L377-L399" title="Jump to source (L377)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">renderDoc</span> :: <span class="tok-kw">fn</span>(
+    doc: <span class="tok-type">State</span>(<a class="tok-type tok-link" href="std_ui_doc.struct.UiDoc.html">UiDoc</a>),
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;uidoc&quot;</span>,
+    source: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;Written by an agent&quot;</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_ui_doc.struct.UiDocEvent.html">UiDocEvent</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Draws <code>doc</code> inside a frame labelled <code>source</code>, so it is never taken for the app's own controls, and returns the button pressed, if one was. <code>key</code> tells two documents on screen apart.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-adaptiveSheet-10086">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>adaptiveSheet</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_responsive.html#fn-adaptiveSheet-10086">std.ui.responsive</a><a class="anchor-link" href="#ucs-fn-adaptiveSheet-10086" aria-label="Link to adaptiveSheet">#</a></h4><a class="src-link" href="src/std_ui_responsive.html#L532-L682" title="Jump to source (L532)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">adaptiveSheet</span> :: <span class="tok-kw">fn</span>(
+    open: <span class="tok-type">State</span>(<a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>),
+    title: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    desktopWidth: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">440</span>.<span class="tok-num">0</span>,
+    elevation: <a class="tok-type tok-link" href="std_ui_theme.enum.Elevation.html">Elevation</a> = .glass,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Adaptive sheet presentation:</p>
+<ul>
+  <li><strong>Mobile (<code>.compact</code>)</strong>: full-width bottom sheet sliding up from the bottom edge with a grab handle,</li>
+</ul>
+<p>rounded top corners (<code>22px</code>), bottom safe-area inset, and <code>.half</code> / <code>.full</code> detent toggle.</p>
+<ul>
+  <li><strong>Desktop (<code>.medium</code> / <code>.expanded</code>)</strong>: centered floating modal dialog with spring scale + scrim.</li>
+</ul>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-adaptiveActionSheet-10087">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>adaptiveActionSheet</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_responsive.html#fn-adaptiveActionSheet-10087">std.ui.responsive</a><a class="anchor-link" href="#ucs-fn-adaptiveActionSheet-10087" aria-label="Link to adaptiveActionSheet">#</a></h4><a class="src-link" href="src/std_ui_responsive.html#L690-L828" title="Jump to source (L690)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">adaptiveActionSheet</span> :: <span class="tok-kw">fn</span>(
+    open: <span class="tok-type">State</span>(<a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>),
+    title: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    actions: []<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    destructiveIndex: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) = .none,
+    cancelLabel: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;Cancel&quot;</span>,
+    elevation: <a class="tok-type tok-link" href="std_ui_theme.enum.Elevation.html">Elevation</a> = .glass,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Adaptive action sheet:</p>
+<ul>
+  <li><strong>Mobile (<code>.compact</code>)</strong>: floating bottom sheet with a segmented action list.</li>
+  <li><strong>Desktop (<code>.medium</code> / <code>.expanded</code>)</strong>: centered compact confirmation dialog.</li>
+</ul>
+<p>Returns <code>.some(index)</code> when an action is tapped, <code>.none</code> otherwise.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-adaptiveNavigation-10088">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>adaptiveNavigation</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_responsive.html#fn-adaptiveNavigation-10088">std.ui.responsive</a><a class="anchor-link" href="#ucs-fn-adaptiveNavigation-10088" aria-label="Link to adaptiveNavigation">#</a></h4><a class="src-link" href="src/std_ui_responsive.html#L835-L957" title="Jump to source (L835)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">adaptiveNavigation</span> :: <span class="tok-kw">fn</span>(
+    selected: <span class="tok-type">State</span>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>),
+    items: []<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    icons: []<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = [],
+    badgeIndex: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) = .none,
+    badgeText: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    sidebarTitle: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;Navigation&quot;</span>,
+    elevation: <a class="tok-type tok-link" href="std_ui_theme.enum.Elevation.html">Elevation</a> = .glass,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Adaptive navigation container (SwiftUI <code>TabView</code> / Material 3 Adaptive Navigation Suite):</p>
+<ul>
+  <li><strong>Mobile (<code>.compact</code>)</strong>: renders <code>body()</code> above a floating bottom tab bar with safe-area padding.</li>
+  <li><strong>Desktop (<code>.medium</code> / <code>.expanded</code>)</strong>: renders a left navigation sidebar beside <code>body()</code>.</li>
+</ul>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-adaptiveSplitView-10089">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>adaptiveSplitView</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_responsive.html#fn-adaptiveSplitView-10089">std.ui.responsive</a><a class="anchor-link" href="#ucs-fn-adaptiveSplitView-10089" aria-label="Link to adaptiveSplitView">#</a></h4><a class="src-link" href="src/std_ui_responsive.html#L964-L1029" title="Jump to source (L964)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">adaptiveSplitView</span> :: <span class="tok-kw">fn</span>(
+    showDetail: <span class="tok-type">State</span>(<a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>),
+    backTitle: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&lt; Back&quot;</span>,
+    detailTitle: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;Details&quot;</span>,
+    sidebarWidth: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">240</span>.<span class="tok-num">0</span>,
+    sidebarPadding: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">12</span>.<span class="tok-num">0</span>,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    sidebar: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+    detail: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Adaptive master-detail layout (SwiftUI <code>NavigationSplitView</code>):</p>
+<ul>
+  <li><strong>Mobile (<code>.compact</code>)</strong>: shows <code>sidebar</code> when <code>!showDetail.get()</code>, or <code>detail</code> with a <code>&lt; Back</code> bar when <code>showDetail.get()</code>.</li>
+  <li><strong>Desktop (<code>.medium</code> / <code>.expanded</code>)</strong>: renders <code>sidebar</code> and <code>detail</code> side-by-side.</li>
+</ul>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>showDetail</code></td><td class="col-type"><code><span class="tok-type">State</span>(<a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>)</code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>backTitle</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>detailTitle</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>sidebarWidth</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>sidebarPadding</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Mobile inset around <code>sidebar</code>; <code>0</code> for a full-bleed list such as <code>largeTitleScrollView</code>.</td></tr>
+    <tr><td class="col-name"><code>key</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>sidebar</code></td><td class="col-type"><code><span class="tok-kw">inout</span> <span class="tok-kw">fn</span>()</code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>detail</code></td><td class="col-type"><code><span class="tok-kw">inout</span> <span class="tok-kw">fn</span>()</code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+  </tbody></table></div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-useState-10222">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>useState</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_ui_runtime.html#fn-useState-10222">std.ui.runtime</a><a class="anchor-link" href="#ucs-fn-useState-10222" aria-label="Link to useState">#</a></h4><a class="src-link" href="src/std_ui_runtime.html#L2239-L2251" title="Jump to source (L2239)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">useState</span> :: <span class="tok-kw">fn</span>(
+    initial: <span class="tok-kw">move</span> <span class="tok-type">$T</span>,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+)
+-&gt; <span class="tok-type">State</span>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Declares view-local reactive <a href="#main-content"><code>State</code></a> right inside a UI view function, persisted across frames by deterministic node identity (optional <code>key</code> disambiguates dynamic siblings).</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>initial</code></td><td class="col-type"><code><span class="tok-kw">move</span> <span class="tok-type">$T</span></code></td><td class="col-desc">Initial value used on the first frame.</td></tr>
+    <tr><td class="col-name"><code>key</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></td><td class="col-desc">Optional stable key for dynamic lists or conditional branches.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Persisted <a href="#main-content"><code>State</code></a> handle (<code>.get()</code>, <code>.set(...)</code>, <code>.update(...)</code>, or pass directly to widgets).</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-useStateWith-10223">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>useStateWith</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_ui_runtime.html#fn-useStateWith-10223">std.ui.runtime</a><a class="anchor-link" href="#ucs-fn-useStateWith-10223" aria-label="Link to useStateWith">#</a></h4><a class="src-link" href="src/std_ui_runtime.html#L2254-L2266" title="Jump to source (L2254)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">useStateWith</span> :: <span class="tok-kw">fn</span>(
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    init: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">$T</span>,
+)
+-&gt; <span class="tok-type">State</span>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Declares view-local reactive <a href="#main-content"><code>State</code></a> with a lazy initializer closure that runs only on the first frame.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>key</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></td><td class="col-desc">Optional stable key for dynamic lists or conditional branches.</td></tr>
+    <tr><td class="col-name"><code>init</code></td><td class="col-type"><code><span class="tok-kw">inout</span> <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">$T</span></code></td><td class="col-desc">Lazy initializer invoked only on the first frame.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Persisted <a href="#main-content"><code>State</code></a> handle.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-usePrefsValue-10479">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>usePrefsValue</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_ui_storage.html#fn-usePrefsValue-10479">std.ui.storage</a><a class="anchor-link" href="#ucs-fn-usePrefsValue-10479" aria-label="Link to usePrefsValue">#</a></h4><a class="src-link" href="src/std_ui_storage.html#L22-L36" title="Jump to source (L22)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">usePrefsValue</span> :: <span class="tok-kw">fn</span>(
+    prefs: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_db_prefs.struct.Prefs.html">Prefs</a>,
+    prefKey: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    defaultVal: <span class="tok-type">$V</span>,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+) -&gt; <span class="tok-type">State</span>(<span class="tok-type">V</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_db_orm.trait.SqlField.html">SqlField</a>(<span class="tok-type">V</span>) &amp;&amp; <a class="tok-type tok-link" href="std_hash.trait.Hash.html">Hash</a>(<span class="tok-type">V</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reactive preference binding (like SwiftUI <code>@AppStorage</code>): reads <code>prefKey</code> from <code>prefs</code> on first mount and automatically persists every change back to <code>prefs</code> (notifying <code>Prefs.onChange</code> listeners).</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-usePrefsModel-10480">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>usePrefsModel</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_ui_storage.html#fn-usePrefsModel-10480">std.ui.storage</a><a class="anchor-link" href="#ucs-fn-usePrefsModel-10480" aria-label="Link to usePrefsModel">#</a></h4><a class="src-link" href="src/std_ui_storage.html#L40-L51" title="Jump to source (L40)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">usePrefsModel</span> :: <span class="tok-kw">fn</span>(
+    prefs: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_db_prefs.struct.Prefs.html">Prefs</a>,
+    <span class="tok-type">$T</span>: <span class="tok-kw">type</span>,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+) -&gt; <span class="tok-type">State</span>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Loads a typed preferences struct <code>T</code> from <code>prefs</code> into reactive <code>State(T)</code>. Call <code>prefs.save(val)</code> after updating the struct to persist changes atomically.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-useDbWatch-10481">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>useDbWatch</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_ui_storage.html#fn-useDbWatch-10481">std.ui.storage</a><a class="anchor-link" href="#ucs-fn-useDbWatch-10481" aria-label="Link to useDbWatch">#</a></h4><a class="src-link" href="src/std_ui_storage.html#L55-L73" title="Jump to source (L55)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">useDbWatch</span> :: <span class="tok-kw">fn</span>(
+    db: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.Database.html">Database</a>,
+    tableName: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+) -&gt; <span class="tok-type">State</span>(<span class="tok-type">u64</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Bumps a reactive <code>State(u64)</code> revision counter whenever <code>db</code> emits a change event (filtered to <code>tableName</code>, or all tables when <code>tableName</code> is empty) so views automatically recompose.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-segmentedControl-10793">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>segmentedControl</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_widgets.html#fn-segmentedControl-10793">std.ui.widgets</a><a class="anchor-link" href="#ucs-fn-segmentedControl-10793" aria-label="Link to segmentedControl">#</a></h4><a class="src-link" href="src/std_ui_widgets.html#L618-L684" title="Jump to source (L618)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">segmentedControl</span> :: <span class="tok-kw">fn</span>(
+    selected: <span class="tok-type">State</span>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>),
+    items: []<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    variant: <span class="tok-type">Variant</span> = .tonal,
+    tone: <a class="tok-type tok-link" href="std_ui_theme.enum.Tone.html">Tone</a> = .accent,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Horizontal segmented control bound to <code>State(usize)</code> with a smooth spring sliding pill indicator.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-tabs-10794">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tabs</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_widgets.html#fn-tabs-10794">std.ui.widgets</a><a class="anchor-link" href="#ucs-fn-tabs-10794" aria-label="Link to tabs">#</a></h4><a class="src-link" href="src/std_ui_widgets.html#L687-L730" title="Jump to source (L687)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tabs</span> :: <span class="tok-kw">fn</span>(
+    selected: <span class="tok-type">State</span>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>),
+    items: []<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    tone: <a class="tok-type tok-link" href="std_ui_theme.enum.Tone.html">Tone</a> = .accent,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Horizontal tab bar bound to <code>State(usize)</code> with a clean M3 Expressive sliding underline bar.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-modalLayer-10795">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>modalLayer</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_widgets.html#fn-modalLayer-10795">std.ui.widgets</a><a class="anchor-link" href="#ucs-fn-modalLayer-10795" aria-label="Link to modalLayer">#</a></h4><a class="src-link" href="src/std_ui_widgets.html#L733-L771" title="Jump to source (L733)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">modalLayer</span> :: <span class="tok-kw">fn</span>(
+    open: <span class="tok-type">State</span>(<a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>),
+    align: <span class="tok-type">Align</span> = .center,
+    justify: <a class="tok-type tok-link" href="std_gfx_layout.enum.Justify.html">Justify</a> = .center,
+    dismissOnOutsideClick: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    dismissOnEscape: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">true</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The full-window root of a modal sheet or dialog shown by <code>open</code>: a modal layer (<code>Style.modal</code>) whose identity follows <code>open</code>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-sheet-10796">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>sheet</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_widgets.html#fn-sheet-10796">std.ui.widgets</a><a class="anchor-link" href="#ucs-fn-sheet-10796" aria-label="Link to sheet">#</a></h4><a class="src-link" href="src/std_ui_widgets.html#L774-L821" title="Jump to source (L774)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">sheet</span> :: <span class="tok-kw">fn</span>(
+    open: <span class="tok-type">State</span>(<a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>),
+    title: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    width: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">420</span>.<span class="tok-num">0</span>,
+    elevation: <a class="tok-type tok-link" href="std_ui_theme.enum.Elevation.html">Elevation</a> = .glass,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Adaptive Liquid Glass modal sheet powered by <code>animatedVisibility</code> (smooth enter/exit).</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-toast-10797">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toast</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_widgets.html#fn-toast-10797">std.ui.widgets</a><a class="anchor-link" href="#ucs-fn-toast-10797" aria-label="Link to toast">#</a></h4><a class="src-link" href="src/std_ui_widgets.html#L824-L856" title="Jump to source (L824)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toast</span> :: <span class="tok-kw">fn</span>(
+    open: <span class="tok-type">State</span>(<a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>),
+    message: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    tone: <a class="tok-type tok-link" href="std_ui_theme.enum.Tone.html">Tone</a> = .neutral,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Floating Adaptive Liquid Glass notification toast powered by <code>animatedVisibility</code>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-textField-10817">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>textField</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_widgets.html#fn-textField-10817">std.ui.widgets</a><a class="anchor-link" href="#ucs-fn-textField-10817" aria-label="Link to textField">#</a></h4><a class="src-link" href="src/std_ui_widgets.html#L1465-L1487" title="Jump to source (L1465)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">textField</span> :: <span class="tok-kw">fn</span>(
+    value: <span class="tok-type">State</span>(<a class="tok-type tok-link" href="std_string.struct.String.html">String</a>),
+    placeholder: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    disabled: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    multiline: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    submitOnEnter: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Editable single-line text field bound directly to view-local <code>State(String)</code> (from <code>useStateWith</code>).</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-textArea-10819">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>textArea</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_widgets.html#fn-textArea-10819">std.ui.widgets</a><a class="anchor-link" href="#ucs-fn-textArea-10819" aria-label="Link to textArea">#</a></h4><a class="src-link" href="src/std_ui_widgets.html#L1522-L1546" title="Jump to source (L1522)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">textArea</span> :: <span class="tok-kw">fn</span>(
+    value: <span class="tok-type">State</span>(<a class="tok-type tok-link" href="std_string.struct.String.html">String</a>),
+    placeholder: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    minHeight: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">64</span>.<span class="tok-num">0</span>,
+    maxHeight: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">180</span>.<span class="tok-num">0</span>,
+    disabled: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    submitOnEnter: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    style: <span class="tok-type">Style</span> = .{},
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    a11y: <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yProps.html">A11yProps</a> = .{},
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Editable multiline text area bound directly to view-local <code>State(String)</code> (from <code>useStateWith</code>).</p>
+  </div>
+</section>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

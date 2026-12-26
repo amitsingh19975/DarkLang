@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.collections.deque.Deque — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_collections_deque.html">collections.deque</a><span class="crumb-sep">/</span><span class="crumb-current">Deque</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_collections_deque.html">← std.collections.deque</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Deque</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">26</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-1572"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withCapacity-1573"><span class="nav-link-name">withCapacity</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-len-1574"><span class="nav-link-name">len</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-cap-1575"><span class="nav-link-name">cap</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isEmpty-1576"><span class="nav-link-name">isEmpty</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-front-1578"><span class="nav-link-name">front</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-back-1579"><span class="nav-link-name">back</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-get-1580"><span class="nav-link-name">get</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-asSlices-1581"><span class="nav-link-name">asSlices</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-contains-1582"><span class="nav-link-name">contains</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-reserve-1583"><span class="nav-link-name">reserve</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pushFront-1585"><span class="nav-link-name">pushFront</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pushBack-1586"><span class="nav-link-name">pushBack</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-popFront-1587"><span class="nav-link-name">popFront</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-popBack-1588"><span class="nav-link-name">popBack</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-swap-1589"><span class="nav-link-name">swap</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-rotateLeft-1590"><span class="nav-link-name">rotateLeft</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-rotateRight-1591"><span class="nav-link-name">rotateRight</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-makeContiguous-1592"><span class="nav-link-name">makeContiguous</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-shrinkToFit-1593"><span class="nav-link-name">shrinkToFit</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-clear-1594"><span class="nav-link-name">clear</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-drop-1595"><span class="nav-link-name">drop</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-intoIter-1610"><span class="nav-link-name">intoIter</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-mapInPlace-1611"><span class="nav-link-name">mapInPlace</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-filterInPlace-1612"><span class="nav-link-name">filterInPlace</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-takeInPlace-1615"><span class="nav-link-name">takeInPlace</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">8</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-1596"><span class="nav-link-name">Index</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-1598"><span class="nav-link-name">Shaped</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-1601"><span class="nav-link-name">MutableIndexed</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-1604"><span class="nav-link-name">FromIterator</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-1616"><span class="nav-link-name">PartialEq</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-1618"><span class="nav-link-name">PartialEq</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-1621"><span class="nav-link-name">Clone</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-1623"><span class="nav-link-name">Default</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.collections.deque</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link is-current" href="std_collections_deque.struct.Deque.html"><span class="nav-link-name">Deque</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_collections_deque.struct.DequeIntoIter.html"><span class="nav-link-name">DequeIntoIter</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_collections_deque.html">std.collections.deque</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Deque</code> <span class="badge" data-badge="info">@drop</span></h1><a class="src-link" href="src/std_collections_deque.html#L27-L41" title="Jump to source (L27)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@invariant</span>(<span class="tok-kw">self</span>.len &lt;= <span class="tok-kw">self</span>.buf.len())
+<span class="tok-type">Deque</span> :: <span class="tok-kw">struct</span>(<span class="tok-type">$T</span>: <span class="tok-kw">type</span>) { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Double-ended queue backed by a power-of-2 ring buffer allocated through <code>context.allocator</code>.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-1571">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Deque</span>(<span class="tok-type">$T</span>)</code><a class="anchor-link" href="#extend-1571" aria-label="Link to implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Ring-buffer operations on <a href="#main-content"><code>Deque</code></a>.</p>
+</div>
+<section class="item method-item" id="fn-new-1572">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-1572" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L49-L55" title="Jump to source (L49)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates an empty <a href="#main-content"><code>Deque</code></a> bound to <code>context.allocator</code> without allocating memory.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-withCapacity-1573">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withCapacity</code><a class="anchor-link" href="#fn-withCapacity-1573" aria-label="Link to withCapacity">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L58-L66" title="Jump to source (L58)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withCapacity</span> :: <span class="tok-kw">fn</span>(cap: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates an empty <a href="#main-content"><code>Deque</code></a> with capacity for at least <code>cap</code> elements (rounded up to a power of two).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-len-1574">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>len</code><a class="anchor-link" href="#fn-len-1574" aria-label="Link to len">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L69-L70" title="Jump to source (L69)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">len</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the number of elements currently stored.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-cap-1575">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>cap</code><a class="anchor-link" href="#fn-cap-1575" aria-label="Link to cap">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L73-L74" title="Jump to source (L73)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">cap</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the allocated ring-buffer capacity in elements.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isEmpty-1576">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isEmpty</code><a class="anchor-link" href="#fn-isEmpty-1576" aria-label="Link to isEmpty">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L77-L78" title="Jump to source (L77)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isEmpty</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if this deque contains zero elements.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-front-1578">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>front</code><a class="anchor-link" href="#fn-front-1578" aria-label="Link to front">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L86-L92" title="Jump to source (L86)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">front</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a copy of the front element, or <code>.none</code> if empty.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-back-1579">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>back</code><a class="anchor-link" href="#fn-back-1579" aria-label="Link to back">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L95-L101" title="Jump to source (L95)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">back</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a copy of the back element, or <code>.none</code> if empty.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-get-1580">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>get</code><a class="anchor-link" href="#fn-get-1580" aria-label="Link to get">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L104-L110" title="Jump to source (L104)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">get</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, i: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a copy of the element at logical index <code>i</code>, or <code>.none</code> if out of bounds.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-asSlices-1581">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>asSlices</code><a class="anchor-link" href="#fn-asSlices-1581" aria-label="Link to asSlices">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L115-L131" title="Jump to source (L115)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">asSlices</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; ([]<span class="tok-type">T</span>, []<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the pair of contiguous slices <code>(head, tail)</code> covering all elements in logical order.</p>
+<p>When the ring buffer does not wrap around, <code>tail</code> is empty. Useful for bulk SIMD/copy operations.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-contains-1582">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>contains</code><a class="anchor-link" href="#fn-contains-1582" aria-label="Link to contains">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L134-L138" title="Jump to source (L134)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">contains</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, needle: <span class="tok-kw">in</span> <span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if any element in <code>self</code> equals <code>needle</code> (scanning contiguous ring slices).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-reserve-1583">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>reserve</code><a class="anchor-link" href="#fn-reserve-1583" aria-label="Link to reserve">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L141-L151" title="Jump to source (L141)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">reserve</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, additional: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Ensures capacity for at least <code>additional</code> more elements beyond <code>self.len()</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-pushFront-1585">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pushFront</code><a class="anchor-link" href="#fn-pushFront-1585" aria-label="Link to pushFront">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L192-L211" title="Jump to source (L192)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pushFront</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, value: <span class="tok-kw">move</span> <span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Prepends <code>value</code> to the front of this deque in O(1) amortized time.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-pushBack-1586">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pushBack</code><a class="anchor-link" href="#fn-pushBack-1586" aria-label="Link to pushBack">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L214-L232" title="Jump to source (L214)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pushBack</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, value: <span class="tok-kw">move</span> <span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends <code>value</code> to the back of this deque in O(1) amortized time.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-popFront-1587">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>popFront</code><a class="anchor-link" href="#fn-popFront-1587" aria-label="Link to popFront">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L235-L247" title="Jump to source (L235)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">popFront</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-kw">move</span> <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Removes and returns the front element in O(1), or <code>.none</code> if empty.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-popBack-1588">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>popBack</code><a class="anchor-link" href="#fn-popBack-1588" aria-label="Link to popBack">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L250-L258" title="Jump to source (L250)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">popBack</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-kw">move</span> <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Removes and returns the back element in O(1), or <code>.none</code> if empty.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-swap-1589">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>swap</code><a class="anchor-link" href="#fn-swap-1589" aria-label="Link to swap">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L263-L272" title="Jump to source (L263)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">swap</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, i: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, j: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Swaps the elements at logical indices <code>i</code> and <code>j</code> in O(1).</p>
+<p>Traps if either index is out of bounds.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-rotateLeft-1590">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>rotateLeft</code><a class="anchor-link" href="#fn-rotateLeft-1590" aria-label="Link to rotateLeft">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L278-L308" title="Jump to source (L278)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">rotateLeft</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, mid: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Rotates the deque in-place such that the first <code>mid</code> elements move to the back.</p>
+<p>When the buffer is full (<code>len == cap</code>), this is $O(1)$ (just advances <code>head</code>). Traps if <code>mid &gt; self.len()</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-rotateRight-1591">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>rotateRight</code><a class="anchor-link" href="#fn-rotateRight-1591" aria-label="Link to rotateRight">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L313-L317" title="Jump to source (L313)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">rotateRight</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, k: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Rotates the deque in-place such that the last <code>k</code> elements move to the front.</p>
+<p>Traps if <code>k &gt; self.len()</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-makeContiguous-1592">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>makeContiguous</code><a class="anchor-link" href="#fn-makeContiguous-1592" aria-label="Link to makeContiguous">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L321-L347" title="Jump to source (L321)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">makeContiguous</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; []<span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Rearranges the internal ring buffer so all elements are stored contiguously from index 0, returning a single contiguous slice of all elements.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-shrinkToFit-1593">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>shrinkToFit</code><a class="anchor-link" href="#fn-shrinkToFit-1593" aria-label="Link to shrinkToFit">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L350-L366" title="Jump to source (L350)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">shrinkToFit</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Shrinks the backing ring buffer to the smallest power-of-two capacity that fits <code>self.len()</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-clear-1594">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>clear</code><a class="anchor-link" href="#fn-clear-1594" aria-label="Link to clear">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L369-L391" title="Jump to source (L369)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">clear</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Removes all elements (running destructors if <code>T</code> needs drop) while keeping allocated capacity.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-drop-1595">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>drop</code> <span class="badge" data-badge="info">@drop</span><a class="anchor-link" href="#fn-drop-1595" aria-label="Link to drop">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L394-L420" title="Jump to source (L394)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@drop</span>
+<span class="tok-fn">drop</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Drops all initialized elements (when <code>T</code> needs drop) and frees the backing ring buffer.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-1609">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Deque</span>(<span class="tok-type">$T</span>)</code><a class="anchor-link" href="#extend-1609" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-intoIter-1610">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>intoIter</code><a class="anchor-link" href="#fn-intoIter-1610" aria-label="Link to intoIter">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L491-L492" title="Jump to source (L491)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(alloc = <span class="tok-num">0</span>, work = .constant)
+<span class="tok-fn">intoIter</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_collections_deque.struct.DequeIntoIter.html">DequeIntoIter</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Consumes this deque and returns an owning sequential iterator <a href="std_collections_deque.struct.DequeIntoIter.html"><code>DequeIntoIter</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-mapInPlace-1611">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>mapInPlace</code><a class="anchor-link" href="#fn-mapInPlace-1611" aria-label="Link to mapInPlace">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L495-L502" title="Jump to source (L495)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(alloc = <span class="tok-num">0</span>, work = .linear)
+<span class="tok-fn">mapInPlace</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>, f: <span class="tok-kw">fn</span>(<span class="tok-type">T</span>) -&gt; <span class="tok-type">T</span>) -&gt; <span class="tok-kw">Self</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Transforms every element of this deque in place with <code>f</code> (zero allocation).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-filterInPlace-1612">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>filterInPlace</code><a class="anchor-link" href="#fn-filterInPlace-1612" aria-label="Link to filterInPlace">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L505-L520" title="Jump to source (L505)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(alloc = <span class="tok-num">0</span>, work = .linear)
+<span class="tok-fn">filterInPlace</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>, p: <span class="tok-kw">fn</span>(<span class="tok-type">T</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>) -&gt; <span class="tok-kw">Self</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Compacts this deque in place, keeping only elements where <code>p</code> returns <code>true</code> (zero allocation).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-takeInPlace-1615">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>takeInPlace</code><a class="anchor-link" href="#fn-takeInPlace-1615" aria-label="Link to takeInPlace">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L557-L564" title="Jump to source (L557)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(alloc = <span class="tok-num">0</span>, work = .constant)
+<span class="tok-fn">takeInPlace</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">move</span> <span class="tok-kw">self</span>, n: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; <span class="tok-kw">Self</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.html#fn-Copy-130">Copy</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Truncates this deque in place to at most <code>n</code> elements in <code>O(1)</code> time (zero allocation).</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-1596">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Deque</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_index.trait.Index.html">Index</a></code> <a class="origin-pill is-trait" href="std_core_index.trait.Index.html">trait Index</a><a class="anchor-link" href="#extend-1596" aria-label="Link to trait implementation">#</a></span></h3>
+<div class="item-doc">
+<p>O(1) bitmask-indexed random access into <a href="#main-content"><code>Deque</code></a>.</p>
+</div>
+<section class="item method-item" id="fn-index-1597">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>index</code><a class="anchor-link" href="#fn-index-1597" aria-label="Link to index">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L426-L430" title="Jump to source (L426)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">index</span> :: <span class="tok-kw">fn</span>(<span class="tok-type">$m</span> <span class="tok-kw">self</span>, i: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>) -&gt; m <span class="tok-type">T</span> <span class="tok-kw">where</span> m != .<span class="tok-kw">move</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a shared (<code>in</code>) or mutable (<code>inout</code>) reference to the element at logical index <code>i</code>.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-1598">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Deque</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_iter.trait.Shaped.html">Shaped</a></code> <a class="origin-pill is-trait" href="std_core_iter.trait.Shaped.html">trait Shaped</a><a class="anchor-link" href="#extend-1598" aria-label="Link to trait implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Rank-1 <a href="std_core_iter.trait.Shaped.html"><code>Shaped</code></a> conformance (enables <a href="std_core_iter.trait.IndexedIterator.html"><code>std.core.iter.IndexedIterator</code></a> and <code>for x in dq</code> loops).</p>
+</div>
+<section class="item method-item" id="const-Rank-1599">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>Rank</code><a class="anchor-link" href="#const-Rank-1599" aria-label="Link to Rank">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L435" title="Jump to source (L435)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Rank</span> :: <span class="tok-num">1</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-shape-1600">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>shape</code><a class="anchor-link" href="#fn-shape-1600" aria-label="Link to shape">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L436-L437" title="Jump to source (L436)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">shape</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_array.struct.FixedArray.html">FixedArray</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, <span class="tok-num">1</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-1601">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Deque</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_iter.trait.MutableIndexed.html">MutableIndexed</a></code> <a class="origin-pill is-trait" href="std_core_iter.trait.MutableIndexed.html">trait MutableIndexed</a><a class="anchor-link" href="#extend-1601" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-setAt-1602">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>setAt</code><a class="anchor-link" href="#fn-setAt-1602" aria-label="Link to setAt">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L441-L444" title="Jump to source (L441)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">setAt</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, i: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, value: <span class="tok-kw">move</span> <span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-swapAt-1603">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>swapAt</code><a class="anchor-link" href="#fn-swapAt-1603" aria-label="Link to swapAt">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L446-L455" title="Jump to source (L446)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">swapAt</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, i: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, j: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-1604">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Deque</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_iter.trait.FromIterator.html">FromIterator</a>(<span class="tok-type">T</span>)</code> <a class="origin-pill is-trait" href="std_core_iter.trait.FromIterator.html">trait FromIterator</a><a class="anchor-link" href="#extend-1604" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-fromIter-1605">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromIter</code><a class="anchor-link" href="#fn-fromIter-1605" aria-label="Link to fromIter">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L460-L468" title="Jump to source (L460)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@cost</span>(alloc = <span class="tok-num">1</span>, work = .linear)
+<span class="tok-fn">fromIter</span> :: <span class="tok-kw">fn</span>(it: some <a class="tok-type tok-link" href="std_core_iter.trait.Iterator.html">Iterator</a>) -&gt; <span class="tok-kw">Self</span> <span class="tok-kw">where</span> it.<span class="tok-type">Type</span>.<span class="tok-type">Item</span> == <span class="tok-type">T</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Collects any <a href="std_core_iter.trait.Iterator.html"><code>Iterator</code></a> yielding <code>T</code> into a newly allocated <a href="#main-content"><code>Deque</code></a>.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-1616">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Deque</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<span class="tok-type">T</span>)</code> <a class="origin-pill is-trait" href="std_core_cmp.trait.PartialEq.html">trait PartialEq</a><a class="anchor-link" href="#extend-1616" aria-label="Link to trait implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Element-wise structural equality for <a href="#main-content"><code>Deque</code></a>.</p>
+</div>
+<section class="item method-item" id="fn-eq-1617">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>eq</code><a class="anchor-link" href="#fn-eq-1617" aria-label="Link to eq">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L587-L608" title="Jump to source (L587)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">eq</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when <code>self</code> and <code>other</code> have the same length and equal elements in logical order.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-1618">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Deque</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>)) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>(<span class="tok-type">T</span>)</code> <a class="origin-pill is-trait" href="std_core_cmp.trait.PartialEq.html">trait PartialEq</a><a class="anchor-link" href="#extend-1618" aria-label="Link to trait implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Cross-type equality between <a href="#main-content"><code>Deque</code></a> and <code>Slice</code> (<code>deque == slice</code>).</p>
+</div>
+<section class="item method-item" id="fn-eq-1619">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>eq</code><a class="anchor-link" href="#fn-eq-1619" aria-label="Link to eq">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L614-L630" title="Jump to source (L614)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">eq</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">T</span>)) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when <code>self</code> and <code>other</code> have the same length and equal elements in logical order.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-1621">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Deque</span>(<span class="tok-type">$T</span>): <a class="tok-type tok-link" href="std_core_marker.trait.Clone.html">Clone</a> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_marker.trait.Clone.html">Clone</a>(<span class="tok-type">T</span>)</code> <a class="origin-pill is-trait" href="std_core_marker.trait.Clone.html">trait Clone</a><a class="anchor-link" href="#extend-1621" aria-label="Link to trait implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Deep copy of <a href="#main-content"><code>Deque</code></a> into a freshly allocated contiguous ring buffer.</p>
+</div>
+<section class="item method-item" id="fn-clone-1622">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>clone</code><a class="anchor-link" href="#fn-clone-1622" aria-label="Link to clone">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L638-L664" title="Jump to source (L638)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">clone</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a freshly allocated deque containing clones of all elements in logical order.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-1623">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Deque</span>(<span class="tok-type">$T</span>): <span class="tok-type">Default</span></code> <a class="origin-pill is-trait" href="std_core_default.trait.Default.html">trait Default</a><a class="anchor-link" href="#extend-1623" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-default-1624">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>default</code><a class="anchor-link" href="#fn-default-1624" aria-label="Link to default">#</a></h4><a class="src-link" href="src/std_collections_deque.html#L669-L670" title="Jump to source (L669)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">default</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns an empty <a href="#main-content"><code>Deque</code></a> with no heap allocation.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

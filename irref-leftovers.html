@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Leftovers: known limitations and caveats — IR reference</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-book">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="irref.html">IR reference</a><span class="crumb-sep">/</span><span class="crumb-current">Leftovers: known limitations and caveats</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><a href="ir.html">The IR guide</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="ir-getting-started.html"><span class="nav-link-name">Getting started with DIL</span></a></li>
+    <li><a class="nav-link" href="ir-syntax.html"><span class="nav-link-name">The two syntaxes</span></a></li>
+    <li><a class="nav-link" href="ir-values-and-types.html"><span class="nav-link-name">Values and types</span></a></li>
+    <li><a class="nav-link" href="ir-control-flow.html"><span class="nav-link-name">Control flow</span></a></li>
+    <li><a class="nav-link" href="ir-memory.html"><span class="nav-link-name">Memory</span></a></li>
+    <li><a class="nav-link" href="ir-attributes.html"><span class="nav-link-name">Attributes with a meaning</span></a></li>
+    <li><a class="nav-link" href="ir-passes.html"><span class="nav-link-name">Passes and pipelines</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="irref.html">IR reference</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="irref-overview.html"><span class="nav-link-name">DIL language reference</span></a></li>
+    <li><a class="nav-link" href="irref-lexical.html"><span class="nav-link-name">Lexical structure</span></a></li>
+    <li><a class="nav-link" href="irref-types.html"><span class="nav-link-name">Types</span></a></li>
+    <li><a class="nav-link" href="irref-attributes.html"><span class="nav-link-name">Attributes</span></a></li>
+    <li><a class="nav-link" href="irref-aliases.html"><span class="nav-link-name">Aliases</span></a></li>
+    <li><a class="nav-link" href="irref-operations.html"><span class="nav-link-name">Operations</span></a></li>
+    <li><a class="nav-link" href="irref-grammar.html"><span class="nav-link-name">Grammar</span></a></li>
+    <li><a class="nav-link" href="irref-affine.html"><span class="nav-link-name">Affine maps and sets</span></a></li>
+    <li><a class="nav-link" href="irref-panics.html"><span class="nav-link-name">Panics, format strings and capture tables</span></a></li>
+    <li><a class="nav-link" href="irref-generics.html"><span class="nav-link-name">Generics (rewrite)</span></a></li>
+    <li><a class="nav-link" href="irref-asm.html"><span class="nav-link-name">Inline assembly</span></a></li>
+    <li><a class="nav-link" href="irref-gpu.html"><span class="nav-link-name">GPU kernels</span></a></li>
+    <li><a class="nav-link" href="irref-stdlib.html"><span class="nav-link-name">The first dialects: <code>arith</code> and <code>func</code></span></a></li>
+    <li><a class="nav-link" href="irref-verify.html"><span class="nav-link-name">Checking and the standard pipeline</span></a></li>
+    <li><a class="nav-link" href="irref-verification.html"><span class="nav-link-name">Verification (design; phases 0 to 2 built, phase 3 started)</span></a></li>
+    <li><a class="nav-link" href="irref-declarative.html"><span class="nav-link-name">Declarative op descriptions</span></a></li>
+    <li><a class="nav-link" href="irref-dialects.html"><span class="nav-link-name">Writing a dialect</span></a></li>
+    <li><a class="nav-link" href="irref-builder.html"><span class="nav-link-name">The builder</span></a></li>
+    <li><a class="nav-link" href="irref-converter.html"><span class="nav-link-name">From text to IR: the converter</span></a></li>
+    <li><a class="nav-link" href="irref-recovery.html"><span class="nav-link-name">Error recovery</span></a></li>
+    <li><a class="nav-link" href="irref-testing.html"><span class="nav-link-name">Testing</span></a></li>
+    <li><a class="nav-link" href="irref-vm.html"><span class="nav-link-name">The VM</span></a></li>
+    <li><a class="nav-link" href="irref-jit.html"><span class="nav-link-name">The JIT</span></a></li>
+    <li><a class="nav-link" href="irref-differences.html"><span class="nav-link-name">Differences from MLIR, planned work, limits</span></a></li>
+    <li><a class="nav-link is-active" href="irref-leftovers.html"><span class="nav-link-name">Leftovers: known limitations and caveats</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="ops.html">IR operations</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="op-acc.html"><span class="nav-link-name">acc</span></a></li>
+    <li><a class="nav-link" href="op-affine.html"><span class="nav-link-name">affine</span></a></li>
+    <li><a class="nav-link" href="op-amdgpu.html"><span class="nav-link-name">amdgpu</span></a></li>
+    <li><a class="nav-link" href="op-arith.html"><span class="nav-link-name">arith</span></a></li>
+    <li><a class="nav-link" href="op-arm_neon.html"><span class="nav-link-name">arm_neon</span></a></li>
+    <li><a class="nav-link" href="op-arm_sme.html"><span class="nav-link-name">arm_sme</span></a></li>
+    <li><a class="nav-link" href="op-arm_sve.html"><span class="nav-link-name">arm_sve</span></a></li>
+    <li><a class="nav-link" href="op-array.html"><span class="nav-link-name">array</span></a></li>
+    <li><a class="nav-link" href="op-asm.html"><span class="nav-link-name">asm</span></a></li>
+    <li><a class="nav-link" href="op-async.html"><span class="nav-link-name">async</span></a></li>
+    <li><a class="nav-link" href="op-bufferization.html"><span class="nav-link-name">bufferization</span></a></li>
+    <li><a class="nav-link" href="op-builtin.html"><span class="nav-link-name">builtin</span></a></li>
+    <li><a class="nav-link" href="op-cf.html"><span class="nav-link-name">cf</span></a></li>
+    <li><a class="nav-link" href="op-complex.html"><span class="nav-link-name">complex</span></a></li>
+    <li><a class="nav-link" href="op-contract.html"><span class="nav-link-name">contract</span></a></li>
+    <li><a class="nav-link" href="op-coro.html"><span class="nav-link-name">coro</span></a></li>
+    <li><a class="nav-link" href="op-dyn.html"><span class="nav-link-name">dyn</span></a></li>
+    <li><a class="nav-link" href="op-emitc.html"><span class="nav-link-name">emitc</span></a></li>
+    <li><a class="nav-link" href="op-func.html"><span class="nav-link-name">func</span></a></li>
+    <li><a class="nav-link" href="op-gen.html"><span class="nav-link-name">gen</span></a></li>
+    <li><a class="nav-link" href="op-gpu.html"><span class="nav-link-name">gpu</span></a></li>
+    <li><a class="nav-link" href="op-index.html"><span class="nav-link-name">index</span></a></li>
+    <li><a class="nav-link" href="op-irdl.html"><span class="nav-link-name">irdl</span></a></li>
+    <li><a class="nav-link" href="op-layout.html"><span class="nav-link-name">layout</span></a></li>
+    <li><a class="nav-link" href="op-linalg.html"><span class="nav-link-name">linalg</span></a></li>
+    <li><a class="nav-link" href="op-llvm.html"><span class="nav-link-name">llvm</span></a></li>
+    <li><a class="nav-link" href="op-math.html"><span class="nav-link-name">math</span></a></li>
+    <li><a class="nav-link" href="op-memref.html"><span class="nav-link-name">memref</span></a></li>
+    <li><a class="nav-link" href="op-mpi.html"><span class="nav-link-name">mpi</span></a></li>
+    <li><a class="nav-link" href="op-nvgpu.html"><span class="nav-link-name">nvgpu</span></a></li>
+    <li><a class="nav-link" href="op-nvvm.html"><span class="nav-link-name">nvvm</span></a></li>
+    <li><a class="nav-link" href="op-omp.html"><span class="nav-link-name">omp</span></a></li>
+    <li><a class="nav-link" href="op-pdl.html"><span class="nav-link-name">pdl</span></a></li>
+    <li><a class="nav-link" href="op-pdl_interp.html"><span class="nav-link-name">pdl_interp</span></a></li>
+    <li><a class="nav-link" href="op-quant.html"><span class="nav-link-name">quant</span></a></li>
+    <li><a class="nav-link" href="op-rewrite.html"><span class="nav-link-name">rewrite</span></a></li>
+    <li><a class="nav-link" href="op-rocdl.html"><span class="nav-link-name">rocdl</span></a></li>
+    <li><a class="nav-link" href="op-scf.html"><span class="nav-link-name">scf</span></a></li>
+    <li><a class="nav-link" href="op-shape.html"><span class="nav-link-name">shape</span></a></li>
+    <li><a class="nav-link" href="op-shard.html"><span class="nav-link-name">shard</span></a></li>
+    <li><a class="nav-link" href="op-smt.html"><span class="nav-link-name">smt</span></a></li>
+    <li><a class="nav-link" href="op-sparse_tensor.html"><span class="nav-link-name">sparse_tensor</span></a></li>
+    <li><a class="nav-link" href="op-spirv.html"><span class="nav-link-name">spirv</span></a></li>
+    <li><a class="nav-link" href="op-struct.html"><span class="nav-link-name">struct</span></a></li>
+    <li><a class="nav-link" href="op-target.html"><span class="nav-link-name">target</span></a></li>
+    <li><a class="nav-link" href="op-tensor.html"><span class="nav-link-name">tensor</span></a></li>
+    <li><a class="nav-link" href="op-tosa.html"><span class="nav-link-name">tosa</span></a></li>
+    <li><a class="nav-link" href="op-transform.html"><span class="nav-link-name">transform</span></a></li>
+    <li><a class="nav-link" href="op-type.html"><span class="nav-link-name">type</span></a></li>
+    <li><a class="nav-link" href="op-ub.html"><span class="nav-link-name">ub</span></a></li>
+    <li><a class="nav-link" href="op-vcix.html"><span class="nav-link-name">vcix</span></a></li>
+    <li><a class="nav-link" href="op-vector.html"><span class="nav-link-name">vector</span></a></li>
+    <li><a class="nav-link" href="op-wasmssa.html"><span class="nav-link-name">wasmssa</span></a></li>
+    <li><a class="nav-link" href="op-x86.html"><span class="nav-link-name">x86</span></a></li>
+    <li><a class="nav-link" href="op-xegpu.html"><span class="nav-link-name">xegpu</span></a></li>
+    <li><a class="nav-link" href="op-xevm.html"><span class="nav-link-name">xevm</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="book.html">The language →</a></div>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">IR reference</div>
+<h1>Leftovers: known limitations and caveats</h1>
+<p>Everything below is known and deliberate; nothing here is a silent miscompile unless it says so.</p>
+<h2 class="book-heading" id="rules-that-stay-in-force">Rules that stay in force</h2>
+<ul>
+  <li>Target-dependent dialects (x86, arm_neon/sve/sme, nvvm, nvgpu, rocdl, amdgpu, xegpu, xevm, vcix) are NOT emulated: they need a target context (<code>target.if</code>, function <code>target</code> attr, <code>gpu.launch device(&quot;…&quot;)</code>), else E203.</li>
+  <li>No <code>api</code> (vulkan/opencl) key.</li>
+  <li><code>ml_program</code> is not added (in active development upstream).</li>
+  <li>Generated tables: <code>tables/data.rs</code> comes from <code>crates/dil/tools/gen_mlir_dialects.py</code>. One row is hand-edited (<code>spirv.SpecConstantOperation</code> → <code>operands*</code>); regenerating overwrites it.</li>
+</ul>
+<h2 class="book-heading" id="known-bugs-not-fixed">Known bugs, not fixed</h2>
+<ul>
+  <li>Debugger test <code>a_worker_of_a_loop_stepped_over_is_stopped_and_can_be_stepped</code> deadlocked once under parallel runs, passed on rerun (flake).</li>
+  <li>Nested modules run now: the <code>flatten-symbols</code> pass (first of <code>LOWER</code>, <code>VM_LOWER</code> and <code>FOR_MLIR</code>) gives their symbols the name of their path (<code>lib::inc</code>) and rewrites the references in attributes. A dialect that keeps a symbol reference outside an attribute (<code>IrDialect::as_symbol_refs</code>) is not followed. <code>@a</code> inside a module looks only in that module (no outer lookup), as the resolver defines it.</li>
+  <li><code>memref</code> atomic <code>mulf</code>/<code>muli</code> now lower to a cmpxchg loop; any other kind LLVM lacks has no lowering.</li>
+  <li>Struct (multi-index) GEPs are &quot;unknown&quot; to the bounds-check and ownership passes (not followed).</li>
+  <li>The out-of-range field check that <code>ptr.field</code> had (<code>UnknownField</code>) is gone; a bad field position is not reported at conversion.</li>
+  <li><code>memref.extract_aligned_pointer_as_index</code> is the aligned pointer only (as MLIR), no offset.</li>
+</ul>
+<h2 class="book-heading" id="design-caveats">Design caveats</h2>
+<ul>
+  <li>A global (<code>llvm.mlir.global</code>, <code>memref.global</code>) is shared runtime data between the VM and native runs; a parity program that changes one leaves it changed for the second run (the <code>emitc.global</code> program is compile-only for that reason).</li>
+  <li>Single-process meaning: omp/acc/mpi/shard/async/emitc ops that only make sense with a device or several processes get the one-thread meaning; each module header says which.</li>
+  <li><code>lastprivate</code> for omp is an extension (not in the docs).</li>
+  <li><code>omp.interchange</code> / <code>reverse</code> / <code>stripe</code>: OpenMP 6.0 semantics with provisional text forms (<code>stripe</code> is unchecked against the final spec); <code>unroll_*</code> are no-ops.</li>
+  <li>acc: <code>gang</code>/<code>worker</code>/<code>vector</code> parse and change nothing. A <code>private</code> omp variable is a fresh copy now (no alias).</li>
+  <li>spirv: a shift by the width or more is defined (0, or the sign) instead of trapping (a choice the spec allows). <code>Kill</code> lowers to <code>cf.panic</code>.</li>
+  <li>wasmssa: shift amounts are taken modulo the width. Block labels (<code>&gt; ^next</code>) are stored as a <code>target</code> attribute, not a real successor.</li>
+  <li>sparse_tensor: a tensor is carried as the dense tensor with one extra dimension of size 2 (value, stored-mark). Every sparse op rebuilds storage from it: O(dense size) per call. <code>print</code> prints one scalar per line, not MLIR's layout.</li>
+  <li>smt: <code>Int</code> unbounded is searched at 8 then 20 bits; no model and the Boolean abstraction not unsat → <code>unknown</code>.</li>
+  <li>Enum attributes: bare words and strings both parse for tosa; other dialects may still need strings.</li>
+</ul>
+<h2 class="book-heading" id="not-done-by-dialect">Not done, by dialect</h2>
+<h5 class="sub-heading">llvm</h5>
+<ul>
+  <li>invoke/landingpad/resume/va_arg, indirect calls, alias/ifunc, masked/vp/matrix/coro/constrained intrinsics, frexp/modf/sincos, with.overflow/sat intrinsics.</li>
+</ul>
+<h5 class="sub-heading">linalg</h5>
+<ul>
+  <li>Tensor <code>linalg.generic</code> with no sparse operand is handled through the generic bufferize path only; check before relying on it.</li>
+  <li>Docs: <code>linalg.index</code>, the remaining named ops not listed in the docs page fetched.</li>
+</ul>
+<h5 class="sub-heading">tosa</h5>
+<ul>
+  <li><code>cast_to_block_scaled</code>, <code>reshape_block_scaled</code> (deprecated) not lowered.</li>
+  <li>Micro-float variants (<code>f8E4M3FN</code>, <code>f8E8M0FNU</code>) checked in the VM only (the JIT rejects those types).</li>
+  <li>Zero points in the new block-scaled ops apply only to integer <code>matmul_t</code>; average pools are float-only.</li>
+  <li><code>tosa.custom</code> reports E240.</li>
+</ul>
+<h5 class="sub-heading">omp / acc</h5>
+<ul>
+  <li>Not touched: <code>omp.alloc_shared_mem</code>, <code>groupprivate</code>, <code>affinity_entry</code>, <code>declare_simd</code>, <code>atomic.compare</code>, <code>acc.map_info</code>.</li>
+  <li><code>omp.cancel</code> of <code>parallel</code>/<code>sections</code>/<code>taskgroup</code> nested inside a worksharing loop, or a taskgroup cancel inside a task, is not found (E161).</li>
+  <li><code>omp.declare_reduction</code>: scalar element types only; <code>alloc</code>/<code>byref</code> regions not run; <code>reduction_accumulate_array</code> is a no-op.</li>
+  <li><code>omp.fuse</code> of loops with different trip counts: the fused loop cannot be transformed again.</li>
+  <li><code>acc.gpu_shared_memory</code> with <code>#gpu.address_space&lt;workgroup&gt;</code> not lowered (the rewriter forbids a value changing type).</li>
+  <li>A declaration region with nested regions or several blocks is not copied; a debug build may hit the &quot;decide before you mutate&quot; assertion instead of the E161 report.</li>
+</ul>
+<h5 class="sub-heading">spirv</h5>
+<ul>
+  <li><code>#spirv.null</code> constants, pointer-valued global initializers, <code>EXT.SpecConstantCompositeReplicate</code>.</li>
+  <li>Storage classes Input/Output/Uniform/StorageBuffer/Workgroup/PushConstant stay E203 (device-bound, by rule).</li>
+  <li>Spec constants are patchable only by writing runtime data (no specialization API).</li>
+  <li>The docs' <code>si32</code> switch selector is not supported (cf.switch rejects signed types; use <code>i32</code>).</li>
+  <li>A multi-module program: a top-level <code>spirv.module</code> is unwrapped by the <code>flatten-modules</code> pass; names must stay unique across modules.</li>
+</ul>
+<h5 class="sub-heading">wasmssa</h5>
+<ul>
+  <li>The docs define no load/store/<code>memory.size</code>/<code>memory.grow</code>/<code>table.*</code> ops: <code>memory</code>, <code>table</code>, <code>import_mem</code>, <code>import_table</code> parse and lower to nothing.</li>
+  <li>Imports are host-provided only (runtime data for globals, declared host functions for funcs), not linked to other modules' exports.</li>
+</ul>
+<h5 class="sub-heading">sparse_tensor</h5>
+<ul>
+  <li>Not run: <code>new</code>, <code>out</code> (file/pointer I/O), <code>coiterate</code>, multi-level <code>iterate</code> (and <code>iterate</code>'s custom assembly with <code>at(...)</code>/<code>iter_args</code>), <code>structured[n, m]</code> storage at run time.</li>
+  <li><code>unary</code>/<code>binary</code>/<code>reduce</code>/<code>select</code> only inside <code>linalg.generic</code> on sparse operands, results assumed to feed <code>linalg.yield</code> or a reduce.</li>
+  <li><code>assemble</code> needs a static result shape; <code>reinterpret_map</code> with a dynamic result shape that is not the level view.</li>
+  <li>Dense <code>arith.constant</code> tensors are rewritten for bufferize in <code>bufferize.rs</code>; <code>tensor.from_elements</code> has no 256 limit now.</li>
+</ul>
+<h5 class="sub-heading">smt</h5>
+<ul>
+  <li>No LIA procedure: unbounded-Int problems needing real arithmetic reasoning stay <code>unknown</code>.</li>
+  <li>A solver inside a branch/loop, or SMT ops outside a solver: not lowered (E161).</li>
+</ul>
+<h5 class="sub-heading">shape / shard / mpi / emitc / async</h5>
+<ul>
+  <li>shape: <code>function_library</code> / <code>shape.func</code> dropped (no meaning when running); a false witness is a value and <code>assuming</code> still runs its region.</li>
+  <li>mpi: blocking <code>recv</code> with no earlier send, <code>wait</code> before its send, messages crossing blocks: not lowered (the only process is the one waiting).</li>
+  <li>emitc: pointer arithmetic, <code>address_of</code> an array element, <code>member</code>, <code>member_of_ptr</code>, <code>member_call_opaque</code>, <code>class</code>, <code>field</code>, <code>get_field</code>, opaque types (need C's memory model).</li>
+  <li>async: a value stored on one path and read on another, an error set in one block and tested in another, custom syntax of the coro ops; <code>runtime.store</code> forwarding assumes a use in another block runs after the store (wrong guess = dominance error, not a miscompile).</li>
+</ul>
+<h5 class="sub-heading">JIT</h5>
+<ul>
+  <li>Calls between top-level functions of a dialect that lowers to something else link natively now; any new dialect with its own symbols needs <code>tier.rs</code> <code>reachable</code> to see them (it follows the <code>callee</code> attribute).</li>
+  <li>A global is defined once in the shared runtime; programs that write one must put it back.</li>
+</ul>
+<h5 class="sub-heading">Units: absorbing a module (<code>ir/absorb.rs</code>)</h5>
+<ul>
+  <li><code>Module::absorb_module(ctx, other, alias)</code> makes <code>other</code> a nested <code>module @alias</code> of this module. Both must be lexed with the context's value store (<code>Context::value_store</code>): <code>vm::parse_module</code>, the cli, the mlir frontend, the builder (<code>Builder::with_context</code>) and the test helpers all do.</li>
+  <li>Absorbed: ops, regions, blocks, values, locations, assembly operand lists (copied, rebased, spans dropped) and <code>add_func</code> functions. Refused only for an op payload that is neither an asm operand list nor a function (<code>AbsorbError::Payload(op name)</code>); the llvm and affine type/attribute payloads index context-wide stores and need no hook.</li>
+  <li>A refused absorb changes nothing: every way to fail (value store, payload, duplicate alias, locations held by a shard) is checked before the module is touched.</li>
+  <li>Spans are dropped from absorbed ops, values and attributes; each op that had one gets a <code>Loc::Source</code> of the other buffer (the context's <code>SourceRegistry</code>), so messages still show the other file; errors point at the line, not at a token.</li>
+  <li>A source that calls into a module made apart converts on its own: the unresolved name is reported later, by <code>verify-structure</code>, once the modules are one.</li>
+  <li><code>Program::unit(ctx, module)</code> runs a unit natively (<code>Tiering::start</code> takes it); <code>Vm::add_module</code> takes ownership, so the VM and the JIT each get a clone.</li>
+  <li><code>flatten-symbols</code> (and the <code>.dilm</code> roots) follow the symbols a dialect keeps outside attributes through <code>SymbolRefs::collect</code> / <code>SymbolRefs::rewrite</code> (assembly: <code>bl @lib::@f</code>).</li>
+  <li>The cli links several files: <code>dark FILE --import ALIAS=PATH</code> (a <code>.dilm</code> file, only what the program reaches, or a <code>.dil</code> source; <code>dilm::import_module</code> does it) and <code>--emit-dilm PATH</code>; the checks, the dumps and <code>--run</code> (the VM, the tiered JIT, <code>--debug</code>, <code>--diff</code>, <code>--native</code>) use them: the debugger tool makes the unit and hands the run its text (<code>Job::imports</code>).</li>
+  <li>Not done, on purpose: lazy absorb by reachability for modules made from text (their conversion is already paid; the <code>.dilm</code> link has it); a cache of specialized instances across programs by content hash (inside one unit the instances are already one per binding; a persistent cache is a build system's job).</li>
+</ul>
+<h5 class="sub-heading"><code>.dilm</code> files (<code>ir/dilm/</code>, <code>crates/mlir/src/dilm.rs</code>)</h5>
+<ul>
+  <li>Container: <code>dilm::write</code> / <code>write_with(…, Payload::Mlir, lowered)</code> / <code>write_with_artifacts</code>; <code>DilmFile::open</code> reads the index only; <code>Module::link_dilm(ctx, file, alias, Roots)</code> and <code>link_dilm_with(…, Bodies::{All, GenericsOnly, None})</code> read the reachable items into a nested <code>module @alias</code> in the importer's own ids and store. Content hash per item (<code>Module::item_hash</code>): ignores value names, block labels, the root's name, attribute order and positions. Digest at the end; <code>FORMAT_VERSION</code> must match exactly (the compiler string is informational).</li>
+  <li>Items are our own binary encoding. Every function with a body also stores its <strong>interface</strong> (a declaration with the attributes the checks need); an MLIR item always links as its declaration, so a program checked by the IR front end needs no stub; generic and <code>inline</code> items keep their body (<code>GenericsOnly</code>). <code>LinkReport.declarations</code> lists them.</li>
+  <li>Per-op source locations with the true end of a run of tokens (<code>TokenSource::range</code>, over lines); cross-item <code>type.def</code> and generic-owner references (<code>Item::needs</code>, loaded first; recursive and mutually recursive type defs work); dialect versions (<code>IrDialect::version</code>, and <code>compatible_from</code>: the oldest version whose files are read as they are, so a version that only adds needs no upgrader), <code>CURRENT_EDITION = &quot;0&quot;</code> (an unknown edition is refused), and an upgrader registry (<code>ctx.extension::&lt;UpgraderRegistry&gt;().register(dialect, from_version, fn(&amp;mut OpRecord))</code>: rename op, rename/drop/set attributes, drop/swap/move operands), applied while decoding; a newer dialect is refused, an older one with no upgrader for a step it breaks is refused (<code>MissingUpgrader</code>).</li>
+  <li>MLIR payload (<code>crates/mlir/src/dilm.rs</code>): per item. Functions are written as MLIR bytecode before the <code>llvm</code> lowering; generic functions stay IR, and the ones MLIR can hold generically also get a <code>gen</code> artifact (their MLIR, canonicalized; see <code>generics.md</code>); <code>llvm.mlir.global</code> and <code>memref.global</code> are items with a data record (<code>DLDT</code>) registered once in the shared runtime under <code>alias::name</code>. Every symbol of an item, the <code>f$boxed</code> entries too, is renamed <code>alias::name</code>, so two libraries with a function of one name sit side by side. <code>Imports::{new, add, add_with_objects, load_for, attach}</code> read lazily by reachability, thread safe and idempotent, through the <code>OrcJit</code> link hook (so tiering needs nothing). <code>write_with_objects(context, ctx, module, aliases, level)</code> keeps the host's machine code in the file as <code>object</code> artifacts, one per alias the file may be imported as (key: triple, cpu, features, opt level, alias, item hash); a mismatch falls back to bytecode; <code>OrcJit::{pipelines_run, objects_added}</code> count. An object does not go stale when a callee changes: items are separate modules joined by name, so nothing of a callee is inside the object of its caller.</li>
+  <li>A program that calls an MLIR function and a generic function of one file works end to end: declarations + generic body linked in IR (<code>link_dilm_with(…, GenericsOnly)</code>), specialized by the importer, MLIR items loaded by the JIT. With <code>Bodies::None</code> a generic function that has a <code>gen</code> artifact comes as a declaration, and <code>link_generics</code> gives the program's MLIR module its stored body.</li>
+  <li>Limits: upgraders do not see results, successors, regions, or types and attributes that hold dialect data; a cycle of needs between items is refused (nothing produces one); <code>Bodies::None</code> means as few bodies as possible (generic functions only, <code>inline</code> ones are declared too; <code>GenericsOnly</code> keeps <code>inline</code> bodies); the object path was only run on an Apple Silicon host.</li>
+  <li>Tables of addresses (vtables): <code>llvm.mlir.global</code> takes <code>relocs = [{offset = 0 : i64, symbol = @f, addend = 0 : i64}]</code>; the VM writes the C pointers of the functions and the addresses of other globals when the source is added (<code>IrDialect::vm_relocate</code>), <code>OrcJit::{relocate, write_relocations}</code> do it for a program on the JIT alone, and the data record of an MLIR <code>.dilm</code> carries them (<code>Imports</code> writes them once the functions are in). A function value read back from memory is <code>llvm.load … : !llvm.ptr</code> and <code>builtin.unrealized_conversion_cast … to (A) -&gt; B</code>, then <code>func.call_indirect</code>. See <code>examples/dil/vtable.dil</code>. A relocation may name a function or a global that a source added later defines (the symbol is declared, <code>func.func private @f(i64) -&gt; i64</code>; the address is written when that source is added: <code>Runtime::defer_relocation</code>, <code>Vm::pending_relocations</code>). Devirtualization: a constant global that something of the module uses is told to LLVM in every JIT module as an <code>available_externally</code> global, which LLVM reads and does not emit, so the address stays the runtime's (one copy, one address for the VM and the JIT). A constant that holds no address is told as its bytes (up to 1 MiB, whatever its type: a packed struct, any float). One that holds addresses (a table of functions, an object with a method pointer) is told as an initializer built from its type and bytes: integers up to 128 bits, <code>index</code>, <code>f16</code>/<code>bf16</code>/<code>f32</code>/<code>f64</code>/<code>f128</code>, arrays (a long run of integers is one constant), structs in C layout, reordered ones (in the order they are laid out) and packed ones (the integer they are), and pointers: the address of a function or a global of the module (<code>relocs</code>, with an addend), a number, or null. The layout LLVM gives the type is checked against ours, field by field, and where they differ the global is declared as before. A load at a known index is then the function or the number, a call through it is direct and inlined, and a dispatch loop over a constant program and table becomes arithmetic (<code>examples/dil/jump_table.dil</code>; tests in <code>crates/mlir/src/dilm_tests.rs</code>). Limits: a constant that holds an address and holds a float with no LLVM type (<code>f80</code>, the 8-bit floats, <code>tf32</code>), an integer wider than 128 bits, a vector, a complex number, or takes more than 16384 ops to build, is declared as before; the function a table names inside JIT code is the JIT's own function and the one the VM writes is its C stub, so an entry compared by address with a <code>func.constant</code> taken in the other tier differs: making them one would send every call through the stub and give up what this is for.</li>
+  <li>Not done, on purpose: <strong>no VM bytecode artifact</strong> (the bytecode holds <code>Arc&lt;Unit&gt;</code>, <code>OpId</code>s and per-run atomics, lowering is whole-module (<code>flatten-symbols</code> renames), and re-lowering is not the cost a serialized <code>Bc</code> would save); objects for IR items (the VM does not run objects).</li>
+</ul>
+<h5 class="sub-heading">arith algebra (<code>dialects/arith/algebra.rs</code>)</h5>
+<p>Built: a row per integer op (commutative, associative, identity, absorbing, zeroed-by, <code>x op x</code>), used by <code>gvn</code> and <code>fold-constants</code> for identities, and by <code>simplify</code> / <code>fold-constants</code> for &quot;constant to the right&quot;, folding the constants of a chain <code>(x op c1) op c2</code>, and <code>x - c</code> as <code>x + -c</code>. A test checks every row for every number of 1 to 5 bits.</p>
+<p>Not done (on purpose, the next step is an e-graph):</p>
+<ul>
+  <li>A chain that is not adjacent: <code>((x + a) + y) + b</code> is not <code>(x + y) + (a + b)</code>. That needs the flat n-ary form (<code>add{x, y, a, b}</code>) that an e-graph with AC nodes would hold.</li>
+  <li>Floats have no row (<code>(a + b) + c</code> is not <code>a + (b + c)</code>); a fast-math flag could give them one. <code>index</code> is not reassociated (its width is the target's, so two constants are not folded).</li>
+  <li>Distributivity (<code>x * (a + b)</code>), involutions as a property (<code>not (not x)</code> only works through the xor chain), and vectors / tensors of integers.</li>
+  <li>The shifts and <code>x / 1</code> have a right identity only; <code>0 &lt;&lt; x</code> is not folded.</li>
+</ul>
+<h5 class="sub-heading">egraph (<code>passes/egraph/</code>, part of <code>simplify</code>, also registered as <code>egraph</code>)</h5>
+<p>Built: an e-graph for the integer code of a block, <strong>every integer width in one graph</strong> (1 to 128 bits): each class has a width, and the nodes are flat associative-commutative ops over sorted multisets, <code>Neg</code>, the shifts and the divisions by constants (<code>Shift</code> in <code>graph.rs</code>), changes of width (<code>Cast</code>: zero extension, sign extension, truncation), comparisons (<code>Cmp</code>), selects (<code>Select</code>), constants, leaves. It runs inside <code>simplify</code> (the patterns, <code>hoist-common</code>, the e-graph, the patterns again if either changed something); <code>simplify-patterns</code> is <code>simplify</code> without them, <code>DARK_EGRAPH=0</code> leaves them out of every pipeline, <code>DARK_EGRAPH_TRACE=1</code> prints a line for each graph. A graph replaces its ops when the plan is cheaper, or as cheap and with fewer ops (a minimum for a compare and a select).</p>
+<p>Rules (<code>rules.rs</code>): the rows of <code>arith/algebra.rs</code> (identity, absorbing, idempotent, <code>x ^ x</code>); flattening a nested op into its parent (a budget of operands, a window of a long chain, the widest form of each class); distributing a product over a sum where that folds a constant (<code>3 * (x + 5)</code>) or meets a term (<code>a*(b + c) - a*b</code>); factoring a common factor out of a sum; <code>x * 2^k</code> as a shift, <code>x + x</code> as a product; unsigned <code>x / 2^k</code> as a shift and <code>x % 2^k</code> as a mask (a constant divisor that is not zero cannot trap, so it is a member); <strong>changes of width</strong>: constants, a chain of them as one, a truncation of an extension as the number or one change, a truncation of a sum, product, mask, or, xor, negation, left shift or select as the same in the narrow width (arithmetic that is widened and narrowed again is done narrow); <strong>comparisons</strong>: of constants, of a number with itself, decided by what is known of the bits of both, the other way round, of what was widened as the comparison in the width it was; <strong>selects</strong>: on a constant, of one value twice, of bits as logic, of a bit as a number, and of a comparison of what it picks between as a minimum or a maximum. Known bits for each class (the bits that may be one, the bits that are one, an upper bound, the zeros at the low end of a sum or a product; through casts, masks, ors, shifts, negation, a signed shift, a remainder by a power of two) decide <code>x &amp; c</code>, <code>x | c</code>, <code>min(x, c)</code>, <code>max(x, c)</code>, <code>x &gt;&gt; k</code>, <code>x / d</code>, <code>x % d</code>, and comparisons. The values of other blocks are read with what they are made of (a worklist, depth 3, at most 48 ops): the class of such a value is the value and its definition. The staged rounds (the cheap rules to the end, then the ones that grow the graph, then the cheap ones again) mean a fold is never starved by growth, so rewrites need no priority.</p>
+<p><strong>Signed division and remainder are not rewritten</strong>: expanding <code>x / 2^k</code> into shifts and an add was tried and made the collatz loop 40% slower in the JIT (LLVM lowers a signed divide by a constant itself and knows the idioms that use it, <code>x % 2 == 1</code>; the interpreter pays for each op). They are folded and bounded only. A rewrite that LLVM does as well or better is not one to make; <code>perf --compare</code> against <code>DARK_EGRAPH=0</code> is the check.</p>
+<p>Extraction (<code>extract.rs</code>): a cost for each class from the cheapest node, by Dijkstra's algorithm in Knuth's form (a node costed once, when the last class it reads has a cost; tables are arrays over the class ids), a plan of steps (<code>Const</code>, <code>Leaf</code>, <code>Bin</code>, <code>Cast</code>, <code>Cmp</code>, <code>Select</code>, each with its width) that emits only when the whole graph gets cheaper, and one refinement: the plan made again with the classes the first one makes taken as free to read, the cheaper kept. A local search over the form of each class of the plan was built and measured (0.1% cheaper, on 2 of 300 expressions, for 5 times the extraction time) and removed.</p>
+<p>Costs (<code>cost.rs</code>): what an op costs is a <code>CostModel</code>. In order: <code>DARK_COSTS=add,shift,multiply,min_max,divide[,cast,compare,select]</code> (the row <code>cargo run --release -p dark-lang-dil --example measure_costs</code> measures for the machine it runs on, with chains that cannot be folded); <strong>LLVM's own cost tables</strong> for the target and core (<code>crates/mlir/src/costs.rs</code>, <code>shim/costs.cpp</code>: <code>TargetTransformInfo</code> latency costs, installed by <code>run_pipeline</code> through <code>set_provider</code>; it answers for every target LLVM knows, GPUs included; a table that says the same for every op says nothing and is skipped); then the rows here for the named cores and the architecture families (approximate cycles from the vendors' published tables). LLVM's numbers are its own relative costs (a multiply 1 on aarch64 and 6 on x86, a divide 4), coarser than cycles, and the ones it optimizes by.</p>
+<p><code>hoist.rs</code> (<code>hoist-common</code>): an op that every successor of a branch computes the same way is computed in the block that branches (pure, no memory, no regions, only successors with no other way in).</p>
+<p>No recursion anywhere (an explicit stack or worklist for the flattening, the walk of the definitions, the plan), and almost nothing from the heap: the operands of a node, the terms the rules make, the lists of a class and the extraction tables are in the arena of the pass (<code>PassCx::scratch()</code>), about 150 allocations for a graph of 1600 nodes (it was 12 000).</p>
+<p>Tests: every plan equals the input on random numbers at 1, 4, 8, 32, 64 and 128 bits, and (<code>wide_tests.rs</code>) on every value at small widths across casts, comparisons and selects; the VM gives the same answers before and after on random functions and on each hand-written case; <code>EGraph::check</code> holds after every rebuild and saturation.</p>
+<p>Measured (release; <code>cargo test --release -p dark-lang-dil --lib egraph -- --include-ignored --nocapture --test-threads=1</code> prints all the tables):</p>
+<div class="table-wrap"><table><thead><tr><th>Program</th><th>ops: written / patterns / +e-graph</th><th>cost</th><th>time of <code>simplify</code>: patterns / +e-graph</th></tr></thead><tbody>
+<tr><td>200 random expressions, depth 4</td><td></td><td>1873 / 1532 / 1365</td><td>0.15 ms for each of them with the e-graph</td></tr>
+<tr><td>stencil, 25 points</td><td>175 / 164 / 90</td><td>275 / 264 / 92</td><td>0.05 ms / 4.9 ms</td></tr>
+<tr><td>stencil, 400 points</td><td>2800 / 2639 / 476</td><td>4400 / 4239 / 478</td><td>0.5 ms / 6.8 ms</td></tr>
+<tr><td>polynomial, degree 24, term by term</td><td>324 / 324 / 314</td><td>924 / 924 / 894</td><td>0.06 ms / 1.6 ms</td></tr>
+<tr><td>blend, 256 pixels</td><td>2049 / 2046 / 2046</td><td>3073 / 3070 / 3070</td><td>0.3 ms / 0.9 ms</td></tr>
+<tr><td>hash finalizer, 16 lanes x 8 rounds</td><td>799 / 799 / 799</td><td>1311 / 1311 / 1311</td><td>0.15 ms / 0.3 ms</td></tr>
+<tr><td>the 15 programs of <code>examples/dil</code></td><td>little to find</td><td></td><td>0.18 ms / 0.46 ms in all</td></tr>
+</tbody></table></div>
+<p>The <code>perf</code> workloads (VM, JIT, tiered, cold start, compile time) are within noise with and without it, with LLVM's costs installed (three runs, <code>DARK_EGRAPH=0</code> against the default).</p>
+<p>Assessed and not added (each would be a change that cannot make the output faster, or has nothing to act on):</p>
+<ul>
+  <li>Floats, in part: a float op may carry <code>{fastmath = &quot;reassoc,nsz&quot;}</code> (flags <code>reassoc nnan ninf nsz arcp contract afn</code>, or <code>fast</code>, <code>none</code>; <code>arith/fastmath.rs</code>). MLIR gets it as <code>#arith.fastmath&lt;...&gt;</code></li>
+</ul>
+<p>(so LLVM reassociates), a bad name is E189 at compile, the VM ignores it. The rewrites use it: <code>(x + c1) + c2</code> and <code>(x * c1) * c2</code> fold their constants when both ops say <code>reassoc</code> (<code>arith-reassociate-float</code>); a constant moves to the right of <code>addf</code>/<code>mulf</code> always (exact). Also: <code>x - x</code> is 0 under <code>nnan,ninf</code>, <code>x * 0</code> is 0 under <code>nnan,ninf,nsz</code>, <code>x / c</code> is <code>x * (1/c)</code> under <code>arcp</code>. <code>contract</code>: <code>a*b + c</code> is one <code>math.fma</code> when both ops say it and the product has no other reader. <code>reassoc</code> also takes a constant out of the middle of a chain (<code>(x + c1) + y</code> is <code>(x + y) + c1</code>) so it folds with the next one. <code>afn</code>: <code>powf x, 0.5</code> is <code>sqrt</code>, <code>-0.5</code> is <code>rsqrt</code>, <code>2.0</code> is <code>x * x</code>, and <code>1 / sqrt x</code> is <code>rsqrt</code> (math ops carry the flags to MLIR too). Also <code>x + x</code> is <code>x * 2</code> (exact, no flag), and under <code>reassoc</code> multiples of one value are one multiple (<code>2x + x</code> is <code>3x</code>) and a common factor comes out of a sum (<code>x*y + x*z</code> is <code>x*(y + z)</code>). <code>arith/floatpoly.rs</code> is the float normal form: a tree of <code>addf</code>/<code>subf</code>/<code>negf</code>/<code>mulf</code> that all say <code>reassoc</code> is read as a sum of terms (coefficient times a product of values), like terms and constants combine, a common factor is taken out, and it replaces the tree when it has fewer ops (a cancelling term is dropped only under <code>nnan,ninf,nsz</code>). It is a normal form, not an e-graph: no search over equal forms. Beyond it, <code>egraph/float.rs</code> (<code>float-egraph</code>, run by <code>simplify</code> after the integer graph) is the float e-graph: the <code>reassoc</code> ops of one block and type (<code>addf</code>, <code>subf</code>, <code>negf</code>, <code>mulf</code>) are sums and products of any number of values; the rules keep every form (a sum in a sum, constants folded in the type, a repeated value as a product, a common factor out of two terms, a constant into a sum) with a node limit of 40 per op; the cheapest form of each root is taken, shared ops written once, and it replaces the ops only when it makes fewer. A zero (<code>x - x</code>) is made only under <code>nnan,ninf,nsz</code>; a block whose ops do not all carry the same flags is left alone. Over 300 random sums it makes 973 ops (patterns alone) into 939, fewer on 29 and more on none, and the VM gives the same answers before and after (<code>float_tests.rs</code>). Values of other blocks that a reassoc op of the same flags made are read into the graph (depth 3, at most 48 ops), so a value computed above is known as the sum it is; under <code>contract</code> a product and the rest of a sum are also a fused <code>math.fma</code> node. Not done: a value shared by roots in two blocks is still written in each block (the graph is one block).</p>
+<ul>
+  <li>Partial hoisting (an op that some successors compute, not all): on a path that computed it the cost is the same, on one that did not it is one op more. It can only shrink code, never time. LLVM's SimplifyCFG</li>
+</ul>
+<p>speculates cheap ops with thresholds it tunes; a second heuristic here would only fight it.</p>
+<ul>
+  <li>Signed division and remainder by constants as shifts: built and measured earlier, the collatz loop was 40% slower in the JIT (LLVM lowers them itself and knows the idioms around them). Not added.</li>
+  <li>Optimal sharing: NP-hard; a local search was measured at 0.1% for 5 times the extraction time. Not added.</li>
+  <li>Known bits follow a signed remainder by a positive constant and a left or signed right shift by a variable amount (checked on every value at 6 bits); they do not follow a signed division of a number that may be negative.</li>
+  <li>The plan is made again once with what it makes taken as free; choosing forms so that the most ops are shared is NP-hard, a local search on it was measured to buy nothing, and this does not claim to solve it.</li>
+  <li>LLVM's costs are its relative costs, not cycles; where they are flat (a multiply costs the same as an add on aarch64) the graph does not prefer a shift to a multiply there.</li>
+</ul>
+
+      </article>
+      <nav class="prev-next" aria-label="Chapter pagination">
+  <a class="pager-card" href="irref-differences.html"><span class="pager-dir">← Previous</span><span class="pager-label">Differences from MLIR, planned work, limits</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#rules-that-stay-in-force">Rules that stay in force</a></li>
+    <li><a class="toc-link" href="#known-bugs-not-fixed">Known bugs, not fixed</a></li>
+    <li><a class="toc-link" href="#design-caveats">Design caveats</a></li>
+    <li><a class="toc-link" href="#not-done-by-dialect">Not done, by dialect</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.db.prefs.Prefs — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_db_prefs.html">db.prefs</a><span class="crumb-sep">/</span><span class="crumb-current">Prefs</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_db_prefs.html">← std.db.prefs</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Prefs</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-db"><span class="nav-link-name">db</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">18</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-open-5455"><span class="nav-link-name">open</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-openEncrypted-5456"><span class="nav-link-name">openEncrypted</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-openWithPassphrase-5457"><span class="nav-link-name">openWithPassphrase</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-openInMemory-5458"><span class="nav-link-name">openInMemory</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-openInMemoryEncrypted-5459"><span class="nav-link-name">openInMemoryEncrypted</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-setSecret-5460"><span class="nav-link-name">setSecret</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-setSecretString-5461"><span class="nav-link-name">setSecretString</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-getSecret-5462"><span class="nav-link-name">getSecret</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-getSecretString-5463"><span class="nav-link-name">getSecretString</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-get-5464"><span class="nav-link-name">get</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-onChange-5465"><span class="nav-link-name">onChange</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-onKeyChange-5466"><span class="nav-link-name">onKeyChange</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-unsubscribe-5467"><span class="nav-link-name">unsubscribe</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-set-5469"><span class="nav-link-name">set</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-remove-5470"><span class="nav-link-name">remove</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-load-5471"><span class="nav-link-name">load</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-save-5472"><span class="nav-link-name">save</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-close-5473"><span class="nav-link-name">close</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Functions (UCS)</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-usePrefsValue-10479"><span class="nav-link-name">usePrefsValue</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-usePrefsModel-10480"><span class="nav-link-name">usePrefsModel</span><span class="nav-link-count">ucs</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.db.prefs</span><span class="nav-group-count">3</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_db_prefs.enum.PrefsOp.html"><span class="nav-link-name">PrefsOp</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_db_prefs.struct.PrefsEvent.html"><span class="nav-link-name">PrefsEvent</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_db_prefs.struct.Prefs.html"><span class="nav-link-name">Prefs</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_db_prefs.html">std.db.prefs</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Prefs</code></h1><a class="src-link" href="src/std_db_prefs.html#L69-L77" title="Jump to source (L69)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Prefs</span> :: <span class="tok-kw">struct</span> {
+    db: <a class="tok-type tok-link" href="std_db_sqlite.struct.Database.html">Database</a>,
+    <span class="tok-cmt">/* ... */</span>
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Transactional, crash-safe Shared Preferences store backed by SQLite with optional <strong>ChaCha20-Poly1305 AEAD encryption</strong> and reactive change notifications.</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th></tr></thead><tbody>
+    <tr id="field-db"><td class="col-name"><code>db</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_db_sqlite.struct.Database.html">Database</a></code></td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-5454">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Prefs</span></code><a class="anchor-link" href="#extend-5454" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-open-5455">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>open</code><a class="anchor-link" href="#fn-open-5455" aria-label="Link to open">#</a></h4><a class="src-link" href="src/std_db_prefs.html#L81-L85" title="Jump to source (L81)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">open</span> :: <span class="tok-kw">fn</span>(path: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-kw">Self</span>, <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Opens (or creates) a Shared Preferences SQLite database at <code>path</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-openEncrypted-5456">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>openEncrypted</code><a class="anchor-link" href="#fn-openEncrypted-5456" aria-label="Link to openEncrypted">#</a></h4><a class="src-link" href="src/std_db_prefs.html#L89-L93" title="Jump to source (L89)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">openEncrypted</span> :: <span class="tok-kw">fn</span>(path: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, key: [<span class="tok-num">32</span>]<span class="tok-type">u8</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-kw">Self</span>, <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Opens an encrypted Shared Preferences database using a 32-byte master key (obtain one via <code>SecureStore.getOrCreateKey</code> on iOS/macOS/Android/Windows).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-openWithPassphrase-5457">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>openWithPassphrase</code><a class="anchor-link" href="#fn-openWithPassphrase-5457" aria-label="Link to openWithPassphrase">#</a></h4><a class="src-link" href="src/std_db_prefs.html#L97-L104" title="Jump to source (L97)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">openWithPassphrase</span> :: <span class="tok-kw">fn</span>(
+    path: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    passphrase: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    salt: []<span class="tok-type">u8</span>,
+    iterations: <span class="tok-type">u32</span> = <span class="tok-num">100_000u32</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-kw">Self</span>, <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Opens an encrypted Shared Preferences database deriving a 32-byte key from <code>passphrase</code> + <code>salt</code> via PBKDF2-HMAC-SHA256 (<code>100_000</code> iterations).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-openInMemory-5458">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>openInMemory</code><a class="anchor-link" href="#fn-openInMemory-5458" aria-label="Link to openInMemory">#</a></h4><a class="src-link" href="src/std_db_prefs.html#L107-L111" title="Jump to source (L107)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">openInMemory</span> :: <span class="tok-kw">fn</span>() -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-kw">Self</span>, <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Opens an ephemeral in-memory Shared Preferences store (ideal for tests).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-openInMemoryEncrypted-5459">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>openInMemoryEncrypted</code><a class="anchor-link" href="#fn-openInMemoryEncrypted-5459" aria-label="Link to openInMemoryEncrypted">#</a></h4><a class="src-link" href="src/std_db_prefs.html#L114-L118" title="Jump to source (L114)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">openInMemoryEncrypted</span> :: <span class="tok-kw">fn</span>(key: [<span class="tok-num">32</span>]<span class="tok-type">u8</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-kw">Self</span>, <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Opens an ephemeral in-memory encrypted Shared Preferences store (ideal for tests).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-setSecret-5460">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>setSecret</code><a class="anchor-link" href="#fn-setSecret-5460" aria-label="Link to setSecret">#</a></h4><a class="src-link" href="src/std_db_prefs.html#L122-L136" title="Jump to source (L122)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">setSecret</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, plaintext: []<span class="tok-type">u8</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Encrypts raw bytes with <strong>ChaCha20-Poly1305</strong> (fresh random 12-byte nonce + <code>key</code> as AAD) and stores <code>[nonce(12) || tag(16) || ciphertext]</code> under <code>key</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-setSecretString-5461">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>setSecretString</code><a class="anchor-link" href="#fn-setSecretString-5461" aria-label="Link to setSecretString">#</a></h4><a class="src-link" href="src/std_db_prefs.html#L139-L140" title="Jump to source (L139)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">setSecretString</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    plaintext: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Encrypts a UTF-8 string secret under <code>key</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-getSecret-5462">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>getSecret</code><a class="anchor-link" href="#fn-getSecret-5462" aria-label="Link to getSecret">#</a></h4><a class="src-link" href="src/std_db_prefs.html#L144-L174" title="Jump to source (L144)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">getSecret</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">u8</span>)), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Decrypts and authenticates raw secret bytes stored under <code>key</code>. Returns <code>.ok(.none)</code> if missing, or <code>.err(.typeMismatch(...))</code> if tampered / wrong key.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-getSecretString-5463">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>getSecretString</code><a class="anchor-link" href="#fn-getSecretString-5463" aria-label="Link to getSecretString">#</a></h4><a class="src-link" href="src/std_db_prefs.html#L177-L186" title="Jump to source (L177)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">getSecretString</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_string.struct.String.html">String</a>), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Decrypts a UTF-8 secret string stored under <code>key</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-get-5464">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>get</code><a class="anchor-link" href="#fn-get-5464" aria-label="Link to get">#</a></h4><a class="src-link" href="src/std_db_prefs.html#L189-L206" title="Jump to source (L189)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">get</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, <span class="tok-kw">move</span> defaultVal: <span class="tok-type">$V</span>) -&gt; <span class="tok-type">V</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_db_orm.trait.SqlField.html">SqlField</a>(<span class="tok-type">V</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reads an ad-hoc preference key as type <code>V</code>, returning <code>defaultVal</code> if missing.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-onChange-5465">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>onChange</code><a class="anchor-link" href="#fn-onChange-5465" aria-label="Link to onChange">#</a></h4><a class="src-link" href="src/std_db_prefs.html#L209-L219" title="Jump to source (L209)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">onChange</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, <span class="tok-kw">move</span> callback: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_db_prefs.struct.PrefsEvent.html">PrefsEvent</a>)) -&gt; <a class="tok-type tok-link" href="std_db_sqlite.struct.ListenerId.html">ListenerId</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Registers a listener invoked whenever any preference key is set, removed, or saved.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-onKeyChange-5466">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>onKeyChange</code><a class="anchor-link" href="#fn-onKeyChange-5466" aria-label="Link to onKeyChange">#</a></h4><a class="src-link" href="src/std_db_prefs.html#L222-L232" title="Jump to source (L222)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">onKeyChange</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    <span class="tok-kw">move</span> callback: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_db_prefs.struct.PrefsEvent.html">PrefsEvent</a>),
+) -&gt; <a class="tok-type tok-link" href="std_db_sqlite.struct.ListenerId.html">ListenerId</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Registers a listener filtered to a specific preference key (e.g. <code>&quot;app_settings.dark_mode&quot;</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-unsubscribe-5467">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>unsubscribe</code><a class="anchor-link" href="#fn-unsubscribe-5467" aria-label="Link to unsubscribe">#</a></h4><a class="src-link" href="src/std_db_prefs.html#L235-L241" title="Jump to source (L235)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">unsubscribe</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, id: <a class="tok-type tok-link" href="std_db_sqlite.struct.ListenerId.html">ListenerId</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Unregisters a previously registered preference listener.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-set-5469">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>set</code><a class="anchor-link" href="#fn-set-5469" aria-label="Link to set">#</a></h4><a class="src-link" href="src/std_db_prefs.html#L256-L265" title="Jump to source (L256)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">set</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    <span class="tok-kw">in</span> val: <span class="tok-type">$V</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_db_orm.trait.SqlField.html">SqlField</a>(<span class="tok-type">V</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Writes an ad-hoc preference key/value pair and notifies listeners.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-remove-5470">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>remove</code><a class="anchor-link" href="#fn-remove-5470" aria-label="Link to remove">#</a></h4><a class="src-link" href="src/std_db_prefs.html#L268-L276" title="Jump to source (L268)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">remove</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Removes a preference key if present and notifies listeners.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-load-5471">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>load</code><a class="anchor-link" href="#fn-load-5471" aria-label="Link to load">#</a></h4><a class="src-link" href="src/std_db_prefs.html#L280-L308" title="Jump to source (L280)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">load</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, <span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-type">T</span>, <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Loads every non-ignored field of struct <code>T</code> from the store, preserving struct defaults for any keys not yet persisted.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-save-5472">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>save</code><a class="anchor-link" href="#fn-save-5472" aria-label="Link to save">#</a></h4><a class="src-link" href="src/std_db_prefs.html#L311-L352" title="Jump to source (L311)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">save</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, <span class="tok-kw">in</span> value: <span class="tok-type">$T</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Atomically persists every non-ignored field of <code>value</code> inside a SQLite transaction.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-close-5473">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>close</code><a class="anchor-link" href="#fn-close-5473" aria-label="Link to close">#</a></h4><a class="src-link" href="src/std_db_prefs.html#L355" title="Jump to source (L355)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">close</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Closes the underlying SQLite connection.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="ucs-functions">Functions (Universal Call &amp; Related)</div>
+<div class="ext-block ucs-block">
+<section class="item method-item ucs-item" id="ucs-fn-usePrefsValue-10479">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>usePrefsValue</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_storage.html#fn-usePrefsValue-10479">std.ui.storage</a><a class="anchor-link" href="#ucs-fn-usePrefsValue-10479" aria-label="Link to usePrefsValue">#</a></h4><a class="src-link" href="src/std_ui_storage.html#L22-L36" title="Jump to source (L22)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">usePrefsValue</span> :: <span class="tok-kw">fn</span>(
+    prefs: <span class="tok-kw">inout</span> <span class="tok-type">Prefs</span>,
+    prefKey: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    defaultVal: <span class="tok-type">$V</span>,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+) -&gt; <a class="tok-type tok-link" href="std_ui_state.struct.State.html">State</a>(<span class="tok-type">V</span>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_db_orm.trait.SqlField.html">SqlField</a>(<span class="tok-type">V</span>) &amp;&amp; <a class="tok-type tok-link" href="std_hash.trait.Hash.html">Hash</a>(<span class="tok-type">V</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reactive preference binding (like SwiftUI <code>@AppStorage</code>): reads <code>prefKey</code> from <code>prefs</code> on first mount and automatically persists every change back to <code>prefs</code> (notifying <code>Prefs.onChange</code> listeners).</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-usePrefsModel-10480">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>usePrefsModel</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_storage.html#fn-usePrefsModel-10480">std.ui.storage</a><a class="anchor-link" href="#ucs-fn-usePrefsModel-10480" aria-label="Link to usePrefsModel">#</a></h4><a class="src-link" href="src/std_ui_storage.html#L40-L51" title="Jump to source (L40)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">usePrefsModel</span> :: <span class="tok-kw">fn</span>(
+    prefs: <span class="tok-kw">in</span> <span class="tok-type">Prefs</span>,
+    <span class="tok-type">$T</span>: <span class="tok-kw">type</span>,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+) -&gt; <a class="tok-type tok-link" href="std_ui_state.struct.State.html">State</a>(<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Loads a typed preferences struct <code>T</code> from <code>prefs</code> into reactive <code>State(T)</code>. Call <code>prefs.save(val)</code> after updating the struct to persist changes atomically.</p>
+  </div>
+</section>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

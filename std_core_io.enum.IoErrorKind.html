@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.io.IoErrorKind — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_core_io.html">core.io</a><span class="crumb-sep">/</span><span class="crumb-current">IoErrorKind</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_core_io.html">← std.core.io</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="enum">enum</span><code>IoErrorKind</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Variants</span><span class="nav-group-count">14</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#variant-writeFailed"><span class="nav-link-name">writeFailed</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-readFailed"><span class="nav-link-name">readFailed</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-unexpectedEof"><span class="nav-link-name">unexpectedEof</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-noSpace"><span class="nav-link-name">noSpace</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-invalidInput"><span class="nav-link-name">invalidInput</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-notFound"><span class="nav-link-name">notFound</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-permissionDenied"><span class="nav-link-name">permissionDenied</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-alreadyExists"><span class="nav-link-name">alreadyExists</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-brokenPipe"><span class="nav-link-name">brokenPipe</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-wouldBlock"><span class="nav-link-name">wouldBlock</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-interrupted"><span class="nav-link-name">interrupted</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-timedOut"><span class="nav-link-name">timedOut</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-unsupported"><span class="nav-link-name">unsupported</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-other"><span class="nav-link-name">other</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-description-3462"><span class="nav-link-name">description</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.core.io</span><span class="nav-group-count">6</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link is-current" href="std_core_io.enum.IoErrorKind.html"><span class="nav-link-name">IoErrorKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_io.struct.IoError.html"><span class="nav-link-name">IoError</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_io.struct.Writer.html"><span class="nav-link-name">Writer</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_io.struct.CountingWriter.html"><span class="nav-link-name">CountingWriter</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_io.struct.Reader.html"><span class="nav-link-name">Reader</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_io.html#fn-copy-3522"><span class="nav-link-name">copy</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Enum <a href="std_core_io.html">std.core.io</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="enum">enum</span><code>IoErrorKind</code></h1><a class="src-link" href="src/std_core_io.html#L33-L62" title="Jump to source (L33)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">IoErrorKind</span> :: <span class="tok-kw">enum</span>: <span class="tok-type">u8</span> {
+    writeFailed,
+    readFailed,
+    unexpectedEof,
+    noSpace,
+    invalidInput,
+    notFound,
+    permissionDenied,
+    alreadyExists,
+    brokenPipe,
+    wouldBlock,
+    interrupted,
+    timedOut,
+    unsupported,
+    other,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Portable category for an I/O error returned by <code>std.core.io</code> and <code>std.io</code>.</p>
+</div>
+<section id="variants">
+  <h3 class="sub-heading">Variants</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="variant-writeFailed"><td class="col-name"><code>writeFailed</code></td><td class="col-desc">Underlying sink failed to accept bytes.</td></tr>
+    <tr id="variant-readFailed"><td class="col-name"><code>readFailed</code></td><td class="col-desc">Underlying source failed to produce bytes.</td></tr>
+    <tr id="variant-unexpectedEof"><td class="col-name"><code>unexpectedEof</code></td><td class="col-desc">Reached end-of-file before the requested number of bytes could be read.</td></tr>
+    <tr id="variant-noSpace"><td class="col-name"><code>noSpace</code></td><td class="col-desc">Fixed-capacity buffer ran out of space.</td></tr>
+    <tr id="variant-invalidInput"><td class="col-name"><code>invalidInput</code></td><td class="col-desc">Invalid argument, parameter, or malformed input.</td></tr>
+    <tr id="variant-notFound"><td class="col-name"><code>notFound</code></td><td class="col-desc">Target file, directory, or resource was not found.</td></tr>
+    <tr id="variant-permissionDenied"><td class="col-name"><code>permissionDenied</code></td><td class="col-desc">Caller lacks permission for the requested operation.</td></tr>
+    <tr id="variant-alreadyExists"><td class="col-name"><code>alreadyExists</code></td><td class="col-desc">Target file or directory already exists.</td></tr>
+    <tr id="variant-brokenPipe"><td class="col-name"><code>brokenPipe</code></td><td class="col-desc">Peer or reader closed the pipe or stream.</td></tr>
+    <tr id="variant-wouldBlock"><td class="col-name"><code>wouldBlock</code></td><td class="col-desc">Non-blocking operation would block.</td></tr>
+    <tr id="variant-interrupted"><td class="col-name"><code>interrupted</code></td><td class="col-desc">Operation was interrupted before completion.</td></tr>
+    <tr id="variant-timedOut"><td class="col-name"><code>timedOut</code></td><td class="col-desc">Operation timed out.</td></tr>
+    <tr id="variant-unsupported"><td class="col-name"><code>unsupported</code></td><td class="col-desc">Operation is not supported by this stream or platform.</td></tr>
+    <tr id="variant-other"><td class="col-name"><code>other</code></td><td class="col-desc">Any other I/O error.</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-3461">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">IoErrorKind</span></code><a class="anchor-link" href="#extend-3461" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-description-3462">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>description</code><a class="anchor-link" href="#fn-description-3462" aria-label="Link to description">#</a></h4><a class="src-link" href="src/std_core_io.html#L66-L81" title="Jump to source (L66)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">description</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a static human-readable message describing this error kind.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

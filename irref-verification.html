@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Verification (design; phases 0 to 2 built, phase 3 started) — IR reference</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-book">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="irref.html">IR reference</a><span class="crumb-sep">/</span><span class="crumb-current">Verification (design; phases 0 to 2 built, phase 3 started)</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><a href="ir.html">The IR guide</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="ir-getting-started.html"><span class="nav-link-name">Getting started with DIL</span></a></li>
+    <li><a class="nav-link" href="ir-syntax.html"><span class="nav-link-name">The two syntaxes</span></a></li>
+    <li><a class="nav-link" href="ir-values-and-types.html"><span class="nav-link-name">Values and types</span></a></li>
+    <li><a class="nav-link" href="ir-control-flow.html"><span class="nav-link-name">Control flow</span></a></li>
+    <li><a class="nav-link" href="ir-memory.html"><span class="nav-link-name">Memory</span></a></li>
+    <li><a class="nav-link" href="ir-attributes.html"><span class="nav-link-name">Attributes with a meaning</span></a></li>
+    <li><a class="nav-link" href="ir-passes.html"><span class="nav-link-name">Passes and pipelines</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="irref.html">IR reference</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="irref-overview.html"><span class="nav-link-name">DIL language reference</span></a></li>
+    <li><a class="nav-link" href="irref-lexical.html"><span class="nav-link-name">Lexical structure</span></a></li>
+    <li><a class="nav-link" href="irref-types.html"><span class="nav-link-name">Types</span></a></li>
+    <li><a class="nav-link" href="irref-attributes.html"><span class="nav-link-name">Attributes</span></a></li>
+    <li><a class="nav-link" href="irref-aliases.html"><span class="nav-link-name">Aliases</span></a></li>
+    <li><a class="nav-link" href="irref-operations.html"><span class="nav-link-name">Operations</span></a></li>
+    <li><a class="nav-link" href="irref-grammar.html"><span class="nav-link-name">Grammar</span></a></li>
+    <li><a class="nav-link" href="irref-affine.html"><span class="nav-link-name">Affine maps and sets</span></a></li>
+    <li><a class="nav-link" href="irref-panics.html"><span class="nav-link-name">Panics, format strings and capture tables</span></a></li>
+    <li><a class="nav-link" href="irref-generics.html"><span class="nav-link-name">Generics (rewrite)</span></a></li>
+    <li><a class="nav-link" href="irref-asm.html"><span class="nav-link-name">Inline assembly</span></a></li>
+    <li><a class="nav-link" href="irref-gpu.html"><span class="nav-link-name">GPU kernels</span></a></li>
+    <li><a class="nav-link" href="irref-stdlib.html"><span class="nav-link-name">The first dialects: <code>arith</code> and <code>func</code></span></a></li>
+    <li><a class="nav-link" href="irref-verify.html"><span class="nav-link-name">Checking and the standard pipeline</span></a></li>
+    <li><a class="nav-link is-active" href="irref-verification.html"><span class="nav-link-name">Verification (design; phases 0 to 2 built, phase 3 started)</span></a></li>
+    <li><a class="nav-link" href="irref-declarative.html"><span class="nav-link-name">Declarative op descriptions</span></a></li>
+    <li><a class="nav-link" href="irref-dialects.html"><span class="nav-link-name">Writing a dialect</span></a></li>
+    <li><a class="nav-link" href="irref-builder.html"><span class="nav-link-name">The builder</span></a></li>
+    <li><a class="nav-link" href="irref-converter.html"><span class="nav-link-name">From text to IR: the converter</span></a></li>
+    <li><a class="nav-link" href="irref-recovery.html"><span class="nav-link-name">Error recovery</span></a></li>
+    <li><a class="nav-link" href="irref-testing.html"><span class="nav-link-name">Testing</span></a></li>
+    <li><a class="nav-link" href="irref-vm.html"><span class="nav-link-name">The VM</span></a></li>
+    <li><a class="nav-link" href="irref-jit.html"><span class="nav-link-name">The JIT</span></a></li>
+    <li><a class="nav-link" href="irref-differences.html"><span class="nav-link-name">Differences from MLIR, planned work, limits</span></a></li>
+    <li><a class="nav-link" href="irref-leftovers.html"><span class="nav-link-name">Leftovers: known limitations and caveats</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="ops.html">IR operations</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="op-acc.html"><span class="nav-link-name">acc</span></a></li>
+    <li><a class="nav-link" href="op-affine.html"><span class="nav-link-name">affine</span></a></li>
+    <li><a class="nav-link" href="op-amdgpu.html"><span class="nav-link-name">amdgpu</span></a></li>
+    <li><a class="nav-link" href="op-arith.html"><span class="nav-link-name">arith</span></a></li>
+    <li><a class="nav-link" href="op-arm_neon.html"><span class="nav-link-name">arm_neon</span></a></li>
+    <li><a class="nav-link" href="op-arm_sme.html"><span class="nav-link-name">arm_sme</span></a></li>
+    <li><a class="nav-link" href="op-arm_sve.html"><span class="nav-link-name">arm_sve</span></a></li>
+    <li><a class="nav-link" href="op-array.html"><span class="nav-link-name">array</span></a></li>
+    <li><a class="nav-link" href="op-asm.html"><span class="nav-link-name">asm</span></a></li>
+    <li><a class="nav-link" href="op-async.html"><span class="nav-link-name">async</span></a></li>
+    <li><a class="nav-link" href="op-bufferization.html"><span class="nav-link-name">bufferization</span></a></li>
+    <li><a class="nav-link" href="op-builtin.html"><span class="nav-link-name">builtin</span></a></li>
+    <li><a class="nav-link" href="op-cf.html"><span class="nav-link-name">cf</span></a></li>
+    <li><a class="nav-link" href="op-complex.html"><span class="nav-link-name">complex</span></a></li>
+    <li><a class="nav-link" href="op-contract.html"><span class="nav-link-name">contract</span></a></li>
+    <li><a class="nav-link" href="op-coro.html"><span class="nav-link-name">coro</span></a></li>
+    <li><a class="nav-link" href="op-dyn.html"><span class="nav-link-name">dyn</span></a></li>
+    <li><a class="nav-link" href="op-emitc.html"><span class="nav-link-name">emitc</span></a></li>
+    <li><a class="nav-link" href="op-func.html"><span class="nav-link-name">func</span></a></li>
+    <li><a class="nav-link" href="op-gen.html"><span class="nav-link-name">gen</span></a></li>
+    <li><a class="nav-link" href="op-gpu.html"><span class="nav-link-name">gpu</span></a></li>
+    <li><a class="nav-link" href="op-index.html"><span class="nav-link-name">index</span></a></li>
+    <li><a class="nav-link" href="op-irdl.html"><span class="nav-link-name">irdl</span></a></li>
+    <li><a class="nav-link" href="op-layout.html"><span class="nav-link-name">layout</span></a></li>
+    <li><a class="nav-link" href="op-linalg.html"><span class="nav-link-name">linalg</span></a></li>
+    <li><a class="nav-link" href="op-llvm.html"><span class="nav-link-name">llvm</span></a></li>
+    <li><a class="nav-link" href="op-math.html"><span class="nav-link-name">math</span></a></li>
+    <li><a class="nav-link" href="op-memref.html"><span class="nav-link-name">memref</span></a></li>
+    <li><a class="nav-link" href="op-mpi.html"><span class="nav-link-name">mpi</span></a></li>
+    <li><a class="nav-link" href="op-nvgpu.html"><span class="nav-link-name">nvgpu</span></a></li>
+    <li><a class="nav-link" href="op-nvvm.html"><span class="nav-link-name">nvvm</span></a></li>
+    <li><a class="nav-link" href="op-omp.html"><span class="nav-link-name">omp</span></a></li>
+    <li><a class="nav-link" href="op-pdl.html"><span class="nav-link-name">pdl</span></a></li>
+    <li><a class="nav-link" href="op-pdl_interp.html"><span class="nav-link-name">pdl_interp</span></a></li>
+    <li><a class="nav-link" href="op-quant.html"><span class="nav-link-name">quant</span></a></li>
+    <li><a class="nav-link" href="op-rewrite.html"><span class="nav-link-name">rewrite</span></a></li>
+    <li><a class="nav-link" href="op-rocdl.html"><span class="nav-link-name">rocdl</span></a></li>
+    <li><a class="nav-link" href="op-scf.html"><span class="nav-link-name">scf</span></a></li>
+    <li><a class="nav-link" href="op-shape.html"><span class="nav-link-name">shape</span></a></li>
+    <li><a class="nav-link" href="op-shard.html"><span class="nav-link-name">shard</span></a></li>
+    <li><a class="nav-link" href="op-smt.html"><span class="nav-link-name">smt</span></a></li>
+    <li><a class="nav-link" href="op-sparse_tensor.html"><span class="nav-link-name">sparse_tensor</span></a></li>
+    <li><a class="nav-link" href="op-spirv.html"><span class="nav-link-name">spirv</span></a></li>
+    <li><a class="nav-link" href="op-struct.html"><span class="nav-link-name">struct</span></a></li>
+    <li><a class="nav-link" href="op-target.html"><span class="nav-link-name">target</span></a></li>
+    <li><a class="nav-link" href="op-tensor.html"><span class="nav-link-name">tensor</span></a></li>
+    <li><a class="nav-link" href="op-tosa.html"><span class="nav-link-name">tosa</span></a></li>
+    <li><a class="nav-link" href="op-transform.html"><span class="nav-link-name">transform</span></a></li>
+    <li><a class="nav-link" href="op-type.html"><span class="nav-link-name">type</span></a></li>
+    <li><a class="nav-link" href="op-ub.html"><span class="nav-link-name">ub</span></a></li>
+    <li><a class="nav-link" href="op-vcix.html"><span class="nav-link-name">vcix</span></a></li>
+    <li><a class="nav-link" href="op-vector.html"><span class="nav-link-name">vector</span></a></li>
+    <li><a class="nav-link" href="op-wasmssa.html"><span class="nav-link-name">wasmssa</span></a></li>
+    <li><a class="nav-link" href="op-x86.html"><span class="nav-link-name">x86</span></a></li>
+    <li><a class="nav-link" href="op-xegpu.html"><span class="nav-link-name">xegpu</span></a></li>
+    <li><a class="nav-link" href="op-xevm.html"><span class="nav-link-name">xevm</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="book.html">The language →</a></div>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">IR reference</div>
+<h1>Verification (design; phases 0 to 2 built, phase 3 started)</h1>
+<p>The compiler proves that a function with a contract meets its contract and cannot fail a run-time check. If it cannot prove it, the program does not compile. The model is Floyd-Hoare logic with weakest preconditions, one function at a time, discharged by an SMT solver (as in Dafny, Verus and SPARK). It is not a proof assistant: there are no tactics and no proof terms.</p>
+<h2 class="book-heading" id="1-the-guarantee">1. The guarantee</h2>
+<p>For a proved function (section 3) called with arguments that satisfy its <code>pre</code>, in a program whose trusted parts (section 7) keep their contracts:</p>
+<ul>
+  <li>no run-time check in it fails (<code>assert</code>, overflow, division, shift, bounds, conversion, range), and it reaches no <code>unreachable</code>. It may end in a <code>panic</code> or anything else of type <code>never</code>;</li>
+  <li>every <code>post</code> holds when it returns, and every <code>invariant</code> holds where section 6 says it does;</li>
+  <li>it has no undefined behaviour from an assumption the compiler made;</li>
+  <li>it returns, unless it is marked as one that may not (section 5, &quot;Termination&quot;).</li>
+</ul>
+<p>Not covered: running out of memory or stack, timing, deadlock, floating-point properties, bugs in the compiler or solver, and hardware. &quot;Proven&quot; never means &quot;correct&quot;: it means the code meets the contract as written.</p>
+<h2 class="book-heading" id="2-what-exists-today">2. What exists today</h2>
+<div class="table-wrap"><table><thead><tr><th>Piece</th><th>State</th></tr></thead><tbody>
+<tr><td><code>pre</code>, <code>post</code> on functions</td><td>built: a run-time check in every build (<code>contract.requires</code> / <code>contract.ensures</code>); <code>old(x)</code> in <code>post</code></td></tr>
+<tr><td><code>forall</code>, <code>exists</code></td><td>built as loops in <code>std.core.assert</code>, run like any call</td></tr>
+<tr><td>ranges in a bodiless declaration's clauses</td><td>built: trusted; the VM checks them, native code does not</td></tr>
+<tr><td><code>@invariant</code> on structs</td><td>built: checked at construction and after writes, assumed on reads (section 6)</td></tr>
+<tr><td><code>within</code>, <code>NonZero</code></td><td>built: checked conversions; <code>newUnchecked</code> is unsafe</td></tr>
+<tr><td><code>assert</code>, <code>assume</code>, <code>unreachable</code></td><td>built (<code>std.core.assert</code>)</td></tr>
+<tr><td>run-time checks</td><td><code>cf.assert</code> with a message and source places</td></tr>
+<tr><td>a decision procedure</td><td><code>smt_solver.rs</code>, bit-blasting to SAT</td></tr>
+</tbody></table></div>
+<p><code>@invariant</code> was unsound until phase 0: it was checked only at construction, so <code>s.val = 50</code> broke <code>@invariant(self.val &lt;= 10)</code> and the next read still told the compiler <code>val &lt;= 10</code>. Section 6 says what holds now.</p>
+<h2 class="book-heading" id="3-syntax">3. Syntax</h2>
+<h5 class="sub-heading">Turning it on</h5>
+<div class="code-wrap"><pre><code class="lang-text">clampIndex :: fn(i: usize, n: usize) -&gt; usize
+pre n &gt; 0
+post result &lt; n
+= if i &lt; n { i } else { n - 1 }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>A function that states a contract (<code>pre</code>, <code>post</code>, <code>invariant</code>, <code>decreases</code> or <code>increases</code>) is proved; <code>pre true</code> asks for one with nothing else to say. A <code>#[test]</code> function never is. Proofs run on every build, debug and release. The solver's answers are remembered for every project in <code>~/.dark/cache/proofs</code> (<code>$DARK_CACHE_DIR/proofs</code>), so only a changed query asks the solver again; <code>--no-cache</code> proves afresh. The build program (<code>workspace.dk</code>, <code>std.build</code>) says what is proved:</p>
+<ul>
+  <li><code>verify</code>: <code>contracts</code> (default) proves the functions with a contract; <code>all</code> every function of the program, for finding what would not</li>
+</ul>
+<p>prove; <code>off</code> nothing, no check is removed, and the build says the proofs were skipped. <code>--verify &lt;v&gt;</code> on <code>dark build</code>.</p>
+<ul>
+  <li><code>verifyUnused</code> (default off): only what the program reaches is proved, so that a function nothing calls costs no build time and is</li>
+</ul>
+<p>dropped as dead code. On, those are proved too (<code>--verify-unused</code>). A generic function is proved per instance, so one that is never instantiated is not. A library with no <code>@export</code> reaches nothing: turn it on.</p>
+<p><code>dark file.dk</code>, without a build program, proves the functions with a contract that are reached.</p>
+<h5 class="sub-heading">Clauses</h5>
+<div class="table-wrap"><table><thead><tr><th>Form</th><th>Where</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>pre c</code></td><td>after the signature (as now)</td><td>the caller owes <code>c</code></td></tr>
+<tr><td><code>post c</code></td><td>after the signature (as now)</td><td>the function owes <code>c</code>; <code>result</code> is the returned value</td></tr>
+<tr><td><code>invariant c</code></td><td>between a loop's header and its <code>{</code></td><td>true on entry and after every iteration</td></tr>
+<tr><td><code>decreases e</code></td><td>after a signature or a loop header</td><td>a measure that gets smaller</td></tr>
+<tr><td><code>increases e [to n]</code></td><td>the same places</td><td>a measure that gets larger; with <code>to n</code>, never past <code>n</code></td></tr>
+<tr><td><code>@invariant(c)</code></td><td>on a struct (as now)</td><td>true of every value of the type (section 6)</td></tr>
+<tr><td><code>old(x)</code></td><td>in <code>post</code> and <code>invariant</code></td><td>the value <code>x</code> had on entry</td></tr>
+<tr><td><code>forall(range) { |i| c }</code>, <code>exists(..)</code></td><td>in any clause</td><td>quantifiers, erased at run time</td></tr>
+<tr><td><code>assert(c)</code></td><td>statement</td><td>must be proved, then is known</td></tr>
+<tr><td><code>assume(c)</code></td><td>statement</td><td><strong>trusted</strong>: known without proof, and reported</td></tr>
+<tr><td><code>@trusted</code></td><td>on a function</td><td>its contract is taken as given, its body is not checked, and it is reported</td></tr>
+</tbody></table></div>
+<p><code>invariant</code>, <code>decreases</code>, <code>increases</code>, <code>to</code> and <code>old</code> are words only in these places, as <code>pre</code> is. Built for loops of one range (<code>for k in a..b</code>), <code>while</code> and <code>for { }</code>; of the example below, <code>xs</code> and <code>forall</code> in an <code>invariant</code> are phase 3.</p>
+<div class="code-wrap"><pre><code class="lang-text">find :: fn(xs: Slice(i64), x: i64) -&gt; Option(usize)
+post result is .some(i) &amp;&amp; i &lt; xs.len() &amp;&amp; xs[i] == x
+  || result is .none &amp;&amp; forall(0..xs.len()) { |j| xs[j] != x }
+{
+    i: usize = 0
+    while i &lt; xs.len()
+    invariant i &lt;= xs.len()
+    invariant forall(0..i) { |j| xs[j] != x }
+    decreases xs.len() - i
+    {
+        if xs[i] == x { return .some(i) }
+        i += 1
+    }
+    return .none
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<p>The binding <code>i</code> of <code>is</code> inside a <code>post</code> needs the <code>is</code> scoping rules to carry through <code>&amp;&amp;</code>; if they do not, this is written with a helper.</p>
+<h2 class="book-heading" id="4-contract-expressions">4. Contract expressions</h2>
+<p>A clause is an ordinary <code>bool</code> expression with these limits, checked by the compiler:</p>
+<ul>
+  <li><strong>Pure.</strong> It calls only functions the effect facts call pure, and it writes nothing.</li>
+  <li><strong>Cannot fail.</strong> Every check inside a clause is an obligation: <code>xs[i] == x</code> must prove <code>i &lt; xs.len()</code>, <code>a + b &lt;= n</code> must prove <code>a + b</code> does</li>
+</ul>
+<p>not overflow. Clauses are checked in order and each may use the ones before it (<code>pre i &lt; xs.len()</code> then <code>pre xs[i] &gt; 0</code>); <code>&amp;&amp;</code> and <code>||</code> short-circuit the same way.</p>
+<ul>
+  <li><strong>Terminates.</strong> A function called from a clause has a <code>decreases</code> or is loop-free and not recursive.</li>
+  <li>A call to a function in a clause is understood through its <code>post</code>, or through its body if it is <code>@open</code> (phase 4).</li>
+  <li><code>post</code> may not name a <code>move</code> parameter (as now). A plain or <code>in</code> parameter has one value. An <code>inout</code> parameter named in <code>post</code> is its final</li>
+</ul>
+<p>value, and <code>old(x)</code> its entry value. An <code>out</code> parameter has no <code>old</code>.</p>
+<p>Arithmetic in a clause means the same as in code (machine widths, and it must not overflow). Unbounded integers in clauses (<code>x.toMath()</code>) are left for later.</p>
+<h2 class="book-heading" id="5-semantics">5. Semantics</h2>
+<h5 class="sub-heading">State</h5>
+<p>A value is a solver term. Ownership is what makes this enough: safe code cannot change a value through another name while someone holds it, so a write through <code>inout</code> is a new value for that one place, and there is no heap to model and no separation logic. This holds only for what <code>verify-ownership</code> and the front end's access checks guarantee.</p>
+<div class="table-wrap"><table><thead><tr><th>Dark</th><th>Solver</th></tr></thead><tbody>
+<tr><td><code>iN</code>, <code>uN</code>, <code>usize</code></td><td>bit-vector of its width (<code>usize</code> of the target's)</td></tr>
+<tr><td><code>bool</code></td><td>Bool</td></tr>
+<tr><td><code>struct</code>, tuple, <code>enum</code></td><td>its parts; an enum is a tag and the parts of each variant</td></tr>
+<tr><td><code>Slice(T)</code>, array</td><td>a length and an array from index to <code>T</code></td></tr>
+<tr><td>float, raw pointer load, atomic load, extern result</td><td>an arbitrary value of the type</td></tr>
+</tbody></table></div>
+<p>An arbitrary value is sound: nothing can be proved about it that is not true of every value.</p>
+<h5 class="sub-heading">Verification conditions</h5>
+<p>Walking a function's body, the verifier keeps a path condition and proves each obligation <code>O</code> under it: it asks whether <code>facts &amp;&amp; path &amp;&amp; !O</code> is satisfiable. Only <strong>unsat</strong> is a proof. <code>sat</code> gives a counterexample. <code>unknown</code> or a limit is a failure.</p>
+<div class="table-wrap"><table><thead><tr><th>Construct</th><th>Effect</th></tr></thead><tbody>
+<tr><td>entry</td><td>assume each <code>pre</code>, parameter ranges and type invariants</td></tr>
+<tr><td>a check</td><td>prove it, then assume it</td></tr>
+<tr><td>branch, <code>match</code></td><td>each arm under its condition; values joined at the end</td></tr>
+<tr><td>call</td><td>prove the callee's <code>pre</code>; give every place it may write an arbitrary value; assume its <code>post</code></td></tr>
+<tr><td>loop</td><td>prove <code>invariant</code> on entry; give what the body writes an arbitrary value; assume <code>invariant</code> and the condition; check the body; prove <code>invariant</code> again. After the loop: <code>invariant</code> and the exit condition, or what held at a <code>break</code></td></tr>
+<tr><td>return, <code>?</code></td><td>prove each <code>post</code>, after drops have run</td></tr>
+</tbody></table></div>
+<p>A caller sees only the callee's contract, never its body, with or without a <code>post</code>; <code>@inline</code> is how a function lets callers see the body (decided 2026-12-25). So a library function that can panic needs a <code>pre</code>: <code>Slice.index</code> asserts <code>i &lt; self.len()</code> inside its body today, and needs <code>pre i &lt; self.len()</code> for a proved caller to discharge it.</p>
+<h5 class="sub-heading">Termination</h5>
+<p>Every loop and every recursive cycle in proved code moves one way through the values of an unsigned integer: <code>decreases e</code>, or <code>increases e</code>. An integer has finitely many values, so either ends without a bound. <code>to n</code> is not for termination: it says <code>e &lt;= n</code>, checked in the header of a loop (an <code>invariant</code>) or at each recursive call. Every function of a cycle is proved and measures the same way. Tuples compared in order are not built. A <code>for</code> over a range needs nothing. A function or loop that is meant to run forever is a loop with no way out (<code>for { }</code> with no <code>break</code> or <code>return</code>): it needs no measure, and nothing comes after it. A function called from a clause may not be one, since a function that never returns can be given any <code>post</code>.</p>
+<p><strong>Inferred from the condition</strong> (built). A loop that says neither has its condition read, when it compares a variable the loop writes with something it does not: in <code>while i &lt; n</code>, the measure is that <code>i</code> goes up each time round, and <code>i &lt;= n</code> is tried as an <code>invariant</code>. <code>&gt;</code>, <code>!=</code> and the turned-round forms are read too. The invariant is assumed only if it holds on entry and is found to hold again at the end of the body; otherwise the function is proved again without it, so <code>while i &lt; n { i += 2 }</code> proves and only loses what <code>i &lt;= n</code> would have told the code after it. A range <code>for</code> has its counter's lower and upper limit this way. Nothing inferred is a run-time check.</p>
+<h5 class="sub-heading">Generics, traits, closures</h5>
+<ul>
+  <li>A generic function is proved <strong>per instance</strong> at first. Proving it once from its bounds comes later.</li>
+  <li>A trait method's contract belongs to the trait. An implementation may require less and promise more, never the other way; the compiler</li>
+</ul>
+<p>proves <code>trait.pre =&gt; impl.pre</code> and <code>impl.post =&gt; trait.post</code>.</p>
+<ul>
+  <li>A call through a function value, <code>dyn</code> or a closure is rejected in proved code unless the callee is known after specialization. Contracts</li>
+</ul>
+<p>on function types come later.</p>
+<h5 class="sub-heading">Concurrency</h5>
+<p>Proved code may not share mutable state with another thread. Values read from <code>Atomic</code>, <code>Mutex</code> or a channel are arbitrary. Spawning is rejected at first.</p>
+<h2 class="book-heading" id="6-type-invariants">6. Type invariants</h2>
+<p><code>@invariant</code> states a fact about every value that code outside the type's own package can see. <strong>Built</strong> (phase 0).</p>
+<ul>
+  <li>It is asserted where a value is constructed.</li>
+  <li>A field it names is written only inside the package that declares the type, as <code>@private</code> reaches. A write from another package is <code>E375</code>.</li>
+  <li>A function that writes such a field assumes nothing about that type.</li>
+  <li>After a write the value may be broken, so two fields can change one after the other. The invariant is asserted before the value is used</li>
+</ul>
+<p>whole (passed, stored, returned, dropped) and, for a parameter the caller keeps, at every return. A value that is only read and then dies is never asserted.</p>
+<ul>
+  <li>A write through a projection, a pointer, a global or a key path is asserted at once.</li>
+  <li>Elsewhere it is assumed on reads.</li>
+  <li>A term over the <code>.len()</code> of a view of zero-sized elements is neither asserted nor assumed: such a view holds no storage, and <code>Vec</code> counts</li>
+</ul>
+<p>more of them than its buffer is long.</p>
+<ul>
+  <li>With safety checks off nothing is asserted, so <strong>no invariant is assumed</strong>: construction is unchecked too.</li>
+</ul>
+<p>Once there is a verifier, &quot;asserted&quot; becomes &quot;proved&quot; in proved code, and an invariant may be assumed with safety checks off where every writer is proved.</p>
+<p>Not covered, and so trusted: writes through raw pointers (<code>@unsafe</code>), and structs held in an array that a key path reaches by index. Writes through a key path or a <code>#insert</code>ed member name are asserted but not refused from another package.</p>
+<h2 class="book-heading" id="7-trust">7. Trust</h2>
+<p>Each of these is taken without proof. The build lists them (<code>--verify-report</code>), with places, so the size of the trusted base can be seen:</p>
+<p><code>assume</code>, <code>@trusted</code>, <code>@unsafe</code> blocks and functions, <code>extern</code>, <code>@compiler</code> declarations, <code>fn.ir</code> bodies and raw <code>#ir</code>, <code>@contract(...)</code>, <code>@semantics(...)</code>, clauses on bodiless declarations, <code>newUnchecked</code>, and every function not proved that a proved one calls.</p>
+<p>Proved code may call a function that has no contract. Its result and everything it may write are arbitrary values, and it is listed as trusted not to panic.</p>
+<p>The <code>post</code> of a function that is not proved is assumed by its proved callers (decided 2026-12-25): it is checked in every build, so a wrong one stops the program before the result is used. The function is still listed as trusted not to panic. A declaration with no body is different, as native code does not check its clauses: its <code>post</code> is taken on trust and reported.</p>
+<p>In verified code, <code>@unsafe</code> needs <code>@trusted</code> around it: the verifier does not reason about raw pointers. An unsafe precondition that can be written as a <code>pre</code> should be.</p>
+<h5 class="sub-heading">Sources of assumption today</h5>
+<p>What the compiler takes as true without proof, and whether code with no <code>unsafe</code> can make it false. Probed 2026-12-24.</p>
+<div class="table-wrap"><table><thead><tr><th>source</th><th>safe code can make it false?</th></tr></thead><tbody>
+<tr><td><code>@invariant</code></td><td>no (section 6)</td></tr>
+<tr><td><code>builtin.integer.assume</code>, <code>newUnchecked</code></td><td>no: both need <code>unsafe</code></td></tr>
+<tr><td><code>.to(T)</code> where <code>T</code> is a <code>within</code> range (<code>NonZero</code> too)</td><td>no: checked in every build, <code>--safety off</code> included</td></tr>
+<tr><td>a global passed by reference to a function that also uses it by name</td><td>no: <code>verify-ownership</code> refuses the call (<code>E378</code>), following calls, function values and trait objects, unless the bytes are provably apart (then no <code>noalias</code>)</td></tr>
+<tr><td><code>pre</code>, <code>post</code></td><td>no: checked in every build</td></tr>
+<tr><td><code>assume</code></td><td>yes, by design: with safety checks off a false one is undefined behaviour</td></tr>
+<tr><td><code>unreachable</code></td><td>yes, by design: the same</td></tr>
+<tr><td>raw <code>#ir</code> with an assuming op</td><td>no: needs <code>unsafe</code> (<code>E294</code>), and an <code>fn.ir</code> holding one is <code>@unsafe</code> (<code>E377</code>)</td></tr>
+<tr><td><code>@semantics(pure)</code></td><td>no: <code>verify-purity</code> refuses a body with an effect. The VM run does not check it</td></tr>
+<tr><td><code>@ensures</code>, <code>@semantics(check(...))</code></td><td>no false result found</td></tr>
+<tr><td>slice and reference parameters (<code>nonnull</code>, <code>align</code>, <code>noalias</code>), enum discriminants</td><td>rest on the ownership and type checks; only the global case above was found</td></tr>
+</tbody></table></div>
+<h5 class="sub-heading">The rule for assumptions</h5>
+<p><strong>Every assumption in a proved function is an obligation</strong>, unless it is in the list above. That covers ranges, invariants and anything added later. The verifier runs before any pass that uses an assumption.</p>
+<h5 class="sub-heading">Calls from code that is not proved</h5>
+<p>A proved function's <code>pre</code> is a promise from its caller. A caller that is not proved has proved nothing, so that call keeps a run-time check of <code>pre</code>, in every build, including <code>--safety off</code>. A proved caller has proved it and skips the check. Today every call is checked, inside the callee; skipping it needs two entries to the function, or the check placed at each call that is not proved.</p>
+<h5 class="sub-heading">Paths that end</h5>
+<p>A path that cannot come back has nothing after it to prove: a <code>panic</code>, <code>exit</code>, <code>abort</code>, any call of type <code>never</code> (its <code>llvm.unreachable</code> is marked <code>after_never</code>), and a loop with no way out. An <code>assert</code> is never one, whatever its condition, as a build may leave it out and run on; <code>unreachable()</code> (<code>@compiler(unreachable)</code>) is a claim for the same reason, and is proved never reached.</p>
+<h5 class="sub-heading">Contradictions</h5>
+<p><code>pre n &gt; 0</code> with <code>pre n &lt; 0</code> proves anything. The verifier checks that each function's <code>pre</code>s can all hold, and that each path to an <code>assume</code> is still satisfiable after it; if not, it is an error.</p>
+<h2 class="book-heading" id="8-where-it-runs">8. Where it runs</h2>
+<p>1. Built: the front end lowers <code>pre</code> to <code>contract.requires</code> at the top of the function and <code>post</code> to <code>contract.ensures</code> before each return, each with its condition as an <code>i1</code> operand, computed by the ordinary ops before it. A loop's <code>invariant</code>s are <code>contract.requires</code> in an <code>scf.execute_region</code> marked <code>loopChecks</code>, first in the loop's header, so they are checks at run time too; <code>decreases</code> and <code>increases</code> are a marked <code>arith.cmpi</code> there, and <code>f$measure(params)</code> for a function. A proved function's loops are all lowered to jumps, so that each has a header. 2. Built for calls within a build, of integers and <code>bool</code>s: a function with a contract has it lowered again as functions of its own, <code>f$pre(params)</code> (the clauses, then the leading asserts) and <code>f$post(params, result)</code>, which <code>f</code> names (<code>contract_pre</code>, <code>contract_post</code>). At a call the verifier runs <code>f$pre</code>, proving every check in it, takes an arbitrary result, then runs <code>f$post</code> taking its <code>contract.ensures</code> as given and nothing else in it. Both are erased afterwards. A call that leads back to the function being proved has to bring its measure closer to the end, as a <code>post</code> says nothing of a call that never returns. An <code>inout</code> argument is anything after the call, but for what the <code>post</code> says of it, with <code>old</code> read from before. A declaration with no body has no functions to run: its <code>pre</code> ranges are proved and its <code>post</code> ranges assumed (<code>declared_pre</code>, <code>declared_post</code>). The modules of a <code>.dk</code> build are one IR module, so calls across them are no different. Not built: contracts in a <code>.dilm</code> for callers in another unit. 3. The <code>verify-contracts</code> pass runs on the lowered IR <strong>with all checks on</strong>, whatever the build's safety setting, after specialization and before optimization. 4. A lowering pass then turns the contract ops into asserts, assumes or nothing, as the build asks. A check is removed only if it was proved. Built: in a function it proved, <code>verify-contracts</code> inlines what it followed (operators and <code>@inline</code> functions) and deletes every <code>cf.assert</code>, <code>contract.ensures</code> and callee <code>contract.requires</code>. It keeps the function's own <code>pre</code> and its leading asserts, and leaves alone a function whose leading asserts the build strips. Claims such as <code>nsw</code> were proved too, so they lose their <code>debugCheck</code> tag and survive <code>strip-checks</code>. 5. Leading asserts count as a <code>pre</code>. The front end brackets them with <code>arith.constant</code> marks (<code>liftBegin</code>, <code>liftEnd</code>, and <code>liftUnchecked</code> where the build strips them). Inside the bracket the verifier assumes each assert that is not itself an overflow check; in a followed callee it proves them. <code>#[test]</code> functions are not proved at all.</p>
+<p>The verifier proves the IR, so a front-end bug that lowers a program wrongly or leaves out a check is not caught.</p>
+<h5 class="sub-heading">Solver</h5>
+<ul>
+  <li>Queries are SMT-LIB over bit-vectors, arrays and, later, quantifiers.</li>
+  <li>The solver is the compiler's own, the one of the <code>smt</code> dialect (<code>smt_solver.rs</code>): no external tool is needed to build a</li>
+</ul>
+<p>program. The verifier asks it in SMT-LIB text, which <code>verify_contracts/smtlib.rs</code> reads. Its design, shared with the optimizer, is prover.md. Z3 is left as a check on it in the compiler's tests.</p>
+<ul>
+  <li>It knows bit-vectors and Bools. Arrays and quantifiers, which later phases need, expand over small domains only, and multiply</li>
+</ul>
+<p>and divide on wide numbers are slow to bit-blast.</p>
+<ul>
+  <li>Builds must be reproducible: a resource limit (not a wall-clock timeout; built), and a cache of answers. An entry holds</li>
+</ul>
+<p>which solver answered (a hash of its source) and the whole query, and answers only the very same one. <code>unknown</code> is kept too: the limit counts the solver's work, so asking again would only take as long and say the same. Functions are proved on all cores (built).</p>
+<h5 class="sub-heading">Diagnostics</h5>
+<p>A failed obligation is reported at its source with the capture table the check already has, the clause it came from, and, for <code>sat</code>, a counterexample in source names (<code>i = 4, xs.len() = 4</code>). &quot;False&quot; and &quot;could not decide&quot; are different errors. A construct the verifier does not support is an error that names it; it is never skipped. Codes are assigned when built.</p>
+<h5 class="sub-heading">What phase 1 proves (built)</h5>
+<p><code>verify-contracts</code> runs on the lowered IR, before any optimization. A function is refused (<code>E380</code>) for any op outside: integer and <code>bool</code> arithmetic, comparisons, casts, branches, loops, local variables, <code>inout</code> parameters, calls, the overflow intrinsics, <code>cf.assert</code>, the contract clauses, and the data ops below. So enums, floats and strings cannot be computed with yet, only passed on.</p>
+<p><strong>Data.</strong> A struct or an array of at most 64 elements is its parts. A variable (a local, or what an <code>inout</code> or borrowed parameter refers to) is the scalars and slice descriptors at its byte offsets. A slice is its length:</p>
+<div class="table-wrap"><table><thead><tr><th>Followed</th><th>Any value</th></tr></thead><tbody>
+<tr><td>struct fields, nested, read and written</td><td>what a slice holds: an element read back is not what was written</td></tr>
+<tr><td>array elements at a constant index</td><td>an array element at an index computed at run time (writing one forgets the whole array)</td></tr>
+<tr><td>a slice's length, <code>xs.len()</code>, subslices; every index and range is proved in bounds</td><td>a local array once it has been sliced</td></tr>
+</tbody></table></div>
+<p>A loop or a call forgets the variables it can write, the whole of each: what an inlined helper writes is read from its body, and a callee known by its contract may write whatever it is lent but does not only borrow. An address is never kept in a variable or a struct (<code>E380</code>). A proof that fails is <code>E379</code> with a counterexample in parameter names, <code>pre</code>s that cannot all hold are <code>E381</code>, a solver that cannot be used is <code>E382</code>. A measure that is no unsigned integer is <code>E384</code>.</p>
+<p><code>--verify-report</code> prints the functions a proof relies on without proving them: not to panic, and for a declaration with no body its <code>post</code>. It does not yet list the other rows of the table in section 7.</p>
+<p>A release build leaves overflow checks and asserts out. They are written into the IR all the same, tagged <code>debugCheck</code> or <code>safetyCheck</code>, so the verifier always sees them, and <code>strip-checks</code> removes them after the proofs: a <code>cf.assert</code> with the <code>nsw</code>/<code>nuw</code> claims that went with it, and an <code>assert</code> by turning its tagged guard to <code>false</code>, so its condition never runs.</p>
+<h2 class="book-heading" id="9-phases">9. Phases</h2>
+<p>Each phase ships only when what it does not support is rejected.</p>
+<div class="table-wrap"><table><thead><tr><th>Phase</th><th>Adds</th><th>Done when</th></tr></thead><tbody>
+<tr><td>0. Close trust holes</td><td>section 6 for <code>@invariant</code>; a list of every place an assumption is made</td><td>built: the invariant part, the list (section 7) and the two holes it listed</td></tr>
+<tr><td>1. Straight-line proofs</td><td><code>--verify</code>, <code>pre</code>/<code>post</code>, integers and <code>bool</code>, branches, checks; no loops</td><td><code>clampIndex</code> proves; with <code>n - 1</code> changed to <code>n</code> it fails with a counterexample</td></tr>
+<tr><td>2. Calls and loops</td><td>contracts across calls and units, <code>invariant</code>, <code>decreases</code>, recursion</td><td>built but for contracts in a <code>.dilm</code>: a binary search on two indices proves overflow-free and terminating</td></tr>
+<tr><td>3. Data</td><td>structs, enums, <code>Slice</code>, <code>old</code>, <code>forall</code>, <code>exists</code>, type invariants as facts</td><td><code>find</code> above proves. Built: structs, short arrays, slice lengths and bounds</td></tr>
+<tr><td>4. Abstraction</td><td>trait contracts, generic proofs from bounds, <code>@open</code> and proof-only functions, check removal</td><td>a small collection verifies against its contract</td></tr>
+<tr><td>5. Own solver</td><td>our solver in place of Z3</td><td>it proves every accepted query of the recorded corpus, within the resource limit, and never says unsat where Z3 finds a model</td></tr>
+<tr><td>Later</td><td>floats, concurrency, raw pointers, export of hard goals to Lean</td><td>not planned</td></tr>
+</tbody></table></div>
+<p>Front-end work (parsing, clause lowering, <code>@invariant</code> rules, <code>pre</code> in the standard library) is separate from the verifier pass and the solver interface in <code>crates/dil</code>.</p>
+<h5 class="sub-heading">Testing the verifier</h5>
+<ul>
+  <li>Every accepted test function is also run in the VM on random and edge inputs that satisfy <code>pre</code>, with all checks on. A panic is a soundness bug.</li>
+  <li>Every accepted proof has a rejected twin with one broken line.</li>
+  <li>Each source of assumption in section 7 has a test that tries to abuse it.</li>
+</ul>
+<h2 class="book-heading" id="10-decisions-2026-12-23">10. Decisions (2026-12-23)</h2>
+<div class="table-wrap"><table><thead><tr><th>Question</th><th>Decision</th></tr></thead><tbody>
+<tr><td>Who may write the fields of an <code>@invariant</code>?</td><td>only the declaring package (section 6)</td></tr>
+<tr><td>What is assumed about such a type with safety checks off?</td><td>the invariant, only if every writer is proved or keeps the check; with no verifier yet that is nothing (section 6)</td></tr>
+<tr><td>May proved code call functions with no contract?</td><td>yes: results and writes are arbitrary, and the call is reported as trusted (section 7)</td></tr>
+<tr><td>What does a caller know about a proved function?</td><td>its contract only; <code>@inline</code> opts into the body (2026-12-25)</td></tr>
+<tr><td>Is the <code>post</code> of a function that is not proved assumed?</td><td>yes, it is checked at run time; a bodiless declaration's is trusted and reported (2026-12-25)</td></tr>
+<tr><td>Overflow inside a clause</td><td>a proof error; clauses use machine arithmetic (section 4)</td></tr>
+<tr><td>When do proofs run?</td><td>every build, cached (section 3)</td></tr>
+<tr><td>How do users get the solver?</td><td>it is part of the compiler (2026-12-25); Z3 only checks it in the tests</td></tr>
+</tbody></table></div>
+
+      </article>
+      <nav class="prev-next" aria-label="Chapter pagination">
+  <a class="pager-card" href="irref-verify.html"><span class="pager-dir">← Previous</span><span class="pager-label">Checking and the standard pipeline</span></a>
+  <a class="pager-card is-next" href="irref-declarative.html"><span class="pager-dir">Next →</span><span class="pager-label">Declarative op descriptions</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#1-the-guarantee">1. The guarantee</a></li>
+    <li><a class="toc-link" href="#2-what-exists-today">2. What exists today</a></li>
+    <li><a class="toc-link" href="#3-syntax">3. Syntax</a></li>
+    <li><a class="toc-link" href="#4-contract-expressions">4. Contract expressions</a></li>
+    <li><a class="toc-link" href="#5-semantics">5. Semantics</a></li>
+    <li><a class="toc-link" href="#6-type-invariants">6. Type invariants</a></li>
+    <li><a class="toc-link" href="#7-trust">7. Trust</a></li>
+    <li><a class="toc-link" href="#8-where-it-runs">8. Where it runs</a></li>
+    <li><a class="toc-link" href="#9-phases">9. Phases</a></li>
+    <li><a class="toc-link" href="#10-decisions-2026-12-23">10. Decisions (2026-12-23)</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

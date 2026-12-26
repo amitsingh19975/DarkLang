@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.ui.shell.GpuSurface — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_ui_shell.html">ui.shell</a><span class="crumb-sep">/</span><span class="crumb-current">GpuSurface</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_ui_shell.html">← std.ui.shell</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>GpuSurface</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">7</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-off-70992"><span class="nav-link-name">off</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-headless-70993"><span class="nav-link-name">headless</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-attach-70994"><span class="nav-link-name">attach</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isActive-70995"><span class="nav-link-name">isActive</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-resize-70996"><span class="nav-link-name">resize</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-tickWithDt-70997"><span class="nav-link-name">tickWithDt</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-readPixels-70998"><span class="nav-link-name">readPixels</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.ui.shell</span><span class="nav-group-count">9</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_ui_shell.html#fn-rendererMode-10284"><span class="nav-link-name">rendererMode</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_shell.enum.RendererMode.html"><span class="nav-link-name">RendererMode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_shell.struct.ShellConfig.html"><span class="nav-link-name">ShellConfig</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_shell.trait.AppShell.html"><span class="nav-link-name">AppShell</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_ui_shell.struct.UiDriver.html"><span class="nav-link-name">UiDriver</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_shell.struct.NativeShell.html"><span class="nav-link-name">NativeShell</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_shell.html#fn-runApp-10311"><span class="nav-link-name">runApp</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_shell.html#fn-runApp-10312"><span class="nav-link-name">runApp</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link is-current" href="std_ui_shell.struct.GpuSurface.html"><span class="nav-link-name">GpuSurface</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_ui_shell.html">std.ui.shell</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>GpuSurface</code></h1><a class="src-link" href="src/std_ui_shell.html#L41-L44" title="Jump to source (L41)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">GpuSurface</span> :: <span class="tok-kw">struct</span> { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>The GPU renderer when there is one. <a href="std_ui_shell.struct.NativeShell.html"><code>NativeShell</code></a> and the inspector draw through it and fall back to the <a href="std_gfx_software.struct.SoftwareRenderer.html"><code>SoftwareRenderer</code></a> when it is not active.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-70991">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">GpuSurface</span></code><a class="anchor-link" href="#extend-70991" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-off-70992">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>off</code><a class="anchor-link" href="#fn-off-70992" aria-label="Link to off">#</a></h4><a class="src-link" href="src/std_ui_shell.html#L48" title="Jump to source (L48)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">off</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>No GPU renderer.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-headless-70993">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>headless</code><a class="anchor-link" href="#fn-headless-70993" aria-label="Link to headless">#</a></h4><a class="src-link" href="src/std_ui_shell.html#L51-L57" title="Jump to source (L51)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">headless</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>A renderer without a window, for screenshots.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-attach-70994">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>attach</code><a class="anchor-link" href="#fn-attach-70994" aria-label="Link to attach">#</a></h4><a class="src-link" href="src/std_ui_shell.html#L59-L71" title="Jump to source (L59)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">attach</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> win: <a class="tok-type tok-link" href="std_window.struct.Window.html">Window</a>,
+    width: <span class="tok-type">u32</span>,
+    height: <span class="tok-type">u32</span>,
+    scale: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    mode: <a class="tok-type tok-link" href="std_ui_shell.enum.RendererMode.html">RendererMode</a>,
+) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-isActive-70995">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isActive</code><a class="anchor-link" href="#fn-isActive-70995" aria-label="Link to isActive">#</a></h4><a class="src-link" href="src/std_ui_shell.html#L73" title="Jump to source (L73)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isActive</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-resize-70996">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>resize</code><a class="anchor-link" href="#fn-resize-70996" aria-label="Link to resize">#</a></h4><a class="src-link" href="src/std_ui_shell.html#L75-L81" title="Jump to source (L75)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">resize</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, width: <span class="tok-type">u32</span>, height: <span class="tok-type">u32</span>, scale: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-tickWithDt-70997">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tickWithDt</code><a class="anchor-link" href="#fn-tickWithDt-70997" aria-label="Link to tickWithDt">#</a></h4><a class="src-link" href="src/std_ui_shell.html#L84-L106" title="Jump to source (L84)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tickWithDt</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    driver: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_ui_shell.struct.UiDriver.html">UiDriver</a>,
+    dt: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    viewport: <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>,
+    scale: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+    textBackend: <span class="tok-kw">inout</span> some <a class="tok-type tok-link" href="std_gfx_text.trait.TextBackend.html">TextBackend</a>,
+    atlas: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_gfx_text.struct.GlyphAtlas.html">GlyphAtlas</a>,
+    a11y: <span class="tok-kw">inout</span> some <a class="tok-type tok-link" href="std_ui_a11y.trait.A11yBackend.html">A11yBackend</a>,
+    view: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(),
+) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Runs one driver tick on the GPU and presents the frame if one was drawn.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-readPixels-70998">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>readPixels</code><a class="anchor-link" href="#fn-readPixels-70998" aria-label="Link to readPixels">#</a></h4><a class="src-link" href="src/std_ui_shell.html#L109-L117" title="Jump to source (L109)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">readPixels</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_gfx_color.struct.Rgba8.html">Rgba8</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>The last frame as sRGB pixels.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

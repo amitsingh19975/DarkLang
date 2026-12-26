@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.ui.theme.Theme — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_ui_theme.html">ui.theme</a><span class="crumb-sep">/</span><span class="crumb-current">Theme</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_ui_theme.html">← std.ui.theme</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Theme</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">34</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-mode"><span class="nav-link-name">mode</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-density"><span class="nav-link-name">density</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-language"><span class="nav-link-name">language</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-bg"><span class="nav-link-name">bg</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-surface"><span class="nav-link-name">surface</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-surfaceHover"><span class="nav-link-name">surfaceHover</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-surfaceActive"><span class="nav-link-name">surfaceActive</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-surfaceInset"><span class="nav-link-name">surfaceInset</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-glassFill"><span class="nav-link-name">glassFill</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-glassRim"><span class="nav-link-name">glassRim</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-border"><span class="nav-link-name">border</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-borderFocus"><span class="nav-link-name">borderFocus</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-text"><span class="nav-link-name">text</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-textMuted"><span class="nav-link-name">textMuted</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-accent"><span class="nav-link-name">accent</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-accentSubtle"><span class="nav-link-name">accentSubtle</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-accentText"><span class="nav-link-name">accentText</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-success"><span class="nav-link-name">success</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-successSubtle"><span class="nav-link-name">successSubtle</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-warning"><span class="nav-link-name">warning</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-warningSubtle"><span class="nav-link-name">warningSubtle</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-danger"><span class="nav-link-name">danger</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-dangerSubtle"><span class="nav-link-name">dangerSubtle</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-baseFontSize"><span class="nav-link-name">baseFontSize</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-textScale"><span class="nav-link-name">textScale</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-fontSizeSm"><span class="nav-link-name">fontSizeSm</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-fontSizeMd"><span class="nav-link-name">fontSizeMd</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-fontSizeLg"><span class="nav-link-name">fontSizeLg</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-fontSizeTitle"><span class="nav-link-name">fontSizeTitle</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-controlRadius"><span class="nav-link-name">controlRadius</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-cardRadius"><span class="nav-link-name">cardRadius</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-glassBlur"><span class="nav-link-name">glassBlur</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-glass"><span class="nav-link-name">glass</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-glassEnabled"><span class="nav-link-name">glassEnabled</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">14</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-withGlassEnabled-10589"><span class="nav-link-name">withGlassEnabled</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-onColor-10590"><span class="nav-link-name">onColor</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fromSeed-10591"><span class="nav-link-name">fromSeed</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withLanguage-10592"><span class="nav-link-name">withLanguage</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-dark-10593"><span class="nav-link-name">dark</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-light-10594"><span class="nav-link-name">light</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-highContrast-10595"><span class="nav-link-name">highContrast</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toneColor-10596"><span class="nav-link-name">toneColor</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toneSubtle-10597"><span class="nav-link-name">toneSubtle</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-controlHeight-10598"><span class="nav-link-name">controlHeight</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fontSize-10599"><span class="nav-link-name">fontSize</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withTextScale-10600"><span class="nav-link-name">withTextScale</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withGlass-10601"><span class="nav-link-name">withGlass</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-concentricRadius-10602"><span class="nav-link-name">concentricRadius</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Functions (UCS)</span><span class="nav-group-count">2</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-activeTheme-10445"><span class="nav-link-name">activeTheme</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-withTheme-10450"><span class="nav-link-name">withTheme</span><span class="nav-link-count">ucs</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.ui.theme</span><span class="nav-group-count">9</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_ui_theme.enum.ThemeMode.html"><span class="nav-link-name">ThemeMode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_theme.enum.Density.html"><span class="nav-link-name">Density</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_theme.enum.DesignLanguage.html"><span class="nav-link-name">DesignLanguage</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_theme.enum.Elevation.html"><span class="nav-link-name">Elevation</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_theme.enum.Variant.html"><span class="nav-link-name">Variant</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_theme.enum.Tone.html"><span class="nav-link-name">Tone</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_theme.enum.ControlSize.html"><span class="nav-link-name">ControlSize</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_theme.enum.FontRole.html"><span class="nav-link-name">FontRole</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link is-current" href="std_ui_theme.struct.Theme.html"><span class="nav-link-name">Theme</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_ui_theme.html">std.ui.theme</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Theme</code></h1><a class="src-link" href="src/std_ui_theme.html#L156-L227" title="Jump to source (L156)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Theme</span> :: <span class="tok-kw">struct</span> {
+    mode: <a class="tok-type tok-link" href="std_ui_theme.enum.ThemeMode.html">ThemeMode</a> = .dark,
+    density: <a class="tok-type tok-link" href="std_ui_theme.enum.Density.html">Density</a> = .comfortable,
+    language: <a class="tok-type tok-link" href="std_ui_theme.enum.DesignLanguage.html">DesignLanguage</a> = .desktop,
+
+    bg: <span class="tok-type">Color</span>,
+    surface: <span class="tok-type">Color</span>,
+    surfaceHover: <span class="tok-type">Color</span>,
+    surfaceActive: <span class="tok-type">Color</span>,
+    surfaceInset: <span class="tok-type">Color</span>,
+    glassFill: <span class="tok-type">Color</span>,
+    glassRim: <span class="tok-type">Color</span>,
+    border: <span class="tok-type">Color</span>,
+    borderFocus: <span class="tok-type">Color</span>,
+
+    text: <span class="tok-type">Color</span>,
+    textMuted: <span class="tok-type">Color</span>,
+
+    accent: <span class="tok-type">Color</span>,
+    accentSubtle: <span class="tok-type">Color</span>,
+    accentText: <span class="tok-type">Color</span>,
+    success: <span class="tok-type">Color</span>,
+    successSubtle: <span class="tok-type">Color</span>,
+    warning: <span class="tok-type">Color</span>,
+    warningSubtle: <span class="tok-type">Color</span>,
+    danger: <span class="tok-type">Color</span>,
+    dangerSubtle: <span class="tok-type">Color</span>,
+
+    baseFontSize: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">14</span>.<span class="tok-num">0</span>,
+    textScale: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">1</span>.<span class="tok-num">0</span>,
+    fontSizeSm: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">11</span>.<span class="tok-num">5</span>,
+    fontSizeMd: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">13</span>.<span class="tok-num">5</span>,
+    fontSizeLg: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">16</span>.<span class="tok-num">0</span>,
+    fontSizeTitle: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">22</span>.<span class="tok-num">0</span>,
+
+    controlRadius: <a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a> = .all(<span class="tok-num">8</span>.<span class="tok-num">0</span>),
+    cardRadius: <a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a> = .all(<span class="tok-num">14</span>.<span class="tok-num">0</span>),
+    glassBlur: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">14</span>.<span class="tok-num">0</span>,
+    glass: <a class="tok-type tok-link" href="std_gfx_color.struct.GlassStyle.html">GlassStyle</a> = <a class="tok-type tok-link" href="std_gfx_color.struct.GlassStyle.html">GlassStyle</a>.regular(<span class="tok-kw">true</span>),
+    glassEnabled: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">true</span>,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Semantic design tokens controlling OKLCH surface ladder, glass chrome, typography, radii, and density.</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="field-mode"><td class="col-name"><code>mode</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_theme.enum.ThemeMode.html">ThemeMode</a></code></td><td class="col-desc">Active polarity / contrast mode.</td></tr>
+    <tr id="field-density"><td class="col-name"><code>density</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_theme.enum.Density.html">Density</a></code></td><td class="col-desc">Active cross-platform density scale.</td></tr>
+    <tr id="field-language"><td class="col-name"><code>language</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_theme.enum.DesignLanguage.html">DesignLanguage</a></code></td><td class="col-desc">Native design language components render with.</td></tr>
+    <tr id="field-bg"><td class="col-name"><code>bg</code></td><td class="col-type"><code><span class="tok-type">Color</span></code></td><td class="col-desc">Root window background color.</td></tr>
+    <tr id="field-surface"><td class="col-name"><code>surface</code></td><td class="col-type"><code><span class="tok-type">Color</span></code></td><td class="col-desc">Primary content card / panel surface color.</td></tr>
+    <tr id="field-surfaceHover"><td class="col-name"><code>surfaceHover</code></td><td class="col-type"><code><span class="tok-type">Color</span></code></td><td class="col-desc">Elevated or hovered control surface color.</td></tr>
+    <tr id="field-surfaceActive"><td class="col-name"><code>surfaceActive</code></td><td class="col-type"><code><span class="tok-type">Color</span></code></td><td class="col-desc">Pressed / active control surface color.</td></tr>
+    <tr id="field-surfaceInset"><td class="col-name"><code>surfaceInset</code></td><td class="col-type"><code><span class="tok-type">Color</span></code></td><td class="col-desc">Recessed well / text-field interior surface color.</td></tr>
+    <tr id="field-glassFill"><td class="col-name"><code>glassFill</code></td><td class="col-type"><code><span class="tok-type">Color</span></code></td><td class="col-desc">Floating Liquid Glass translucent fill color.</td></tr>
+    <tr id="field-glassRim"><td class="col-name"><code>glassRim</code></td><td class="col-type"><code><span class="tok-type">Color</span></code></td><td class="col-desc">Specular rim hairline color for Liquid Glass &amp; elevated dark surfaces.</td></tr>
+    <tr id="field-border"><td class="col-name"><code>border</code></td><td class="col-type"><code><span class="tok-type">Color</span></code></td><td class="col-desc">Standard hairline border color.</td></tr>
+    <tr id="field-borderFocus"><td class="col-name"><code>borderFocus</code></td><td class="col-type"><code><span class="tok-type">Color</span></code></td><td class="col-desc">High-contrast keyboard focus ring color (WCAG visible focus).</td></tr>
+    <tr id="field-text"><td class="col-name"><code>text</code></td><td class="col-type"><code><span class="tok-type">Color</span></code></td><td class="col-desc">Primary foreground text color.</td></tr>
+    <tr id="field-textMuted"><td class="col-name"><code>textMuted</code></td><td class="col-type"><code><span class="tok-type">Color</span></code></td><td class="col-desc">Secondary / muted foreground text color.</td></tr>
+    <tr id="field-accent"><td class="col-name"><code>accent</code></td><td class="col-type"><code><span class="tok-type">Color</span></code></td><td class="col-desc">Primary brand / interactive accent color.</td></tr>
+    <tr id="field-accentSubtle"><td class="col-name"><code>accentSubtle</code></td><td class="col-type"><code><span class="tok-type">Color</span></code></td><td class="col-desc">Soft M3 Expressive tonal accent fill.</td></tr>
+    <tr id="field-accentText"><td class="col-name"><code>accentText</code></td><td class="col-type"><code><span class="tok-type">Color</span></code></td><td class="col-desc">Guaranteed-contrast foreground text color drawn on top of <code>Theme.accent</code>.</td></tr>
+    <tr id="field-success"><td class="col-name"><code>success</code></td><td class="col-type"><code><span class="tok-type">Color</span></code></td><td class="col-desc">Semantic success color &amp; subtle fill.</td></tr>
+    <tr id="field-successSubtle"><td class="col-name"><code>successSubtle</code></td><td class="col-type"><code><span class="tok-type">Color</span></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-warning"><td class="col-name"><code>warning</code></td><td class="col-type"><code><span class="tok-type">Color</span></code></td><td class="col-desc">Semantic warning color &amp; subtle fill.</td></tr>
+    <tr id="field-warningSubtle"><td class="col-name"><code>warningSubtle</code></td><td class="col-type"><code><span class="tok-type">Color</span></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-danger"><td class="col-name"><code>danger</code></td><td class="col-type"><code><span class="tok-type">Color</span></code></td><td class="col-desc">Semantic danger / destructive color &amp; subtle fill.</td></tr>
+    <tr id="field-dangerSubtle"><td class="col-name"><code>dangerSubtle</code></td><td class="col-type"><code><span class="tok-type">Color</span></code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="field-baseFontSize"><td class="col-name"><code>baseFontSize</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">System base body font size in logical pixels (auto-scaled by <code>Density</code>: 13 compact / 14 comfortable / 16 touch).</td></tr>
+    <tr id="field-textScale"><td class="col-name"><code>textScale</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Dynamic Type / accessibility text scale multiplier (<code>1.0</code> = default, e.g. <code>0.85..=2.0</code>).</td></tr>
+    <tr id="field-fontSizeSm"><td class="col-name"><code>fontSizeSm</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Small caption font size in logical pixels.</td></tr>
+    <tr id="field-fontSizeMd"><td class="col-name"><code>fontSizeMd</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Body font size in logical pixels.</td></tr>
+    <tr id="field-fontSizeLg"><td class="col-name"><code>fontSizeLg</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Subheading font size in logical pixels.</td></tr>
+    <tr id="field-fontSizeTitle"><td class="col-name"><code>fontSizeTitle</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Heading / title font size in logical pixels.</td></tr>
+    <tr id="field-controlRadius"><td class="col-name"><code>controlRadius</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a></code></td><td class="col-desc">Default corner radius for controls (buttons, inputs).</td></tr>
+    <tr id="field-cardRadius"><td class="col-name"><code>cardRadius</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a></code></td><td class="col-desc">Default corner radius for cards and panels.</td></tr>
+    <tr id="field-glassBlur"><td class="col-name"><code>glassBlur</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></td><td class="col-desc">Default backdrop blur radius (logical px) for <code>.glass</code> surfaces.</td></tr>
+    <tr id="field-glass"><td class="col-name"><code>glass</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_gfx_color.struct.GlassStyle.html">GlassStyle</a></code></td><td class="col-desc">Full physical Adaptive Liquid Glass configuration (blur, refraction, dispersion, vibrancy, Fresnel rim).</td></tr>
+    <tr id="field-glassEnabled"><td class="col-name"><code>glassEnabled</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">When <code>false</code>, all <code>.glass</code> elevations/variants and glass thumbs fall back to crisp solid surfaces.</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-10588">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Theme</span></code><a class="anchor-link" href="#extend-10588" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-withGlassEnabled-10589">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withGlassEnabled</code><a class="anchor-link" href="#fn-withGlassEnabled-10589" aria-label="Link to withGlassEnabled">#</a></h4><a class="src-link" href="src/std_ui_theme.html#L231-L235" title="Jump to source (L231)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withGlassEnabled</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, enabled: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a copy of this theme with <code>glassEnabled</code> set (<code>false</code> switches all glass surfaces to solid).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-onColor-10590">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>onColor</code><a class="anchor-link" href="#fn-onColor-10590" aria-label="Link to onColor">#</a></h4><a class="src-link" href="src/std_ui_theme.html#L239-L242" title="Jump to source (L239)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">onColor</span> :: <span class="tok-kw">fn</span>(bg: <span class="tok-type">Color</span>) -&gt; <span class="tok-type">Color</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Computes a guaranteed-contrast foreground color (crisp white or deep ink) for any background color using perceptual OKLab lightness (<code>L</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fromSeed-10591">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromSeed</code><a class="anchor-link" href="#fn-fromSeed-10591" aria-label="Link to fromSeed">#</a></h4><a class="src-link" href="src/std_ui_theme.html#L246-L379" title="Jump to source (L246)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromSeed</span> :: <span class="tok-kw">fn</span>(
+    seed: <span class="tok-type">Color</span>,
+    mode: <a class="tok-type tok-link" href="std_ui_theme.enum.ThemeMode.html">ThemeMode</a> = .dark,
+    density: <a class="tok-type tok-link" href="std_ui_theme.enum.Density.html">Density</a> = <a class="tok-type tok-link" href="std_ui_theme.enum.Density.html">Density</a>.platformDefault(),
+)
+-&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Generates a complete, perceptually balanced <a href="#main-content"><code>Theme</code></a> from a single <code>seed</code> accent color using OKLCH math, with guaranteed WCAG text contrast across all surfaces and tones.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>seed</code></td><td class="col-type"><code><span class="tok-type">Color</span></code></td><td class="col-desc">Primary brand accent color (e.g. <code>Color.hex(0x3B82F6u32)</code> or <code>Color.oklch(...)</code>).</td></tr>
+    <tr><td class="col-name"><code>mode</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_theme.enum.ThemeMode.html">ThemeMode</a></code></td><td class="col-desc">Dark, light, or high-contrast mode.</td></tr>
+    <tr><td class="col-name"><code>density</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_theme.enum.Density.html">Density</a></code></td><td class="col-desc">Sizing density (defaults to <code>.touch</code> on iOS/Android, <code>.comfortable</code> on desktop/web).</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Complete harmonized <a href="#main-content"><code>Theme</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-withLanguage-10592">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withLanguage</code><a class="anchor-link" href="#fn-withLanguage-10592" aria-label="Link to withLanguage">#</a></h4><a class="src-link" href="src/std_ui_theme.html#L383-L421" title="Jump to source (L383)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withLanguage</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, language: <a class="tok-type tok-link" href="std_ui_theme.enum.DesignLanguage.html">DesignLanguage</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a copy of this theme restyled for <code>language</code>: radii, surface ladder and glass. High-contrast themes keep their surfaces and only change shape.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-dark-10593">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>dark</code><a class="anchor-link" href="#fn-dark-10593" aria-label="Link to dark">#</a></h4><a class="src-link" href="src/std_ui_theme.html#L424-L425" title="Jump to source (L424)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">dark</span> :: <span class="tok-kw">fn</span>(density: <a class="tok-type tok-link" href="std_ui_theme.enum.Density.html">Density</a> = <a class="tok-type tok-link" href="std_ui_theme.enum.Density.html">Density</a>.platformDefault()) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>High-contrast modern dark theme generated from Ocean Blue seed.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-light-10594">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>light</code><a class="anchor-link" href="#fn-light-10594" aria-label="Link to light">#</a></h4><a class="src-link" href="src/std_ui_theme.html#L428-L429" title="Jump to source (L428)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">light</span> :: <span class="tok-kw">fn</span>(density: <a class="tok-type tok-link" href="std_ui_theme.enum.Density.html">Density</a> = <a class="tok-type tok-link" href="std_ui_theme.enum.Density.html">Density</a>.platformDefault()) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Crisp modern light theme generated from Ocean Blue seed.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-highContrast-10595">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>highContrast</code><a class="anchor-link" href="#fn-highContrast-10595" aria-label="Link to highContrast">#</a></h4><a class="src-link" href="src/std_ui_theme.html#L432-L433" title="Jump to source (L432)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">highContrast</span> :: <span class="tok-kw">fn</span>(density: <a class="tok-type tok-link" href="std_ui_theme.enum.Density.html">Density</a> = <a class="tok-type tok-link" href="std_ui_theme.enum.Density.html">Density</a>.platformDefault()) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>High-contrast accessibility theme.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-toneColor-10596">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toneColor</code><a class="anchor-link" href="#fn-toneColor-10596" aria-label="Link to toneColor">#</a></h4><a class="src-link" href="src/std_ui_theme.html#L436-L442" title="Jump to source (L436)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toneColor</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, tone: <a class="tok-type tok-link" href="std_ui_theme.enum.Tone.html">Tone</a>) -&gt; <span class="tok-type">Color</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the primary vivid color for <code>tone</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-toneSubtle-10597">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toneSubtle</code><a class="anchor-link" href="#fn-toneSubtle-10597" aria-label="Link to toneSubtle">#</a></h4><a class="src-link" href="src/std_ui_theme.html#L445-L451" title="Jump to source (L445)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toneSubtle</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, tone: <a class="tok-type tok-link" href="std_ui_theme.enum.Tone.html">Tone</a>) -&gt; <span class="tok-type">Color</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the soft M3 Expressive tonal background color for <code>tone</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-controlHeight-10598">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>controlHeight</code><a class="anchor-link" href="#fn-controlHeight-10598" aria-label="Link to controlHeight">#</a></h4><a class="src-link" href="src/std_ui_theme.html#L454-L465" title="Jump to source (L454)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">controlHeight</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, size: <a class="tok-type tok-link" href="std_ui_theme.enum.ControlSize.html">ControlSize</a>) -&gt; <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the target minimum control height in logical pixels for <code>size</code> and <code>self.density</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fontSize-10599">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fontSize</code><a class="anchor-link" href="#fn-fontSize-10599" aria-label="Link to fontSize">#</a></h4><a class="src-link" href="src/std_ui_theme.html#L468-L469" title="Jump to source (L468)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fontSize</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, role: <a class="tok-type tok-link" href="std_ui_theme.enum.FontRole.html">FontRole</a>) -&gt; <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the resolved logical pixel size for <code>role</code>, scaled by <code>baseFontSize</code> and <code>textScale</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-withTextScale-10600">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withTextScale</code><a class="anchor-link" href="#fn-withTextScale-10600" aria-label="Link to withTextScale">#</a></h4><a class="src-link" href="src/std_ui_theme.html#L472-L481" title="Jump to source (L472)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withTextScale</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, scale: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a copy of <code>self</code> with its Dynamic Type <code>textScale</code> multiplier updated (e.g. <code>1.25</code> for Larger Text).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-withGlass-10601">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withGlass</code><a class="anchor-link" href="#fn-withGlass-10601" aria-label="Link to withGlass">#</a></h4><a class="src-link" href="src/std_ui_theme.html#L484-L493" title="Jump to source (L484)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withGlass</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, glass: <a class="tok-type tok-link" href="std_gfx_color.struct.GlassStyle.html">GlassStyle</a>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a copy of <code>self</code> with <code>glass</code> applied as the theme's Adaptive Liquid Glass configuration.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-concentricRadius-10602">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>concentricRadius</code><a class="anchor-link" href="#fn-concentricRadius-10602" aria-label="Link to concentricRadius">#</a></h4><a class="src-link" href="src/std_ui_theme.html#L496-L501" title="Jump to source (L496)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">concentricRadius</span> :: <span class="tok-kw">fn</span>(outer: <a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a>, inset: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>) -&gt; <a class="tok-type tok-link" href="std_gfx_color.struct.CornerRadius.html">CornerRadius</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Computes optical concentric corner radius (<code>(outer - inset).max(4.0)</code>), matching SwiftUI Liquid Glass.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="ucs-functions">Functions (Universal Call &amp; Related)</div>
+<div class="ext-block ucs-block">
+<section class="item method-item ucs-item" id="ucs-fn-activeTheme-10445">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>activeTheme</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_ui_state.html#fn-activeTheme-10445">std.ui.state</a><a class="anchor-link" href="#ucs-fn-activeTheme-10445" aria-label="Link to activeTheme">#</a></h4><a class="src-link" href="src/std_ui_state.html#L1245-L1248" title="Jump to source (L1245)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">activeTheme</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">Theme</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a copy of the active <a href="#main-content"><code>Theme</code></a> from <code>context.user</code>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-withTheme-10450">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withTheme</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_state.html#fn-withTheme-10450">std.ui.state</a><a class="anchor-link" href="#ucs-fn-withTheme-10450" aria-label="Link to withTheme">#</a></h4><a class="src-link" href="src/std_ui_state.html#L1283-L1289" title="Jump to source (L1283)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withTheme</span> :: <span class="tok-kw">fn</span>(theme: <span class="tok-type">Theme</span>, body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Temporarily overrides the active <a href="#main-content"><code>Theme</code></a> for <code>body</code>, restoring the previous theme afterward.</p>
+  </div>
+</section>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

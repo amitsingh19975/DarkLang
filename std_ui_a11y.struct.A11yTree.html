@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.ui.a11y.A11yTree — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_ui_a11y.html">ui.a11y</a><span class="crumb-sep">/</span><span class="crumb-current">A11yTree</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_ui_a11y.html">← std.ui.a11y</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>A11yTree</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">3</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-nodes"><span class="nav-link-name">nodes</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-focusedId"><span class="nav-link-name">focusedId</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-announcements"><span class="nav-link-name">announcements</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">7</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-9391"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-clear-9392"><span class="nav-link-name">clear</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-addNode-9393"><span class="nav-link-name">addNode</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-announce-9394"><span class="nav-link-name">announce</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-findById-9395"><span class="nav-link-name">findById</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-findByRoleAndLabel-9396"><span class="nav-link-name">findByRoleAndLabel</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-nextFocusable-9397"><span class="nav-link-name">nextFocusable</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.ui.a11y</span><span class="nav-group-count">11</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_ui_a11y.struct.UiId.html"><span class="nav-link-name">UiId</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_a11y.enum.A11yRole.html"><span class="nav-link-name">A11yRole</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_a11y.enum.A11yLive.html"><span class="nav-link-name">A11yLive</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_a11y.struct.A11yState.html"><span class="nav-link-name">A11yState</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_a11y.enum.A11yAction.html"><span class="nav-link-name">A11yAction</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_a11y.struct.A11yProps.html"><span class="nav-link-name">A11yProps</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_a11y.struct.A11yNode.html"><span class="nav-link-name">A11yNode</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_a11y.struct.A11yAnnouncement.html"><span class="nav-link-name">A11yAnnouncement</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_ui_a11y.struct.A11yTree.html"><span class="nav-link-name">A11yTree</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_a11y.trait.A11yBackend.html"><span class="nav-link-name">A11yBackend</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_ui_a11y.struct.NoopA11yBackend.html"><span class="nav-link-name">NoopA11yBackend</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_ui_a11y.html">std.ui.a11y</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>A11yTree</code></h1><a class="src-link" href="src/std_ui_a11y.html#L182-L189" title="Jump to source (L182)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">A11yTree</span> :: <span class="tok-kw">struct</span> {
+    nodes: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.A11yNode.html">A11yNode</a>) = .new(),
+    focusedId: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>) = .none,
+    announcements: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.A11yAnnouncement.html">A11yAnnouncement</a>) = .new(),
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Flat accessibility tree built alongside each laid-out UI frame.</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="field-nodes"><td class="col-name"><code>nodes</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.A11yNode.html">A11yNode</a>)</code></td><td class="col-desc">Semantic nodes in pre-order traversal.</td></tr>
+    <tr id="field-focusedId"><td class="col-name"><code>focusedId</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>)</code></td><td class="col-desc">Currently focused widget identifier, if any.</td></tr>
+    <tr id="field-announcements"><td class="col-name"><code>announcements</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.A11yAnnouncement.html">A11yAnnouncement</a>)</code></td><td class="col-desc">Pending live-region announcements emitted during this frame.</td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-9390">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">A11yTree</span></code><a class="anchor-link" href="#extend-9390" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-new-9391">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-9391" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_ui_a11y.html#L193" title="Jump to source (L193)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates an empty <a href="#main-content"><code>A11yTree</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-clear-9392">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>clear</code><a class="anchor-link" href="#fn-clear-9392" aria-label="Link to clear">#</a></h4><a class="src-link" href="src/std_ui_a11y.html#L196-L200" title="Jump to source (L196)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">clear</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Clears all nodes and announcements while retaining allocated capacity.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-addNode-9393">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>addNode</code><a class="anchor-link" href="#fn-addNode-9393" aria-label="Link to addNode">#</a></h4><a class="src-link" href="src/std_ui_a11y.html#L203-L213" title="Jump to source (L203)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">addNode</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    node: <span class="tok-kw">move</span> <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yNode.html">A11yNode</a>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends a semantic node and returns its index.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>node</code></td><td class="col-type"><code><span class="tok-kw">move</span> <a class="tok-type tok-link" href="std_ui_a11y.struct.A11yNode.html">A11yNode</a></code></td><td class="col-desc">Node to append.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Index of the inserted node in <code>A11yTree.nodes</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-announce-9394">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>announce</code><a class="anchor-link" href="#fn-announce-9394" aria-label="Link to announce">#</a></h4><a class="src-link" href="src/std_ui_a11y.html#L216-L224" title="Jump to source (L216)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">announce</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    live: <a class="tok-type tok-link" href="std_ui_a11y.enum.A11yLive.html">A11yLive</a>,
+    message: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Queues a screen-reader announcement.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>live</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_a11y.enum.A11yLive.html">A11yLive</a></code></td><td class="col-desc">Politeness level.</td></tr>
+    <tr><td class="col-name"><code>message</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></td><td class="col-desc">Message to announce.</td></tr>
+  </tbody></table></div>
+</section>
+<section class="item method-item" id="fn-findById-9395">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>findById</code><a class="anchor-link" href="#fn-findById-9395" aria-label="Link to findById">#</a></h4><a class="src-link" href="src/std_ui_a11y.html#L227-L240" title="Jump to source (L227)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">findById</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    id: <a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Finds the index of the node with identifier <code>id</code>.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>id</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a></code></td><td class="col-desc">Target widget identifier.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Node index if found.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-findByRoleAndLabel-9396">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>findByRoleAndLabel</code><a class="anchor-link" href="#fn-findByRoleAndLabel-9396" aria-label="Link to findByRoleAndLabel">#</a></h4><a class="src-link" href="src/std_ui_a11y.html#L243-L258" title="Jump to source (L243)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">findByRoleAndLabel</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    role: <a class="tok-type tok-link" href="std_ui_a11y.enum.A11yRole.html">A11yRole</a>,
+    label: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Finds the first node matching <code>role</code> and accessible <code>label</code> (ideal for automated a11y tests).</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>role</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_a11y.enum.A11yRole.html">A11yRole</a></code></td><td class="col-desc">Semantic role to match.</td></tr>
+    <tr><td class="col-name"><code>label</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></td><td class="col-desc">Exact accessible label to match.</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Node index if found.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-nextFocusable-9397">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>nextFocusable</code><a class="anchor-link" href="#fn-nextFocusable-9397" aria-label="Link to nextFocusable">#</a></h4><a class="src-link" href="src/std_ui_a11y.html#L261-L293" title="Jump to source (L261)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">nextFocusable</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">in</span> <span class="tok-kw">self</span>,
+    current: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>),
+    backwards: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+)
+-&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Computes the next (or previous when <code>backwards</code> is <code>true</code>) focusable <a href="std_ui_a11y.struct.UiId.html"><code>UiId</code></a> in tab order.</p>
+  </div>
+  <h3 class="sub-heading">Parameters</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr><td class="col-name"><code>self</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr><td class="col-name"><code>current</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>)</code></td><td class="col-desc">Currently focused widget id (<code>.none</code> selects the first or last focusable node).</td></tr>
+    <tr><td class="col-name"><code>backwards</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td><td class="col-desc">When <code>true</code>, moves backwards (<code>Shift+Tab</code>).</td></tr>
+  </tbody></table></div>
+  <h3 class="sub-heading">Returns</h3>
+  <div class="item-doc">
+<p>Next focusable <a href="std_ui_a11y.struct.UiId.html"><code>UiId</code></a>, or <code>.none</code> if no focusable nodes exist.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

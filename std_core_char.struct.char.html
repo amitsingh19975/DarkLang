@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.char.char — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_core_char.html">core.char</a><span class="crumb-sep">/</span><span class="crumb-current">char</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_core_char.html">← std.core.char</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>char</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">34</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-toU32-2237"><span class="nav-link-name">toU32</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-to-2238"><span class="nav-link-name">to</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-to-2239"><span class="nav-link-name">to</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fromU32-2240"><span class="nav-link-name">fromU32</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fromU32Unchecked-2241"><span class="nav-link-name">fromU32Unchecked</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isAscii-2242"><span class="nav-link-name">isAscii</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isAsciiDigit-2243"><span class="nav-link-name">isAsciiDigit</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isAsciiHexDigit-2244"><span class="nav-link-name">isAsciiHexDigit</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isAsciiControl-2245"><span class="nav-link-name">isAsciiControl</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isAsciiGraphic-2246"><span class="nav-link-name">isAsciiGraphic</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isAsciiUppercase-2247"><span class="nav-link-name">isAsciiUppercase</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isAsciiLowercase-2248"><span class="nav-link-name">isAsciiLowercase</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isAsciiAlphabetic-2249"><span class="nav-link-name">isAsciiAlphabetic</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isAsciiAlphanumeric-2250"><span class="nav-link-name">isAsciiAlphanumeric</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isAsciiWhitespace-2251"><span class="nav-link-name">isAsciiWhitespace</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isAsciiPunctuation-2252"><span class="nav-link-name">isAsciiPunctuation</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toDigit-2253"><span class="nav-link-name">toDigit</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isDigit-2254"><span class="nav-link-name">isDigit</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-fromDigit-2255"><span class="nav-link-name">fromDigit</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isWhitespace-2256"><span class="nav-link-name">isWhitespace</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isControl-2257"><span class="nav-link-name">isControl</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isAlphabetic-2258"><span class="nav-link-name">isAlphabetic</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isNumeric-2259"><span class="nav-link-name">isNumeric</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isAlphanumeric-2260"><span class="nav-link-name">isAlphanumeric</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isLowercase-2261"><span class="nav-link-name">isLowercase</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isUppercase-2262"><span class="nav-link-name">isUppercase</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toLowercase-2263"><span class="nav-link-name">toLowercase</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toUppercase-2264"><span class="nav-link-name">toUppercase</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toAsciiUppercase-2265"><span class="nav-link-name">toAsciiUppercase</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-toAsciiLowercase-2266"><span class="nav-link-name">toAsciiLowercase</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-lenUtf8-2267"><span class="nav-link-name">lenUtf8</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-lenUtf16-2268"><span class="nav-link-name">lenUtf16</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-encodeUtf8-2269"><span class="nav-link-name">encodeUtf8</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-encodeUtf16-2270"><span class="nav-link-name">encodeUtf16</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">7</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-2271"><span class="nav-link-name">PartialEq</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-2271"><span class="nav-link-name">Eq</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-2273"><span class="nav-link-name">PartialOrd</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-2281"><span class="nav-link-name">TryFrom</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-2632"><span class="nav-link-name">Default</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-2864"><span class="nav-link-name">Display</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-6766"><span class="nav-link-name">Hash</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_core_char.html">std.core.char</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>char</code></h1><a class="src-link" href="src/std_core_char.html#L31-L37" title="Jump to source (L31)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@repr</span>(<span class="tok-kw">transparent</span>)
+<span class="tok-type">char</span> :: <span class="tok-kw">struct</span> { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>A 4-byte Unicode scalar value (<code>0x0000..=0xD7FF</code> or <code>0xE000..=0x10FFFF</code>).</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark">c := <span class="tok-str">'a'</span>
+assert(c.toU32() == <span class="tok-num">97</span>)
+assert(c.isAsciiAlphabetic())</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-2236">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">char</span></code><a class="anchor-link" href="#extend-2236" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-toU32-2237">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toU32</code><a class="anchor-link" href="#fn-toU32-2237" aria-label="Link to toU32">#</a></h4><a class="src-link" href="src/std_core_char.html#L41-L42" title="Jump to source (L41)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toU32</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">u32</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the Unicode scalar code point of this character as a <code>u32</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-to-2238">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>to</code><a class="anchor-link" href="#fn-to-2238" aria-label="Link to to">#</a></h4><a class="src-link" href="src/std_core_char.html#L47-L51" title="Jump to source (L47)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">to</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, <span class="tok-type">$U</span>: <span class="tok-kw">type</span>) -&gt; <span class="tok-type">U</span>
+<span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_int.html#fn-Integer-3218">Integer</a>(<span class="tok-type">U</span>) &amp;&amp; <span class="tok-type">U</span>.<span class="tok-type">Info</span>.lanes == <span class="tok-num">1</span> &amp;&amp; !<span class="tok-type">U</span>.<span class="tok-type">Info</span>.flags.scalable &amp;&amp; <span class="tok-type">U</span>.<span class="tok-type">Info</span>.bits &gt;= <span class="tok-num">32</span> &amp;&amp; <span class="tok-type">U</span> != <span class="tok-type">u32</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Converts this character's Unicode scalar value to a scalar integer type wide enough to hold every <code>char</code> (32 bits or more). A narrower target can lose the value: use <code>.to(U, .try)</code> (checked, e.g. a byte for <code>'a'</code>) or <code>.to(U, .wrap)</code> (truncating).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-to-2239">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>to</code><a class="anchor-link" href="#fn-to-2239" aria-label="Link to to">#</a></h4><a class="src-link" href="src/std_core_char.html#L55-L62" title="Jump to source (L55)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">to</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">self</span>,
+    <span class="tok-type">$U</span>: <span class="tok-kw">type</span>,
+    .wrap,
+) -&gt; <span class="tok-type">U</span> <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_core_int.html#fn-Integer-3218">Integer</a>(<span class="tok-type">U</span>) &amp;&amp; <span class="tok-type">U</span>.<span class="tok-type">Info</span>.lanes == <span class="tok-num">1</span> &amp;&amp; !<span class="tok-type">U</span>.<span class="tok-type">Info</span>.flags.scalable</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Truncates this character's scalar value to its low bits as scalar integer type <code>U</code> (<code>'€'.to(u8, .wrap)</code> is <code>0xAC</code>). Use <code>.to(U, .try)</code> to refuse a value that does not fit.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fromU32-2240">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromU32</code><a class="anchor-link" href="#fn-fromU32-2240" aria-label="Link to fromU32">#</a></h4><a class="src-link" href="src/std_core_char.html#L66-L72" title="Jump to source (L66)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromU32</span> :: <span class="tok-kw">fn</span>(code: <span class="tok-type">u32</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">char</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Converts a <code>u32</code> code point to a <a href="#main-content"><code>char</code></a>, returning <code>.none</code> if it is a UTF-16 surrogate (<code>0xD800..=0xDFFF</code>) or exceeds <code>0x10FFFF</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fromU32Unchecked-2241">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromU32Unchecked</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-fromU32Unchecked-2241" aria-label="Link to fromU32Unchecked">#</a></h4><a class="src-link" href="src/std_core_char.html#L78-L80" title="Jump to source (L78)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-fn">fromU32Unchecked</span> :: <span class="tok-kw">fn</span>(code: <span class="tok-type">u32</span>) -&gt; <span class="tok-type">char</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Converts a <code>u32</code> code point to a <a href="#main-content"><code>char</code></a> without checking scalar validity.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>code</code> must be in <code>0x0000..=0xD7FF</code> or <code>0xE000..=0x10FFFF</code>.</p></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-isAscii-2242">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isAscii</code><a class="anchor-link" href="#fn-isAscii-2242" aria-label="Link to isAscii">#</a></h4><a class="src-link" href="src/std_core_char.html#L83-L84" title="Jump to source (L83)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isAscii</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if this character is within the ASCII range (<code>U+0000..=U+007F</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isAsciiDigit-2243">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isAsciiDigit</code><a class="anchor-link" href="#fn-isAsciiDigit-2243" aria-label="Link to isAsciiDigit">#</a></h4><a class="src-link" href="src/std_core_char.html#L87-L88" title="Jump to source (L87)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isAsciiDigit</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if this character is an ASCII decimal digit (<code>'0'..='9'</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isAsciiHexDigit-2244">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isAsciiHexDigit</code><a class="anchor-link" href="#fn-isAsciiHexDigit-2244" aria-label="Link to isAsciiHexDigit">#</a></h4><a class="src-link" href="src/std_core_char.html#L91-L95" title="Jump to source (L91)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isAsciiHexDigit</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if this character is an ASCII hexadecimal digit (<code>'0'..='9'</code>, <code>'a'..='f'</code>, <code>'A'..='F'</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isAsciiControl-2245">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isAsciiControl</code><a class="anchor-link" href="#fn-isAsciiControl-2245" aria-label="Link to isAsciiControl">#</a></h4><a class="src-link" href="src/std_core_char.html#L98-L102" title="Jump to source (L98)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isAsciiControl</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if this character is an ASCII control character (<code>U+0000..=U+001F</code> or <code>U+007F</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isAsciiGraphic-2246">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isAsciiGraphic</code><a class="anchor-link" href="#fn-isAsciiGraphic-2246" aria-label="Link to isAsciiGraphic">#</a></h4><a class="src-link" href="src/std_core_char.html#L105-L106" title="Jump to source (L105)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isAsciiGraphic</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if this character is a printable, non-space ASCII graphic character (<code>'!'..='~'</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isAsciiUppercase-2247">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isAsciiUppercase</code><a class="anchor-link" href="#fn-isAsciiUppercase-2247" aria-label="Link to isAsciiUppercase">#</a></h4><a class="src-link" href="src/std_core_char.html#L109-L113" title="Jump to source (L109)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isAsciiUppercase</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if this character is an ASCII uppercase letter (<code>'A'..='Z'</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isAsciiLowercase-2248">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isAsciiLowercase</code><a class="anchor-link" href="#fn-isAsciiLowercase-2248" aria-label="Link to isAsciiLowercase">#</a></h4><a class="src-link" href="src/std_core_char.html#L116-L120" title="Jump to source (L116)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isAsciiLowercase</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if this character is an ASCII lowercase letter (<code>'a'..='z'</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isAsciiAlphabetic-2249">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isAsciiAlphabetic</code><a class="anchor-link" href="#fn-isAsciiAlphabetic-2249" aria-label="Link to isAsciiAlphabetic">#</a></h4><a class="src-link" href="src/std_core_char.html#L123-L127" title="Jump to source (L123)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isAsciiAlphabetic</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if this character is an ASCII alphabetic letter (<code>'A'..='Z'</code> or <code>'a'..='z'</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isAsciiAlphanumeric-2250">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isAsciiAlphanumeric</code><a class="anchor-link" href="#fn-isAsciiAlphanumeric-2250" aria-label="Link to isAsciiAlphanumeric">#</a></h4><a class="src-link" href="src/std_core_char.html#L130-L131" title="Jump to source (L130)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isAsciiAlphanumeric</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if this character is an ASCII letter or decimal digit.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isAsciiWhitespace-2251">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isAsciiWhitespace</code><a class="anchor-link" href="#fn-isAsciiWhitespace-2251" aria-label="Link to isAsciiWhitespace">#</a></h4><a class="src-link" href="src/std_core_char.html#L134-L138" title="Jump to source (L134)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isAsciiWhitespace</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if this character is ASCII whitespace (<code>' '</code>, <code>'\t'</code>, <code>'\n'</code>, <code>'\x0C'</code>, <code>'\r'</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isAsciiPunctuation-2252">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isAsciiPunctuation</code><a class="anchor-link" href="#fn-isAsciiPunctuation-2252" aria-label="Link to isAsciiPunctuation">#</a></h4><a class="src-link" href="src/std_core_char.html#L141-L148" title="Jump to source (L141)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isAsciiPunctuation</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if this character is ASCII punctuation (<code>!</code>, <code>&quot;</code>, <code>#</code>, <code>$</code>, ..., <code>~</code> excluding letters and digits).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-toDigit-2253">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toDigit</code><a class="anchor-link" href="#fn-toDigit-2253" aria-label="Link to toDigit">#</a></h4><a class="src-link" href="src/std_core_char.html#L153-L170" title="Jump to source (L153)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toDigit</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, radix: <span class="tok-type">u32</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">u32</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Converts this character to a digit in the given <code>radix</code> (<code>2..=36</code>), or <code>.none</code> if not a valid digit.</p>
+<p>Traps if <code>radix</code> is outside <code>2..=36</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isDigit-2254">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isDigit</code><a class="anchor-link" href="#fn-isDigit-2254" aria-label="Link to isDigit">#</a></h4><a class="src-link" href="src/std_core_char.html#L173-L174" title="Jump to source (L173)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isDigit</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, radix: <span class="tok-type">u32</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if this character is a valid digit in the given <code>radix</code> (<code>2..=36</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-fromDigit-2255">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromDigit</code><a class="anchor-link" href="#fn-fromDigit-2255" aria-label="Link to fromDigit">#</a></h4><a class="src-link" href="src/std_core_char.html#L179-L187" title="Jump to source (L179)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">fromDigit</span> :: <span class="tok-kw">fn</span>(num: <span class="tok-type">u32</span>, radix: <span class="tok-type">u32</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">char</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Converts a digit <code>num</code> in base <code>radix</code> (<code>2..=36</code>) to its lowercase ASCII <a href="#main-content"><code>char</code></a>, or <code>.none</code> if <code>num &gt;= radix</code>.</p>
+<p>Traps if <code>radix</code> is outside <code>2..=36</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isWhitespace-2256">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isWhitespace</code><a class="anchor-link" href="#fn-isWhitespace-2256" aria-label="Link to isWhitespace">#</a></h4><a class="src-link" href="src/std_core_char.html#L190-L191" title="Jump to source (L190)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isWhitespace</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if this character has the Unicode <code>White_Space</code> property (ASCII whitespace plus Unicode spaces/separators).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isControl-2257">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isControl</code><a class="anchor-link" href="#fn-isControl-2257" aria-label="Link to isControl">#</a></h4><a class="src-link" href="src/std_core_char.html#L194-L195" title="Jump to source (L194)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isControl</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if this character is a Unicode control character (<code>Cc</code>: <code>U+0000..=U+001F</code>, <code>U+007F..=U+009F</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isAlphabetic-2258">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isAlphabetic</code><a class="anchor-link" href="#fn-isAlphabetic-2258" aria-label="Link to isAlphabetic">#</a></h4><a class="src-link" href="src/std_core_char.html#L198-L199" title="Jump to source (L198)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isAlphabetic</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if this character is a Unicode alphabetic letter (ASCII fast path + major Unicode scripts).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isNumeric-2259">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isNumeric</code><a class="anchor-link" href="#fn-isNumeric-2259" aria-label="Link to isNumeric">#</a></h4><a class="src-link" href="src/std_core_char.html#L202-L203" title="Jump to source (L202)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isNumeric</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if this character is a Unicode numeric character (ASCII digits + Unicode decimal digits and number forms).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isAlphanumeric-2260">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isAlphanumeric</code><a class="anchor-link" href="#fn-isAlphanumeric-2260" aria-label="Link to isAlphanumeric">#</a></h4><a class="src-link" href="src/std_core_char.html#L206-L207" title="Jump to source (L206)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isAlphanumeric</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if this character is Unicode alphabetic or numeric.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isLowercase-2261">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isLowercase</code><a class="anchor-link" href="#fn-isLowercase-2261" aria-label="Link to isLowercase">#</a></h4><a class="src-link" href="src/std_core_char.html#L210-L211" title="Jump to source (L210)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isLowercase</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if this character is a Unicode lowercase letter.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isUppercase-2262">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isUppercase</code><a class="anchor-link" href="#fn-isUppercase-2262" aria-label="Link to isUppercase">#</a></h4><a class="src-link" href="src/std_core_char.html#L214-L215" title="Jump to source (L214)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isUppercase</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> if this character is a Unicode uppercase letter.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-toLowercase-2263">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toLowercase</code><a class="anchor-link" href="#fn-toLowercase-2263" aria-label="Link to toLowercase">#</a></h4><a class="src-link" href="src/std_core_char.html#L218-L219" title="Jump to source (L218)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toLowercase</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">char</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the simple 1-to-1 Unicode lowercase mapping of this character (unchanged if none exists).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-toUppercase-2264">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toUppercase</code><a class="anchor-link" href="#fn-toUppercase-2264" aria-label="Link to toUppercase">#</a></h4><a class="src-link" href="src/std_core_char.html#L222-L223" title="Jump to source (L222)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toUppercase</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">char</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the simple 1-to-1 Unicode uppercase mapping of this character (unchanged if none exists).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-toAsciiUppercase-2265">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toAsciiUppercase</code><a class="anchor-link" href="#fn-toAsciiUppercase-2265" aria-label="Link to toAsciiUppercase">#</a></h4><a class="src-link" href="src/std_core_char.html#L226-L232" title="Jump to source (L226)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toAsciiUppercase</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">char</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the ASCII uppercase equivalent of this character, leaving other characters unchanged.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-toAsciiLowercase-2266">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>toAsciiLowercase</code><a class="anchor-link" href="#fn-toAsciiLowercase-2266" aria-label="Link to toAsciiLowercase">#</a></h4><a class="src-link" href="src/std_core_char.html#L235-L241" title="Jump to source (L235)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">toAsciiLowercase</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">char</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the ASCII lowercase equivalent of this character, leaving other characters unchanged.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-lenUtf8-2267">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>lenUtf8</code><a class="anchor-link" href="#fn-lenUtf8-2267" aria-label="Link to lenUtf8">#</a></h4><a class="src-link" href="src/std_core_char.html#L244-L263" title="Jump to source (L244)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">lenUtf8</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the number of bytes needed to encode this character in UTF-8 (<code>1</code>, <code>2</code>, <code>3</code>, or <code>4</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-lenUtf16-2268">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>lenUtf16</code><a class="anchor-link" href="#fn-lenUtf16-2268" aria-label="Link to lenUtf16">#</a></h4><a class="src-link" href="src/std_core_char.html#L266-L267" title="Jump to source (L266)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">lenUtf16</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the number of 16-bit code units needed to encode this character in UTF-16 (<code>1</code> or <code>2</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-encodeUtf8-2269">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>encodeUtf8</code><a class="anchor-link" href="#fn-encodeUtf8-2269" aria-label="Link to encodeUtf8">#</a></h4><a class="src-link" href="src/std_core_char.html#L272-L299" title="Jump to source (L272)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">encodeUtf8</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, dst: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u8</span>)) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Encodes this character as UTF-8 into <code>dst</code> and returns the written byte count (<code>1..=4</code>).</p>
+<p>Traps if <code>dst.len() &lt; self.lenUtf8()</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-encodeUtf16-2270">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>encodeUtf16</code><a class="anchor-link" href="#fn-encodeUtf16-2270" aria-label="Link to encodeUtf16">#</a></h4><a class="src-link" href="src/std_core_char.html#L304-L317" title="Jump to source (L304)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">encodeUtf16</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, dst: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">u16</span>)) -&gt; <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Encodes this character as UTF-16 into <code>dst</code> and returns the written code unit count (<code>1</code> or <code>2</code>).</p>
+<p>Traps if <code>dst.len() &lt; self.lenUtf16()</code>.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-2271">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">char</span>: <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>, <a class="tok-type tok-link" href="std_core_cmp.trait.Eq.html">Eq</a></code> <a class="origin-pill is-trait" href="std_core_cmp.trait.PartialEq.html">trait PartialEq</a><a class="anchor-link" href="#extend-2271" aria-label="Link to trait implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Equality for <a href="#main-content"><code>char</code></a> by Unicode scalar value.</p>
+</div>
+<section class="item method-item" id="fn-eq-2272">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>eq</code><a class="anchor-link" href="#fn-eq-2272" aria-label="Link to eq">#</a></h4><a class="src-link" href="src/std_core_char.html#L322-L323" title="Jump to source (L322)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">eq</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-2271">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">char</span>: <a class="tok-type tok-link" href="std_core_cmp.trait.PartialEq.html">PartialEq</a>, <a class="tok-type tok-link" href="std_core_cmp.trait.Eq.html">Eq</a></code> <a class="origin-pill is-trait" href="std_core_cmp.trait.Eq.html">trait Eq</a><a class="anchor-link" href="#extend-2271" aria-label="Link to trait implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Equality for <a href="#main-content"><code>char</code></a> by Unicode scalar value.</p>
+</div>
+<section class="item method-item" id="fn-eq-2272">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>eq</code><a class="anchor-link" href="#fn-eq-2272" aria-label="Link to eq">#</a></h4><a class="src-link" href="src/std_core_char.html#L322-L323" title="Jump to source (L322)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">eq</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-2273">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">char</span>: <a class="tok-type tok-link" href="std_core_cmp.trait.PartialOrd.html">PartialOrd</a></code> <a class="origin-pill is-trait" href="std_core_cmp.trait.PartialOrd.html">trait PartialOrd</a><a class="anchor-link" href="#extend-2273" aria-label="Link to trait implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Ordering for <a href="#main-content"><code>char</code></a> by Unicode scalar value (<code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code>, <code>&gt;=</code> come from <a href="std_core_cmp.html"><code>std.core.cmp</code></a>).</p>
+</div>
+<section class="item method-item" id="fn-partialCmp-2274">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>partialCmp</code><a class="anchor-link" href="#fn-partialCmp-2274" aria-label="Link to partialCmp">#</a></h4><a class="src-link" href="src/std_core_char.html#L328-L335" title="Jump to source (L328)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">partialCmp</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Ordering</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-lt-2275">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>lt</code><a class="anchor-link" href="#fn-lt-2275" aria-label="Link to lt">#</a></h4><a class="src-link" href="src/std_core_char.html#L337-L338" title="Jump to source (L337)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">lt</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-le-2276">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>le</code><a class="anchor-link" href="#fn-le-2276" aria-label="Link to le">#</a></h4><a class="src-link" href="src/std_core_char.html#L340-L341" title="Jump to source (L340)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">le</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-gt-2277">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>gt</code><a class="anchor-link" href="#fn-gt-2277" aria-label="Link to gt">#</a></h4><a class="src-link" href="src/std_core_char.html#L343-L344" title="Jump to source (L343)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">gt</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-ge-2278">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>ge</code><a class="anchor-link" href="#fn-ge-2278" aria-label="Link to ge">#</a></h4><a class="src-link" href="src/std_core_char.html#L346-L347" title="Jump to source (L346)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">ge</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, other: <span class="tok-kw">in</span> <span class="tok-kw">Self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-2281">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">char</span>: <a class="tok-type tok-link" href="std_core_convert.trait.TryFrom.html">TryFrom</a>(<span class="tok-type">u32</span>)</code> <a class="origin-pill is-trait" href="std_core_convert.trait.TryFrom.html">trait TryFrom</a><a class="anchor-link" href="#extend-2281" aria-label="Link to trait implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Fallible conversion from a <code>u32</code> code point into <a href="#main-content"><code>char</code></a> (<code>code.to(char, .try)</code>).</p>
+</div>
+<section class="item method-item" id="const-Error-2282">
+  <div class="item-head"><h4><span class="kind" data-kind="const">const</span><code>Error</code><a class="anchor-link" href="#const-Error-2282" aria-label="Link to Error">#</a></h4><a class="src-link" href="src/std_core_char.html#L358" title="Jump to source (L358)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-type">Error</span> :: <a class="tok-type tok-link" href="std_core_convert.struct.RangeError.html">RangeError</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-tryFrom-2283">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tryFrom</code><a class="anchor-link" href="#fn-tryFrom-2283" aria-label="Link to tryFrom">#</a></h4><a class="src-link" href="src/std_core_char.html#L360-L366" title="Jump to source (L360)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tryFrom</span> :: <span class="tok-kw">fn</span>(code: <span class="tok-kw">move</span> <span class="tok-type">u32</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-type">char</span>, <a class="tok-type tok-link" href="std_core_convert.struct.RangeError.html">RangeError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-2632">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">char</span>: <a class="tok-type tok-link" href="std_core_default.trait.Default.html">Default</a></code> <a class="origin-pill is-trait" href="std_core_default.trait.Default.html">trait Default</a> <a class="origin-pill" href="std_core_default.html">in std.core.default</a><a class="anchor-link" href="#extend-2632" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-default-2633">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>default</code><a class="anchor-link" href="#fn-default-2633" aria-label="Link to default">#</a></h4><a class="src-link" href="src/std_core_default.html#L49-L50" title="Jump to source (L49)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">default</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">char</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-2864">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">char</span>: <a class="tok-type tok-link" href="std_core_fmt.trait.Display.html">Display</a></code> <a class="origin-pill is-trait" href="std_core_fmt.trait.Display.html">trait Display</a> <a class="origin-pill" href="std_core_fmt.html">in std.core.fmt</a><a class="anchor-link" href="#extend-2864" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-show-2865">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>show</code><a class="anchor-link" href="#fn-show-2865" aria-label="Link to show">#</a></h4><a class="src-link" href="src/std_core_fmt.html#L1491-L1521" title="Jump to source (L1491)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">show</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, w: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_dyn.struct.Dyn.html">Dyn</a>(<a class="tok-type tok-link" href="std_core_fmt.trait.Writer.html">Writer</a>), f: <a class="tok-type tok-link" href="std_core_fmt.struct.Format.html">Format</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Formats this Unicode scalar character as UTF-8 (or quoted &amp; escaped when <code>f.nested</code> is <code>true</code>).</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-6766">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">char</span>: <a class="tok-type tok-link" href="std_hash.trait.Hash.html">Hash</a></code> <a class="origin-pill is-trait" href="std_hash.trait.Hash.html">trait Hash</a> <a class="origin-pill" href="std_hash.html">in std.hash</a><a class="anchor-link" href="#extend-6766" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-hash-6767">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>hash</code><a class="anchor-link" href="#fn-hash-6767" aria-label="Link to hash">#</a></h4><a class="src-link" href="src/std_hash.html#L80-L81" title="Jump to source (L80)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">hash</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, state: <span class="tok-kw">inout</span> some <a class="tok-type tok-link" href="std_hash.trait.Hasher.html">Hasher</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

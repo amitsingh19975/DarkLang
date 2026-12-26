@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.gfx.platform.apple.renderer.MetalRenderer — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_gfx_platform_apple_renderer.html">gfx.platform.apple.renderer</a><span class="crumb-sep">/</span><span class="crumb-current">MetalRenderer</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_gfx_platform_apple_renderer.html">← std.gfx.platform.apple.renderer</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>MetalRenderer</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">20</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-device"><span class="nav-link-name">device</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-queue"><span class="nav-link-name">queue</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-quadPipeline"><span class="nav-link-name">quadPipeline</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-blurPipeline"><span class="nav-link-name">blurPipeline</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-copyPipeline"><span class="nav-link-name">copyPipeline</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-layer"><span class="nav-link-name">layer</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-width"><span class="nav-link-name">width</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-height"><span class="nav-link-name">height</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-target"><span class="nav-link-name">target</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-raw"><span class="nav-link-name">raw</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-blurA"><span class="nav-link-name">blurA</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-blurB"><span class="nav-link-name">blurB</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-glyphTexture"><span class="nav-link-name">glyphTexture</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-maskTexture"><span class="nav-link-name">maskTexture</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-masks"><span class="nav-link-name">masks</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-maskX"><span class="nav-link-name">maskX</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-maskY"><span class="nav-link-name">maskY</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-maskRow"><span class="nav-link-name">maskRow</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-images"><span class="nav-link-name">images</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-lastCommands"><span class="nav-link-name">lastCommands</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">7</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-6256"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-attachToAppKitView-6257"><span class="nav-link-name">attachToAppKitView</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-resizeLayer-6258"><span class="nav-link-name">resizeLayer</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-draw-6269"><span class="nav-link-name">draw</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-present-6275"><span class="nav-link-name">present</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-readPixels-6276"><span class="nav-link-name">readPixels</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-wait-6277"><span class="nav-link-name">wait</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">1</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-6278"><span class="nav-link-name">FrameRenderer</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_gfx_platform_apple_renderer.html">std.gfx.platform.apple.renderer</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>MetalRenderer</code></h1><a class="src-link" href="src/std_gfx_platform_apple_renderer.html#L427-L448" title="Jump to source (L427)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">MetalRenderer</span> :: <span class="tok-kw">struct</span> {
+    device: mtl.<span class="tok-type">MTLDevice</span>,
+    queue: mtl.<span class="tok-type">MTLCommandQueue</span>,
+    quadPipeline: mtl.<span class="tok-type">MTLRenderPipelineState</span>,
+    blurPipeline: mtl.<span class="tok-type">MTLRenderPipelineState</span>,
+    copyPipeline: mtl.<span class="tok-type">MTLRenderPipelineState</span>,
+    layer: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(mtl.<span class="tok-type">CAMetalLayer</span>),
+    width: <span class="tok-type">u32</span>,
+    height: <span class="tok-type">u32</span>,
+    target: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(mtl.<span class="tok-type">MTLTexture</span>),
+    raw: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(mtl.<span class="tok-type">MTLTexture</span>),
+    blurA: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(mtl.<span class="tok-type">MTLTexture</span>),
+    blurB: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(mtl.<span class="tok-type">MTLTexture</span>),
+    glyphTexture: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(mtl.<span class="tok-type">MTLTexture</span>),
+    maskTexture: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(mtl.<span class="tok-type">MTLTexture</span>),
+    masks: <a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<span class="tok-type">u64</span>, <span class="tok-type">MaskSlot</span>),
+    maskX: <span class="tok-type">u32</span>,
+    maskY: <span class="tok-type">u32</span>,
+    maskRow: <span class="tok-type">u32</span>,
+    images: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(mtl.<span class="tok-type">MTLTexture</span>),
+    lastCommands: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(mtl.<span class="tok-type">MTLCommandBuffer</span>),
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>GPU implementation of the display list, drawing into an offscreen linear-light texture that is presented to a <code>CAMetalLayer</code> or read back.</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th></tr></thead><tbody>
+    <tr id="field-device"><td class="col-name"><code>device</code></td><td class="col-type"><code>mtl.<span class="tok-type">MTLDevice</span></code></td></tr>
+    <tr id="field-queue"><td class="col-name"><code>queue</code></td><td class="col-type"><code>mtl.<span class="tok-type">MTLCommandQueue</span></code></td></tr>
+    <tr id="field-quadPipeline"><td class="col-name"><code>quadPipeline</code></td><td class="col-type"><code>mtl.<span class="tok-type">MTLRenderPipelineState</span></code></td></tr>
+    <tr id="field-blurPipeline"><td class="col-name"><code>blurPipeline</code></td><td class="col-type"><code>mtl.<span class="tok-type">MTLRenderPipelineState</span></code></td></tr>
+    <tr id="field-copyPipeline"><td class="col-name"><code>copyPipeline</code></td><td class="col-type"><code>mtl.<span class="tok-type">MTLRenderPipelineState</span></code></td></tr>
+    <tr id="field-layer"><td class="col-name"><code>layer</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(mtl.<span class="tok-type">CAMetalLayer</span>)</code></td></tr>
+    <tr id="field-width"><td class="col-name"><code>width</code></td><td class="col-type"><code><span class="tok-type">u32</span></code></td></tr>
+    <tr id="field-height"><td class="col-name"><code>height</code></td><td class="col-type"><code><span class="tok-type">u32</span></code></td></tr>
+    <tr id="field-target"><td class="col-name"><code>target</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(mtl.<span class="tok-type">MTLTexture</span>)</code></td></tr>
+    <tr id="field-raw"><td class="col-name"><code>raw</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(mtl.<span class="tok-type">MTLTexture</span>)</code></td></tr>
+    <tr id="field-blurA"><td class="col-name"><code>blurA</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(mtl.<span class="tok-type">MTLTexture</span>)</code></td></tr>
+    <tr id="field-blurB"><td class="col-name"><code>blurB</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(mtl.<span class="tok-type">MTLTexture</span>)</code></td></tr>
+    <tr id="field-glyphTexture"><td class="col-name"><code>glyphTexture</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(mtl.<span class="tok-type">MTLTexture</span>)</code></td></tr>
+    <tr id="field-maskTexture"><td class="col-name"><code>maskTexture</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(mtl.<span class="tok-type">MTLTexture</span>)</code></td></tr>
+    <tr id="field-masks"><td class="col-name"><code>masks</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_dict.struct.Dict.html">Dict</a>(<span class="tok-type">u64</span>, <span class="tok-type">MaskSlot</span>)</code></td></tr>
+    <tr id="field-maskX"><td class="col-name"><code>maskX</code></td><td class="col-type"><code><span class="tok-type">u32</span></code></td></tr>
+    <tr id="field-maskY"><td class="col-name"><code>maskY</code></td><td class="col-type"><code><span class="tok-type">u32</span></code></td></tr>
+    <tr id="field-maskRow"><td class="col-name"><code>maskRow</code></td><td class="col-type"><code><span class="tok-type">u32</span></code></td></tr>
+    <tr id="field-images"><td class="col-name"><code>images</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(mtl.<span class="tok-type">MTLTexture</span>)</code></td></tr>
+    <tr id="field-lastCommands"><td class="col-name"><code>lastCommands</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(mtl.<span class="tok-type">MTLCommandBuffer</span>)</code></td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-6255">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">MetalRenderer</span></code><a class="anchor-link" href="#extend-6255" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-new-6256">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-6256" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_gfx_platform_apple_renderer.html#L509-L564" title="Jump to source (L509)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span> ! <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Opens the default GPU and compiles the shaders.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-attachToAppKitView-6257">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>attachToAppKitView</code><a class="anchor-link" href="#fn-attachToAppKitView-6257" aria-label="Link to attachToAppKitView">#</a></h4><a class="src-link" href="src/std_gfx_platform_apple_renderer.html#L567-L579" title="Jump to source (L567)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">attachToAppKitView</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    nsViewPtr: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>),
+    width: <span class="tok-type">u32</span>,
+    height: <span class="tok-type">u32</span>,
+    scaleFactor: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Puts a <code>CAMetalLayer</code> on an AppKit <code>NSView*</code> for <code>present</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-resizeLayer-6258">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>resizeLayer</code><a class="anchor-link" href="#fn-resizeLayer-6258" aria-label="Link to resizeLayer">#</a></h4><a class="src-link" href="src/std_gfx_platform_apple_renderer.html#L582-L592" title="Jump to source (L582)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">resizeLayer</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, width: <span class="tok-type">u32</span>, height: <span class="tok-type">u32</span>, scaleFactor: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Updates the layer after a window resize; sizes are logical points.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-draw-6269">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>draw</code><a class="anchor-link" href="#fn-draw-6269" aria-label="Link to draw">#</a></h4><a class="src-link" href="src/std_gfx_platform_apple_renderer.html#L1171-L1237" title="Jump to source (L1171)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">draw</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    <span class="tok-kw">in</span> list: <a class="tok-type tok-link" href="std_gfx_display_list.struct.DisplayList.html">DisplayList</a>,
+    width: <span class="tok-type">u32</span>,
+    height: <span class="tok-type">u32</span>,
+    clear: <span class="tok-type">Color</span>,
+    textBackend: <span class="tok-kw">inout</span> some <a class="tok-type tok-link" href="std_gfx_text.trait.TextBackend.html">TextBackend</a>,
+    atlas: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_gfx_text.struct.GlyphAtlas.html">GlyphAtlas</a>,
+    <span class="tok-kw">in</span> images: <a class="tok-type tok-link" href="std_gfx_image.struct.ImageStore.html">ImageStore</a>,
+) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Draws <code>list</code> into the offscreen target of <code>width × height</code> pixels.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-present-6275">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>present</code><a class="anchor-link" href="#fn-present-6275" aria-label="Link to present">#</a></h4><a class="src-link" href="src/std_gfx_platform_apple_renderer.html#L1388-L1407" title="Jump to source (L1388)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">present</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Shows the last <code>draw</code> in the attached layer.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-readPixels-6276">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>readPixels</code><a class="anchor-link" href="#fn-readPixels-6276" aria-label="Link to readPixels">#</a></h4><a class="src-link" href="src/std_gfx_platform_apple_renderer.html#L1410-L1441" title="Jump to source (L1410)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">readPixels</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_gfx_color.struct.Rgba8.html">Rgba8</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Reads the last <code>draw</code> back as sRGB pixels, for screenshots and tests. Waits for the GPU.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-wait-6277">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>wait</code><a class="anchor-link" href="#fn-wait-6277" aria-label="Link to wait">#</a></h4><a class="src-link" href="src/std_gfx_platform_apple_renderer.html#L1444-L1448" title="Jump to source (L1444)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">wait</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Blocks until the GPU has finished the last frame.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-6278">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">MetalRenderer</span>: <a class="tok-type tok-link" href="std_gfx_backend.trait.FrameRenderer.html">FrameRenderer</a></code> <a class="origin-pill is-trait" href="std_gfx_backend.trait.FrameRenderer.html">trait FrameRenderer</a><a class="anchor-link" href="#extend-6278" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-renderFrame-6279">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>renderFrame</code><a class="anchor-link" href="#fn-renderFrame-6279" aria-label="Link to renderFrame">#</a></h4><a class="src-link" href="src/std_gfx_platform_apple_renderer.html#L1452-L1463" title="Jump to source (L1452)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">renderFrame</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    <span class="tok-kw">in</span> list: <a class="tok-type tok-link" href="std_gfx_display_list.struct.DisplayList.html">DisplayList</a>,
+    width: <span class="tok-type">u32</span>,
+    height: <span class="tok-type">u32</span>,
+    clear: <span class="tok-type">Color</span>,
+    textBackend: <span class="tok-kw">inout</span> some <a class="tok-type tok-link" href="std_gfx_text.trait.TextBackend.html">TextBackend</a>,
+    atlas: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_gfx_text.struct.GlyphAtlas.html">GlyphAtlas</a>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

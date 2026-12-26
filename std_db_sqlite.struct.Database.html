@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.db.sqlite.Database — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_db_sqlite.html">db.sqlite</a><span class="crumb-sep">/</span><span class="crumb-current">Database</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_db_sqlite.html">← std.db.sqlite</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Database</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">15</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-open-5548"><span class="nav-link-name">open</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-openInMemory-5549"><span class="nav-link-name">openInMemory</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-exec-5550"><span class="nav-link-name">exec</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-prepare-5551"><span class="nav-link-name">prepare</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-onChange-5552"><span class="nav-link-name">onChange</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-onTableChange-5553"><span class="nav-link-name">onTableChange</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-unsubscribe-5554"><span class="nav-link-name">unsubscribe</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-notifyChange-5555"><span class="nav-link-name">notifyChange</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-begin-5557"><span class="nav-link-name">begin</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-commit-5558"><span class="nav-link-name">commit</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-rollback-5559"><span class="nav-link-name">rollback</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-transaction-5560"><span class="nav-link-name">transaction</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-lastInsertRowId-5561"><span class="nav-link-name">lastInsertRowId</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-changes-5562"><span class="nav-link-name">changes</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-close-5563"><span class="nav-link-name">close</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Functions (UCS)</span><span class="nav-group-count">9</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-migrate-5416"><span class="nav-link-name">migrate</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-insert-5417"><span class="nav-link-name">insert</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-upsert-5418"><span class="nav-link-name">upsert</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-all-5420"><span class="nav-link-name">all</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-findById-5421"><span class="nav-link-name">findById</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-whereEq-5422"><span class="nav-link-name">whereEq</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-deleteById-5423"><span class="nav-link-name">deleteById</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-count-5424"><span class="nav-link-name">count</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-useDbWatch-10481"><span class="nav-link-name">useDbWatch</span><span class="nav-link-count">ucs</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.db.sqlite</span><span class="nav-group-count">8</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_db_sqlite.enum.DbError.html"><span class="nav-link-name">DbError</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_db_sqlite.enum.StepResult.html"><span class="nav-link-name">StepResult</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_db_sqlite.struct.Row.html"><span class="nav-link-name">Row</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_db_sqlite.struct.Stmt.html"><span class="nav-link-name">Stmt</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_db_sqlite.enum.DbOp.html"><span class="nav-link-name">DbOp</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_db_sqlite.struct.DbEvent.html"><span class="nav-link-name">DbEvent</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_db_sqlite.struct.ListenerId.html"><span class="nav-link-name">ListenerId</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_db_sqlite.struct.Database.html"><span class="nav-link-name">Database</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_db_sqlite.html">std.db.sqlite</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Database</code></h1><a class="src-link" href="src/std_db_sqlite.html#L621-L632" title="Jump to source (L621)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Database</span> :: <span class="tok-kw">struct</span> { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Handle to an open SQLite3 database connection with transaction-aware change notifications.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-5547">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Database</span></code><a class="anchor-link" href="#extend-5547" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-open-5548">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>open</code><a class="anchor-link" href="#fn-open-5548" aria-label="Link to open">#</a></h4><a class="src-link" href="src/std_db_sqlite.html#L636-L647" title="Jump to source (L636)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">open</span> :: <span class="tok-kw">fn</span>(path: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-kw">Self</span>, <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Opens (or creates) a SQLite database at <code>path</code> with WAL mode and foreign keys enabled.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-openInMemory-5549">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>openInMemory</code><a class="anchor-link" href="#fn-openInMemory-5549" aria-label="Link to openInMemory">#</a></h4><a class="src-link" href="src/std_db_sqlite.html#L650" title="Jump to source (L650)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">openInMemory</span> :: <span class="tok-kw">fn</span>() -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-kw">Self</span>, <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Opens an ephemeral in-memory SQLite database (<code>&quot;:memory:&quot;</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-exec-5550">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>exec</code><a class="anchor-link" href="#fn-exec-5550" aria-label="Link to exec">#</a></h4><a class="src-link" href="src/std_db_sqlite.html#L653-L660" title="Jump to source (L653)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">exec</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, sql: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Executes one or more semicolon-separated SQL statements with no result rows.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-prepare-5551">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>prepare</code><a class="anchor-link" href="#fn-prepare-5551" aria-label="Link to prepare">#</a></h4><a class="src-link" href="src/std_db_sqlite.html#L663-L671" title="Jump to source (L663)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">prepare</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>, sql: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_db_sqlite.struct.Stmt.html">Stmt</a>, <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Prepares a parameterized SQL statement.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-onChange-5552">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>onChange</code><a class="anchor-link" href="#fn-onChange-5552" aria-label="Link to onChange">#</a></h4><a class="src-link" href="src/std_db_sqlite.html#L675-L685" title="Jump to source (L675)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">onChange</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, <span class="tok-kw">move</span> callback: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.DbEvent.html">DbEvent</a>)) -&gt; <a class="tok-type tok-link" href="std_db_sqlite.struct.ListenerId.html">ListenerId</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Registers a listener invoked whenever a table is mutated (<code>insert</code>, <code>upsert</code>, <code>deleteById</code>, <code>migrate</code>). Mutations inside a transaction are buffered and delivered only after <code>commit()</code> succeeds.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-onTableChange-5553">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>onTableChange</code><a class="anchor-link" href="#fn-onTableChange-5553" aria-label="Link to onTableChange">#</a></h4><a class="src-link" href="src/std_db_sqlite.html#L688-L698" title="Jump to source (L688)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">onTableChange</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    tableName: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    <span class="tok-kw">move</span> callback: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <a class="tok-type tok-link" href="std_db_sqlite.struct.DbEvent.html">DbEvent</a>),
+) -&gt; <a class="tok-type tok-link" href="std_db_sqlite.struct.ListenerId.html">ListenerId</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Registers a listener filtered to a single SQL table name.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-unsubscribe-5554">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>unsubscribe</code><a class="anchor-link" href="#fn-unsubscribe-5554" aria-label="Link to unsubscribe">#</a></h4><a class="src-link" href="src/std_db_sqlite.html#L701-L707" title="Jump to source (L701)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">unsubscribe</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, id: <a class="tok-type tok-link" href="std_db_sqlite.struct.ListenerId.html">ListenerId</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Unregisters a previously registered listener.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-notifyChange-5555">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>notifyChange</code><a class="anchor-link" href="#fn-notifyChange-5555" aria-label="Link to notifyChange">#</a></h4><a class="src-link" href="src/std_db_sqlite.html#L710-L717" title="Jump to source (L710)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">notifyChange</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, tableName: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, op: <a class="tok-type tok-link" href="std_db_sqlite.enum.DbOp.html">DbOp</a>, rowId: <span class="tok-type">i64</span> = <span class="tok-num">0i64</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Emits a <a href="std_db_sqlite.struct.DbEvent.html"><code>DbEvent</code></a> immediately, or buffers it until <code>commit()</code> if inside a transaction.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-begin-5557">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>begin</code><a class="anchor-link" href="#fn-begin-5557" aria-label="Link to begin">#</a></h4><a class="src-link" href="src/std_db_sqlite.html#L731-L735" title="Jump to source (L731)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">begin</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Begins an explicit transaction (buffers change events until <code>commit()</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-commit-5558">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>commit</code><a class="anchor-link" href="#fn-commit-5558" aria-label="Link to commit">#</a></h4><a class="src-link" href="src/std_db_sqlite.html#L738-L746" title="Jump to source (L738)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">commit</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Commits the current transaction and flushes all buffered change notifications.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-rollback-5559">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>rollback</code><a class="anchor-link" href="#fn-rollback-5559" aria-label="Link to rollback">#</a></h4><a class="src-link" href="src/std_db_sqlite.html#L749-L754" title="Jump to source (L749)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">rollback</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Rolls back the current transaction and discards all buffered change notifications.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-transaction-5560">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>transaction</code><a class="anchor-link" href="#fn-transaction-5560" aria-label="Link to transaction">#</a></h4><a class="src-link" href="src/std_db_sqlite.html#L757-L773" title="Jump to source (L757)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">transaction</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-type">Database</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-type">$R</span>, <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>),
+) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-type">R</span>, <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Runs <code>body</code> inside a SQLite transaction, committing on <code>.ok</code> and rolling back on <code>.err</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-lastInsertRowId-5561">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>lastInsertRowId</code><a class="anchor-link" href="#fn-lastInsertRowId-5561" aria-label="Link to lastInsertRowId">#</a></h4><a class="src-link" href="src/std_db_sqlite.html#L776-L779" title="Jump to source (L776)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">lastInsertRowId</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-type">i64</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the rowid of the most recent successful <code>INSERT</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-changes-5562">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>changes</code><a class="anchor-link" href="#fn-changes-5562" aria-label="Link to changes">#</a></h4><a class="src-link" href="src/std_db_sqlite.html#L782-L785" title="Jump to source (L782)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">changes</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">in</span> <span class="tok-kw">self</span>) -&gt; <span class="tok-type">i64</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the number of rows modified by the most recent <code>INSERT</code>/<code>UPDATE</code>/<code>DELETE</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-close-5563">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>close</code><a class="anchor-link" href="#fn-close-5563" aria-label="Link to close">#</a></h4><a class="src-link" href="src/std_db_sqlite.html#L788-L793" title="Jump to source (L788)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">close</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Closes the database connection.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="ucs-functions">Functions (Universal Call &amp; Related)</div>
+<div class="ext-block ucs-block">
+<section class="item method-item ucs-item" id="ucs-fn-migrate-5416">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>migrate</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_db_orm.html#fn-migrate-5416">std.db.orm</a><a class="anchor-link" href="#ucs-fn-migrate-5416" aria-label="Link to migrate">#</a></h4><a class="src-link" href="src/std_db_orm.html#L310-L393" title="Jump to source (L310)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">migrate</span> :: <span class="tok-kw">fn</span>(db: <span class="tok-kw">inout</span> <span class="tok-type">Database</span>, <span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Creates the table for <code>T</code> if missing, auto-adds any new columns via <code>ALTER TABLE ADD COLUMN</code>, and creates indexes for <code>#[db.col(index = true)]</code> fields.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-insert-5417">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>insert</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_db_orm.html#fn-insert-5417">std.db.orm</a><a class="anchor-link" href="#ucs-fn-insert-5417" aria-label="Link to insert">#</a></h4><a class="src-link" href="src/std_db_orm.html#L396-L397" title="Jump to source (L396)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">insert</span> :: <span class="tok-kw">fn</span>(db: <span class="tok-kw">inout</span> <span class="tok-type">Database</span>, <span class="tok-kw">in</span> record: <span class="tok-type">$T</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-type">i64</span>, <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Inserts <code>record</code> into its table and returns the SQLite <code>last_insert_rowid()</code>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-upsert-5418">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>upsert</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_db_orm.html#fn-upsert-5418">std.db.orm</a><a class="anchor-link" href="#ucs-fn-upsert-5418" aria-label="Link to upsert">#</a></h4><a class="src-link" href="src/std_db_orm.html#L400-L403" title="Jump to source (L400)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">upsert</span> :: <span class="tok-kw">fn</span>(db: <span class="tok-kw">inout</span> <span class="tok-type">Database</span>, <span class="tok-kw">in</span> record: <span class="tok-type">$T</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>((), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Inserts or replaces <code>record</code> (<code>INSERT OR REPLACE INTO ...</code>).</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-all-5420">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>all</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_db_orm.html#fn-all-5420">std.db.orm</a><a class="anchor-link" href="#ucs-fn-all-5420" aria-label="Link to all">#</a></h4><a class="src-link" href="src/std_db_orm.html#L468-L481" title="Jump to source (L468)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">all</span> :: <span class="tok-kw">fn</span>(db: <span class="tok-kw">in</span> <span class="tok-type">Database</span>, <span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">T</span>), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Selects all rows from the table for <code>T</code>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-findById-5421">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>findById</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_db_orm.html#fn-findById-5421">std.db.orm</a><a class="anchor-link" href="#ucs-fn-findById-5421" aria-label="Link to findById">#</a></h4><a class="src-link" href="src/std_db_orm.html#L484-L522" title="Jump to source (L484)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">findById</span> :: <span class="tok-kw">fn</span>(
+    db: <span class="tok-kw">in</span> <span class="tok-type">Database</span>,
+    <span class="tok-type">$T</span>: <span class="tok-kw">type</span>,
+    <span class="tok-kw">in</span> id: <span class="tok-type">$K</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">T</span>), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_db_orm.trait.SqlField.html">SqlField</a>(<span class="tok-type">K</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Looks up a single row by its <code>#[db.col(pk = true)]</code> primary key column.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-whereEq-5422">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>whereEq</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_db_orm.html#fn-whereEq-5422">std.db.orm</a><a class="anchor-link" href="#ucs-fn-whereEq-5422" aria-label="Link to whereEq">#</a></h4><a class="src-link" href="src/std_db_orm.html#L525-L542" title="Jump to source (L525)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">whereEq</span> :: <span class="tok-kw">fn</span>(
+    db: <span class="tok-kw">in</span> <span class="tok-type">Database</span>,
+    <span class="tok-type">$T</span>: <span class="tok-kw">type</span>,
+    column: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    <span class="tok-kw">in</span> val: <span class="tok-type">$V</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">T</span>), <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_db_orm.trait.SqlField.html">SqlField</a>(<span class="tok-type">V</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Selects all rows of <code>T</code> where <code>column = val</code>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-deleteById-5423">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>deleteById</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_db_orm.html#fn-deleteById-5423">std.db.orm</a><a class="anchor-link" href="#ucs-fn-deleteById-5423" aria-label="Link to deleteById">#</a></h4><a class="src-link" href="src/std_db_orm.html#L545-L573" title="Jump to source (L545)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">deleteById</span> :: <span class="tok-kw">fn</span>(
+    db: <span class="tok-kw">inout</span> <span class="tok-type">Database</span>,
+    <span class="tok-type">$T</span>: <span class="tok-kw">type</span>,
+    <span class="tok-kw">in</span> id: <span class="tok-type">$K</span>,
+) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-type">i64</span>, <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>) <span class="tok-kw">where</span> <a class="tok-type tok-link" href="std_db_orm.trait.SqlField.html">SqlField</a>(<span class="tok-type">K</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Deletes the row of <code>T</code> matching its <code>#[db.col(pk = true)]</code> primary key and returns rows deleted.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-count-5424">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>count</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_db_orm.html#fn-count-5424">std.db.orm</a><a class="anchor-link" href="#ucs-fn-count-5424" aria-label="Link to count">#</a></h4><a class="src-link" href="src/std_db_orm.html#L576-L589" title="Jump to source (L576)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">count</span> :: <span class="tok-kw">fn</span>(db: <span class="tok-kw">in</span> <span class="tok-type">Database</span>, <span class="tok-type">$T</span>: <span class="tok-kw">type</span>) -&gt; <a class="tok-type tok-link" href="std_core_result.enum.Result.html">Result</a>(<span class="tok-type">i64</span>, <a class="tok-type tok-link" href="std_db_sqlite.enum.DbError.html">DbError</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the total number of rows in the table for <code>T</code>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-useDbWatch-10481">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>useDbWatch</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_ui_storage.html#fn-useDbWatch-10481">std.ui.storage</a><a class="anchor-link" href="#ucs-fn-useDbWatch-10481" aria-label="Link to useDbWatch">#</a></h4><a class="src-link" href="src/std_ui_storage.html#L55-L73" title="Jump to source (L55)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">useDbWatch</span> :: <span class="tok-kw">fn</span>(
+    db: <span class="tok-kw">inout</span> <span class="tok-type">Database</span>,
+    tableName: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+    key: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a> = <span class="tok-str">&quot;&quot;</span>,
+) -&gt; <a class="tok-type tok-link" href="std_ui_state.struct.State.html">State</a>(<span class="tok-type">u64</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Bumps a reactive <code>State(u64)</code> revision counter whenever <code>db</code> emits a change event (filtered to <code>tableName</code>, or all tables when <code>tableName</code> is empty) so views automatically recompose.</p>
+  </div>
+</section>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

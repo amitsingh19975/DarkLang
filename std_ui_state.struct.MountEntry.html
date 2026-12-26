@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.ui.state.MountEntry — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_ui_state.html">ui.state</a><span class="crumb-sep">/</span><span class="crumb-current">MountEntry</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_ui_state.html">← std.ui.state</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>MountEntry</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">5</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-id"><span class="nav-link-name">id</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-lastSeenFrame"><span class="nav-link-name">lastSeenFrame</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-depHash"><span class="nav-link-name">depHash</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-hasDep"><span class="nav-link-name">hasDep</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-alive"><span class="nav-link-name">alive</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.ui.state</span><span class="nav-group-count">28</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_ui_state.enum.AppPhase.html"><span class="nav-link-name">AppPhase</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.enum.AppLifecycleEvent.html"><span class="nav-link-name">AppLifecycleEvent</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.enum.RenderTarget.html"><span class="nav-link-name">RenderTarget</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.DetachedPanelSpec.html"><span class="nav-link-name">DetachedPanelSpec</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.UiCallback.html"><span class="nav-link-name">UiCallback</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.UiDispatcher.html"><span class="nav-link-name">UiDispatcher</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_ui_state.struct.MountEntry.html"><span class="nav-link-name">MountEntry</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.Signal.html"><span class="nav-link-name">Signal</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.State.html"><span class="nav-link-name">State</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.enum.ScrollMode.html"><span class="nav-link-name">ScrollMode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.ScrollMotion.html"><span class="nav-link-name">ScrollMotion</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.ModalEntry.html"><span class="nav-link-name">ModalEntry</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.TextPointer.html"><span class="nav-link-name">TextPointer</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.struct.UiSession.html"><span class="nav-link-name">UiSession</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-activeSession-10444"><span class="nav-link-name">activeSession</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-activeTheme-10445"><span class="nav-link-name">activeTheme</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-safeAreaInsets-10446"><span class="nav-link-name">safeAreaInsets</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-markDirty-10447"><span class="nav-link-name">markDirty</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-announce-10448"><span class="nav-link-name">announce</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-withSession-10449"><span class="nav-link-name">withSession</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-withTheme-10450"><span class="nav-link-name">withTheme</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-withAnimations-10451"><span class="nav-link-name">withAnimations</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-withAnimationsDisabled-10452"><span class="nav-link-name">withAnimationsDisabled</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-withGlass-10453"><span class="nav-link-name">withGlass</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-withGlassDisabled-10454"><span class="nav-link-name">withGlassDisabled</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-withViewport-10455"><span class="nav-link-name">withViewport</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-contentBottomInset-10456"><span class="nav-link-name">contentBottomInset</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_state.html#fn-withContentInset-10457"><span class="nav-link-name">withContentInset</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_ui_state.html">std.ui.state</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>MountEntry</code></h1><a class="src-link" href="src/std_ui_state.html#L227-L233" title="Jump to source (L227)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">MountEntry</span> :: <span class="tok-kw">struct</span> {
+    id: <a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a>,
+    lastSeenFrame: <span class="tok-type">u64</span> = <span class="tok-num">0u64</span>,
+    depHash: <span class="tok-type">u64</span> = <span class="tok-num">0u64</span>,
+    hasDep: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">false</span>,
+    alive: <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a> = <span class="tok-kw">true</span>,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Per-view lifecycle entry tracked by <a href="std_ui_state.struct.UiSession.html"><code>UiSession</code></a> for automatic <code>onUnmount</code> cleanup and background task cancellation when a view leaves the tree.</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th></tr></thead><tbody>
+    <tr id="field-id"><td class="col-name"><code>id</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_ui_a11y.struct.UiId.html">UiId</a></code></td></tr>
+    <tr id="field-lastSeenFrame"><td class="col-name"><code>lastSeenFrame</code></td><td class="col-type"><code><span class="tok-type">u64</span></code></td></tr>
+    <tr id="field-depHash"><td class="col-name"><code>depHash</code></td><td class="col-type"><code><span class="tok-type">u64</span></code></td></tr>
+    <tr id="field-hasDep"><td class="col-name"><code>hasDep</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td></tr>
+    <tr id="field-alive"><td class="col-name"><code>alive</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></td></tr>
+  </tbody></table></div>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

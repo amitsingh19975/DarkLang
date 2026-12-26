@@ -1,0 +1,630 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.dyn.Dyn — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_core_dyn.html">core.dyn</a><span class="crumb-sep">/</span><span class="crumb-current">Dyn</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_core_dyn.html">← std.core.dyn</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Dyn</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">17</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-alloc-490"><span class="nav-link-name">alloc</span><span class="nav-link-count">allocator</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-alloc-491"><span class="nav-link-name">alloc</span><span class="nav-link-count">allocator</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-alloc-492"><span class="nav-link-name">alloc</span><span class="nav-link-count">allocator</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-alloc-493"><span class="nav-link-name">alloc</span><span class="nav-link-count">allocator</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-new-494"><span class="nav-link-name">new</span><span class="nav-link-count">allocator</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-free-495"><span class="nav-link-name">free</span><span class="nav-link-count">allocator</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-free-496"><span class="nav-link-name">free</span><span class="nav-link-count">allocator</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-free-497"><span class="nav-link-name">free</span><span class="nav-link-count">allocator</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-create-498"><span class="nav-link-name">create</span><span class="nav-link-count">allocator</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-destroy-499"><span class="nav-link-name">destroy</span><span class="nav-link-count">allocator</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-allocSlice-500"><span class="nav-link-name">allocSlice</span><span class="nav-link-count">allocator</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-freeSlice-501"><span class="nav-link-name">freeSlice</span><span class="nav-link-count">allocator</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-resizeByCopy-502"><span class="nav-link-name">resizeByCopy</span><span class="nav-link-count">allocator</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-child-551"><span class="nav-link-name">child</span><span class="nav-link-count">allocator</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-print-2799"><span class="nav-link-name">print</span><span class="nav-link-count">fmt</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-writeStr-2800"><span class="nav-link-name">writeStr</span><span class="nav-link-count">fmt</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-writeByte-2801"><span class="nav-link-name">writeByte</span><span class="nav-link-count">fmt</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Trait Impls</span><span class="nav-group-count">4</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#extend-67"><span class="nav-link-name">FromDyn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-67"><span class="nav-link-name">DynDispatch</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-73"><span class="nav-link-name">Display</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#extend-2708"><span class="nav-link-name">Display</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Functions (UCS)</span><span class="nav-group-count">16</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-tempAllocator-691"><span class="nav-link-name">tempAllocator</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-writeRepeated-2802"><span class="nav-link-name">writeRepeated</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-writeStyled-9193"><span class="nav-link-name">writeStyled</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-writeStyledRepeat-9194"><span class="nav-link-name">writeStyledRepeat</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-drawBox-9206"><span class="nav-link-name">drawBox</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-drawRule-9207"><span class="nav-link-name">drawRule</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-drawBadge-9208"><span class="nav-link-name">drawBadge</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-clearLine-9209"><span class="nav-link-name">clearLine</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-hideCursor-9210"><span class="nav-link-name">hideCursor</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-showCursor-9211"><span class="nav-link-name">showCursor</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-enterAltScreen-9212"><span class="nav-link-name">enterAltScreen</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-leaveAltScreen-9213"><span class="nav-link-name">leaveAltScreen</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-clearScreen-9214"><span class="nav-link-name">clearScreen</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-moveHome-9215"><span class="nav-link-name">moveHome</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-moveUp-9216"><span class="nav-link-name">moveUp</span><span class="nav-link-count">ucs</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#ucs-fn-moveDown-9217"><span class="nav-link-name">moveDown</span><span class="nav-link-count">ucs</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.core.dyn</span><span class="nav-group-count">6</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_core_dyn.struct.VTable.html"><span class="nav-link-name">VTable</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_dyn.struct.Witness.html"><span class="nav-link-name">Witness</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_dyn.trait.FromDyn.html"><span class="nav-link-name">FromDyn</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_core_dyn.trait.FromDynOwned.html"><span class="nav-link-name">FromDynOwned</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link" href="std_core_dyn.trait.DynDispatch.html"><span class="nav-link-name">DynDispatch</span><span class="nav-link-count">trait</span></a></li>
+    <li><a class="nav-link is-current" href="std_core_dyn.struct.Dyn.html"><span class="nav-link-name">Dyn</span><span class="nav-link-count">struct</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_core_dyn.html">std.core.dyn</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Dyn</code></h1><a class="src-link" href="src/std_core_dyn.html#L115-L121" title="Jump to source (L115)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Dyn</span> :: <span class="tok-kw">struct</span>(<span class="tok-type">$Tr</span>: <span class="tok-kw">type</span>) { <span class="tok-cmt">/* internal */</span> }</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Default two-word borrowed fat pointer (<code>{ data, vtable }</code>) for dynamic dispatch over trait <code>Tr</code>.</p>
+<p>Zero heap allocation; <code>in Dyn(Tr)</code> allows read-only methods and <code>inout Dyn(Tr)</code> allows mutating methods.</p>
+<h3 class="sub-heading">Examples</h3>
+<div class="code-wrap"><pre><code class="lang-dark"><span class="tok-kw">use</span> std.core.dyn.{ <span class="tok-type">Dyn</span> }
+
+<span class="tok-type">Shape</span> :: <span class="tok-kw">trait</span> { <span class="tok-fn">area</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">i32</span> }
+<span class="tok-type">Rect</span>  :: <span class="tok-kw">struct</span> { w: <span class="tok-type">i32</span>, h: <span class="tok-type">i32</span> }
+<span class="tok-kw">extend</span> <a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>: <span class="tok-type">Shape</span> { <span class="tok-fn">area</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-type">i32</span> = <span class="tok-kw">self</span>.w * <span class="tok-kw">self</span>.h }
+<span class="tok-fn">measure</span> :: <span class="tok-kw">fn</span>(s: <span class="tok-type">Dyn</span>(<span class="tok-type">Shape</span>)) -&gt; <span class="tok-type">i32</span> = s.area()
+assert(measure(<a class="tok-type tok-link" href="std_core_geom_rect.struct.Rect.html">Rect</a>.{ w = <span class="tok-num">3</span>, h = <span class="tok-num">4</span> }) == <span class="tok-num">12</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-489">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Dyn</span>(<a class="tok-type tok-link" href="std_allocator.trait.Allocator.html">Allocator</a>)</code> <a class="origin-pill" href="std_allocator.html">from std.allocator</a><a class="anchor-link" href="#extend-489" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-alloc-490">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>alloc</code><a class="anchor-link" href="#fn-alloc-490" aria-label="Link to alloc">#</a></h4><a class="src-link" href="src/std_allocator.html#L64-L68" title="Jump to source (L64)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@loans</span>(keep)
+<span class="tok-fn">alloc</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, size: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, align: <span class="tok-type">Align</span>) -&gt; <span class="tok-kw">move</span> <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>([]<span class="tok-type">u8</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Allocates an owned block of <code>size</code> bytes with <code>align</code> using <code>#loc</code> (return-type overload → <code>Option([]u8)</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-alloc-491">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>alloc</code><a class="anchor-link" href="#fn-alloc-491" aria-label="Link to alloc">#</a></h4><a class="src-link" href="src/std_allocator.html#L71-L78" title="Jump to source (L71)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@loans</span>(keep)
+<span class="tok-fn">alloc</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, size: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, align: <span class="tok-type">Align</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Allocates <code>size</code> bytes with <code>align</code> and returns a 1-word <code>*u8</code> (return-type overload → <code>Option(Ptr(u8))</code>).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-alloc-492">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>alloc</code><a class="anchor-link" href="#fn-alloc-492" aria-label="Link to alloc">#</a></h4><a class="src-link" href="src/std_allocator.html#L83-L94" title="Jump to source (L83)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@loans</span>(keep)
+<span class="tok-fn">alloc</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, <span class="tok-type">$T</span>: <span class="tok-kw">type</span>, at: <a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a> = <span class="tok-attr">#loc</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">T</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Allocates uninitialized space for a single value of type <code>T</code>, returning a 1-word <code>*T</code> (<code>Ptr(T)</code>).</p>
+<p>For zero-sized types (<code>sizeOf(T) == 0</code>), returns a dangling aligned pointer without invoking <code>alloc</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-alloc-493">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>alloc</code><a class="anchor-link" href="#fn-alloc-493" aria-label="Link to alloc">#</a></h4><a class="src-link" href="src/std_allocator.html#L97-L108" title="Jump to source (L97)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@loans</span>(keep)
+<span class="tok-fn">alloc</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    <span class="tok-type">$T</span>: <span class="tok-kw">type</span>,
+    n: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    at: <a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a> = <span class="tok-attr">#loc</span>,
+) -&gt; <span class="tok-kw">move</span> <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>([]<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Allocates an uninitialized slice of <code>n</code> elements of type <code>T</code> (<code>[]T</code>), preserving <code>memref&lt;?xT&gt;</code> provenance.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-new-494">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-494" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_allocator.html#L111-L121" title="Jump to source (L111)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@loans</span>(keep)
+<span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, value: <span class="tok-kw">move</span> <span class="tok-type">$T</span>, at: <a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a> = <span class="tok-attr">#loc</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">T</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Allocates space for a single value of type <code>T</code> and initializes it with <code>value</code>, returning <code>*T</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-free-495">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>free</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-free-495" aria-label="Link to free">#</a></h4><a class="src-link" href="src/std_allocator.html#L127-L136" title="Jump to source (L127)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-fn">free</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, ptr: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">$T</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Frees a single element pointer <code>ptr</code> (<code>*T</code>) previously allocated from this allocator.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>ptr</code> must have been allocated from this allocator with the same type <code>T</code> and not yet freed.</p></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-free-496">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>free</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-free-496" aria-label="Link to free">#</a></h4><a class="src-link" href="src/std_allocator.html#L142-L149" title="Jump to source (L142)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-fn">free</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, buf: <span class="tok-kw">move</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Frees a typed slice <code>buf</code> (<code>[]T</code>) previously allocated from this allocator.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>buf</code> must have been allocated from this allocator with the same element type <code>T</code> and length.</p></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-free-497">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>free</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-free-497" aria-label="Link to free">#</a></h4><a class="src-link" href="src/std_allocator.html#L155-L163" title="Jump to source (L155)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-fn">free</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, ptr: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>), size: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, align: <span class="tok-type">Align</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Frees a raw byte pointer <code>ptr</code> of <code>size</code> bytes and <code>align</code> returned by <code>alloc(size, align) -&gt; Option(*u8)</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>ptr</code> must have been allocated from this allocator with matching <code>size</code> and <code>align</code>.</p></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-create-498">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>create</code><a class="anchor-link" href="#fn-create-498" aria-label="Link to create">#</a></h4><a class="src-link" href="src/std_allocator.html#L166-L168" title="Jump to source (L166)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@loans</span>(keep)
+<span class="tok-fn">create</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, <span class="tok-type">$T</span>: <span class="tok-kw">type</span>, at: <a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a> = <span class="tok-attr">#loc</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">T</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Alias for <code>alloc(T, at)</code>: allocates uninitialized space for a single <code>T</code>, returning <code>*T</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-destroy-499">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>destroy</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-destroy-499" aria-label="Link to destroy">#</a></h4><a class="src-link" href="src/std_allocator.html#L174-L176" title="Jump to source (L174)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-fn">destroy</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, ptr: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">$T</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Alias for <code>free(ptr)</code>: frees a single element pointer <code>*T</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>ptr</code> must have been allocated by this allocator for type <code>T</code> and not yet freed.</p></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-allocSlice-500">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>allocSlice</code><a class="anchor-link" href="#fn-allocSlice-500" aria-label="Link to allocSlice">#</a></h4><a class="src-link" href="src/std_allocator.html#L179-L186" title="Jump to source (L179)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@loans</span>(keep)
+<span class="tok-fn">allocSlice</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    <span class="tok-type">$T</span>: <span class="tok-kw">type</span>,
+    n: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    at: <a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a> = <span class="tok-attr">#loc</span>,
+) -&gt; <span class="tok-kw">move</span> <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>([]<span class="tok-type">T</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Alias for <code>alloc(T, n, at)</code>: allocates an uninitialized slice <code>[]T</code> of <code>n</code> elements.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-freeSlice-501">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>freeSlice</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-freeSlice-501" aria-label="Link to freeSlice">#</a></h4><a class="src-link" href="src/std_allocator.html#L192-L194" title="Jump to source (L192)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-fn">freeSlice</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, buf: <span class="tok-kw">move</span> <a class="tok-type tok-link" href="std_core_slice.struct.Slice.html">Slice</a>(<span class="tok-type">$T</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Alias for <code>free(buf)</code>: frees a typed slice <code>[]T</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p><code>buf</code> must have been allocated by this allocator for slice element type <code>T</code> and not yet freed.</p></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-resizeByCopy-502">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>resizeByCopy</code><a class="anchor-link" href="#fn-resizeByCopy-502" aria-label="Link to resizeByCopy">#</a></h4><a class="src-link" href="src/std_allocator.html#L197-L215" title="Jump to source (L197)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">resizeByCopy</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    buf: <span class="tok-kw">move</span> []<span class="tok-type">u8</span>,
+    newSize: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    align: <span class="tok-type">Align</span>,
+    at: <a class="tok-type tok-link" href="std_core_loc.struct.Loc.html">Loc</a>,
+) -&gt; <span class="tok-kw">move</span> ([]<span class="tok-type">u8</span>, <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Fallback resize helper for allocators without in-place growth: allocates, copies, and frees <code>buf</code>.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-550">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Dyn</span>(<a class="tok-type tok-link" href="std_allocator.trait.TempAllocator.html">TempAllocator</a>)</code> <a class="origin-pill" href="std_allocator.html">from std.allocator</a><a class="anchor-link" href="#extend-550" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-child-551">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>child</code><a class="anchor-link" href="#fn-child-551" aria-label="Link to child">#</a></h4><a class="src-link" href="src/std_allocator.html#L745-L749" title="Jump to source (L745)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@borrows</span>(<span class="tok-kw">self</span>)
+<span class="tok-attr">@semantics</span>(opens_region)
+<span class="tok-fn">child</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_allocator.struct.Region.html">Region</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Opens a region on this allocator. The region borrows it: two children of one allocator are not alive at once, so they end last-in, first-out.</p>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-2798">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Dyn</span>(<a class="tok-type tok-link" href="std_core_fmt.trait.Writer.html">Writer</a>)</code> <a class="origin-pill" href="std_core_fmt.html">from std.core.fmt</a><a class="anchor-link" href="#extend-2798" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-print-2799">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>print</code><a class="anchor-link" href="#fn-print-2799" aria-label="Link to print">#</a></h4><a class="src-link" href="src/std_core_fmt.html#L42-L43" title="Jump to source (L42)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">print</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, t: <a class="tok-type tok-link" href="std_core_fmt.struct.Text.html">Text</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Streams interpolated <a href="std_core_fmt.struct.Text.html"><code>Text</code></a> <code>t</code> piece-by-piece into this writer without allocating.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-writeStr-2800">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>writeStr</code><a class="anchor-link" href="#fn-writeStr-2800" aria-label="Link to writeStr">#</a></h4><a class="src-link" href="src/std_core_fmt.html#L46-L47" title="Jump to source (L46)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">writeStr</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, s: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Writes UTF-8 string slice <code>s</code> to this writer.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-writeByte-2801">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>writeByte</code><a class="anchor-link" href="#fn-writeByte-2801" aria-label="Link to writeByte">#</a></h4><a class="src-link" href="src/std_core_fmt.html#L50-L54" title="Jump to source (L50)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">writeByte</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, b: <span class="tok-type">u8</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Writes a single byte <code>b</code> to this writer.</p>
+  </div>
+</section>
+</section>
+<div class="section-divider" id="trait-impls">Trait Implementations</div>
+<section class="ext-block" id="extend-67">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Dyn</span>(<span class="tok-type">$Tr</span>): <a class="tok-type tok-link" href="std_core_dyn.trait.FromDyn.html">FromDyn</a>(<span class="tok-type">Tr</span>), <a class="tok-type tok-link" href="std_core_dyn.trait.DynDispatch.html">DynDispatch</a>(<span class="tok-type">Tr</span>)</code> <a class="origin-pill is-trait" href="std_core_dyn.trait.FromDyn.html">trait FromDyn</a><a class="anchor-link" href="#extend-67" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-fromDyn-68">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromDyn</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-fromDyn-68" aria-label="Link to fromDyn">#</a></h4><a class="src-link" href="src/std_core_dyn.html#L133-L139" title="Jump to source (L133)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@borrows</span>(data)
+<span class="tok-fn">fromDyn</span> :: <span class="tok-kw">fn</span>(data: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>), <span class="tok-type">$w</span>: <a class="tok-type tok-link" href="std_core_dyn.struct.Witness.html">Witness</a>(<span class="tok-type">$T</span>, <span class="tok-type">Tr</span>)) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs a fat-pointer <a href="#main-content"><code>Dyn</code></a> view from concrete address <code>data</code> and compile-time witness <code>w</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>Caller must guarantee <code>data</code> points to a valid, properly aligned value of <code>T</code> that outlives this <a href="#main-content"><code>Dyn</code></a> handle.</p></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-dynData-69">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>dynData</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-dynData-69" aria-label="Link to dynData">#</a></h4><a class="src-link" href="src/std_core_dyn.html#L145-L148" title="Jump to source (L145)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@borrows</span>(<span class="tok-kw">self</span>)
+<span class="tok-fn">dynData</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the borrowed object's address.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>The returned pointer is valid only while the underlying borrowed object remains alive and unmoved.</p></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-dynVTable-70">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>dynVTable</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-dynVTable-70" aria-label="Link to dynVTable">#</a></h4><a class="src-link" href="src/std_core_dyn.html#L154-L157" title="Jump to source (L154)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@borrows</span>(<span class="tok-kw">self</span>)
+<span class="tok-fn">dynVTable</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_core_dyn.struct.VTable.html">VTable</a>(<span class="tok-type">Tr</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the static vtable pointer for <code>Tr</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>The returned pointer must only be dispatched with the matching data pointer from <a href="#main-content"><code>Dyn</code></a>.</p></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-assumeShareable-71">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>assumeShareable</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-assumeShareable-71" aria-label="Link to assumeShareable">#</a></h4><a class="src-link" href="src/std_core_dyn.html#L166-L170" title="Jump to source (L166)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@borrows</span>(<span class="tok-kw">self</span>)
+<span class="tok-attr">@semantics</span>(assume_shareable)
+<span class="tok-fn">assumeShareable</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>This handle, taken to be safe for another thread: what it views may be used from it and outlives it.</p>
+<p>For a handle the compiler cannot follow (out of a struct, from an opaque function, a context a C callback was given) before a thread is started with it in the context.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>The caller promises both. Breaking it is a data race or a use of freed memory.</p></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-assumeStatic-72">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>assumeStatic</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-assumeStatic-72" aria-label="Link to assumeStatic">#</a></h4><a class="src-link" href="src/std_core_dyn.html#L178-L182" title="Jump to source (L178)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@borrows</span>(<span class="tok-kw">self</span>)
+<span class="tok-attr">@semantics</span>(lives_forever)
+<span class="tok-fn">assumeStatic</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>This handle, taken to live forever (<code>Static</code>): what it views will not be freed while any detached task or thread uses it.</p>
+<p>Unlike <a href="#fn-assumeShareable-71"><code>Dyn.assumeShareable</code></a>, the type's <code>Send + Sync</code> requirement is still checked.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>The caller promises the backing memory outlives every task or thread given this handle.</p></div>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-67">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Dyn</span>(<span class="tok-type">$Tr</span>): <a class="tok-type tok-link" href="std_core_dyn.trait.FromDyn.html">FromDyn</a>(<span class="tok-type">Tr</span>), <a class="tok-type tok-link" href="std_core_dyn.trait.DynDispatch.html">DynDispatch</a>(<span class="tok-type">Tr</span>)</code> <a class="origin-pill is-trait" href="std_core_dyn.trait.DynDispatch.html">trait DynDispatch</a><a class="anchor-link" href="#extend-67" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-fromDyn-68">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>fromDyn</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-fromDyn-68" aria-label="Link to fromDyn">#</a></h4><a class="src-link" href="src/std_core_dyn.html#L133-L139" title="Jump to source (L133)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@borrows</span>(data)
+<span class="tok-fn">fromDyn</span> :: <span class="tok-kw">fn</span>(data: <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>), <span class="tok-type">$w</span>: <a class="tok-type tok-link" href="std_core_dyn.struct.Witness.html">Witness</a>(<span class="tok-type">$T</span>, <span class="tok-type">Tr</span>)) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs a fat-pointer <a href="#main-content"><code>Dyn</code></a> view from concrete address <code>data</code> and compile-time witness <code>w</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>Caller must guarantee <code>data</code> points to a valid, properly aligned value of <code>T</code> that outlives this <a href="#main-content"><code>Dyn</code></a> handle.</p></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-dynData-69">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>dynData</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-dynData-69" aria-label="Link to dynData">#</a></h4><a class="src-link" href="src/std_core_dyn.html#L145-L148" title="Jump to source (L145)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@borrows</span>(<span class="tok-kw">self</span>)
+<span class="tok-fn">dynData</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<span class="tok-type">u8</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the borrowed object's address.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>The returned pointer is valid only while the underlying borrowed object remains alive and unmoved.</p></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-dynVTable-70">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>dynVTable</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-dynVTable-70" aria-label="Link to dynVTable">#</a></h4><a class="src-link" href="src/std_core_dyn.html#L154-L157" title="Jump to source (L154)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@borrows</span>(<span class="tok-kw">self</span>)
+<span class="tok-fn">dynVTable</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_ptr.struct.Ptr.html">Ptr</a>(<a class="tok-type tok-link" href="std_core_dyn.struct.VTable.html">VTable</a>(<span class="tok-type">Tr</span>))</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the static vtable pointer for <code>Tr</code>.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>The returned pointer must only be dispatched with the matching data pointer from <a href="#main-content"><code>Dyn</code></a>.</p></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-assumeShareable-71">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>assumeShareable</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-assumeShareable-71" aria-label="Link to assumeShareable">#</a></h4><a class="src-link" href="src/std_core_dyn.html#L166-L170" title="Jump to source (L166)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@borrows</span>(<span class="tok-kw">self</span>)
+<span class="tok-attr">@semantics</span>(assume_shareable)
+<span class="tok-fn">assumeShareable</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>This handle, taken to be safe for another thread: what it views may be used from it and outlives it.</p>
+<p>For a handle the compiler cannot follow (out of a struct, from an opaque function, a context a C callback was given) before a thread is started with it in the context.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>The caller promises both. Breaking it is a data race or a use of freed memory.</p></div>
+  </div>
+</section>
+<section class="item method-item" id="fn-assumeStatic-72">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>assumeStatic</code> <span class="badge" data-badge="unsafe">@unsafe</span><a class="anchor-link" href="#fn-assumeStatic-72" aria-label="Link to assumeStatic">#</a></h4><a class="src-link" href="src/std_core_dyn.html#L178-L182" title="Jump to source (L178)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-attr">@unsafe</span>
+<span class="tok-attr">@borrows</span>(<span class="tok-kw">self</span>)
+<span class="tok-attr">@semantics</span>(lives_forever)
+<span class="tok-fn">assumeStatic</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>This handle, taken to live forever (<code>Static</code>): what it views will not be freed while any detached task or thread uses it.</p>
+<p>Unlike <a href="#fn-assumeShareable-71"><code>Dyn.assumeShareable</code></a>, the type's <code>Send + Sync</code> requirement is still checked.</p>
+<div class="callout callout-safety"><svg class="callout-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg><strong>SAFETY</strong><p>The caller promises the backing memory outlives every task or thread given this handle.</p></div>
+  </div>
+</section>
+</section>
+<section class="ext-block" id="extend-73">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Dyn</span>(<span class="tok-type">$Tr</span>): <a class="tok-type tok-link" href="std_core_fmt.trait.Display.html">Display</a></code> <a class="origin-pill is-trait" href="std_core_fmt.trait.Display.html">trait Display</a><a class="anchor-link" href="#extend-73" aria-label="Link to trait implementation">#</a></span></h3>
+<section class="item method-item" id="fn-show-74">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>show</code><a class="anchor-link" href="#fn-show-74" aria-label="Link to show">#</a></h4><a class="src-link" href="src/std_core_dyn.html#L186-L188" title="Jump to source (L186)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">show</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, w: <span class="tok-kw">inout</span> <span class="tok-type">Dyn</span>(<span class="tok-type">Writer</span>), f: <a class="tok-type tok-link" href="std_core_fmt.struct.Format.html">Format</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<section class="ext-block" id="extend-2708">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Dyn</span>(<a class="tok-type tok-link" href="std_core_error.trait.Error.html">Error</a>): <a class="tok-type tok-link" href="std_core_fmt.trait.Display.html">Display</a></code> <a class="origin-pill is-trait" href="std_core_fmt.trait.Display.html">trait Display</a> <a class="origin-pill" href="std_core_error.html">in std.core.error</a><a class="anchor-link" href="#extend-2708" aria-label="Link to trait implementation">#</a></span></h3>
+<div class="item-doc">
+<p>Dynamic <code>Dyn(Error)</code> handles also conform to <a href="std_core_fmt.trait.Display.html"><code>Display</code></a>.</p>
+</div>
+<section class="item method-item" id="fn-show-2709">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>show</code><a class="anchor-link" href="#fn-show-2709" aria-label="Link to show">#</a></h4><a class="src-link" href="src/std_core_error.html#L62-L65" title="Jump to source (L62)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">show</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, w: <span class="tok-kw">inout</span> <span class="tok-type">Dyn</span>(<span class="tok-type">Writer</span>), f: <a class="tok-type tok-link" href="std_core_fmt.struct.Format.html">Format</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+</section>
+<div class="section-divider" id="ucs-functions">Functions (Universal Call &amp; Related)</div>
+<div class="ext-block ucs-block">
+<section class="item method-item ucs-item" id="ucs-fn-tempAllocator-691">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>tempAllocator</code> <span class="badge" data-badge="pure">constructor</span> <a class="origin-pill" href="std_arena.html#fn-tempAllocator-691">std.arena</a><a class="anchor-link" href="#ucs-fn-tempAllocator-691" aria-label="Link to tempAllocator">#</a></h4><a class="src-link" href="src/std_arena.html#L428-L429" title="Jump to source (L428)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">tempAllocator</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-type">Dyn</span>(<a class="tok-type tok-link" href="std_allocator.trait.TempAllocator.html">TempAllocator</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a borrowed <code>Dyn(TempAllocator)</code> backed by the calling thread's default bump scratch arena.</p>
+<p>This is the same allocator installed in <code>Context.default().temp</code>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-writeRepeated-2802">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>writeRepeated</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_core_fmt.html#fn-writeRepeated-2802">std.core.fmt</a><a class="anchor-link" href="#ucs-fn-writeRepeated-2802" aria-label="Link to writeRepeated">#</a></h4><a class="src-link" href="src/std_core_fmt.html#L58-L72" title="Jump to source (L58)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">writeRepeated</span> :: <span class="tok-kw">fn</span>(w: <span class="tok-kw">inout</span> <span class="tok-type">Dyn</span>(<a class="tok-type tok-link" href="std_core_fmt.trait.Writer.html">Writer</a>), byte: <span class="tok-type">u8</span>, count: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Writes <code>byte</code> repeated <code>count</code> times into <code>w</code> using a 64-byte stack chunk to avoid per-byte calls.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-writeStyled-9193">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>writeStyled</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_term.html#fn-writeStyled-9193">std.term</a><a class="anchor-link" href="#ucs-fn-writeStyled-9193" aria-label="Link to writeStyled">#</a></h4><a class="src-link" href="src/std_term.html#L192-L196" title="Jump to source (L192)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">writeStyled</span> :: <span class="tok-kw">fn</span>(
+    w: <span class="tok-kw">inout</span> <span class="tok-type">Dyn</span>(<span class="tok-type">Writer</span>),
+    text: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    style: <a class="tok-type tok-link" href="std_term.struct.Style.html">Style</a>,
+    level: <a class="tok-type tok-link" href="std_term.enum.ColorLevel.html">ColorLevel</a> = .truecolor,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Writes <code>text</code> wrapped in <code>style</code> at <code>level</code> to <code>w</code>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-writeStyledRepeat-9194">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>writeStyledRepeat</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_term.html#fn-writeStyledRepeat-9194">std.term</a><a class="anchor-link" href="#ucs-fn-writeStyledRepeat-9194" aria-label="Link to writeStyledRepeat">#</a></h4><a class="src-link" href="src/std_term.html#L199-L206" title="Jump to source (L199)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">writeStyledRepeat</span> :: <span class="tok-kw">fn</span>(
+    w: <span class="tok-kw">inout</span> <span class="tok-type">Dyn</span>(<span class="tok-type">Writer</span>),
+    text: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    count: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>,
+    style: <a class="tok-type tok-link" href="std_term.struct.Style.html">Style</a>,
+    level: <a class="tok-type tok-link" href="std_term.enum.ColorLevel.html">ColorLevel</a> = .truecolor,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Writes <code>text</code> repeated <code>count</code> times wrapped in a single ANSI style open/reset sequence.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-drawBox-9206">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>drawBox</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_term.html#fn-drawBox-9206">std.term</a><a class="anchor-link" href="#ucs-fn-drawBox-9206" aria-label="Link to drawBox">#</a></h4><a class="src-link" href="src/std_term.html#L409-L523" title="Jump to source (L409)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">drawBox</span> :: <span class="tok-kw">fn</span>(
+    w: <span class="tok-kw">inout</span> <span class="tok-type">Dyn</span>(<span class="tok-type">Writer</span>),
+    lines: []<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    opts: <a class="tok-type tok-link" href="std_term.struct.BoxOptions.html">BoxOptions</a> = .{},
+    caps: <a class="tok-type tok-link" href="std_term.struct.Capabilities.html">Capabilities</a> = <a class="tok-type tok-link" href="std_term.struct.Capabilities.html">Capabilities</a>.rich(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Draws a bordered box around <code>lines</code> into <code>w</code>, wrapping long lines to fit <code>caps.size.cols</code>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-drawRule-9207">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>drawRule</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_term.html#fn-drawRule-9207">std.term</a><a class="anchor-link" href="#ucs-fn-drawRule-9207" aria-label="Link to drawRule">#</a></h4><a class="src-link" href="src/std_term.html#L526-L555" title="Jump to source (L526)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">drawRule</span> :: <span class="tok-kw">fn</span>(
+    w: <span class="tok-kw">inout</span> <span class="tok-type">Dyn</span>(<span class="tok-type">Writer</span>),
+    title: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) = .none,
+    width: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a> = <span class="tok-num">60</span>,
+    border: <a class="tok-type tok-link" href="std_term.enum.Border.html">Border</a> = .light,
+    style: <a class="tok-type tok-link" href="std_term.struct.Style.html">Style</a> = .{ dim = <span class="tok-kw">true</span> },
+    titleStyle: <a class="tok-type tok-link" href="std_term.struct.Style.html">Style</a> = .{ bold = <span class="tok-kw">true</span> },
+    caps: <a class="tok-type tok-link" href="std_term.struct.Capabilities.html">Capabilities</a> = <a class="tok-type tok-link" href="std_term.struct.Capabilities.html">Capabilities</a>.rich(),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Draws a horizontal divider rule with an optional centered/left <code>title</code>.</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-drawBadge-9208">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>drawBadge</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_term.html#fn-drawBadge-9208">std.term</a><a class="anchor-link" href="#ucs-fn-drawBadge-9208" aria-label="Link to drawBadge">#</a></h4><a class="src-link" href="src/std_term.html#L558-L564" title="Jump to source (L558)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">drawBadge</span> :: <span class="tok-kw">fn</span>(
+    w: <span class="tok-kw">inout</span> <span class="tok-type">Dyn</span>(<span class="tok-type">Writer</span>),
+    label: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    style: <a class="tok-type tok-link" href="std_term.struct.Style.html">Style</a>,
+    level: <a class="tok-type tok-link" href="std_term.enum.ColorLevel.html">ColorLevel</a> = .truecolor,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Draws a padded status badge (e.g. <code> PASS </code>, <code> FAIL </code>, <code> SKIP </code>).</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-clearLine-9209">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>clearLine</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_term.html#fn-clearLine-9209">std.term</a><a class="anchor-link" href="#ucs-fn-clearLine-9209" aria-label="Link to clearLine">#</a></h4><a class="src-link" href="src/std_term.html#L567-L571" title="Jump to source (L567)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">clearLine</span> :: <span class="tok-kw">fn</span>(w: <span class="tok-kw">inout</span> <span class="tok-type">Dyn</span>(<span class="tok-type">Writer</span>), caps: <a class="tok-type tok-link" href="std_term.struct.Capabilities.html">Capabilities</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Clears the current terminal line and moves the cursor to column 0 (no-op if <code>!caps.isTty</code>).</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-hideCursor-9210">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>hideCursor</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_term.html#fn-hideCursor-9210">std.term</a><a class="anchor-link" href="#ucs-fn-hideCursor-9210" aria-label="Link to hideCursor">#</a></h4><a class="src-link" href="src/std_term.html#L574-L578" title="Jump to source (L574)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">hideCursor</span> :: <span class="tok-kw">fn</span>(w: <span class="tok-kw">inout</span> <span class="tok-type">Dyn</span>(<span class="tok-type">Writer</span>), caps: <a class="tok-type tok-link" href="std_term.struct.Capabilities.html">Capabilities</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Hides the terminal cursor (no-op if <code>!caps.isTty</code>).</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-showCursor-9211">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>showCursor</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_term.html#fn-showCursor-9211">std.term</a><a class="anchor-link" href="#ucs-fn-showCursor-9211" aria-label="Link to showCursor">#</a></h4><a class="src-link" href="src/std_term.html#L581-L585" title="Jump to source (L581)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">showCursor</span> :: <span class="tok-kw">fn</span>(w: <span class="tok-kw">inout</span> <span class="tok-type">Dyn</span>(<span class="tok-type">Writer</span>), caps: <a class="tok-type tok-link" href="std_term.struct.Capabilities.html">Capabilities</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Shows the terminal cursor (no-op if <code>!caps.isTty</code>).</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-enterAltScreen-9212">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>enterAltScreen</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_term.html#fn-enterAltScreen-9212">std.term</a><a class="anchor-link" href="#ucs-fn-enterAltScreen-9212" aria-label="Link to enterAltScreen">#</a></h4><a class="src-link" href="src/std_term.html#L588-L592" title="Jump to source (L588)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">enterAltScreen</span> :: <span class="tok-kw">fn</span>(w: <span class="tok-kw">inout</span> <span class="tok-type">Dyn</span>(<span class="tok-type">Writer</span>), caps: <a class="tok-type tok-link" href="std_term.struct.Capabilities.html">Capabilities</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Switches the terminal to the alternate screen buffer (no-op if <code>!caps.isTty</code>).</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-leaveAltScreen-9213">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>leaveAltScreen</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_term.html#fn-leaveAltScreen-9213">std.term</a><a class="anchor-link" href="#ucs-fn-leaveAltScreen-9213" aria-label="Link to leaveAltScreen">#</a></h4><a class="src-link" href="src/std_term.html#L595-L599" title="Jump to source (L595)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">leaveAltScreen</span> :: <span class="tok-kw">fn</span>(w: <span class="tok-kw">inout</span> <span class="tok-type">Dyn</span>(<span class="tok-type">Writer</span>), caps: <a class="tok-type tok-link" href="std_term.struct.Capabilities.html">Capabilities</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns from the alternate screen buffer to the normal terminal screen (no-op if <code>!caps.isTty</code>).</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-clearScreen-9214">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>clearScreen</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_term.html#fn-clearScreen-9214">std.term</a><a class="anchor-link" href="#ucs-fn-clearScreen-9214" aria-label="Link to clearScreen">#</a></h4><a class="src-link" href="src/std_term.html#L602-L606" title="Jump to source (L602)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">clearScreen</span> :: <span class="tok-kw">fn</span>(w: <span class="tok-kw">inout</span> <span class="tok-type">Dyn</span>(<span class="tok-type">Writer</span>), caps: <a class="tok-type tok-link" href="std_term.struct.Capabilities.html">Capabilities</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Clears the entire terminal screen and moves the cursor to row 1, column 1 (no-op if <code>!caps.isTty</code>).</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-moveHome-9215">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>moveHome</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_term.html#fn-moveHome-9215">std.term</a><a class="anchor-link" href="#ucs-fn-moveHome-9215" aria-label="Link to moveHome">#</a></h4><a class="src-link" href="src/std_term.html#L609-L613" title="Jump to source (L609)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">moveHome</span> :: <span class="tok-kw">fn</span>(w: <span class="tok-kw">inout</span> <span class="tok-type">Dyn</span>(<span class="tok-type">Writer</span>), caps: <a class="tok-type tok-link" href="std_term.struct.Capabilities.html">Capabilities</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Moves the terminal cursor to row 1, column 1 without clearing (no-op if <code>!caps.isTty</code>).</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-moveUp-9216">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>moveUp</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_term.html#fn-moveUp-9216">std.term</a><a class="anchor-link" href="#ucs-fn-moveUp-9216" aria-label="Link to moveUp">#</a></h4><a class="src-link" href="src/std_term.html#L616-L620" title="Jump to source (L616)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">moveUp</span> :: <span class="tok-kw">fn</span>(w: <span class="tok-kw">inout</span> <span class="tok-type">Dyn</span>(<span class="tok-type">Writer</span>), lines: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, caps: <a class="tok-type tok-link" href="std_term.struct.Capabilities.html">Capabilities</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Moves the terminal cursor up by <code>lines</code> rows and returns to column 0 (no-op if <code>!caps.isTty</code> or <code>lines == 0</code>).</p>
+  </div>
+</section>
+<section class="item method-item ucs-item" id="ucs-fn-moveDown-9217">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>moveDown</code> <span class="badge" data-badge="pure">UCS</span> <a class="origin-pill" href="std_term.html#fn-moveDown-9217">std.term</a><a class="anchor-link" href="#ucs-fn-moveDown-9217" aria-label="Link to moveDown">#</a></h4><a class="src-link" href="src/std_term.html#L623-L627" title="Jump to source (L623)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">moveDown</span> :: <span class="tok-kw">fn</span>(w: <span class="tok-kw">inout</span> <span class="tok-type">Dyn</span>(<span class="tok-type">Writer</span>), lines: <a class="tok-type tok-link" href="std_core_int.html#const-usize-3210">usize</a>, caps: <a class="tok-type tok-link" href="std_term.struct.Capabilities.html">Capabilities</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Moves the terminal cursor down by <code>lines</code> rows and returns to column 0 (no-op if <code>!caps.isTty</code> or <code>lines == 0</code>).</p>
+  </div>
+</section>
+</div>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

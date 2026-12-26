@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.ui.annotated.AnnotatedStringBuilder — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_ui_annotated.html">ui.annotated</a><span class="crumb-sep">/</span><span class="crumb-current">AnnotatedStringBuilder</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_ui_annotated.html">← std.ui.annotated</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>AnnotatedStringBuilder</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Fields</span><span class="nav-group-count">5</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#field-text"><span class="nav-link-name">text</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-spanStyles"><span class="nav-link-name">spanStyles</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-annotations"><span class="nav-link-name">annotations</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-styleStack"><span class="nav-link-name">styleStack</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#field-annotStack"><span class="nav-link-name">annotStack</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">16</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-new-9517"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-append-9518"><span class="nav-link-name">append</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-appendStyled-9519"><span class="nav-link-name">appendStyled</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-appendBold-9520"><span class="nav-link-name">appendBold</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-appendItalic-9521"><span class="nav-link-name">appendItalic</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-appendColor-9522"><span class="nav-link-name">appendColor</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-appendHighlight-9523"><span class="nav-link-name">appendHighlight</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-appendCode-9524"><span class="nav-link-name">appendCode</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-appendLink-9525"><span class="nav-link-name">appendLink</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pushStyle-9526"><span class="nav-link-name">pushStyle</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-popStyle-9527"><span class="nav-link-name">popStyle</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withStyle-9528"><span class="nav-link-name">withStyle</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-pushAnnotation-9529"><span class="nav-link-name">pushAnnotation</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-popAnnotation-9530"><span class="nav-link-name">popAnnotation</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withAnnotation-9531"><span class="nav-link-name">withAnnotation</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-build-9532"><span class="nav-link-name">build</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.ui.annotated</span><span class="nav-group-count">10</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_ui_annotated.struct.SpanStyle.html"><span class="nav-link-name">SpanStyle</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_annotated.struct.StyleRange.html"><span class="nav-link-name">StyleRange</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_annotated.struct.StringAnnotation.html"><span class="nav-link-name">StringAnnotation</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_annotated.struct.AnnotatedString.html"><span class="nav-link-name">AnnotatedString</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_ui_annotated.struct.AnnotatedStringBuilder.html"><span class="nav-link-name">AnnotatedStringBuilder</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_annotated.html#fn-buildAnnotatedString-9533"><span class="nav-link-name">buildAnnotatedString</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_annotated.struct.StyledRun.html"><span class="nav-link-name">StyledRun</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_annotated.struct.AnnotatedLayout.html"><span class="nav-link-name">AnnotatedLayout</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_ui_annotated.html#fn-layoutAnnotatedText-9540"><span class="nav-link-name">layoutAnnotatedText</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_ui_annotated.html#fn-drawAnnotatedText-9541"><span class="nav-link-name">drawAnnotatedText</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_ui_annotated.html">std.ui.annotated</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>AnnotatedStringBuilder</code></h1><a class="src-link" href="src/std_ui_annotated.html#L202-L208" title="Jump to source (L202)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">AnnotatedStringBuilder</span> :: <span class="tok-kw">struct</span> {
+    text: <a class="tok-type tok-link" href="std_string.struct.String.html">String</a> = <a class="tok-type tok-link" href="std_string.struct.String.html">String</a>.new(),
+    spanStyles: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_ui_annotated.struct.StyleRange.html">StyleRange</a>) = .new(),
+    annotations: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_ui_annotated.struct.StringAnnotation.html">StringAnnotation</a>) = .new(),
+    styleStack: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">OpenStyle</span>) = .new(),
+    annotStack: <a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">OpenAnnotation</span>) = .new(),
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Fluent builder for constructing <a href="std_ui_annotated.struct.AnnotatedString.html"><code>AnnotatedString</code></a> values with nested styles and annotations.</p>
+</div>
+<section id="fields">
+  <h3 class="sub-heading">Fields</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Type</th></tr></thead><tbody>
+    <tr id="field-text"><td class="col-name"><code>text</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_string.struct.String.html">String</a></code></td></tr>
+    <tr id="field-spanStyles"><td class="col-name"><code>spanStyles</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_ui_annotated.struct.StyleRange.html">StyleRange</a>)</code></td></tr>
+    <tr id="field-annotations"><td class="col-name"><code>annotations</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<a class="tok-type tok-link" href="std_ui_annotated.struct.StringAnnotation.html">StringAnnotation</a>)</code></td></tr>
+    <tr id="field-styleStack"><td class="col-name"><code>styleStack</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">OpenStyle</span>)</code></td></tr>
+    <tr id="field-annotStack"><td class="col-name"><code>annotStack</code></td><td class="col-type"><code><a class="tok-type tok-link" href="std_collections_vec.struct.Vec.html">Vec</a>(<span class="tok-type">OpenAnnotation</span>)</code></td></tr>
+  </tbody></table></div>
+</section>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-9516">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">AnnotatedStringBuilder</span></code><a class="anchor-link" href="#extend-9516" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-new-9517">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-9517" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L211" title="Jump to source (L211)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>() -&gt; <span class="tok-kw">Self</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+</section>
+<section class="item method-item" id="fn-append-9518">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>append</code><a class="anchor-link" href="#fn-append-9518" aria-label="Link to append">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L214-L216" title="Jump to source (L214)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">append</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, s: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends plain text <code>s</code> inheriting any currently pushed styles/annotations.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-appendStyled-9519">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>appendStyled</code><a class="anchor-link" href="#fn-appendStyled-9519" aria-label="Link to appendStyled">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L219-L226" title="Jump to source (L219)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">appendStyled</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, s: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, style: <a class="tok-type tok-link" href="std_ui_annotated.struct.SpanStyle.html">SpanStyle</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends <code>s</code> with a one-shot <a href="std_ui_annotated.struct.SpanStyle.html"><code>SpanStyle</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-appendBold-9520">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>appendBold</code><a class="anchor-link" href="#fn-appendBold-9520" aria-label="Link to appendBold">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L229-L231" title="Jump to source (L229)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">appendBold</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, s: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, color: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Color</span>) = .none)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends bold text <code>s</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-appendItalic-9521">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>appendItalic</code><a class="anchor-link" href="#fn-appendItalic-9521" aria-label="Link to appendItalic">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L234-L236" title="Jump to source (L234)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">appendItalic</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, s: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, color: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Color</span>) = .none)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends italic text <code>s</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-appendColor-9522">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>appendColor</code><a class="anchor-link" href="#fn-appendColor-9522" aria-label="Link to appendColor">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L239-L241" title="Jump to source (L239)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">appendColor</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, s: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, color: <span class="tok-type">Color</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends colored text <code>s</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-appendHighlight-9523">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>appendHighlight</code><a class="anchor-link" href="#fn-appendHighlight-9523" aria-label="Link to appendHighlight">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L244-L246" title="Jump to source (L244)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">appendHighlight</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    s: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    bg: <span class="tok-type">Color</span>,
+    fg: <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<span class="tok-type">Color</span>) = .none,
+    radius: <a class="tok-type tok-link" href="std_core_float.html#const-f32-2717">f32</a> = <span class="tok-num">4</span>.<span class="tok-num">0</span>,
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends highlighted pill text <code>s</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-appendCode-9524">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>appendCode</code><a class="anchor-link" href="#fn-appendCode-9524" aria-label="Link to appendCode">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L249-L257" title="Jump to source (L249)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">appendCode</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, s: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, bg: <span class="tok-type">Color</span>, fg: <span class="tok-type">Color</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends inline code-styled text <code>s</code> with a subtle tinted pill background.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-appendLink-9525">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>appendLink</code><a class="anchor-link" href="#fn-appendLink-9525" aria-label="Link to appendLink">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L260-L277" title="Jump to source (L260)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">appendLink</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, label: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, url: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, color: <span class="tok-type">Color</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Appends a clickable underlined link with <code>&quot;URL&quot;</code> annotation.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-pushStyle-9526">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pushStyle</code><a class="anchor-link" href="#fn-pushStyle-9526" aria-label="Link to pushStyle">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L280-L282" title="Jump to source (L280)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pushStyle</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, style: <a class="tok-type tok-link" href="std_ui_annotated.struct.SpanStyle.html">SpanStyle</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Pushes <code>style</code> onto the style stack until the matching <code>popStyle</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-popStyle-9527">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>popStyle</code><a class="anchor-link" href="#fn-popStyle-9527" aria-label="Link to popStyle">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L285-L292" title="Jump to source (L285)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">popStyle</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Pops the most recently pushed style and records its byte range.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-withStyle-9528">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withStyle</code><a class="anchor-link" href="#fn-withStyle-9528" aria-label="Link to withStyle">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L295-L299" title="Jump to source (L295)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withStyle</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    style: <a class="tok-type tok-link" href="std_ui_annotated.struct.SpanStyle.html">SpanStyle</a>,
+    body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-type">AnnotatedStringBuilder</span>),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Runs <code>body</code> with <code>style</code> applied to everything appended inside it.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-pushAnnotation-9529">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>pushAnnotation</code><a class="anchor-link" href="#fn-pushAnnotation-9529" aria-label="Link to pushAnnotation">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L302-L308" title="Jump to source (L302)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">pushAnnotation</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>, tag: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, item: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Pushes a string annotation (<code>tag</code>, <code>item</code>) until the matching <code>popAnnotation</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-popAnnotation-9530">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>popAnnotation</code><a class="anchor-link" href="#fn-popAnnotation-9530" aria-label="Link to popAnnotation">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L311-L323" title="Jump to source (L311)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">popAnnotation</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Pops the most recently pushed annotation and records its byte range.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-withAnnotation-9531">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withAnnotation</code><a class="anchor-link" href="#fn-withAnnotation-9531" aria-label="Link to withAnnotation">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L326-L330" title="Jump to source (L326)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withAnnotation</span> :: <span class="tok-kw">fn</span>(
+    <span class="tok-kw">inout</span> <span class="tok-kw">self</span>,
+    tag: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    item: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>,
+    body: <span class="tok-kw">inout</span> <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-type">AnnotatedStringBuilder</span>),
+)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Runs <code>body</code> with string annotation <code>(tag, item)</code> covering everything appended inside it.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-build-9532">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>build</code><a class="anchor-link" href="#fn-build-9532" aria-label="Link to build">#</a></h4><a class="src-link" href="src/std_ui_annotated.html#L333-L362" title="Jump to source (L333)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">build</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">inout</span> <span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_ui_annotated.struct.AnnotatedString.html">AnnotatedString</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Finalizes and returns the built <a href="std_ui_annotated.struct.AnnotatedString.html"><code>AnnotatedString</code></a>, automatically closing any unpopped scopes.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.core.syntax.Token — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_core_syntax.html">core.syntax</a><span class="crumb-sep">/</span><span class="crumb-current">Token</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_core_syntax.html">← std.core.syntax</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="struct">struct</span><code>Token</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Methods</span><span class="nav-group-count">24</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#fn-show-332"><span class="nav-link-name">show</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-debug-333"><span class="nav-link-name">debug</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-new-334"><span class="nav-link-name">new</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-ident-335"><span class="nav-link-name">ident</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-keyword-336"><span class="nav-link-name">keyword</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-punct-337"><span class="nav-link-name">punct</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-number-338"><span class="nav-link-name">number</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-string-339"><span class="nav-link-name">string</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-charLit-340"><span class="nav-link-name">charLit</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-comment-341"><span class="nav-link-name">comment</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-text-342"><span class="nav-link-name">text</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-kind-343"><span class="nav-link-name">kind</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-spacing-344"><span class="nav-link-name">spacing</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-span-345"><span class="nav-link-name">span</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-semantic-346"><span class="nav-link-name">semantic</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-modifier-347"><span class="nav-link-name">modifier</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withSemantic-348"><span class="nav-link-name">withSemantic</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withModifier-349"><span class="nav-link-name">withModifier</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-withSpan-350"><span class="nav-link-name">withSpan</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isIdent-351"><span class="nav-link-name">isIdent</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isKeyword-352"><span class="nav-link-name">isKeyword</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isPunct-353"><span class="nav-link-name">isPunct</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isJoint-354"><span class="nav-link-name">isJoint</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#fn-isAlone-355"><span class="nav-link-name">isAlone</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.core.syntax</span><span class="nav-group-count">31</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link is-current" href="std_core_syntax.struct.Token.html"><span class="nav-link-name">Token</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.Ident.html"><span class="nav-link-name">Ident</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.Code.html"><span class="nav-link-name">Code</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.Span.html"><span class="nav-link-name">Span</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.ShapeId.html"><span class="nav-link-name">ShapeId</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.Builder.html"><span class="nav-link-name">Builder</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.TokenKind.html"><span class="nav-link-name">TokenKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.SemanticKind.html"><span class="nav-link-name">SemanticKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.SemanticModifier.html"><span class="nav-link-name">SemanticModifier</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.Delimiter.html"><span class="nav-link-name">Delimiter</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.Spacing.html"><span class="nav-link-name">Spacing</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.CompletionKind.html"><span class="nav-link-name">CompletionKind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.SemanticToken.html"><span class="nav-link-name">SemanticToken</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.CompletionItem.html"><span class="nav-link-name">CompletionItem</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.TokenStream.html"><span class="nav-link-name">TokenStream</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.TokenTree.html"><span class="nav-link-name">TokenTree</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.LangOutput.html"><span class="nav-link-name">LangOutput</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.Mode.html"><span class="nav-link-name">Mode</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.Category.html"><span class="nav-link-name">Category</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.Leaf.html"><span class="nav-link-name">Leaf</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.Atom.html"><span class="nav-link-name">Atom</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.Alt.html"><span class="nav-link-name">Alt</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.RepOf.html"><span class="nav-link-name">RepOf</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.Rep.html"><span class="nav-link-name">Rep</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.Kind.html"><span class="nav-link-name">Kind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.Name.html"><span class="nav-link-name">Name</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.Item.html"><span class="nav-link-name">Item</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.Glue.html"><span class="nav-link-name">Glue</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.Signature.html"><span class="nav-link-name">Signature</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.struct.Syntax.html"><span class="nav-link-name">Syntax</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_core_syntax.enum.Form.html"><span class="nav-link-name">Form</span><span class="nav-link-count">enum</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Struct <a href="std_core_syntax.html">std.core.syntax</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="struct">struct</span><code>Token</code></h1><a class="src-link" href="src/std_core_syntax.html#L28" title="Jump to source (L28)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Token</span> :: <span class="tok-kw">struct</span>.<span class="tok-kw">opaque</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>Opaque compile-time handle to a single lexed token.</p>
+</div>
+<div class="section-divider" id="methods">Implementations</div>
+<section class="ext-block" id="extend-331">
+  <h3 class="ext-header"><span class="ext-header-left"><code><span class="tok-kw">extend</span> <span class="tok-type">Token</span></code><a class="anchor-link" href="#extend-331" aria-label="Link to implementation">#</a></span></h3>
+<section class="item method-item" id="fn-show-332">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>show</code><a class="anchor-link" href="#fn-show-332" aria-label="Link to show">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L231" title="Jump to source (L231)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">show</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, w: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_dyn.struct.Dyn.html">Dyn</a>(<span class="tok-type">Writer</span>), f: <a class="tok-type tok-link" href="std_core_fmt.struct.Format.html">Format</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Formats this token as written in source.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-debug-333">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>debug</code><a class="anchor-link" href="#fn-debug-333" aria-label="Link to debug">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L233" title="Jump to source (L233)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">debug</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, w: <span class="tok-kw">inout</span> <a class="tok-type tok-link" href="std_core_dyn.struct.Dyn.html">Dyn</a>(<span class="tok-type">Writer</span>), f: <a class="tok-type tok-link" href="std_core_fmt.struct.Format.html">Format</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Debug-formats this token.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-new-334">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>new</code><a class="anchor-link" href="#fn-new-334" aria-label="Link to new">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L236-L237" title="Jump to source (L236)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">new</span> :: <span class="tok-kw">fn</span>(kind: <a class="tok-type tok-link" href="std_core_syntax.enum.TokenKind.html">TokenKind</a>, text: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, spacing: <a class="tok-type tok-link" href="std_core_syntax.enum.Spacing.html">Spacing</a> = .alone) -&gt; <span class="tok-type">Token</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs a synthetic <a href="#main-content"><code>Token</code></a> (for custom <code>fn.lang</code> lexers and code generators).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-ident-335">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>ident</code><a class="anchor-link" href="#fn-ident-335" aria-label="Link to ident">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L240" title="Jump to source (L240)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">ident</span> :: <span class="tok-kw">fn</span>(text: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-type">Token</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs an identifier <a href="#main-content"><code>Token</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-keyword-336">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>keyword</code><a class="anchor-link" href="#fn-keyword-336" aria-label="Link to keyword">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L242" title="Jump to source (L242)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">keyword</span> :: <span class="tok-kw">fn</span>(text: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-type">Token</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs a keyword <a href="#main-content"><code>Token</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-punct-337">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>punct</code><a class="anchor-link" href="#fn-punct-337" aria-label="Link to punct">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L244" title="Jump to source (L244)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">punct</span> :: <span class="tok-kw">fn</span>(text: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>, spacing: <a class="tok-type tok-link" href="std_core_syntax.enum.Spacing.html">Spacing</a> = .alone) -&gt; <span class="tok-type">Token</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs a punctuation <a href="#main-content"><code>Token</code></a> with optional <a href="std_core_syntax.enum.Spacing.html"><code>Spacing</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-number-338">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>number</code><a class="anchor-link" href="#fn-number-338" aria-label="Link to number">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L246" title="Jump to source (L246)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">number</span> :: <span class="tok-kw">fn</span>(text: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-type">Token</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs a numeric literal <a href="#main-content"><code>Token</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-string-339">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>string</code><a class="anchor-link" href="#fn-string-339" aria-label="Link to string">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L248" title="Jump to source (L248)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">string</span> :: <span class="tok-kw">fn</span>(text: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-type">Token</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs a string literal <a href="#main-content"><code>Token</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-charLit-340">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>charLit</code><a class="anchor-link" href="#fn-charLit-340" aria-label="Link to charLit">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L250" title="Jump to source (L250)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">charLit</span> :: <span class="tok-kw">fn</span>(text: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-type">Token</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs a character literal <a href="#main-content"><code>Token</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-comment-341">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>comment</code><a class="anchor-link" href="#fn-comment-341" aria-label="Link to comment">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L252" title="Jump to source (L252)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">comment</span> :: <span class="tok-kw">fn</span>(text: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <span class="tok-type">Token</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Constructs a comment <a href="#main-content"><code>Token</code></a>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-text-342">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>text</code><a class="anchor-link" href="#fn-text-342" aria-label="Link to text">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L255-L256" title="Jump to source (L255)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">text</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the raw source text of this token.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-kind-343">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>kind</code><a class="anchor-link" href="#fn-kind-343" aria-label="Link to kind">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L259-L260" title="Jump to source (L259)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">kind</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_syntax.enum.TokenKind.html">TokenKind</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the lexical <a href="std_core_syntax.enum.TokenKind.html"><code>TokenKind</code></a> of this token.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-spacing-344">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>spacing</code><a class="anchor-link" href="#fn-spacing-344" aria-label="Link to spacing">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L263-L264" title="Jump to source (L263)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">spacing</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_syntax.enum.Spacing.html">Spacing</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the punctuation adjacency <a href="std_core_syntax.enum.Spacing.html"><code>Spacing</code></a> of this token.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-span-345">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>span</code><a class="anchor-link" href="#fn-span-345" aria-label="Link to span">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L267-L268" title="Jump to source (L267)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">span</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_syntax.struct.Span.html">Span</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the source <a href="std_core_syntax.struct.Span.html"><code>Span</code></a> of this token (accurate inside <code>&quot;&quot;&quot;lang ... &quot;&quot;&quot;</code> blocks for LSP and diagnostics).</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-semantic-346">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>semantic</code><a class="anchor-link" href="#fn-semantic-346" aria-label="Link to semantic">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L271-L272" title="Jump to source (L271)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">semantic</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_syntax.enum.SemanticKind.html">SemanticKind</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the explicit LSP <a href="std_core_syntax.enum.SemanticKind.html"><code>SemanticKind</code></a> attached to this token, if any.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-modifier-347">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>modifier</code><a class="anchor-link" href="#fn-modifier-347" aria-label="Link to modifier">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L275-L276" title="Jump to source (L275)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">modifier</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_option.enum.Option.html">Option</a>(<a class="tok-type tok-link" href="std_core_syntax.enum.SemanticModifier.html">SemanticModifier</a>)</code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns the explicit LSP <a href="std_core_syntax.enum.SemanticModifier.html"><code>SemanticModifier</code></a> attached to this token, if any.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-withSemantic-348">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withSemantic</code><a class="anchor-link" href="#fn-withSemantic-348" aria-label="Link to withSemantic">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L279-L280" title="Jump to source (L279)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withSemantic</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, role: <a class="tok-type tok-link" href="std_core_syntax.enum.SemanticKind.html">SemanticKind</a>) -&gt; <span class="tok-type">Token</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a copy of this token tagged with LSP <a href="std_core_syntax.enum.SemanticKind.html"><code>SemanticKind</code></a> <code>role</code> for syntax coloring.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-withModifier-349">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withModifier</code><a class="anchor-link" href="#fn-withModifier-349" aria-label="Link to withModifier">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L283-L284" title="Jump to source (L283)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withModifier</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, mod: <a class="tok-type tok-link" href="std_core_syntax.enum.SemanticModifier.html">SemanticModifier</a>) -&gt; <span class="tok-type">Token</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a copy of this token tagged with LSP <a href="std_core_syntax.enum.SemanticModifier.html"><code>SemanticModifier</code></a> <code>mod</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-withSpan-350">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>withSpan</code><a class="anchor-link" href="#fn-withSpan-350" aria-label="Link to withSpan">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L287-L288" title="Jump to source (L287)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">withSpan</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, span: <a class="tok-type tok-link" href="std_core_syntax.struct.Span.html">Span</a>) -&gt; <span class="tok-type">Token</span></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns a copy of this token attached to source <code>span</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isIdent-351">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isIdent</code><a class="anchor-link" href="#fn-isIdent-351" aria-label="Link to isIdent">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L291" title="Jump to source (L291)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isIdent</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when this token is an identifier with text <code>name</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isKeyword-352">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isKeyword</code><a class="anchor-link" href="#fn-isKeyword-352" aria-label="Link to isKeyword">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L294" title="Jump to source (L294)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isKeyword</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, name: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when this token is a keyword with text <code>name</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isPunct-353">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isPunct</code><a class="anchor-link" href="#fn-isPunct-353" aria-label="Link to isPunct">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L297" title="Jump to source (L297)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isPunct</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>, text: <a class="tok-type tok-link" href="std_core_str.struct.str.html">str</a>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when this token is punctuation with text <code>text</code>.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isJoint-354">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isJoint</code><a class="anchor-link" href="#fn-isJoint-354" aria-label="Link to isJoint">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L300" title="Jump to source (L300)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isJoint</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when this token is immediately glued to the following punctuation token.</p>
+  </div>
+</section>
+<section class="item method-item" id="fn-isAlone-355">
+  <div class="item-head"><h4><span class="kind" data-kind="fn">fn</span><code>isAlone</code><a class="anchor-link" href="#fn-isAlone-355" aria-label="Link to isAlone">#</a></h4><a class="src-link" href="src/std_core_syntax.html#L303" title="Jump to source (L303)">source</a></div>
+  <div class="code-wrap"><pre class="sig"><code><span class="tok-fn">isAlone</span> :: <span class="tok-kw">fn</span>(<span class="tok-kw">self</span>) -&gt; <a class="tok-type tok-link" href="std_core_base.html#const-bool-2208">bool</a></code></pre><button class="copy-btn" type="button">Copy</button></div>
+  <div class="item-doc">
+<p>Returns <code>true</code> when this token is not glued to a following punctuation token.</p>
+  </div>
+</section>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

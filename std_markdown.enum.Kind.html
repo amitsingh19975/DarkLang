@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>std.markdown.Kind — Dark Stdlib</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-item">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">std</a><span class="crumb-sep">/</span><a href="std_markdown.html">markdown</a><span class="crumb-sep">/</span><span class="crumb-current">Kind</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="type-sidebar-head">
+  <a class="type-back-link" href="std_markdown.html">← std.markdown</a>
+  <div class="type-sidebar-name"><span class="kind" data-kind="enum">enum</span><code>Kind</code></div>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><span>Variants</span><span class="nav-group-count">23</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link type-nav-link" href="#variant-document"><span class="nav-link-name">document</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-paragraph"><span class="nav-link-name">paragraph</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-heading"><span class="nav-link-name">heading</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-codeBlock"><span class="nav-link-name">codeBlock</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-quote"><span class="nav-link-name">quote</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-callout"><span class="nav-link-name">callout</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-list"><span class="nav-link-name">list</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-item"><span class="nav-link-name">item</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-table"><span class="nav-link-name">table</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-row"><span class="nav-link-name">row</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-cell"><span class="nav-link-name">cell</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-rule"><span class="nav-link-name">rule</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-text"><span class="nav-link-name">text</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-code"><span class="nav-link-name">code</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-emphasis"><span class="nav-link-name">emphasis</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-strong"><span class="nav-link-name">strong</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-strikethrough"><span class="nav-link-name">strikethrough</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-link"><span class="nav-link-name">link</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-image"><span class="nav-link-name">image</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-reference"><span class="nav-link-name">reference</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-softBreak"><span class="nav-link-name">softBreak</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-hardBreak"><span class="nav-link-name">hardBreak</span></a></li>
+    <li><a class="nav-link type-nav-link" href="#variant-html"><span class="nav-link-name">html</span></a></li>
+  </ul>
+</div>
+<div class="nav-group nav-group-siblings">
+  <div class="nav-group-title"><span>In std.markdown</span><span class="nav-group-count">7</span></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="std_markdown.html#const-MAX_DEPTH-7118"><span class="nav-link-name">MAX_DEPTH</span><span class="nav-link-count">const</span></a></li>
+    <li><a class="nav-link" href="std_markdown.enum.Align.html"><span class="nav-link-name">Align</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_markdown.struct.ListInfo.html"><span class="nav-link-name">ListInfo</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link is-current" href="std_markdown.enum.Kind.html"><span class="nav-link-name">Kind</span><span class="nav-link-count">enum</span></a></li>
+    <li><a class="nav-link" href="std_markdown.struct.Node.html"><span class="nav-link-name">Node</span><span class="nav-link-count">struct</span></a></li>
+    <li><a class="nav-link" href="std_markdown.html#fn-toHtml-7130"><span class="nav-link-name">toHtml</span><span class="nav-link-count">fn</span></a></li>
+    <li><a class="nav-link" href="std_markdown.html#fn-isSafeUrl-7189"><span class="nav-link-name">isSafeUrl</span><span class="nav-link-count">fn</span></a></li>
+  </ul>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">Enum <a href="std_markdown.html">std.markdown</a></div>
+<div class="module-head-row"><h1 class="type-title"><span class="kind" data-kind="enum">enum</span><code>Kind</code></h1><a class="src-link" href="src/std_markdown.html#L75-L110" title="Jump to source (L75)">source</a></div>
+<div class="code-wrap"><pre class="sig"><code><span class="tok-type">Kind</span> :: <span class="tok-kw">enum</span> {
+    document,
+    paragraph,
+    heading(<span class="tok-type">u8</span>),
+    codeBlock,
+    quote,
+    callout,
+    list(<a class="tok-type tok-link" href="std_markdown.struct.ListInfo.html">ListInfo</a>),
+    item,
+    table,
+    row,
+    cell(<a class="tok-type tok-link" href="std_markdown.enum.Align.html">Align</a>),
+    rule,
+    text,
+    code,
+    emphasis,
+    strong,
+    strikethrough,
+    link,
+    image,
+    reference,
+    softBreak,
+    hardBreak,
+    html,
+}</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<div class="item-doc">
+<p>What a <a href="std_markdown.struct.Node.html"><code>Node</code></a> is, and which of its fields mean something.</p>
+</div>
+<section id="variants">
+  <h3 class="sub-heading">Variants</h3>
+  <div class="table-wrap"><table><thead><tr><th class="col-name">Name</th><th class="col-type">Payload</th><th class="col-desc">Description</th></tr></thead><tbody>
+    <tr id="variant-document"><td class="col-name"><code>document</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="variant-paragraph"><td class="col-name"><code>paragraph</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="variant-heading"><td class="col-name"><code>heading</code></td><td class="col-type"><code>(<span class="tok-type">u8</span>)</code></td><td class="col-desc">Level 1 to 6.</td></tr>
+    <tr id="variant-codeBlock"><td class="col-name"><code>codeBlock</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><code>text</code> is the code and <code>info</code> what follows the opening fence.</td></tr>
+    <tr id="variant-quote"><td class="col-name"><code>quote</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="variant-callout"><td class="col-name"><code>callout</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><code>info</code> is the word in <code>[!...]</code> and <code>text</code> the title after it.</td></tr>
+    <tr id="variant-list"><td class="col-name"><code>list</code></td><td class="col-type"><code>(<a class="tok-type tok-link" href="std_markdown.struct.ListInfo.html">ListInfo</a>)</code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="variant-item"><td class="col-name"><code>item</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="variant-table"><td class="col-name"><code>table</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc">The first row is the header.</td></tr>
+    <tr id="variant-row"><td class="col-name"><code>row</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="variant-cell"><td class="col-name"><code>cell</code></td><td class="col-type"><code>(<a class="tok-type tok-link" href="std_markdown.enum.Align.html">Align</a>)</code></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="variant-rule"><td class="col-name"><code>rule</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc">A thematic break.</td></tr>
+    <tr id="variant-text"><td class="col-name"><code>text</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><code>text</code>.</td></tr>
+    <tr id="variant-code"><td class="col-name"><code>code</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc">A code span: <code>text</code>.</td></tr>
+    <tr id="variant-emphasis"><td class="col-name"><code>emphasis</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="variant-strong"><td class="col-name"><code>strong</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="variant-strikethrough"><td class="col-name"><code>strikethrough</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="variant-link"><td class="col-name"><code>link</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><code>info</code> is the destination and <code>text</code> the title.</td></tr>
+    <tr id="variant-image"><td class="col-name"><code>image</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc">As <code>Kind.link</code>; the children are the description.</td></tr>
+    <tr id="variant-reference"><td class="col-name"><code>reference</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><code></code><code>name</code><code></code>: <code>info</code> is the name. Written as its children, the label, until it is resolved.</td></tr>
+    <tr id="variant-softBreak"><td class="col-name"><code>softBreak</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="variant-hardBreak"><td class="col-name"><code>hardBreak</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><span class="muted-dash">—</span></td></tr>
+    <tr id="variant-html"><td class="col-name"><code>html</code></td><td class="col-type"><span class="muted-dash">—</span></td><td class="col-desc"><code>text</code> is written as it is. The parser never makes one.</td></tr>
+  </tbody></table></div>
+</section>
+
+      </article>
+      
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

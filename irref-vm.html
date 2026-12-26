@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The VM — IR reference</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="assets/style.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dark-doc-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body class="is-book">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn mobile-menu-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8.5 7.5h3.2c2.9 0 4.8 1.8 4.8 4.5s-1.9 4.5-4.8 4.5H8.5V7.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-title">Dark Stdlib</span>
+        </a>
+        <div class="breadcrumb" aria-label="Breadcrumb"><a href="irref.html">IR reference</a><span class="crumb-sep">/</span><span class="crumb-current">The VM</span></div>
+      </div>
+      <div class="topbar-right">
+        <nav class="site-links" aria-label="Documentation sections">
+          <a href="index.html">API</a>
+          <a href="book.html">Guide</a>
+          <a href="tutorial.html">Tutorial</a>
+        </nav>
+        <button class="search-trigger" id="search-open" type="button" aria-label="Search documentation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="search-trigger-label">Search symbols…</span>
+          <kbd class="search-kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Modules navigation">
+      <div class="sidebar-inner">
+        <div class="nav-group">
+  <div class="nav-group-title"><a href="ir.html">The IR guide</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="ir-getting-started.html"><span class="nav-link-name">Getting started with DIL</span></a></li>
+    <li><a class="nav-link" href="ir-syntax.html"><span class="nav-link-name">The two syntaxes</span></a></li>
+    <li><a class="nav-link" href="ir-values-and-types.html"><span class="nav-link-name">Values and types</span></a></li>
+    <li><a class="nav-link" href="ir-control-flow.html"><span class="nav-link-name">Control flow</span></a></li>
+    <li><a class="nav-link" href="ir-memory.html"><span class="nav-link-name">Memory</span></a></li>
+    <li><a class="nav-link" href="ir-attributes.html"><span class="nav-link-name">Attributes with a meaning</span></a></li>
+    <li><a class="nav-link" href="ir-passes.html"><span class="nav-link-name">Passes and pipelines</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="irref.html">IR reference</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="irref-overview.html"><span class="nav-link-name">DIL language reference</span></a></li>
+    <li><a class="nav-link" href="irref-lexical.html"><span class="nav-link-name">Lexical structure</span></a></li>
+    <li><a class="nav-link" href="irref-types.html"><span class="nav-link-name">Types</span></a></li>
+    <li><a class="nav-link" href="irref-attributes.html"><span class="nav-link-name">Attributes</span></a></li>
+    <li><a class="nav-link" href="irref-aliases.html"><span class="nav-link-name">Aliases</span></a></li>
+    <li><a class="nav-link" href="irref-operations.html"><span class="nav-link-name">Operations</span></a></li>
+    <li><a class="nav-link" href="irref-grammar.html"><span class="nav-link-name">Grammar</span></a></li>
+    <li><a class="nav-link" href="irref-affine.html"><span class="nav-link-name">Affine maps and sets</span></a></li>
+    <li><a class="nav-link" href="irref-panics.html"><span class="nav-link-name">Panics, format strings and capture tables</span></a></li>
+    <li><a class="nav-link" href="irref-generics.html"><span class="nav-link-name">Generics (rewrite)</span></a></li>
+    <li><a class="nav-link" href="irref-asm.html"><span class="nav-link-name">Inline assembly</span></a></li>
+    <li><a class="nav-link" href="irref-gpu.html"><span class="nav-link-name">GPU kernels</span></a></li>
+    <li><a class="nav-link" href="irref-stdlib.html"><span class="nav-link-name">The first dialects: <code>arith</code> and <code>func</code></span></a></li>
+    <li><a class="nav-link" href="irref-verify.html"><span class="nav-link-name">Checking and the standard pipeline</span></a></li>
+    <li><a class="nav-link" href="irref-verification.html"><span class="nav-link-name">Verification (design; phases 0 to 2 built, phase 3 started)</span></a></li>
+    <li><a class="nav-link" href="irref-declarative.html"><span class="nav-link-name">Declarative op descriptions</span></a></li>
+    <li><a class="nav-link" href="irref-dialects.html"><span class="nav-link-name">Writing a dialect</span></a></li>
+    <li><a class="nav-link" href="irref-builder.html"><span class="nav-link-name">The builder</span></a></li>
+    <li><a class="nav-link" href="irref-converter.html"><span class="nav-link-name">From text to IR: the converter</span></a></li>
+    <li><a class="nav-link" href="irref-recovery.html"><span class="nav-link-name">Error recovery</span></a></li>
+    <li><a class="nav-link" href="irref-testing.html"><span class="nav-link-name">Testing</span></a></li>
+    <li><a class="nav-link is-active" href="irref-vm.html"><span class="nav-link-name">The VM</span></a></li>
+    <li><a class="nav-link" href="irref-jit.html"><span class="nav-link-name">The JIT</span></a></li>
+    <li><a class="nav-link" href="irref-differences.html"><span class="nav-link-name">Differences from MLIR, planned work, limits</span></a></li>
+    <li><a class="nav-link" href="irref-leftovers.html"><span class="nav-link-name">Leftovers: known limitations and caveats</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="ops.html">IR operations</a></div>
+  <ul class="nav-list">
+    <li><a class="nav-link" href="op-acc.html"><span class="nav-link-name">acc</span></a></li>
+    <li><a class="nav-link" href="op-affine.html"><span class="nav-link-name">affine</span></a></li>
+    <li><a class="nav-link" href="op-amdgpu.html"><span class="nav-link-name">amdgpu</span></a></li>
+    <li><a class="nav-link" href="op-arith.html"><span class="nav-link-name">arith</span></a></li>
+    <li><a class="nav-link" href="op-arm_neon.html"><span class="nav-link-name">arm_neon</span></a></li>
+    <li><a class="nav-link" href="op-arm_sme.html"><span class="nav-link-name">arm_sme</span></a></li>
+    <li><a class="nav-link" href="op-arm_sve.html"><span class="nav-link-name">arm_sve</span></a></li>
+    <li><a class="nav-link" href="op-array.html"><span class="nav-link-name">array</span></a></li>
+    <li><a class="nav-link" href="op-asm.html"><span class="nav-link-name">asm</span></a></li>
+    <li><a class="nav-link" href="op-async.html"><span class="nav-link-name">async</span></a></li>
+    <li><a class="nav-link" href="op-bufferization.html"><span class="nav-link-name">bufferization</span></a></li>
+    <li><a class="nav-link" href="op-builtin.html"><span class="nav-link-name">builtin</span></a></li>
+    <li><a class="nav-link" href="op-cf.html"><span class="nav-link-name">cf</span></a></li>
+    <li><a class="nav-link" href="op-complex.html"><span class="nav-link-name">complex</span></a></li>
+    <li><a class="nav-link" href="op-contract.html"><span class="nav-link-name">contract</span></a></li>
+    <li><a class="nav-link" href="op-coro.html"><span class="nav-link-name">coro</span></a></li>
+    <li><a class="nav-link" href="op-dyn.html"><span class="nav-link-name">dyn</span></a></li>
+    <li><a class="nav-link" href="op-emitc.html"><span class="nav-link-name">emitc</span></a></li>
+    <li><a class="nav-link" href="op-func.html"><span class="nav-link-name">func</span></a></li>
+    <li><a class="nav-link" href="op-gen.html"><span class="nav-link-name">gen</span></a></li>
+    <li><a class="nav-link" href="op-gpu.html"><span class="nav-link-name">gpu</span></a></li>
+    <li><a class="nav-link" href="op-index.html"><span class="nav-link-name">index</span></a></li>
+    <li><a class="nav-link" href="op-irdl.html"><span class="nav-link-name">irdl</span></a></li>
+    <li><a class="nav-link" href="op-layout.html"><span class="nav-link-name">layout</span></a></li>
+    <li><a class="nav-link" href="op-linalg.html"><span class="nav-link-name">linalg</span></a></li>
+    <li><a class="nav-link" href="op-llvm.html"><span class="nav-link-name">llvm</span></a></li>
+    <li><a class="nav-link" href="op-math.html"><span class="nav-link-name">math</span></a></li>
+    <li><a class="nav-link" href="op-memref.html"><span class="nav-link-name">memref</span></a></li>
+    <li><a class="nav-link" href="op-mpi.html"><span class="nav-link-name">mpi</span></a></li>
+    <li><a class="nav-link" href="op-nvgpu.html"><span class="nav-link-name">nvgpu</span></a></li>
+    <li><a class="nav-link" href="op-nvvm.html"><span class="nav-link-name">nvvm</span></a></li>
+    <li><a class="nav-link" href="op-omp.html"><span class="nav-link-name">omp</span></a></li>
+    <li><a class="nav-link" href="op-pdl.html"><span class="nav-link-name">pdl</span></a></li>
+    <li><a class="nav-link" href="op-pdl_interp.html"><span class="nav-link-name">pdl_interp</span></a></li>
+    <li><a class="nav-link" href="op-quant.html"><span class="nav-link-name">quant</span></a></li>
+    <li><a class="nav-link" href="op-rewrite.html"><span class="nav-link-name">rewrite</span></a></li>
+    <li><a class="nav-link" href="op-rocdl.html"><span class="nav-link-name">rocdl</span></a></li>
+    <li><a class="nav-link" href="op-scf.html"><span class="nav-link-name">scf</span></a></li>
+    <li><a class="nav-link" href="op-shape.html"><span class="nav-link-name">shape</span></a></li>
+    <li><a class="nav-link" href="op-shard.html"><span class="nav-link-name">shard</span></a></li>
+    <li><a class="nav-link" href="op-smt.html"><span class="nav-link-name">smt</span></a></li>
+    <li><a class="nav-link" href="op-sparse_tensor.html"><span class="nav-link-name">sparse_tensor</span></a></li>
+    <li><a class="nav-link" href="op-spirv.html"><span class="nav-link-name">spirv</span></a></li>
+    <li><a class="nav-link" href="op-struct.html"><span class="nav-link-name">struct</span></a></li>
+    <li><a class="nav-link" href="op-target.html"><span class="nav-link-name">target</span></a></li>
+    <li><a class="nav-link" href="op-tensor.html"><span class="nav-link-name">tensor</span></a></li>
+    <li><a class="nav-link" href="op-tosa.html"><span class="nav-link-name">tosa</span></a></li>
+    <li><a class="nav-link" href="op-transform.html"><span class="nav-link-name">transform</span></a></li>
+    <li><a class="nav-link" href="op-type.html"><span class="nav-link-name">type</span></a></li>
+    <li><a class="nav-link" href="op-ub.html"><span class="nav-link-name">ub</span></a></li>
+    <li><a class="nav-link" href="op-vcix.html"><span class="nav-link-name">vcix</span></a></li>
+    <li><a class="nav-link" href="op-vector.html"><span class="nav-link-name">vector</span></a></li>
+    <li><a class="nav-link" href="op-wasmssa.html"><span class="nav-link-name">wasmssa</span></a></li>
+    <li><a class="nav-link" href="op-x86.html"><span class="nav-link-name">x86</span></a></li>
+    <li><a class="nav-link" href="op-xegpu.html"><span class="nav-link-name">xegpu</span></a></li>
+    <li><a class="nav-link" href="op-xevm.html"><span class="nav-link-name">xevm</span></a></li>
+  </ul>
+</div>
+<div class="nav-group">
+  <div class="nav-group-title"><a href="book.html">The language →</a></div>
+</div>
+
+      </div>
+    </aside>
+
+    <main class="content" id="main-content">
+      <article class="prose">
+        <div class="page-eyebrow">IR reference</div>
+<h1>The VM</h1>
+<p>The VM runs a module without compiling it to machine code: it is the fast start. <code>Vm::add_source</code> (text) and <code>Vm::add_built</code> (a module made with the builder (see its page)) run the checks (<code>VM_CHECKS</code>: structure, types, ownership, purity, target and generics), lower the module (<code>VM_LOWER</code>) and make each function callable by name. The calls of the allocator, the memory checks and the functions of the host need no declaration: the VM exports them to the checks (<code>Module::externs</code>), so <code>func.call @malloc</code> resolves in a module that does not declare it.</p>
+<div class="code-wrap"><pre><code class="lang-text">let vm = Vm::new();
+vm.add_built(&amp;built)?;
+vm.call(&quot;main&quot;, &amp;[Value::Int(3)])?;</code></pre><button class="copy-btn" type="button">Copy</button></div>
+<h2 class="book-heading" id="two-interpreters">Two interpreters</h2>
+<ul>
+  <li><strong>The first</strong> (<code>vm::run_core</code>) holds every value as a <code>Value</code> and asks the op's dialect to run each op that is not a plain scalar one. It runs</li>
+</ul>
+<p>everything, under a debugger too, and gives every error a stack.</p>
+<ul>
+  <li><strong>The bytecode engine</strong> (<code>vm::bc</code>) runs the functions that qualify: registers are plain 64 bit words, ops are a flat array of compact 16-byte instructions with pooled edge/move/call tables, peephole-fused branches (including predicate-specialized <code>Cmp*JmpIf*</code> ops), indexed memory ops, power-of-two divisions, and a single flat value stack. In release builds (<code>#[cfg(not(debug_assertions))]</code>), unchecked runs use a two-tier fast path:</li>
+</ul>
+<p>1. On Unix (<code>aarch64</code>, <code>x86_64</code>, <code>riscv64</code>), qualifying scalar, flattened-aggregate, <code>i128</code>, &amp; 128-bit SIMD functions lazily compile in ~2–5 µs via the architecture-independent baseline template JIT (<code>vm::bc::jit</code>) backed by the <code>dark-lang-jit-asm</code> crate (<code>MacroAsm</code> with 64-bit/narrow integer ops, <code>i128</code> add/sub/bitwise/eq/casts, <code>sext64</code>, shifts, general <code>sdiv</code>/<code>udiv</code>/<code>srem</code>/<code>urem</code>, <code>load8</code>/<code>load16</code>/<code>load32</code>/<code>load64</code>, <code>store8</code>/<code>store16</code>/<code>store32</code>/<code>store64</code>, aggregate <code>LoadAgg</code>/<code>StoreAgg</code>/<code>Copy</code>, IEEE 754 <code>f64</code>/<code>f32</code> ops, <code>fcmp64</code>, <code>itof64</code>/<code>ftoi64</code>/<code>fround</code>, native FP register pinning <code>d8..d23</code>, direct self-recursive, cross-function, and O(1)-stack tail-call native jumps (<code>call_self</code>/<code>call_native</code>/<code>tail_call_native</code>) including calls with <code>alloca</code>, flattened struct parameters, and flattened struct returns, direct <code>extern &quot;C&quot;</code> heap runtime calls (<code>malloc</code>/<code>calloc</code>/<code>realloc</code>/<code>aligned_alloc</code>/<code>posix_memalign</code>/<code>free</code>/<code>memcpy</code>), zero-boxing host calls (<code>call_c</code> via <code>Vm::add_fast_host_function</code> / <code>FastHostFn</code>), and a <code>call_c</code> trampoline for boxed <code>Callable::Host</code> functions with bail-out fallback to <code>direct_threaded</code>, 128-bit NEON/SSE/RVV SIMD ops for <code>I32x4</code>/<code>I64x2</code>/<code>F32x4</code>/<code>F64x2</code>, leaf register pinning across <code>alloca</code>, zero-alloc stack/TLS register files, <code>ExecMem</code>, and per-thread <code>safe_stack_depth</code> guards so deep recursion safely bails out). 2. Other functions (and other platforms) lazily lower <code>Bc::ops</code> into 16-byte <strong>direct-threaded</strong> instructions with peephole superinstructions (<code>vm::bc::direct_threaded</code>, 1-load <code>ldr x5, [x0, #16]! ; br x5</code> dispatch), with inline <code>Callable::FastHost</code> and <code>Callable::Host</code> dispatch. 3. Runs with memory checking, OSR, or deopt active use the indirect-threaded checked table (<code>vm::bc::threaded</code>); debug builds keep the <code>match</code> loop where LLVM disables TCO.</p>
+<p>A function qualifies when it holds only numbers (integers of any width, floats, addresses, and vectors as values of their dialect's) and structs and arrays of numbers (a memref descriptor is one), takes nothing from the stack of allocas, and every function it calls qualifies (functions that call each other too). Less common ops and dialect fallbacks (non-power-of-two variable divisions, <code>f80</code>, vector ops) go through <code>Op::Extra</code> / <code>ExtraOp::Slow</code>, so the hot dispatch loop stays small while preserving the first interpreter's exact semantics and error stacks.</p>
+<p>The engine is used when a call starts, except under a debugger. It does what the first one does at the same places: calls are counted for the JIT (a callee with native code is called as native code), block entries are counted (the JIT reads them to find blocks that never ran), a hot loop is offered to the OSR hook, memory is checked when checking is on, and an error carries the same stack.</p>
+<p><code>Vm::set_bytecode(false)</code> (or <code>DARK_VM_BYTECODE=0</code>) turns it off; <code>Vm::runs_on_bytecode(name)</code> says where a function runs. The test <code>random_programs_agree_on_both_interpreters</code> runs random programs on both and compares.</p>
+<h2 class="book-heading" id="layout-of-the-words">Layout of the words</h2>
+<div class="table-wrap"><table><thead><tr><th>value</th><th>words</th></tr></thead><tbody>
+<tr><td>integer up to 64 bits, address, float up to 64 bits</td><td>one</td></tr>
+<tr><td>integer of 65 to 128 bits</td><td>two (low, high)</td></tr>
+<tr><td>struct, array</td><td>one word for each number in it, grouped by its shape</td></tr>
+<tr><td>integer over 128 bits, <code>f80</code>, <code>f128</code>, vector</td><td>a <code>Value</code> in the frame's boxed registers</td></tr>
+</tbody></table></div>
+<h2 class="book-heading" id="calls-in-a-forked-process">Calls in a forked process</h2>
+<p><code>Vm::fork_call(name, limit)</code> (Unix) runs a function that takes nothing in a fork of the process. The child starts from the VM as it is and shares its memory until it writes to it, so a write to a global, a crash or an endless loop stays in the child. <code>ForkedCall::wait</code> says how it ended: it returned or failed (with the message), was killed by a signal, or ran past its limit.</p>
+<p>Fork from a process kept to one thread (<code>vm::fork::stay_single_threaded</code>, before the thread pool is first used). The child has only the calling thread, so a lock another thread held stays held, and Apple's libraries refuse to run in the child of a process that had more than one.</p>
+<p><code>dark test</code> on the standard library does this: it starts <code>dark</code> again as a test worker, which compiles the tests, loads them once and forks for each one. A test is stopped after 120 s, a <code>#[test(slow = true)]</code> one after 600 s. Without <code>fork</code> (Windows) the worker runs the tests itself, and another worker carries on after a test that crashed or was stopped; tests of one worker see each other's globals.</p>
+
+      </article>
+      <nav class="prev-next" aria-label="Chapter pagination">
+  <a class="pager-card" href="irref-testing.html"><span class="pager-dir">← Previous</span><span class="pager-label">Testing</span></a>
+  <a class="pager-card is-next" href="irref-jit.html"><span class="pager-dir">Next →</span><span class="pager-label">The JIT</span></a>
+</nav>
+
+      <footer class="site-footer">
+        <span>Generated by <strong>Dark Doc</strong></span>
+        <span>Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search</span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+  <div class="toc-title">On this page</div>
+  <ul class="toc-list">
+    <li><a class="toc-link" href="#two-interpreters">Two interpreters</a></li>
+    <li><a class="toc-link" href="#layout-of-the-words">Layout of the words</a></li>
+    <li><a class="toc-link" href="#calls-in-a-forked-process">Calls in a forked process</a></li>
+  </ul>
+</aside>
+
+  </div>
+
+  <div class="search-modal" id="search-modal" hidden aria-modal="true" role="dialog" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="Search modules, structs, functions, methods…" autocomplete="off" spellcheck="false">
+        <button class="search-esc" id="search-close" type="button">Esc</button>
+      </div>
+      <div class="search-results-wrap">
+        <ul class="search-results" id="search-results" role="listbox"></ul>
+        <div class="search-empty" id="search-empty" hidden>No matching symbols found.</div>
+      </div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>
