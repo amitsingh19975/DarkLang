@@ -689,6 +689,11 @@ fn main() {
     }
     install_gpu_emitters();
     let words: Vec<String> = std::env::args().skip(1).collect();
+    // (before anything here starts a thread: the worker forks itself for each test)
+    if words.first().map(String::as_str) == Some(dark_lang_driver::TEST_WORKER_ARG) {
+        dark_lang_driver::run_test_worker(&words[1..]);
+        return;
+    }
     if words.is_empty() || matches!(words.first().map(String::as_str), Some("-h" | "--help" | "help")) {
         // When inside (or pointed at) a project with a `build.dk`, delegate to `build.dk` so
         // `dark --help` lists the actual registered plugins and custom commands.

@@ -40,3 +40,16 @@ offered to the OSR hook, memory is checked when checking is on, and an error car
 | integer of 65 to 128 bits | two (low, high) |
 | struct, array | one word for each number in it, grouped by its shape |
 | integer over 128 bits, `f80`, `f128`, vector | a `Value` in the frame's boxed registers |
+
+## Calls in a forked process
+
+`Vm::fork_call(name, limit)` (Unix) runs a function that takes nothing in a fork of the process. The child starts from the VM as it is and shares
+its memory until it writes to it, so a write to a global, a crash or an endless loop stays in the child. `ForkedCall::wait` says how it ended:
+it returned or failed (with the message), was killed by a signal, or ran past its limit.
+
+Fork from a process kept to one thread (`vm::fork::stay_single_threaded`, before the thread pool is first used). The child has only the calling
+thread, so a lock another thread held stays held, and Apple's libraries refuse to run in the child of a process that had more than one.
+
+`dark test` on the standard library does this: it starts `dark` again as a test worker, which compiles the tests, loads them once and forks for
+each one. A test is stopped after 120 s, a `#[test(slow = true)]` one after 600 s. Without `fork` (Windows) the worker runs the tests itself, and
+another worker carries on after a test that crashed or was stopped; tests of one worker see each other's globals.

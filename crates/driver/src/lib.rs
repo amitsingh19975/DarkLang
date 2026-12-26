@@ -15,6 +15,8 @@ use dark_lang_dil::vm::{Value, Vm};
 mod cache;
 mod clib;
 mod compile;
+mod test_worker;
+pub use test_worker::{TEST_WORKER_ARG, run_test_worker};
 mod docs;
 mod git;
 mod inspect;

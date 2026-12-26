@@ -2,6 +2,7 @@
 //! directly in the same process as the build VM, streaming compiler pipeline and intercept events over
 //! bidirectional `mpsc` channels with zero child `dark` subprocess spawns.
 
+use crate::test_worker::{self, TestReport, TestRequest};
 use std::ffi::{CString, c_char};
 use std::path::Path;
 use std::sync::Arc;
@@ -1899,6 +1900,42 @@ pub(crate) fn run_stdlib_tests_events(
     job_id: usize,
     event_tx: &Sender<HostEvent>,
 ) {
+    let request = TestRequest { std_root, target: target_path, filter: cfg.test_filter.as_deref(), skip_slow, from: 0 };
+    test_worker::run(&request, &mut |report| {
+        let event = match report {
+            TestReport::Phase(phase, label) => HostEvent::Phase(phase, label),
+            TestReport::Ready(tests) => {
+                let count = tests.len();
+                if let Some(job) = state_bg.lock().expect("not poisoned").jobs.get_mut(job_id) {
+                    job.tests = tests;
+                }
+                HostEvent::TestsReady(count)
+            }
+            TestReport::Starting(index) => HostEvent::TestStarting(index),
+            TestReport::Skipped(index) => HostEvent::TestSkipped(index),
+            TestReport::Finished(index, passed, nanos, detail) => {
+                if !passed
+                    && let Some(job) = state_bg.lock().expect("not poisoned").jobs.get_mut(job_id)
+                    && let Some(test) = job.tests.get_mut(index)
+                {
+                    test.detail = detail;
+                }
+                HostEvent::TestFinished(index, passed, nanos)
+            }
+            TestReport::Done(status) => {
+                if status != 0 {
+                    state_bg.lock().expect("not poisoned").status = 1;
+                }
+                HostEvent::Done(status)
+            }
+        };
+        let _ = event_tx.send(event);
+    });
+}
+
+/// Compiles the stdlib's tests and runs them, telling what happens. The last report is always [`TestReport::Done`].
+pub(crate) fn run_stdlib_tests(request: &TestRequest, told: &mut dyn FnMut(TestReport)) {
+    let &TestRequest { std_root, target: target_path, filter, skip_slow, from } = request;
     let std_canon = std_root.canonicalize().unwrap_or_else(|_| std_root.to_path_buf());
     let target_canon = target_path.canonicalize().unwrap_or_else(|_| target_path.to_path_buf());
     let is_file_target = target_canon.is_file();
@@ -1922,7 +1959,7 @@ pub(crate) fn run_stdlib_tests_events(
         .as_deref()
         .map(|m| format!("std.{m}"))
         .unwrap_or_else(|| "std".to_owned());
-    emit_phase(Some(event_tx), 0, &target_label);
+    told(TestReport::Phase(0, target_label.clone()));
 
     let consumer = Arc::new(ErrorTrackingConsumer::new(StreamConsumer::stderr(ColorChoice::Auto)));
     let mut fe = Frontend::new(consumer.clone());
@@ -1933,21 +1970,19 @@ pub(crate) fn run_stdlib_tests_events(
         Ok(f) => f,
         Err(e) => {
             eprintln!("error: can't load stdlib from {}: {e}", std_canon.display());
-            state_bg.lock().expect("not poisoned").status = 1;
-            let _ = event_tx.send(HostEvent::Done(1));
+            told(TestReport::Done(1));
             return;
         }
     };
 
-    emit_phase(Some(event_tx), 2, &target_label);
+    told(TestReport::Phase(2, target_label.clone()));
     let keys: Vec<_> = std_files
         .iter()
         .map(|&f| fe.key(UnitId::File(f), FileStage::Imported))
         .collect();
     if let Outcome::Stuck(report) = fe.run(&keys) {
         eprintln!("error: stdlib test scan stuck: {report:?}");
-        state_bg.lock().expect("not poisoned").status = 1;
-        let _ = event_tx.send(HostEvent::Done(1));
+        told(TestReport::Done(1));
         return;
     }
 
@@ -2051,8 +2086,8 @@ pub(crate) fn run_stdlib_tests_events(
             .name
             .map(|n| fe.session.stores.identifiers().get(n).to_owned())
             .unwrap_or_else(|| format!("entity#{i}"));
-        if let Some(ref flt) = cfg.test_filter {
-            if !name.contains(flt.as_str()) && !module.contains(flt.as_str()) {
+        if let Some(flt) = filter {
+            if !name.contains(flt) && !module.contains(flt) {
                 continue;
             }
         }
@@ -2085,20 +2120,18 @@ pub(crate) fn run_stdlib_tests_events(
         }
     }
 
-    emit_phase(Some(event_tx), 3, &target_label);
+    told(TestReport::Phase(3, target_label.clone()));
     let roots: Vec<EntityId> = run_indices.iter().map(|&idx| discovered[idx].0).collect();
     let lowered = match dark_lang_frontend::lower::lower(&mut fe, &roots) {
         Ok(l) => l,
         Err(e) => {
             eprintln!("error: stdlib test lowering failed: {e}");
-            state_bg.lock().expect("not poisoned").status = 1;
-            let _ = event_tx.send(HostEvent::Done(1));
+            told(TestReport::Done(1));
             return;
         }
     };
     if consumer.seen_error() {
-        state_bg.lock().expect("not poisoned").status = 1;
-        let _ = event_tx.send(HostEvent::Done(1));
+        told(TestReport::Done(1));
         return;
     }
 
@@ -2106,8 +2139,7 @@ pub(crate) fn run_stdlib_tests_events(
     vm.set_leak_report(false);
     if let Err(e) = vm.add_built(&lowered.built) {
         eprintln!("error: VM load failed: {e}");
-        state_bg.lock().expect("not poisoned").status = 1;
-        let _ = event_tx.send(HostEvent::Done(1));
+        told(TestReport::Done(1));
         return;
     }
 
@@ -2121,56 +2153,90 @@ pub(crate) fn run_stdlib_tests_events(
         .enumerate()
         .map(|(idx, (_, t))| (idx, t.ignore.is_some(), t.slow, t.panics.clone()))
         .collect();
-    let count = discovered.len();
-    {
-        let mut guard = state_bg.lock().expect("not poisoned");
-        if let Some(job) = guard.jobs.get_mut(job_id) {
-            job.tests = discovered.into_iter().map(|(_, t)| t).collect();
-        }
-    }
-    let _ = event_tx.send(HostEvent::TestsReady(count));
+    told(TestReport::Ready(discovered.into_iter().map(|(_, t)| t).collect()));
 
     let mut any_failed = false;
     for (tidx, is_ignored, is_slow, panics) in plan {
-        if is_ignored || (skip_slow && is_slow) {
-            let _ = event_tx.send(HostEvent::TestSkipped(tidx));
+        if tidx < from {
             continue;
         }
-        let _ = event_tx.send(HostEvent::TestStarting(tidx));
-        let sym = sym_for_idx[tidx].as_deref().expect("runnable test symbol");
-        let before = vm.checkpoint();
-        let t0 = std::time::Instant::now();
-        let res = vm.call(sym, &[]);
-        let duration_ns = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-        if res.is_err() {
-            vm.reclaim(before);
+        if is_ignored || (skip_slow && is_slow) {
+            told(TestReport::Skipped(tidx));
+            continue;
         }
-        let (passed, detail) = match (&res, &panics) {
-            (Ok(_), None) => (true, None),
-            (Err(err), Some(want)) if err.to_string().contains(want.as_str()) => (true, None),
-            (Ok(_), Some(want)) => (
+        told(TestReport::Starting(tidx));
+        let sym = sym_for_idx[tidx].as_deref().expect("runnable test symbol");
+        let limit = if is_slow { SLOW_TEST_LIMIT } else { TEST_LIMIT };
+        let (end, lived) = run_stdlib_test(&vm, sym, limit);
+        let duration_ns = lived.as_nanos().min(u64::MAX as u128) as u64;
+        let (passed, detail) = match (end, &panics) {
+            (TestEnd::Returned, None) => (true, None),
+            (TestEnd::Failed(err), Some(want)) if err.contains(want.as_str()) => (true, None),
+            (TestEnd::Returned, Some(want)) => (
                 false,
                 Some(format!("expected panic containing `{want}`, but test passed")),
             ),
-            (Err(err), Some(want)) => (
+            (TestEnd::Failed(err), Some(want)) => (
                 false,
                 Some(format!("expected panic containing `{want}`, got: {err}")),
             ),
-            (Err(err), None) => (false, Some(format!("{err}"))),
+            // a test that took the process down or never ended has not panicked, whatever was expected
+            (TestEnd::Failed(err), _) => (false, Some(err)),
+            #[cfg(unix)]
+            (TestEnd::Broke(err), _) => (false, Some(err)),
         };
-        if !passed {
-            any_failed = true;
-            let mut guard = state_bg.lock().expect("not poisoned");
-            guard.status = 1;
-            if let Some(job) = guard.jobs.get_mut(job_id)
-                && let Some(t) = job.tests.get_mut(tidx)
-            {
-                t.detail = detail;
-            }
-        }
-        let _ = event_tx.send(HostEvent::TestFinished(tidx, passed, duration_ns));
+        any_failed |= !passed;
+        told(TestReport::Finished(tidx, passed, duration_ns, detail));
     }
-    let _ = event_tx.send(HostEvent::Done(if any_failed { 1 } else { 0 }));
+    told(TestReport::Done(if any_failed { 1 } else { 0 }));
+}
+
+/// How long a test may run before it is stopped, and a `#[test(slow = true)]` one.
+pub(crate) const TEST_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+pub(crate) const SLOW_TEST_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// How a test run in the VM ended.
+enum TestEnd {
+    Returned,
+    /// It panicked, or stopped with an error.
+    Failed(String),
+    /// It crashed or ran out of time (without `fork` the worker's supervisor sees that, not the worker).
+    #[cfg(unix)]
+    Broke(String),
+}
+
+/// Runs the test `sym` in a fork of `vm`, so that it starts from the VM as loaded and can't take the run with it.
+#[cfg(unix)]
+fn run_stdlib_test(vm: &Vm, sym: &str, limit: std::time::Duration) -> (TestEnd, std::time::Duration) {
+    use dark_lang_dil::vm::fork::ForkedOutcome;
+    let (outcome, lived) = match vm.fork_call(sym, limit) {
+        Ok(call) => call.wait(),
+        Err(why) => return (TestEnd::Broke(why), std::time::Duration::ZERO),
+    };
+    let end = match outcome {
+        ForkedOutcome::Finished(Ok(())) => TestEnd::Returned,
+        ForkedOutcome::Finished(Err(message)) => TestEnd::Failed(message),
+        ForkedOutcome::Signal(signal) => TestEnd::Broke(format!("the test crashed (signal {signal})")),
+        ForkedOutcome::Exit(code) => TestEnd::Broke(format!("the test ended its process with status {code}")),
+        ForkedOutcome::TimedOut => TestEnd::Broke(format!("the test was stopped after {} s", limit.as_secs())),
+    };
+    (end, lived)
+}
+
+/// Runs the test `sym` in `vm` itself, there being no `fork`: what a failed test allocated is given back. Nothing stops it.
+#[cfg(not(unix))]
+fn run_stdlib_test(vm: &Vm, sym: &str, _limit: std::time::Duration) -> (TestEnd, std::time::Duration) {
+    let before = vm.checkpoint();
+    let started = std::time::Instant::now();
+    let result = vm.call(sym, &[]);
+    let lived = started.elapsed();
+    match result {
+        Ok(_) => (TestEnd::Returned, lived),
+        Err(message) => {
+            vm.reclaim(before);
+            (TestEnd::Failed(message), lived)
+        }
+    }
 }
 
 /// The attributes of the `#[test] { ... }` block the declaration `node` is in.

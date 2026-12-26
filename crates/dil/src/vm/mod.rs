@@ -23,6 +23,8 @@ pub mod emu;
 pub mod ffi;
 pub mod gpu;
 pub mod heap;
+#[cfg(unix)]
+pub mod fork;
 pub mod isolate;
 pub mod lane;
 pub mod library;
