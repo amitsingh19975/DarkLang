@@ -819,6 +819,12 @@ impl<'a> Checker<'a> {
                 if self.fit_dyn(n, t, expected)? {
                     return Ok(());
                 }
+                // `Ptr(?)` where a `Ptr(T)` goes, the `?` a type each instance knows (a field of a local type of a
+                // generic body): as a bare one is, it is left for the instance to check
+                if self.instance.is_none() && self.unknown_within(t, expected) {
+                    self.side.set(n, NodeState::Done, Some(expected));
+                    return Ok(());
+                }
                 self.emit_mismatch(n, expected, Some(t), None, None)
             }
             Val::Member(name) => match self.variant_of(expected, name)? {

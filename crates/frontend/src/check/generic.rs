@@ -21,6 +21,30 @@ impl<'a> Checker<'a> {
         self.s.types.is_open(t)
     }
 
+    /// Whether `t` is `expected` but for parts of `t` that a generic body doesn't know (deferred or dependent),
+    /// inside pointers and the arguments of one declared type.
+    pub(super) fn unknown_within(&self, t: TypeId, expected: TypeId) -> bool {
+        if t == expected {
+            return true;
+        }
+        if !self.is_open(t) {
+            return false;
+        }
+        match (self.s.types.get(t), self.s.types.get(expected)) {
+            (Type::Deferred | Type::Dependent { .. }, _) => true,
+            (&Type::Ptr { pointee: a }, &Type::Ptr { pointee: b }) => self.unknown_within(a, b),
+            (Type::Nominal { entity: a, args: given }, Type::Nominal { entity: b, args }) => {
+                a == b
+                    && given.len() == args.len()
+                    && given.iter().zip(args.iter()).all(|(x, y)| match (x, y) {
+                        (CtValue::Type(x), CtValue::Type(y)) => self.unknown_within(*x, *y),
+                        _ => x == y,
+                    })
+            }
+            _ => false,
+        }
+    }
+
     /// `pattern` (a candidate's parameter type with its binders in it, `Tag(T)`) against an argument's type, binding
     /// the binders of `owner` it holds. False when they differ where the pattern is concrete.
     pub(super) fn bind_structural(

@@ -3314,3 +3314,24 @@ bad :: fn(b: u8) -> i32 = match b {
     let err_rep = check_with_core(&[("suffixed_pat_err.dk", err_src)]);
     assert!(!err_rep.is_empty(), "expected mismatch diagnostic for 32u16 against u8");
 }
+
+/// A field of a type the generic body names for itself is only known per instance; so is a pointer to it, which fits
+/// where the signature's `Ptr` of the binder goes (`std.thread`'s `spawnWith`).
+#[test]
+fn a_pointer_to_a_field_of_a_local_type_fits_the_result_in_a_generic_body() {
+    let source = "use std.core.base
+use std.core.ptr.{ Ptr }
+use std.core.mem.{ Uninit }
+
+Packet :: struct($F: type, $R: type) { entry: Uninit(F), result: Uninit(R) }
+Handle :: struct($T: type) { at: Ptr(Uninit(T)) }
+
+make :: fn(f: move some fn() -> $R, packet: Ptr(u8)) -> Handle(R) {
+    Laid :: Packet(f.Type, R)
+    p := packet.cast(Laid)
+    return .{ at = unsafe { Ptr.of(p.*.result) } }
+}
+";
+    let report = check_with_core(&[("main.dk", source)]);
+    assert!(report.is_empty(), "{report}");
+}
