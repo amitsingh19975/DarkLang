@@ -1,9 +1,9 @@
 //! Random programs run with and without `check-elim`: each must give the same result, or stop at the same check, on every input. A difference is a
 //! check the pass deleted though it can fail.
 //!
-//! The programs have integers of three widths, branches with joins, switches, early returns, loops of blocks and of `scf`, calls of a helper,
-//! locals in memory (also written by a call), structs, overflow intrinsics, and checks that sit close to what the branches and ranges around them
-//! say. `CHECK_ELIM_FUZZ=N` runs `N` programs (`CHECK_ELIM_SEED` the first one).
+//! The programs have integers of three widths, branches with joins, switches, early returns, loops of blocks, `scf` and `affine`, `scf` regions,
+//! calls of a helper, locals in memory (also written by a call), raw pointers, arrays and their lengths, structs, overflow intrinsics, and checks
+//! that sit close to what the branches and ranges around them say. `CHECK_ELIM_FUZZ=N` runs `N` programs (`CHECK_ELIM_SEED` the first one).
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -65,8 +65,14 @@ struct Function {
     compared: Vec<Compared>,
     /// Locals in memory, with their widths: each written before anything reads it.
     slots: Vec<(String, u32)>,
-    /// Inside an `scf` region, which is one block: nothing that branches may be written.
+    /// Raw pointers to an `i32`, each written before anything reads it.
+    pointers: Vec<String>,
+    /// Arrays of `i32` with a length known only when run.
+    arrays: Vec<String>,
+    /// Inside the region of an `scf` loop, which is one block: nothing that branches may be written.
     straight: bool,
+    /// Inside an `scf.execute_region` giving a value of this width: a way out yields, it does not return.
+    yields: Option<u32>,
     next: u32,
 }
 
@@ -250,6 +256,159 @@ impl Function {
             self.line(&format!("memref.store {first}, {slot}[] : memref<i{width}>"));
             self.slots.push((slot, width));
         }
+        for _ in 0..rng.below(3) {
+            let (one, pointer) = (self.number(1, 64), self.name("q"));
+            self.line(&format!("{pointer} = llvm.alloca {one} x i32 : (i64) -> !llvm.ptr"));
+            let first = self.value(rng, 32);
+            self.line(&format!("llvm.store {first}, {pointer} : i32, !llvm.ptr"));
+            self.pointers.push(pointer);
+        }
+        for _ in 0..rng.below(3) {
+            // between 1 and 8 long
+            let any = self.value(rng, 32);
+            let (mask, one) = (self.number(7, 32), self.number(1, 32));
+            let below = self.binary("andi", &any, &mask, 32);
+            let length = self.binary("addi", &below, &one, 32);
+            let (at, array) = (self.name("x"), self.name("r"));
+            self.line(&format!("{at} = arith.index_cast {length} : i32 to index"));
+            self.line(&format!("{array} = memref.alloca({at}) : memref<?xi32>"));
+            self.arrays.push(array);
+        }
+    }
+
+    fn load_pointer(&mut self, pointer: &str) -> String {
+        let name = self.name("m");
+        self.line(&format!("{name} = llvm.load {pointer} : !llvm.ptr -> i32"));
+        name
+    }
+
+    fn store_pointer(&mut self, rng: &mut Rng, pointer: &str) {
+        let value = self.value(rng, 32);
+        self.line(&format!("llvm.store {value}, {pointer} : i32, !llvm.ptr"));
+    }
+
+    /// A load or a store through a raw pointer.
+    fn raw(&mut self, rng: &mut Rng) {
+        if self.pointers.is_empty() {
+            return self.compute(rng);
+        }
+        let pointer = rng.pick(&self.pointers).clone();
+        if rng.one_in(3) {
+            self.store_pointer(rng, &pointer);
+        } else {
+            let value = self.load_pointer(&pointer);
+            self.values.push((value, 32));
+        }
+    }
+
+    /// A check against what is in memory, and the same check against a second load, maybe with a write between.
+    fn reload(&mut self, rng: &mut Rng, checks: &mut u32, calls: bool) {
+        let slots: Vec<String> = self.slots.iter().filter(|(_, w)| *w == 32).map(|(n, _)| n.clone()).collect();
+        let raw = !self.pointers.is_empty() && (slots.is_empty() || rng.one_in(2));
+        if !raw && slots.is_empty() {
+            return self.compute(rng);
+        }
+        let from = rng.pick(if raw { &self.pointers } else { &slots }).clone();
+        let left = self.value(rng, 32);
+        let predicate = *rng.pick(&PREDICATES);
+        for turn in 0..2 {
+            let held = if raw {
+                self.load_pointer(&from)
+            } else {
+                let name = self.name("m");
+                self.line(&format!("{name} = memref.load {from}[] : memref<i32>"));
+                name
+            };
+            let compared = Compared { width: 32, left: left.clone(), right: held };
+            let condition = self.compare(predicate, &compared);
+            self.check(&condition, checks);
+            self.compared.push(compared);
+            if turn == 0 && rng.one_in(2) {
+                if raw {
+                    // through this pointer or another
+                    let to = rng.pick(&self.pointers).clone();
+                    self.store_pointer(rng, &to);
+                } else {
+                    self.memory(rng, calls);
+                }
+            }
+        }
+    }
+
+    /// The length of an array, and an index that is checked against it later.
+    fn length(&mut self, rng: &mut Rng) {
+        if self.arrays.is_empty() {
+            return self.compute(rng);
+        }
+        let array = rng.pick(&self.arrays).clone();
+        let (zero, length, narrow) = (self.name("x"), self.name("x"), self.name("v"));
+        self.line(&format!("{zero} = arith.constant 0 : index"));
+        self.line(&format!("{length} = memref.dim {array}, {zero} : memref<?xi32>"));
+        self.line(&format!("{narrow} = arith.index_cast {length} : index to i32"));
+        let any = self.value(rng, 32);
+        let index = if rng.one_in(2) { self.binary("remui", &any, &narrow, 32) } else { any };
+        self.values.push((narrow.clone(), 32));
+        self.values.push((index.clone(), 32));
+        self.compared.push(Compared { width: 32, left: index, right: narrow });
+    }
+
+    /// A division or remainder of signed numbers, never by zero or -1.
+    fn signed_division(&mut self, rng: &mut Rng) {
+        let width = *rng.pick(&WIDTHS);
+        let left = self.value(rng, width);
+        let by = self.number(*rng.pick(&[1, 2, 3, 4, 7, 100, -2, -3, -8]), width);
+        let out = self.binary(rng.pick(&["divsi", "remsi"]), &left, &by, width);
+        self.values.push((out, width));
+    }
+
+    /// An `scf.execute_region`, which may branch and leave early.
+    fn execute(&mut self, rng: &mut Rng, depth: u32, checks: &mut u32, helper: bool) {
+        let width = *rng.pick(&WIDTHS);
+        let out = self.name("w");
+        self.line(&format!("{out} = scf.execute_region -> (i{width}) {{"));
+        // (its entry needs a label of its own where blocks follow)
+        let straight = std::mem::replace(&mut self.straight, false);
+        let yields = self.yields.replace(width);
+        self.scoped(|f| {
+            f.statements(rng, depth + 1, checks, helper);
+            f.give(rng);
+        });
+        (self.straight, self.yields) = (straight, yields);
+        self.line("}");
+        self.values.push((out, width));
+    }
+
+    /// An `affine.for` that carries a value.
+    fn affine(&mut self, rng: &mut Rng, depth: u32, checks: &mut u32, helper: bool) {
+        let width = *rng.pick(&WIDTHS);
+        let first = self.value(rng, width);
+        let to = match self.values.iter().find(|(_, w)| *w == 32).map(|(n, _)| n.clone()) {
+            Some(value) if rng.one_in(2) => {
+                let mask = self.number(7, 32);
+                let below = self.binary("andi", &value, &mask, 32);
+                let at = self.name("x");
+                self.line(&format!("{at} = arith.index_cast {below} : i32 to index"));
+                at
+            }
+            _ => rng.below(7).to_string(),
+        };
+        let from = *rng.pick(&[0, 0, 1, 2]);
+        let (i, acc, out, narrow) = (self.name("i"), self.name("a"), self.name("w"), self.name("v"));
+        self.line(&format!("{out} = affine.for {i} = {from} to {to} iter_args({acc} = {first}) -> (i{width}) {{"));
+        self.line(&format!("{narrow} = arith.index_cast {i} : index to i32"));
+        let straight = std::mem::replace(&mut self.straight, true);
+        self.scoped(|f| {
+            f.values.push((narrow.clone(), 32));
+            f.values.push((acc.clone(), width));
+            let lowest = f.number(from, 32);
+            f.compared.push(Compared { width: 32, left: narrow.clone(), right: lowest });
+            f.statements(rng, depth + 1, checks, helper);
+            let next = f.value(rng, width);
+            f.line(&format!("affine.yield {next} : i{width}"));
+        });
+        self.straight = straight;
+        self.line("}");
+        self.values.push((out, width));
     }
 
     /// A load from a local, a store to it, or a call that writes it.
@@ -324,7 +483,31 @@ impl Function {
                 let fine = self.binary("xori", &flag, &truth, 1);
                 self.check(&fine, checks);
             }
-            match rng.below(22) {
+            match rng.below(29) {
+                22 => {
+                    self.raw(rng);
+                    continue;
+                }
+                23 => {
+                    self.reload(rng, checks, true);
+                    continue;
+                }
+                24 => {
+                    self.length(rng);
+                    continue;
+                }
+                25 => {
+                    self.signed_division(rng);
+                    continue;
+                }
+                26 if depth < 2 => {
+                    self.execute(rng, depth, checks, helper);
+                    continue;
+                }
+                27 if depth < 2 => {
+                    self.affine(rng, depth, checks, helper);
+                    continue;
+                }
                 17 | 18 => {
                     self.memory(rng, true);
                     continue;
@@ -402,9 +585,11 @@ impl Function {
         self.label(&format!("^stay{at}"));
     }
 
+    /// Out of the function, or out of the `scf.execute_region` this is in.
     fn give(&mut self, rng: &mut Rng) {
-        let value = self.value(rng, 64);
-        self.line(&format!("func.return {value} : i64"));
+        let (op, width) = self.yields.map_or(("func.return", 64), |width| ("scf.yield", width));
+        let value = self.value(rng, width);
+        self.line(&format!("{op} {value} : i{width}"));
     }
 
     /// A loop of a few turns, up or down, that carries a value.
