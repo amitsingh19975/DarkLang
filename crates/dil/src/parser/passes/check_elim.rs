@@ -14,6 +14,8 @@
 //!
 //! With `trap`, nothing is deleted: a check that would have been says so if it ever fails, which would be a bug in this pass.
 
+#[cfg(test)]
+mod fuzz;
 mod terms;
 
 use ahash::{AHashMap, AHashSet};
@@ -859,9 +861,10 @@ impl<'a> Walk<'a> {
             "arith.subi" if self.values.fits(facts, Arith::Sub, false, a, b) => (al.saturating_sub(bh), ah.saturating_sub(bl)),
             "arith.muli" if self.values.fits(facts, Arith::Mul, false, a, b) => (al.saturating_mul(bl), ah.saturating_mul(bh)),
             "arith.divui" if bl > 0 => (al / bh.max(1), ah / bl),
-            "arith.remui" if bl > 0 => (0, ah.min(bh - 1)),
+            // (where the facts contradict each other, on a path nothing takes, `bh` can be below `bl`)
+            "arith.remui" if bl > 0 => (0, ah.min(bh.saturating_sub(1))),
             "arith.andi" => (0, ah.min(bh)),
-            "arith.shrui" if bh < u128::from(width) => (al >> bh, ah >> bl),
+            "arith.shrui" if bh < u128::from(width) => (al >> bh, ah >> bl.min(bh)),
             _ => full,
         };
         let hi = hi.max(lo);
@@ -1036,6 +1039,19 @@ mod tests {
              %t = arith.constant true\n cf.cond_br %even, ^join(%t : i1), ^odd\n^odd:\n cf.br ^join(%big : i1)\n^join(%o: i1):\n \
              cf.assert %o, \"x\"\n func.return\n}";
         assert_eq!(left(joined), 1);
+    }
+
+    /// On a path nothing takes the facts contradict each other, and a value's lower bound can be above its upper one.
+    #[test]
+    fn bounds_that_cross_on_a_path_never_taken_are_no_trouble() {
+        for (low, high, op) in [(1, 0, "remui"), (200, 5, "shrui")] {
+            let source = format!(
+                "func.func @f(%a: i32, %x: i32) {{\n %low = arith.constant {low} : i32\n %high = arith.constant {high} : i32\n %c = arith.cmpi ule, %x, %high : i32\n \
+                 cf.cond_br %c, ^in, ^out\n^in:\n %d = arith.cmpi ule, %low, %x : i32\n cf.cond_br %d, ^never, ^out\n^never:\n %r = arith.{op} %a, %x : i32\n \
+                 %e = arith.cmpi ule, %r, %a : i32\n cf.assert %e, \"x\"\n cf.br ^out\n^out:\n func.return\n}}"
+            );
+            left(&source);
+        }
     }
 
     #[test]
