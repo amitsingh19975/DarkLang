@@ -283,6 +283,35 @@ scanSpan :: fn(p: Ptr(u8), n: usize, start: usize, d: u8) -> usize {
     return i
 }
 
+/// The offset of the first `end`, `&` or `\r` from `start` on, or `n`: where HTML text or a value
+/// stops, or the first byte that makes it need decoding.
+@private(file)
+scanHtml :: fn(p: Ptr(u8), n: usize, start: usize, end: u8) -> usize {
+    i := start
+    w := ByteVec.lanes()
+    if i +% w <= n {
+        vEnd := ByteVec.splat(end)
+        vAmp := ByteVec.splat(b'&')
+        vCr := ByteVec.splat(b'\r')
+        while i +% w <= n {
+            v := unsafe { ByteVec.loadPtr(p.add(i)) }
+            m := (v .== vEnd).toBitmask() | (v .== vAmp).toBitmask() | (v .== vCr).toBitmask()
+            if m != 0u64 {
+                return i +% m.trailingZeros().to(usize)
+            }
+            i = i +% w
+        }
+    }
+    while i < n {
+        b := unsafe { p.add(i).read() }
+        if b == end || b == b'&' || b == b'\r' {
+            break
+        }
+        i += 1usize
+    }
+    return i
+}
+
 // =================================================================================================
 // MARK: Text
 // =================================================================================================
@@ -555,11 +584,73 @@ Event :: enum {
     eof,
 }
 
+// Sets of ASCII bytes, one bit each: `_LO` covers 0 to 63 and `_HI` 64 to 127.
+@private(file)
+NAME_START_LO :: 0x0400000000000000u64
+@private(file)
+NAME_START_HI :: 0x07FFFFFE87FFFFFEu64
+@private(file)
+NAME_LO :: 0x07FF600000000000u64
+@private(file)
+NAME_HI :: 0x07FFFFFE87FFFFFEu64
+/// What ends an HTML tag name: whitespace, `/` and `>`.
+@private(file)
+TAG_END :: 0x4000800100003600u64
+/// What ends an HTML attribute name: the same and `=`.
+@private(file)
+ATTRIBUTE_END :: 0x6000800100003600u64
+/// What ends an unquoted attribute value: whitespace and `>`.
+@private(file)
+VALUE_END :: 0x4000000100003600u64
+
+/// Whether `b` is in a set of bytes below 64.
+@private(file)
+@inline
+isOneOf :: fn(b: u8, set: u64) -> bool = b < 64u8 && (set >> (b & 63u8).to(u64)) & 1u64 != 0u64
+
+/// Whether the ASCII byte `b` is in the set `lo` and `hi`.
+@private(file)
+@inline
+inAscii :: fn(b: u8, lo: u64, hi: u64) -> bool {
+    set := if b < 64u8 { lo } else { hi }
+    return (set >> (b & 63u8).to(u64)) & 1u64 != 0u64
+}
+
 /// The end of the name starting at `start`, which is `start` itself if there is none.
 @private(file)
 nameEnd :: fn(src: str, start: usize) -> usize {
+    n := src.len()
+    p := src.asBytes().asPtr()
+    if start >= n {
+        return start
+    }
+    first := unsafe { p.add(start).read() }
     i := start
-    chars := src.slice(start, src.len()).chars()
+    if first < 0x80u8 {
+        if !inAscii(first, NAME_START_LO, NAME_START_HI) {
+            return start
+        }
+        i += 1usize
+        while i < n {
+            b := unsafe { p.add(i).read() }
+            if b >= 0x80u8 {
+                return nameRest(src, start, i)
+            }
+            if !inAscii(b, NAME_LO, NAME_HI) {
+                break
+            }
+            i += 1usize
+        }
+        return i
+    }
+    return nameRest(src, start, start)
+}
+
+/// [`nameEnd`] from `from` on, a character at a time, for names beyond ASCII.
+@private(file)
+nameRest :: fn(src: str, start: usize, from: usize) -> usize {
+    i := from
+    chars := src.slice(from, src.len()).chars()
     while chars.next() is .some(c) {
         ok := if i == start { isNameStart(c) } else { isNameChar(c) }
         if !ok {
@@ -1070,12 +1161,22 @@ extend Reader {
     @private(file)
     htmlChars :: fn(inout self) -> Event {
         start := self.pos
-        end := self.findFrom(start + 1usize, b'<')
-        while end < self.src.len() && !self.startsMarkup(end) {
-            end = self.findFrom(end + 1usize, b'<')
+        n := self.src.len()
+        p := self.src.asBytes().asPtr()
+        decode := false
+        end := scanHtml(p, n, start, b'<')
+        while end < n {
+            b := self.at(end)
+            if b == b'<' && end != start && self.startsMarkup(end) {
+                break
+            }
+            if b != b'<' {
+                decode = true
+            }
+            end = if decode { self.findFrom(end + 1usize, b'<') } else { scanHtml(p, n, end + 1usize, b'<') }
         }
         self.pos = end
-        return .text(htmlSpan(self.src, start, end))
+        return .text(textSpan(self.src, start, end, .html, decode))
     }
 
     /// Whether the end tag of `name` starts at `i`.
@@ -1158,12 +1259,10 @@ extend Reader {
 
     @private(file)
     tagNameEnd :: fn(self, start: usize) -> usize {
+        n := self.src.len()
+        p := self.src.asBytes().asPtr()
         i := start
-        while i < self.src.len() {
-            b := self.at(i)
-            if b == b'/' || b == b'>' || b.isAsciiWhitespace() {
-                break
-            }
+        while i < n && !isOneOf(unsafe { p.add(i).read() }, TAG_END) {
             i += 1usize
         }
         return i
@@ -1293,12 +1392,9 @@ extend Reader {
         n := self.src.len()
         nameStart := self.pos
         // a `=` in the first place is part of the name
+        p := self.src.asBytes().asPtr()
         i := nameStart + 1usize
-        while i < n {
-            b := self.at(i)
-            if b == b'/' || b == b'>' || b == b'=' || b.isAsciiWhitespace() {
-                break
-            }
+        while i < n && !isOneOf(unsafe { p.add(i).read() }, ATTRIBUTE_END) {
             i += 1usize
         }
         src := self.src
@@ -1307,13 +1403,18 @@ extend Reader {
         self.skipHtmlSpace()
         start := i
         end := i
+        decode := false
         if self.at(self.pos) == b'=' {
             self.pos += 1usize
             self.skipHtmlSpace()
             quote := self.at(self.pos)
             if quote == b'"' || quote == b'\'' {
                 start = self.pos + 1usize
-                end = self.findFrom(start, quote)
+                end = scanHtml(p, n, start, quote)
+                if end < n && self.at(end) != quote {
+                    decode = true
+                    end = self.findFrom(end, quote)
+                }
                 if end >= n {
                     self.pos = n
                     return .ok(false)
@@ -1322,7 +1423,14 @@ extend Reader {
             } else {
                 start = self.pos
                 end = start
-                while end < n && self.at(end) != b'>' && !self.at(end).isAsciiWhitespace() {
+                while end < n {
+                    b := self.at(end)
+                    if isOneOf(b, VALUE_END) {
+                        break
+                    }
+                    if b == b'&' {
+                        decode = true
+                    }
                     end += 1usize
                 }
                 self.pos = end
@@ -1336,7 +1444,7 @@ extend Reader {
         if self.attrs.len() >= MAX_ATTRIBUTES {
             return .err(XmlError.{ kind = .limitExceeded, offset = nameStart })
         }
-        self.attrs.push(Attribute.{ name = name, value = htmlSpan(self.src, start, end) })
+        self.attrs.push(Attribute.{ name = name, value = textSpan(self.src, start, end, .html, decode) })
         return .ok(true)
     }
 
@@ -1347,7 +1455,7 @@ extend Reader {
         nameStop := self.tagNameEnd(self.pos + 2usize)
         src := self.src
         name := src.slice(self.pos + 2usize, nameStop)
-        close := self.findFrom(nameStop, b'>')
+        close := if self.at(nameStop) == b'>' { nameStop } else { self.findFrom(nameStop, b'>') }
         if close >= n {
             self.pos = n
             return .none
@@ -1967,6 +2075,7 @@ extend Node {
                         node.name.makeAsciiLowercase()
                     }
                     list := reader.attributes()
+                    node.attributes.reserve(list.len())
                     for k in 0usize..list.len() {
                         a := list[k]
                         attrName := String.fromStr(a.name)
@@ -2102,6 +2211,7 @@ extend Tree {
                 .start(name) => {
                     node := Node.element(name)
                     list := reader.attributes()
+                    node.attributes.reserve(list.len())
                     for k in 0usize..list.len() {
                         a := list[k]
                         value := a.value.decode()
@@ -2993,4 +3103,22 @@ readsToEnd :: fn(src: str) -> bool {
         }
     }
     return false
+}
+
+#[test]
+non_ascii_names_and_long_html_that_needs_decoding :: fn() {
+    // a name that leaves ASCII part way, and one that starts outside it
+    tree := parsed("<a\u{E9}-1><\u{6F22} x\u{B7}y=\"1\"/></a\u{E9}-1>")
+    assert(tree.root.name.view() == "a\u{E9}-1")
+    assert(tree.root.children[0usize].name.view() == "\u{6F22}")
+    assert(tree.root.children[0usize].attributes[0usize].name.view() == "x\u{B7}y")
+    // the reference and the carriage return stand past the first vector of each scan
+    html := "<p title=\"0123456789012345678901234567890123456789 &amp; z\">abcdefghijklmnopqrstuvwxyz0123456789 1 < 2 &lt;\r\nend</p>"
+    match Node.parseHtml(html) {
+        .ok(top) => {
+            assert(top.children[0usize].attributes[0usize].value.view() == "0123456789012345678901234567890123456789 & z")
+            assert(top.children[0usize].children[0usize].value.view() == "abcdefghijklmnopqrstuvwxyz0123456789 1 < 2 <\nend")
+        }
+        .err(_) => assert(false, "HTML is never an error here"),
+    }
 }
