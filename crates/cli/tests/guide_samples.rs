@@ -7,6 +7,8 @@
 
 use std::path::Path;
 use std::process::Command;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Sample {
     /// Whether it is IR (a `dil` fence).
@@ -83,63 +85,79 @@ fn comparable(text: &str) -> String {
     text.replace('^', "╍")
 }
 
+/// Runs the sample `i` of `chapter` in a folder of its own under `out`, and says how it differs from the page.
+fn wrong(out: &Path, chapter: &str, i: usize, sample: &Sample) -> Option<String> {
+    let dir = out.join(format!("{chapter}_{i}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = if sample.ir { "main.dil" } else { "main.dk" };
+    std::fs::write(dir.join(file), &sample.code).unwrap();
+    let mut dark = Command::new(env!("CARGO_BIN_EXE_dark"));
+    dark.current_dir(&dir);
+    if sample.ir {
+        dark.arg("dil");
+    }
+    dark.arg(file);
+    if let Some(passes) = &sample.passes {
+        dark.args(["--pipeline", passes, "--dump-ir"]);
+    } else if sample.ir {
+        // (the generic form names a function in its properties)
+        let main = sample.code.contains("func.func @main(") || sample.code.contains("sym_name = \"main\"");
+        if sample.kind != "error" && main {
+            dark.args(["--run", "main"]);
+        } else {
+            dark.arg("--check");
+        }
+    } else if sample.code.contains("\nmain ::") || sample.code.starts_with("main ::") {
+        dark.args(["--run", "main"]);
+        if sample.kind.is_empty() {
+            dark.arg("--fail-on-leaks");
+        }
+    } else if sample.code.contains("#[test]") {
+        dark.arg("--test");
+    }
+    let run = dark.output().unwrap();
+    let (stdout, stderr) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+    // a refused sample that names its code shows no diagnostic on the page
+    let got = match &sample.error {
+        Some(code) if stderr.contains(&format!("error[{code}]")) => sample.output.clone(),
+        _ => shown(sample, &stdout, &stderr),
+    };
+    let refused = sample.error.as_ref().is_some_and(|code| !stderr.contains(&format!("error[{code}]")));
+    let same = run.status.success() == sample.kind.is_empty() && !refused && comparable(&got) == comparable(&sample.output);
+    (!same).then(|| {
+        format!("{chapter} sample {i}: {}\n--- the page shows\n{}\n--- it printed\n{got}\n{stderr}", run.status, sample.output)
+    })
+}
+
 #[test]
 fn guide_samples_do_what_the_pages_say() {
     let book = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/src/doc/book");
     let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("guide_samples");
-    let mut failures = Vec::new();
-    let mut count = 0;
+    let mut all = Vec::new();
     for entry in std::fs::read_dir(&book).unwrap() {
         let path = entry.unwrap().path();
         let chapter = path.file_stem().unwrap().to_str().unwrap().to_owned();
-        for (i, sample) in samples(&std::fs::read_to_string(&path).unwrap()).iter().enumerate() {
-            count += 1;
-            let dir = out.join(format!("{chapter}_{i}"));
-            std::fs::create_dir_all(&dir).unwrap();
-            let file = if sample.ir { "main.dil" } else { "main.dk" };
-            std::fs::write(dir.join(file), &sample.code).unwrap();
-            let mut dark = Command::new(env!("CARGO_BIN_EXE_dark"));
-            dark.current_dir(&dir);
-            if sample.ir {
-                dark.arg("dil");
-            }
-            dark.arg(file);
-            if let Some(passes) = &sample.passes {
-                dark.args(["--pipeline", passes, "--dump-ir"]);
-            } else if sample.ir {
-                // (the generic form names a function in its properties)
-                let main = sample.code.contains("func.func @main(") || sample.code.contains("sym_name = \"main\"");
-                if sample.kind != "error" && main {
-                    dark.args(["--run", "main"]);
-                } else {
-                    dark.arg("--check");
-                }
-            } else if sample.code.contains("\nmain ::") || sample.code.starts_with("main ::") {
-                dark.args(["--run", "main"]);
-                if sample.kind.is_empty() {
-                    dark.arg("--fail-on-leaks");
-                }
-            } else if sample.code.contains("#[test]") {
-                dark.arg("--test");
-            }
-            let run = dark.output().unwrap();
-            let (stdout, stderr) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
-            // a refused sample that names its code shows no diagnostic on the page
-            let got = match &sample.error {
-                Some(code) if stderr.contains(&format!("error[{code}]")) => sample.output.clone(),
-                _ => shown(sample, &stdout, &stderr),
-            };
-            if run.status.success() != sample.kind.is_empty()
-                || sample.error.as_ref().is_some_and(|code| !stderr.contains(&format!("error[{code}]")))
-                || comparable(&got) != comparable(&sample.output) {
-                failures.push(format!(
-                    "{chapter} sample {i}: {}\n--- the page shows\n{}\n--- it printed\n{got}\n{stderr}",
-                    run.status, sample.output
-                ));
-            }
+        for (i, sample) in samples(&std::fs::read_to_string(&path).unwrap()).into_iter().enumerate() {
+            all.push((chapter.clone(), i, sample));
         }
     }
-    assert!(count > 80, "found only {count} samples");
+    assert!(all.len() > 80, "found only {} samples", all.len());
+    // each sample is a program of its own: they run side by side
+    let next = AtomicUsize::new(0);
+    let failures = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()) {
+            scope.spawn(|| {
+                while let Some((chapter, i, sample)) = all.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    if let Some(failure) = wrong(&out, chapter, *i, sample) {
+                        failures.lock().unwrap().push(failure);
+                    }
+                }
+            });
+        }
+    });
+    let mut failures = failures.into_inner().unwrap();
+    failures.sort();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
