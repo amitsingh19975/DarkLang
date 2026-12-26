@@ -26,7 +26,10 @@ use ahash::{AHashMap, AHashSet};
 use dark_lang_adt::arena::ArenaKey;
 
 use crate::parser::{
-    dialects::affine::{AffineBinOp, AffineExpr, AffineExprId, AffineMapId, AffineStore},
+    dialects::{
+        affine::{AffineBinOp, AffineExpr, AffineExprId, AffineMapId, AffineStore},
+        arith::fastmath::FastMath,
+    },
     ir::{
         attr::AttrValue,
         flags::OpFlags,
@@ -222,6 +225,8 @@ struct Access {
     memref: ValueId,
     write: bool,
     subs: Vec<Lin>,
+    /// The store of the reduction this load or store is one end of (see [`reduction_load`]).
+    reduction: Option<OpId>,
 }
 
 /// The expression `id` of a map over `operands` (dimensions, then symbols) as a [`Lin`]: `None` when it is not linear.
@@ -360,9 +365,65 @@ fn accesses(
             memref,
             write: name == "affine.store",
             subs,
+            reduction: None,
         });
     }
+    for i in 0..out.len() {
+        if !out[i].write {
+            continue;
+        }
+        let store_op = out[i].op;
+        if let Some(load) = reduction_load(rw, store_op) {
+            for a in &mut out {
+                if a.op == store_op || a.op == load {
+                    a.reduction = Some(store_op);
+                }
+            }
+        }
+    }
     Some(out)
+}
+
+/// The load of a reduction that ends in `store`: what is stored is a chain of `addf`s (or of `mulf`s), each saying `reassoc`
+/// and read by nothing else, over a load of the very element stored to, in the same block. The iterations that meet at that
+/// element each add their own share to it, so they may run in any order.
+fn reduction_load(rw: &Rewriter<'_, '_>, store: OpId) -> Option<OpId> {
+    let module = rw.module();
+    let [stored, memref, indices @ ..] = &module.op(store).operands[..] else {
+        return None;
+    };
+    let map = rw.m().attr(store, "map")?;
+    let is_load = |v: ValueId| {
+        rw.m().defining_op(v).filter(|&l| {
+            let load = module.op(l);
+            is_named(module, l, "affine.load")
+                && load.parent == module.op(store).parent
+                && rw.m().attr(l, "map") == Some(map)
+                && load
+                    .operands
+                    .iter()
+                    .map(|u| u.value)
+                    .eq(std::iter::once(memref).chain(indices).map(|u| u.value))
+        })
+    };
+    let link = |v: ValueId, name: &str| {
+        rw.has_one_use(v)
+            .then(|| rw.m().defined_by(v, name))
+            .flatten()
+            .filter(|&o| FastMath::of(module, rw.m().attr(o, "fastmath")).has(FastMath::REASSOC))
+    };
+    ["arith.addf", "arith.mulf"].into_iter().find_map(|name| {
+        let mut work: Vec<OpId> = link(stored.value, name).into_iter().collect();
+        while let Some(op) = work.pop() {
+            for u in module.op(op).operands.iter() {
+                if let Some(load) = is_load(u.value).filter(|_| rw.has_one_use(u.value)) {
+                    return Some(load);
+                }
+                work.extend(link(u.value, name));
+            }
+        }
+        None
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -491,12 +552,16 @@ fn oriented(v: Vec<Comp>) -> Vec<Comp> {
     v
 }
 
-/// The dependences among the accesses of a nest of `n` loops: a vector for each pair, at least one of which writes.
-fn dependences(all: &[Access], n: usize, trips: &[Option<i64>], steps: &[i64]) -> Vec<Vec<Comp>> {
+/// The dependences among the accesses of a nest of `n` loops: a vector for each pair, at least one of which writes. With
+/// `reorder_sums` the two ends of one reduction make none: any order of its iterations is allowed.
+fn dependences(all: &[Access], n: usize, trips: &[Option<i64>], steps: &[i64], reorder_sums: bool) -> Vec<Vec<Comp>> {
     let mut out = Vec::new();
     for (i, a) in all.iter().enumerate() {
         for b in &all[i..] {
             if a.memref != b.memref || !(a.write || b.write) {
+                continue;
+            }
+            if reorder_sums && a.reduction.is_some() && a.reduction == b.reduction {
                 continue;
             }
             if let Some(v) = distance(a, b, n, trips, steps) {
@@ -850,6 +915,7 @@ fn interchange(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
         2,
         &[trips(&outer), trips(&inner)],
         &[outer.step, inner.step],
+        true,
     );
     if !forward_after(&deps, &[1, 0]) {
         return None;
@@ -965,6 +1031,8 @@ fn tile(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
         nest.len(),
         &trip_counts,
         &vec![1; nest.len()],
+        // a sum is not tiled: the short loops a tile leaves are unrolled whole, and their sums then stay in registers, one by one
+        false,
     )) {
         return None;
     }
@@ -1100,7 +1168,7 @@ fn skew(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
         }
     };
     let all = accesses(rw, op, &nest_of, op)?;
-    let deps = dependences(&all, 2, &[trips(&outer), trips(&inner)], &[1, 1]);
+    let deps = dependences(&all, 2, &[trips(&outer), trips(&inner)], &[1, 1], false);
     // only when something goes backwards in the inner loop, and every distance is known
     if permutable(&deps) || deps.iter().any(|v| v.iter().any(|c| *c == Comp::Any)) {
         return None;
@@ -1389,9 +1457,26 @@ fn shifted(
     Some(rw.results(made)[0])
 }
 
+/// Whether each access of the loop either stays at one element or moves to the next one in memory at each iteration.
+fn contiguous(rw: &Rewriter<'_, '_>, op: OpId, l: &Loop) -> bool {
+    let iv = l.iv;
+    l.step == 1
+        && accesses(rw, op, &|v| (v == iv).then_some(0), op).is_some_and(|all| {
+            !all.is_empty()
+                && all.iter().all(|a| {
+                    a.subs.split_last().is_none_or(|(last, outer)| {
+                        outer.iter().all(|s| !s.free && s.nest.is_empty())
+                            && !last.free
+                            && matches!(last.nest.get(&0), None | Some(1))
+                    })
+                })
+        })
+}
+
 /// A loop with few iterations is written out; any other innermost loop of constant bounds is unrolled by the largest of 4, 3 or
 /// 2 that divides its trip count, or, when none does and it is long, by 4 with the iterations that are left in a loop after it.
-/// The copies of the body each read the variable as `iv + k * step`.
+/// The copies of the body each read the variable as `iv + k * step`. A loop whose accesses are [`contiguous`] is left: LLVM
+/// vectorizes it as it is, and takes the copies for separate streams it has to shuffle apart.
 fn unroll(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
     let l = read_loop(rw, op)?;
     if marked(rw, op, "unrolled") {
@@ -1423,6 +1508,10 @@ fn unroll(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
         }
         rw.erase(op)?;
         return Some(());
+    }
+
+    if contiguous(rw, op, &l) {
+        return None;
     }
 
     let end = terminator_of(rw, &l)?;
@@ -1509,6 +1598,7 @@ fn unroll_and_jam(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
         2,
         &[trips(&outer), trips(&inner)],
         &[outer.step, inner.step],
+        false,
     );
     for v in &deps {
         match (v[0], v[1]) {
@@ -1572,6 +1662,7 @@ fn accesses_of_one(rw: &Rewriter<'_, '_>, op: OpId) -> Option<Access> {
         memref,
         write: name == "affine.store",
         subs,
+        reduction: None,
     })
 }
 
@@ -1909,7 +2000,7 @@ mod tests {
     fn an_innermost_loop_is_unrolled_by_what_divides_its_trip_count() {
         let src = |hi: i32| {
             format!(
-                "func.func @f(%a: memref<{hi}xf32> {{mut}}, %x: f32) {{\n affine.for %i = 0 to {hi} {{\n affine.store %x, %a[%i] : memref<{hi}xf32>\n }}\n func.return\n}}"
+                "func.func @f(%a: memref<{hi}x2xf32> {{mut}}, %x: f32) {{\n affine.for %i = 0 to {hi} {{\n affine.store %x, %a[%i, 0] : memref<{hi}x2xf32>\n }}\n func.return\n}}"
             )
         };
         let text = after(&src(8), &format!("affine-loop-unroll, {CHECK}"));
@@ -1940,6 +2031,21 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_that_walks_memory_in_order_is_not_unrolled() {
+        let src = |at: &str| {
+            format!(
+                "func.func @f(%a: memref<8x8xf32> {{mut}}, %b: memref<8xf32> {{mut}}) {{\n affine.for %i = 0 to 8 {{\n %x = affine.load %b[%i] : memref<8xf32>\n affine.store %x, %a[{at}] : memref<8x8xf32>\n }}\n func.return\n}}"
+            )
+        };
+        // both walk the last subscript
+        let text = after(&src("0, %i"), &format!("affine-loop-unroll, {CHECK}"));
+        assert!(!text.contains("step"), "{text}");
+        // the store jumps a row at a time
+        let text = after(&src("%i, 0"), &format!("affine-loop-unroll, {CHECK}"));
+        assert!(text.contains("step 4"), "{text}");
+    }
+
+    #[test]
     fn a_load_of_what_was_just_stored_or_loaded_is_that_value() {
         let text = after(
             "func.func @f(%a: memref<8xf32> {mut}, %b: memref<8xf32> {mut}, %x: f32) {\n affine.for %i = 0 to 8 {\n affine.store %x, %a[%i] : memref<8xf32>\n affine.store %x, %a[%i + 1] : memref<8xf32>\n %v = affine.load %a[%i] : memref<8xf32>\n %w = affine.load %a[%i] : memref<8xf32>\n %s = arith.addf %v, %w : f32\n affine.store %s, %b[%i] : memref<8xf32>\n }\n func.return\n}",
@@ -1965,7 +2071,7 @@ mod tests {
     fn a_short_loop_is_written_out_and_a_long_one_keeps_a_loop_for_what_is_left() {
         let src = |hi: i32| {
             format!(
-                "func.func @f(%a: memref<{hi}xf32> {{mut}}, %x: f32) {{\n affine.for %i = 0 to {hi} {{\n affine.store %x, %a[%i] : memref<{hi}xf32>\n }}\n func.return\n}}"
+                "func.func @f(%a: memref<{hi}x2xf32> {{mut}}, %x: f32) {{\n affine.for %i = 0 to {hi} {{\n affine.store %x, %a[%i, 0] : memref<{hi}x2xf32>\n }}\n func.return\n}}"
             )
         };
         let text = after(&src(3), &format!("affine-loop-unroll, {CHECK}"));
@@ -2055,7 +2161,7 @@ mod tests {
     fn a_shifted_variable_still_counts_as_the_loops_in_the_analysis() {
         // after unrolling, the copies read `%i + 1`: fusing the loop with one that follows must still see the distances
         let text = after(
-            "func.func @f(%a: memref<8xf32> {mut}, %b: memref<8xf32> {mut}, %x: f32) {\n affine.for %i = 0 to 8 {\n affine.store %x, %a[%i] : memref<8xf32>\n }\n affine.for %j = 0 to 8 {\n %v = affine.load %a[%j] : memref<8xf32>\n affine.store %v, %b[%j] : memref<8xf32>\n }\n func.return\n}",
+            "func.func @f(%a: memref<8x2xf32> {mut}, %b: memref<8x2xf32> {mut}, %x: f32) {\n affine.for %i = 0 to 8 {\n affine.store %x, %a[%i, 0] : memref<8x2xf32>\n }\n affine.for %j = 0 to 8 {\n %v = affine.load %a[%j, 0] : memref<8x2xf32>\n affine.store %v, %b[%j, 0] : memref<8x2xf32>\n }\n func.return\n}",
             &format!("affine-loop-unroll, affine-loop-fusion, {CHECK}"),
         );
         // unrolled by 4 each (steps of 4): the headers still match, and what the copies touch is read through the shift: one loop
@@ -2106,11 +2212,53 @@ mod tests {
         );
     }
 
+    /// A matrix product into `%c`, with `flags` on its arithmetic; `other` is what is multiplied by `a[i][k]`.
+    fn matmul(flags: &str, other: &str) -> String {
+        format!(
+            "func.func @f(%a: memref<70x70xf32> {{mut}}, %b: memref<70x70xf32> {{mut}}, %c: memref<70x70xf32> {{mut}}) {{\n affine.for %i = 0 to 70 {{\n affine.for %j = 0 to 70 {{\n affine.for %k = 0 to 70 {{\n %x = affine.load %a[%i, %k] : memref<70x70xf32>\n %y = affine.load {other} : memref<70x70xf32>\n %z = affine.load %c[%i, %j] : memref<70x70xf32>\n %p = arith.mulf %x, %y {flags} : f32\n %s = arith.addf %z, %p {flags} : f32\n affine.store %s, %c[%i, %j] : memref<70x70xf32>\n }}\n }}\n }}\n func.return\n}}"
+        )
+    }
+
+    #[test]
+    fn a_sum_that_may_be_reordered_lets_its_loops_be_interchanged_but_not_tiled() {
+        let src = matmul("{fastmath = \"reassoc\"}", "%b[%k, %j]");
+        let text = after(
+            &src,
+            &format!("affine-loop-interchange, affine-loop-tile, {CHECK}"),
+        );
+        assert_eq!(loops(&text), 3, "{text}");
+        // %k and %j changed what they index: the innermost loop walks the last subscripts
+        assert!(text.contains("(%i, %j) : memref") && text.contains("%a, #affine.map<(d0, d1) -> (d0, d1)>(%i, %j)"), "{text}");
+        // the sums are rounded in another order, so the results are close, not equal
+        for (before, after) in computed(&src).iter().zip(computed(&text)) {
+            for (x, y) in before.iter().zip(after) {
+                assert!((x - y).abs() <= 1e-4 * x.abs().max(1.0), "{x} {y}\n{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_sum_that_must_keep_its_order_or_is_read_elsewhere_is_left() {
+        let left = |src: String| {
+            let text = after(
+                &src,
+                &format!("affine-loop-interchange, affine-loop-tile, {CHECK}"),
+            );
+            assert_eq!(loops(&text), 3, "{text}");
+            assert!(text.contains("(%i, %k) : memref") || text.contains("(%i, %k)"), "{text}");
+        };
+        // no `reassoc`
+        left(matmul("", "%b[%k, %j]"));
+        left(matmul("{fastmath = \"contract\"}", "%b[%k, %j]"));
+        // what is summed reads the sums so far
+        left(matmul("{fastmath = \"reassoc\"}", "%c[%k, %j]"));
+    }
+
     #[test]
     fn unrolling_with_a_leftover_and_in_full_keeps_the_result() {
         let src = |n: i32| {
             format!(
-                "func.func @f(%a: memref<{n}xf32> {{mut}}, %b: memref<{n}xf32> {{mut}}) {{\n affine.for %i = 0 to {n} {{\n %x = affine.load %b[%i] : memref<{n}xf32>\n %y = arith.addf %x, %x : f32\n affine.store %y, %a[%i] : memref<{n}xf32>\n }}\n func.return\n}}"
+                "func.func @f(%a: memref<{n}x2xf32> {{mut}}, %b: memref<{n}x2xf32> {{mut}}) {{\n affine.for %i = 0 to {n} {{\n %x = affine.load %b[%i, 0] : memref<{n}x2xf32>\n %y = arith.addf %x, %x : f32\n affine.store %y, %a[%i, 1] : memref<{n}x2xf32>\n }}\n func.return\n}}"
             )
         };
         for n in [3, 8, 9, 11, 13, 26] {
