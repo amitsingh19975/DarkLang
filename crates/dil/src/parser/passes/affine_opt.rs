@@ -42,6 +42,8 @@ use crate::parser::{
     rewrite::{GreedyConfig, OpSpec, PatternPass, PatternSet, Rewriter},
 };
 
+mod register_tile;
+
 // MARK: Loops
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1781,6 +1783,11 @@ pub fn tiling() -> PatternPass {
     pass("affine-loop-tile", tile)
 }
 
+/// `affine-loop-register-tile`
+pub fn register_tiling() -> PatternPass {
+    pass("affine-loop-register-tile", register_tile::register_tile)
+}
+
 /// `affine-scalrep`
 pub fn scalar_replacement() -> PatternPass {
     let mut set = PatternSet::new();
@@ -2028,6 +2035,92 @@ mod tests {
             !lowered.contains("affine.") && lowered.matches("memref.store").count() == 4,
             "{lowered}"
         );
+    }
+
+    /// A matrix product of sizes no block divides, filled and summed up in the program itself: `order` is the order of its
+    /// loops, `product` what is added to `%c`.
+    fn product(order: &str, product: &str) -> String {
+        deep_product(9, order, product)
+    }
+
+    /// [`product`] with `depth` iterations of `%k`.
+    fn deep_product(depth: i32, order: &str, product: &str) -> String {
+        let size = |v: char| match v {
+            'i' => 13,
+            'j' => 37,
+            _ => depth,
+        };
+        let loops: String = order.chars().map(|v| format!("affine.for %{v} = 0 to {} {{\n", size(v))).collect();
+        let fill = |m: &str, rows: i32, columns: i32, by: i32| {
+            format!(
+                "affine.for %r{m} = 0 to {rows} {{\n affine.for %s{m} = 0 to {columns} {{\n %t{m} = affine.apply #affine.map<(d0, d1) -> ((d0 * {by} + d1 * 3) mod 11)>(%r{m}, %s{m})\n %u{m} = arith.index_cast %t{m} : index to i32\n %v{m} = arith.sitofp %u{m} : i32 to f32\n %w{m} = arith.divf %v{m}, %seven : f32\n affine.store %w{m}, %{m}[%r{m}, %s{m}] : memref<{rows}x{columns}xf32>\n }}\n }}\n"
+            )
+        };
+        format!(
+            "func.func @f() -> f32 {{\n %seven = arith.constant 7.0 : f32\n %a = memref.alloc() : memref<13x{depth}xf32>\n %b = memref.alloc() : memref<{depth}x37xf32>\n %c = memref.alloc() : memref<13x37xf32>\n {}{}{}{loops} %x = affine.load %a[%i, %k] : memref<13x{depth}xf32>\n %z = affine.load %c[%i, %j] : memref<13x37xf32>\n {product}\n affine.store %s, %c[%i, %j] : memref<13x37xf32>\n }}\n }}\n }}\n %zero = arith.constant 0.0 : f32\n %sum = affine.for %p = 0 to 13 iter_args(%o = %zero) -> (f32) {{\n %line = affine.for %q = 0 to 37 iter_args(%h = %o) -> (f32) {{\n %e = affine.load %c[%p, %q] : memref<13x37xf32>\n %scale = arith.mulf %h, %seven : f32\n %part = arith.divf %scale, %seven : f32\n %more = arith.addf %part, %e : f32\n affine.yield %more : f32\n }}\n affine.yield %line : f32\n }}\n memref.dealloc %a : memref<13x{depth}xf32>\n memref.dealloc %b : memref<{depth}x37xf32>\n memref.dealloc %c : memref<13x37xf32>\n func.return %sum : f32\n}}",
+            fill("a", 13, depth, 5),
+            fill("b", depth, 37, 7),
+            fill("c", 13, 37, 2),
+        )
+    }
+
+    const PRODUCT: &str = "%y = affine.load %b[%k, %j] : memref<9x37xf32>\n %m = arith.mulf %x, %y : f32\n %s = arith.addf %z, %m : f32";
+
+    fn in_the_vm(src: &str) -> u64 {
+        let vm = crate::vm::Vm::new();
+        vm.add_source(src).expect("loads");
+        match vm.call("f", &[]).expect("runs") {
+            crate::vm::Value::Float(x) => x.to_bits(),
+            other => panic!("not a float: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_product_kept_in_registers_gives_the_same_bits() {
+        for order in ["ijk", "ikj", "kij", "jik"] {
+            let src = product(order, PRODUCT);
+            let text = after(&src, &format!("affine-loop-register-tile, {CHECK}"));
+            assert!(text.contains("vector.load") && text.contains("iter_args"), "{order}: {text}");
+            assert_eq!(in_the_vm(&src), in_the_vm(&text), "{order}: {text}");
+            // and once is enough
+            let again = after(&src, &format!("affine-loop-register-tile, affine-loop-register-tile, {CHECK}"));
+            assert_eq!(loops(&again), loops(&text), "{order}: {again}");
+        }
+        // a value from outside the nest, and a subtraction
+        let src = product(
+            "ijk",
+            "%y = affine.load %b[%k, %j] : memref<9x37xf32>\n %m = arith.mulf %x, %y : f32\n %d = arith.mulf %m, %seven : f32\n %s = arith.subf %z, %d : f32",
+        );
+        let text = after(&src, &format!("affine-loop-register-tile, {CHECK}"));
+        assert!(text.contains("vector.broadcast %seven"), "{text}");
+        assert_eq!(in_the_vm(&src), in_the_vm(&text), "{text}");
+    }
+
+    #[test]
+    fn a_deep_product_is_gathered_in_cuts_and_gives_the_same_bits() {
+        // 1100 is not a whole number of cuts on any target (the rest has blocks of its own), 4096 is
+        for depth in [1100, 4096] {
+            let src = deep_product(depth, "ijk", &PRODUCT.replace("9x37xf32", &format!("{depth}x37xf32")));
+            let text = after(&src, &format!("affine-loop-register-tile, {CHECK}"));
+            assert!(text.contains("vector.load"), "{text}");
+            // MLIR takes no `min` as the bound of a loop
+            assert!(!text.contains("affine.min"), "{text}");
+            assert_eq!(in_the_vm(&src), in_the_vm(&text), "{depth}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_nest_that_cannot_be_kept_in_registers_is_left() {
+        let left = |src: String| {
+            let text = after(&src, &format!("affine-loop-register-tile, {CHECK}"));
+            assert!(!text.contains("vector."), "{text}");
+        };
+        // `b` jumps a row at a time along `j`
+        left(product("ijk", &PRODUCT.replace("%b[%k, %j]", "%b[%j, %k]")).replace("memref<9x37xf32>", "memref<37x37xf32>"));
+        // what is added reads another element of `%c`
+        left(product("ijk", &PRODUCT.replace("%b[%k, %j] : memref<9x37xf32>", "%c[%k, %j] : memref<13x37xf32>")));
+        // an operation that has no vector form here
+        left(product("ijk", &PRODUCT.replace("arith.mulf", "arith.maximumf")));
     }
 
     #[test]

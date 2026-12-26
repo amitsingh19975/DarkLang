@@ -121,3 +121,42 @@ otherwise), and a transformation that would run a dependence backwards, or that 
 
 The target's caches (`TargetSpec::cache_levels`) are asked of the system for the host (`sysctl` on macOS, `/sys` on Linux, `GetLogicalProcessorInformation` on Windows: compile-checked, never run) and
 are generic levels for any other target (tuning per target comes later). Main memory is what lies past the last one; storage is not a level.
+
+## Register tiling
+
+`affine-loop-register-tile` is for a nest that gathers into `c[i][j]` over `k`, as a matrix product does. Run once per `k`,
+such a nest loads and stores `c` once for every multiply-add, and that traffic limits it. The pass cuts `c` into blocks of
+`rows` by `vectors * lanes`, loads a block into vector registers, runs the whole of `k` over it, and stores it:
+
+```text
+for kk step depth                                        only when `k` is longer than `depth`
+for i step rows
+  for j step vectors * lanes
+    block = vector.load c[i + r][j + v * lanes]          for each r, v
+    for k in kk .. kk + depth                            the block is carried by the loop
+      block = block + splat(a[i + r][k]) * vector.load b[k][j + v * lanes]
+    vector.store block
+the columns, then the rows, that no whole block covers, as they were written
+```
+
+It applies when all of these hold:
+
+- a perfect nest of three loops with constant bounds and unit steps, outermost in the function (any order of `i`, `j`, `k`);
+- one store, to `c[i][j]`, and one load of `c`, of the same element;
+- every other load is from another memref, and along `j` either stays or moves to the next element (`j` only in its last
+  subscript);
+- subscripts are the loop variables themselves or values from outside the nest;
+- the arithmetic is `addf`, `subf` and `mulf` on `f32` or `f64`.
+
+Each element of `c` still takes its `k`s in increasing order with the same operations, so the results are the same to the
+bit, and no fast-math flag is needed. Like the other loop passes it takes two memrefs to be different memory.
+
+The block follows the target: with 32 vector registers (AArch64, AVX-512) 4 vectors by up to 6 rows, with 16 it is 2 vectors
+wide; a register is left for each load that walks along `j` and one for what is broadcast.
+
+`depth` is half of the closest data cache in lines: a `k` reads one line of a load that jumps along it (`b[k][j]`), and
+those of a cut then stay in the cache from one block to the next. Only `k` is cut; measured on a matrix product, blocking
+the columns as well or copying `b` next to itself added nothing.
+
+Not done: no vectors narrower than the block's are used for the columns that are left; the pass is not run by `shaped-schedule`.
+

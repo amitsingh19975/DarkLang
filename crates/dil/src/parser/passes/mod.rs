@@ -100,7 +100,7 @@ pub mod verify_contracts;
 mod vrp;
 
 pub use affine_opt::{
-    distribution, fusion, permutation, scalar_replacement, skewing, tiling, unrolling,
+    distribution, fusion, permutation, register_tiling, scalar_replacement, skewing, tiling, unrolling,
     unrolling_and_jamming,
 };
 pub use aos_to_soa::AosToSoaPass;
@@ -366,6 +366,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("affine-loop-interchange", permutation)
         .register("affine-loop-tile", tiling)
         .register("affine-loop-unroll", unrolling)
+        .register("affine-loop-register-tile", register_tiling)
         .register("affine-scalrep", scalar_replacement)
         .register("affine-loop-skew", skewing)
         .register("affine-loop-unroll-jam", unrolling_and_jamming)
