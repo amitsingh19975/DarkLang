@@ -3202,6 +3202,18 @@ pub(super) fn markdown_to_html(
                 continue;
             }
         }
+        // Block quote
+        if trimmed.starts_with('>') {
+            let mut body = Vec::new();
+            while i < lines.len()
+                && let Some(after) = lines[i].trim_start().strip_prefix('>')
+            {
+                body.push(after.trim());
+                i += 1;
+            }
+            let _ = writeln!(out, "<blockquote><p>{}</p></blockquote>", inline_md_to_html(&body.join(" "), links));
+            continue;
+        }
         // Headings (demoted inside doc prose so `# Examples` renders as semantic `<h3>`)
         if trimmed.starts_with('#') {
             let level = trimmed.bytes().take_while(|&b| b == b'#').count();
@@ -4208,5 +4220,14 @@ mod tests {
         assert!(html.contains("<th>A</th><th><code>x | y</code></th>"), "{html}");
         assert!(html.contains("<td><strong>b</strong></td><td>c | d</td>"), "{html}");
         assert!(html.contains("<p>After.</p>"), "{html}");
+    }
+}
+
+#[cfg(test)]
+mod quote_tests {
+    #[test]
+    fn a_plain_quote_is_a_block_quote() {
+        let html = super::markdown_to_html("before\n> a\n> b\n\nafter", &[], &Default::default());
+        assert_eq!(html, "<p>before</p>\n<blockquote><p>a b</p></blockquote>\n<p>after</p>\n");
     }
 }
