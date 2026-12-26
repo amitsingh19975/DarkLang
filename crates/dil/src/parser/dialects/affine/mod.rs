@@ -83,6 +83,15 @@ impl IrDialect for AffineDialect {
         mlir::attrs(ctx, module, op, attrs)
     }
 
+    fn mlir_operands(
+        &self,
+        ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        op: crate::parser::ir::ids::OpId,
+    ) -> Option<Vec<crate::parser::ir::ids::ValueId>> {
+        mlir::operands(ctx, module, op)
+    }
+
     /// MLIR takes the affine ops it has in the form it has them. The ones that are written here with a map in full (`prefetch`, `linearize_index`,
     /// `delinearize_index`) are lowered first, as the VM does; `affine.parallel` crosses as it is, so the accesses inside it keep the loop's variables as dimensions,
     /// and so does `affine.if`, so an affine loop's body stays affine (and one block: lowering it here would split the body into blocks).

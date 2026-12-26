@@ -241,6 +241,16 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
         self.lowers_to()
     }
 
+    /// The operands MLIR gets for `op`, when they are not the ones the op has (a bound of a loop that is written into the loop).
+    fn mlir_operands(
+        &self,
+        _ctx: &crate::parser::ir::context::Context,
+        _module: &crate::parser::ir::module::Module,
+        _op: crate::parser::ir::ids::OpId,
+    ) -> Option<Vec<crate::parser::ir::ids::ValueId>> {
+        None
+    }
+
     /// Converts `op` (an op of this dialect) into the ops MLIR gets in its place, without touching the IR: the bridge builds what is
     /// emitted. `Ok(true)` when it emitted them (and said what the results are, `MlirEmit::replace_with`); `Ok(false)` when the op crosses
     /// as it is (its dialect lists it in [`Self::mlir_ops`]). The types are the IR's own; the bridge converts them ([`Self::mlir_type`]).

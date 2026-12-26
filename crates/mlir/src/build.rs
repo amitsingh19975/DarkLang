@@ -2244,15 +2244,13 @@ impl<'c, 'm> Builder<'c, 'm> {
             .map_err(at)?;
         // the operands, and after them the arguments of each successor
         let mut operands: Vec<Value<'c, '_>> = Vec::new();
-        for u in op
-            .operands
-            .iter()
-            .chain(op.successors.iter().flat_map(|s| s.args.iter()))
-        {
-            let raw = *self.values.get(&u.value).ok_or_else(|| {
+        let own = self.dialect(op.dialect).and_then(|d| d.mlir_operands(self.dil, self.ours, id));
+        let own = own.unwrap_or_else(|| op.operands.iter().map(|u| u.value).collect());
+        for value in own.into_iter().chain(op.successors.iter().flat_map(|s| s.args.iter().map(|u| u.value))) {
+            let raw = *self.values.get(&value).ok_or_else(|| {
                 at(format!(
                     "a value used before it is defined ({})",
-                    self.ours.get_ident(self.ours.value(u.value).name)
+                    self.ours.get_ident(self.ours.value(value).name)
                 ))
             })?;
             // SAFETY: see `place_emitted`

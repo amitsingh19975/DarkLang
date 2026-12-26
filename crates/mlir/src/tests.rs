@@ -496,6 +496,16 @@ mod dialects {
     }
 
     #[test]
+    fn a_loop_bounded_by_a_min_or_a_max_runs() {
+        // tiles of 4 over `0 .. %n`, the last one shorter, each from no lower than 3: what tiling writes
+        let orc = jitted(
+            "func.func @sum(%n: index) -> index {\n %z = arith.constant 0 : index\n %s = affine.for %t = 0 to %n step 4 iter_args(%a = %z) -> (index) {\n %lo = affine.max #affine.map<(d0) -> (d0, 3)>(%t)\n %hi = affine.min #affine.map<(d0)[s0] -> (d0 + 4, s0)>(%t)[%n]\n %r = affine.for %i = %lo to %hi iter_args(%b = %a) -> (index) {\n %c = arith.addi %b, %i : index\n affine.yield %c : index\n }\n affine.yield %r : index\n }\n func.return %s : index\n}",
+        );
+        let sum: extern "C" fn(usize) -> usize = function(&orc, "sum");
+        assert_eq!((sum(2), sum(10)), (0, (3..10).sum()));
+    }
+
+    #[test]
     fn affine_min_and_apply_survive_the_trip() {
         let orc = jitted(
             "func.func @tile(%n: index) -> index {\n %c = affine.min #affine.map<(d0) -> (d0 + 4, 10)>(%n)\n %d = affine.apply #affine.map<(d0) -> (d0 * 2)>(%c)\n func.return %d : index\n}",

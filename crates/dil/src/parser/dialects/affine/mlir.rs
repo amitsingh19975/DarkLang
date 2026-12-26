@@ -1,15 +1,74 @@
 //! `affine` for MLIR: a loop's bounds are maps with the operands they apply to. A constant bound is the map `() -> (N)`, and a bound that is
-//! a value is the identity on one dimension, `(d0) -> (d0)` (a symbol is a valid dimension too, so it needs no telling apart).
+//! a value is the identity on one dimension, `(d0) -> (d0)` (a symbol is a valid dimension too, so it needs no telling apart). A bound that
+//! an `affine.min` (above) or `affine.max` (below) makes is that op's map over its operands: MLIR takes its result as neither.
 
 use crate::parser::{
-    dialects::affine::AffineStore,
+    dialects::affine::{AffineMapId, AffineStore},
     ir::{
+        attr::AttrValue,
         context::Context,
-        ids::OpId,
+        dialect::ids::DialectPayload,
+        ids::{OpId, ValueId},
         mlir::{MlirAttr, MlirAttrs},
         module::Module,
+        value::ValueDef,
     },
 };
+
+/// One bound of an `affine.for`: the map of the `affine.min`/`affine.max` that makes it, if one does, and what it applies to.
+struct LoopBound {
+    map: Option<AffineMapId>,
+    operands: Vec<ValueId>,
+}
+
+/// The map and operands of the op that makes `value`, if that is a `named` op.
+fn extremum(ctx: &Context, module: &Module, value: ValueId, named: &str) -> Option<(AffineMapId, Vec<ValueId>)> {
+    let ValueDef::OpResult { op } = module.value(value).def else {
+        return None;
+    };
+    if module.get_string(module.op(op).name) != named {
+        return None;
+    }
+    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(op).attrs)? else {
+        return None;
+    };
+    let key = module.attr_key("map");
+    let (_, map) = items.iter().find(|(k, _)| *k == key)?;
+    let AttrValue::Dialect { payload, .. } = ctx.get_attr(*map)? else {
+        return None;
+    };
+    let payload: DialectPayload = *payload;
+    Some((AffineMapId::new(payload.to_u32s().1 as i32), module.op(op).operands.iter().map(|u| u.value).collect()))
+}
+
+/// The lower and upper bound of the `affine.for` `op`, and what it carries.
+fn loop_operands(ctx: &Context, module: &Module, op: OpId) -> (LoopBound, LoopBound, Vec<ValueId>) {
+    let mut operands = module.op(op).operands.iter().map(|u| u.value);
+    let constant = |key: &str| {
+        matches!(ctx.get_attr(module.op(op).attrs), Some(AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| *k == module.attr_key(key)))
+    };
+    let mut bound = |key: &str, named: &str| {
+        let value = if constant(key) { None } else { operands.next() };
+        match value.map(|v| (v, extremum(ctx, module, v, named))) {
+            Some((_, Some((map, applied)))) => LoopBound { map: Some(map), operands: applied },
+            Some((v, None)) => LoopBound { map: None, operands: vec![v] },
+            None => LoopBound { map: None, operands: Vec::new() },
+        }
+    };
+    let lower = bound("lower_bound", "affine.max");
+    let upper = bound("upper_bound", "affine.min");
+    let carried = operands.collect();
+    (lower, upper, carried)
+}
+
+/// The operands MLIR gets for `op`, when they are not the ones the op has.
+pub(super) fn operands(ctx: &Context, module: &Module, op: OpId) -> Option<Vec<ValueId>> {
+    if module.get_string(module.op(op).name) != "affine.for" {
+        return None;
+    }
+    let (lower, upper, carried) = loop_operands(ctx, module, op);
+    (lower.map.is_some() || upper.map.is_some()).then(|| [lower.operands, upper.operands, carried].concat())
+}
 
 pub(super) fn attrs(
     ctx: &Context,
@@ -24,31 +83,25 @@ pub(super) fn attrs(
         return Ok(());
     }
     let store = ctx.extension::<AffineStore>();
-    let bound = |attrs: &mut MlirAttrs, key: &str| -> Result<(MlirAttr, i32), String> {
-        Ok(match attrs.take(key) {
-            Some(value) => {
+    let (lower, upper, carried) = loop_operands(ctx, module, op);
+    for (key, map_key, bound) in [("lower_bound", "lowerBoundMap", &lower), ("upper_bound", "upperBoundMap", &upper)] {
+        let map = match (attrs.take(key), bound.map) {
+            (Some(value), _) => {
                 let n = value
                     .as_int(ctx, module)
                     .ok_or_else(|| format!("`{key}` is not an integer"))?;
-                let map = store
+                store
                     .make_map(0, 0, [store.constant(n)])
-                    .map_err(|e| format!("{e:?}"))?;
-                (MlirAttr::AffineMap(map), 0)
+                    .map_err(|e| format!("{e:?}"))?
             }
-            None => (MlirAttr::AffineMap(store.identity_map(1)), 1),
-        })
-    };
-    let (lower, lower_operands) = bound(attrs, "lower_bound")?;
-    let (upper, upper_operands) = bound(attrs, "upper_bound")?;
-    attrs.set("lowerBoundMap", lower);
-    attrs.set("upperBoundMap", upper);
+            (None, Some(own)) => own,
+            (None, None) => store.identity_map(1),
+        };
+        attrs.set(map_key, MlirAttr::AffineMap(map));
+    }
     attrs.set(
         "operandSegmentSizes",
-        MlirAttr::DenseI32(vec![
-            lower_operands,
-            upper_operands,
-            (module.op(op).operands.len() as i32) - lower_operands - upper_operands,
-        ]),
+        MlirAttr::DenseI32(vec![lower.operands.len() as i32, upper.operands.len() as i32, carried.len() as i32]),
     );
     Ok(())
 }
@@ -56,7 +109,7 @@ pub(super) fn attrs(
 /// `affine.parallel`: the bounds of each induction variable are one expression of a map (a number, or a dimension that is the next operand), the steps and the
 /// reductions are arrays of integers (the reductions as MLIR numbers the kinds of an atomic update).
 fn parallel(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAttrs) -> Result<(), String> {
-    use crate::parser::ir::{attr::AttrValue, types::Type};
+    use crate::parser::ir::types::Type;
     let store = ctx.extension::<AffineStore>();
     let i64t = ctx.intern_type(Type::Integer(64));
     let data = module.op(op);
