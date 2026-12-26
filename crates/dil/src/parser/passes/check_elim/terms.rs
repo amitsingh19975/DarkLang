@@ -226,16 +226,19 @@ impl Terms {
     }
 
     /// `reach`, and `v` is `is` too.
+    ///
+    /// A condition that is left out is not forgotten but unknown ([`some_way`](Self::some_way)): a path condition also says
+    /// which value arrives where ways meet, and one that lost a condition would claim its way for every input.
     pub(super) fn and(&mut self, values: &Values, reach: Reach, v: Vn, is: bool) -> Reach {
         match self.truth(values, v, is) {
             Some(holds) => self.add(Node::And(vec![reach, holds]), 0),
-            None => reach,
+            None => self.some_way(reach),
         }
     }
 
     /// `reach`, and `a rel b` too, where both are numbers of one width.
     pub(super) fn related(&mut self, values: &Values, reach: Reach, rel: Rel, a: Vn, b: Vn) -> Reach {
-        let Some((a, b)) = self.pair(values, a, b).filter(|(a, b)| !self.costly.contains(a) && !self.costly.contains(b)) else { return reach };
+        let Some((a, b)) = self.pair(values, a, b).filter(|(a, b)| !self.costly.contains(a) && !self.costly.contains(b)) else { return self.some_way(reach) };
         let holds = self.compare(rel, a, b);
         self.add(Node::And(vec![reach, holds]), 0)
     }

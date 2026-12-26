@@ -979,6 +979,16 @@ mod tests {
         }
     }
 
+    /// The condition of a branch may be one the solver leaves out; the way it guards is then not taken for every input.
+    #[test]
+    fn a_way_whose_condition_is_left_out_is_not_the_only_one() {
+        let joined = "func.func @f(%a: i32) {\n %two = arith.constant 2 : i32\n %z = arith.constant 0 : i32\n %one = arith.constant 1 : i32\n \
+             %r = arith.remui %a, %two : i32\n %even = arith.cmpi eq, %r, %z : i32\n %big = arith.cmpi ugt, %a, %one : i32\n \
+             %t = arith.constant true\n cf.cond_br %even, ^join(%t : i1), ^odd\n^odd:\n cf.br ^join(%big : i1)\n^join(%o: i1):\n \
+             cf.assert %o, \"x\"\n func.return\n}";
+        assert_eq!(left(joined), 1);
+    }
+
     #[test]
     fn trap_mode_keeps_the_check_and_says_so() {
         let twice = "func.func @f(%i: i32, %n: i32) {\n %c = arith.cmpi ult, %i, %n : i32\n cf.assert %c, \"x\"\n cf.assert %c, \"y\"\n func.return\n}";
