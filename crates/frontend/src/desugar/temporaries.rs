@@ -17,22 +17,14 @@
 use dark_lang_adt::map::FastSet;
 use smallvec::SmallVec;
 
-use super::core::{Arg, AssertLabel, Body, ClosureBody, CoreId, CoreRange, DropTarget, DynSource, Kind, Local, LocalId, LoopId, Node, Place, Root};
+use super::core::{AssertLabel, Body, ClosureBody, CoreId, CoreRange, DropTarget, Kind, Local, LocalId, LoopId, Node, Place, Root};
 use super::drops::{DropFacts, owns_nothing};
+use super::place::{Operand, Use, operands};
 use crate::ids::{EntityId, TypeId};
 use crate::session::Session;
 use crate::types::header::{Header, Mode};
 use crate::types::ty::Type;
 use crate::units::Stages;
-
-/// What the node reading a value does with it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Use {
-    /// Reads it: whoever owns it still does.
-    Borrow,
-    /// Keeps it, or passes it on to what does.
-    Take,
-}
 
 struct Temporaries<'a> {
     s: &'a Session,
@@ -147,7 +139,7 @@ impl Values<'_> {
             Kind::If { then, otherwise: Some(e), .. } => {
                 (never(*then) || self.is_new(stages, *then)) && (never(*e) || self.is_new(stages, *e))
             }
-            // a `match`'s, a `??`'s value is what its `break`s give
+            // a `match`'s value is what its `break`s give
             Kind::Scope { id, .. } => {
                 let mut gives = self.nodes.iter().filter_map(|node| match node.kind {
                     Kind::Break { to, value: Some(v) } if to == *id => Some(v),
@@ -263,8 +255,17 @@ pub(super) fn own_temporaries(
         .collect();
     let moved_into = facts.moved.iter().map(|&(l, _)| l).collect();
     // what is read again after it was moved out is still its owner's to the program: what took it must not free it
-    let read_again = super::moves::read_after_move(s, body);
-    let taken_over = facts.moved.iter().filter(|(_, from)| !read_again.contains(from)).map(|&(l, _)| l).collect();
+    let read_again: SmallVec<[DropTarget; 4]> = super::moves::read_after_move(s, body).iter().map(|r| r.target).collect();
+    // and only an owner hands a value on: a move out of a name that borrows is still a borrow (in the order the
+    // moves were made, so a chain of them is followed)
+    let mut taken_over = FastSet::<LocalId>::default();
+    for &(into, from) in &facts.moved {
+        let owns = owned.iter().any(|&(target, _)| target == from)
+            || matches!(from, DropTarget::Local(l) if taken_over.contains(&l));
+        if owns && !read_again.contains(&from) {
+            taken_over.insert(into);
+        }
+    }
     let root = body.root;
     let mut pass = Temporaries {
         s,
@@ -309,17 +310,6 @@ impl Temporaries<'_> {
         }
     }
 
-    /// How `f` takes its argument `i`.
-    fn takes(&self, f: EntityId, i: usize) -> Use {
-        match self.s.entities.header(f) {
-            Some(Header::Function(h)) => match h.params.get(i) {
-                Some(p) if p.mode_binder.is_none() && matches!(p.mode, Mode::Default | Mode::In) => Use::Borrow,
-                _ => Use::Take,
-            },
-            _ => Use::Take,
-        }
-    }
-
     /// The operand `id`, used as `how` says.
     fn operand(&mut self, id: CoreId, how: Use) {
         let (mark, calls) = (self.calls, self.calls);
@@ -345,6 +335,12 @@ impl Temporaries<'_> {
         }
     }
 
+    /// Whether a branch's value is made by it: new, or moved out into a local that nothing frees.
+    fn is_made(&self, v: CoreId) -> bool {
+        self.is_new(v)
+            || matches!(self.body.node(v).kind, Kind::Local(l) if !self.owned_locals.contains(&l) && self.taken_over.contains(&l))
+    }
+
     /// The values the branches of `id` give.
     fn leaves(&self, id: CoreId, out: &mut SmallVec<[CoreId; 4]>) {
         match self.body.node(id).kind {
@@ -353,6 +349,15 @@ impl Temporaries<'_> {
                 self.leaves(e, out);
             }
             Kind::Block { value: Some(v), .. } if !self.is_new(id) => self.leaves(v, out),
+            Kind::Scope { id: scope, .. } => {
+                for i in 0..self.body.nodes.len() {
+                    if let Kind::Break { to, value: Some(v) } = self.body.nodes[i].kind
+                        && to == scope
+                    {
+                        self.leaves(v, out);
+                    }
+                }
+            }
             _ => out.push(id),
         }
     }
@@ -360,7 +365,7 @@ impl Temporaries<'_> {
     fn is_mixed(&self, id: CoreId) -> bool {
         let mut leaves = SmallVec::new();
         self.leaves(id, &mut leaves);
-        leaves.len() > 1 && leaves.iter().any(|&v| self.is_new(v))
+        leaves.len() > 1 && leaves.iter().any(|&v| self.is_made(v)) && !leaves.iter().all(|&v| self.is_made(v))
     }
 
     /// `keep` for a value only some paths make: they say so, and the owner is disarmed on the others.
@@ -381,7 +386,7 @@ impl Temporaries<'_> {
         let mut leaves = SmallVec::new();
         self.leaves(id, &mut leaves);
         for leaf in leaves {
-            if !self.is_new(leaf) {
+            if !self.is_made(leaf) {
                 continue;
             }
             let node_ty = self.body.node(leaf).ty;
@@ -527,31 +532,6 @@ impl Temporaries<'_> {
         self.operand(id, how);
     }
 
-    fn items(&mut self, range: CoreRange, how: Use) {
-        for i in range.as_usize_range() {
-            let v = self.body.items[i];
-            self.operand(v, how);
-        }
-    }
-
-    fn args(&mut self, range: CoreRange, how: impl Fn(&Self, usize) -> Use) {
-        for (i, at) in range.as_usize_range().enumerate() {
-            match self.body.args[at] {
-                Arg::Value(v) => {
-                    let how = how(self, i);
-                    self.operand(v, how);
-                }
-                Arg::Place(p) => self.place(p.root),
-                Arg::Type(_)
-                | Arg::KnownType(_)
-                | Arg::Const { .. }
-                | Arg::DefaultConst(_)
-                | Arg::ModeBind { .. }
-                | Arg::ModeForward { .. } => {}
-            }
-        }
-    }
-
     fn place(&mut self, root: Root) {
         match root {
             Root::Expr(e) => {
@@ -591,79 +571,10 @@ impl Temporaries<'_> {
                     self.taken.insert(l);
                 }
             }
-            Kind::Call { f, args } => self.args(args, |this, i| this.takes(f, i)),
-            // the modes of a function value's and a method's parameters are not kept here
-            Kind::IndirectCall { callee, args } => {
-                self.operand(callee, Use::Borrow);
-                self.args(args, |_, _| Use::Take);
-            }
-            Kind::DynCall { receiver, args, .. } => {
-                self.walk(receiver, Use::Take);
-                self.args(args, |_, _| Use::Take);
-            }
-            Kind::CallClosure { closure, args } => {
-                self.args(args, |this, i| match this.body.closures[closure as usize].param_modes.get(i) {
-                    Some(Mode::Default | Mode::In) => Use::Borrow,
-                    _ => Use::Take,
-                });
-            }
-            Kind::MakeClosure { captures, .. } => self.args(captures, |_, _| Use::Take),
-            // (its operands are in `items`, not `args`)
-            Kind::CtBuiltin { args, .. } => self.items(args, Use::Borrow),
-            Kind::Struct(items) | Kind::Tuple(items) | Kind::Array(items) | Kind::Variant { payload: items, .. } => {
-                self.items(items, Use::Take)
-            }
-            Kind::VariadicSliceConcat { parts, .. } => self.items(parts, Use::Borrow),
-            Kind::Union { value, .. } => self.operand(value, Use::Take),
-            Kind::SliceFromArray { array, .. } => {
-                if let Some(a) = array {
-                    self.operand(a, Use::Borrow);
-                }
-            }
-            Kind::Field { base, .. }
-            | Kind::Element { base, .. }
-            | Kind::ArrayElem { base, .. }
-            | Kind::Payload { value: base, .. }
-            | Kind::DynField { receiver: base, .. } => self.base(base, ty, how),
-            Kind::ArrayIndex { base, index } => {
-                self.operand(index, Use::Borrow);
-                self.base(base, ty, how);
-            }
-            Kind::KeyPathGet { base, kp } => {
-                self.operand(kp, Use::Borrow);
-                self.base(base, ty, how);
-            }
             Kind::KeyPathSet { place, kp, value } => {
                 self.place(place.root);
                 self.operand(kp, Use::Borrow);
                 self.operand(value, Use::Take);
-            }
-            Kind::Deref(v)
-            | Kind::AddrOf(v)
-            | Kind::Is { value: v, .. }
-            | Kind::Not(v)
-            | Kind::IntAssume(v)
-            | Kind::IntBase(v)
-            | Kind::IntHolds { val: v, .. }
-            | Kind::VTableMeta { vtable: v, .. }
-            | Kind::DynUpcast { source: v, .. } => self.operand(v, Use::Borrow),
-            Kind::TypeCmp { lhs: a, rhs: b, .. } | Kind::Compare { a, b, .. } | Kind::GenOp { lhs: a, rhs: b, .. } => {
-                self.operand(a, Use::Borrow);
-                self.operand(b, Use::Borrow);
-            }
-            Kind::TypeInfoField { ty_expr, .. } => {
-                if let Some(e) = ty_expr {
-                    self.operand(e, Use::Borrow);
-                }
-            }
-            Kind::MakeDyn { source, owned, .. } => match source {
-                DynSource::Place(p) => self.place(p.root),
-                DynSource::Value(v) => self.operand(v, if owned { Use::Take } else { Use::Borrow }),
-            },
-            Kind::Ir { values, .. } => {
-                for &(_, v) in values.iter() {
-                    self.operand(v, Use::Take);
-                }
             }
             // a block's and a branch's value is used as theirs is; a new one is kept where it is borrowed, outside them
             Kind::Block { stmts, value } => {
@@ -781,36 +692,19 @@ impl Temporaries<'_> {
                     self.operand(m, Use::Borrow);
                 }
             }
-            // no operands (an outlined loop's are all compile-time or places)
-            Kind::Unit
-            | Kind::Int(_)
-            | Kind::BigInt(_)
-            | Kind::Real(_)
-            | Kind::Bool(_)
-            | Kind::Const(_)
-            | Kind::Fold { .. }
-            | Kind::TraitHolds { .. }
-            | Kind::CtQuote(_)
-            | Kind::CtTokens(_)
-            | Kind::CtInterp(_)
-            | Kind::Bytes(_)
-            | Kind::Param(_)
-            | Kind::Global(_)
-            | Kind::KeyPathOffset(_)
-            | Kind::KeyPathInfo(_)
-            | Kind::OutlinedLoop(_)
-            | Kind::WitnessVTable { .. }
-            | Kind::WitnessMethod { .. }
-            | Kind::WitnessFieldOffset { .. }
-            | Kind::WitnessLayout { .. }
-            | Kind::MemberDropThunk { .. }
-            | Kind::DropFn { .. }
-            | Kind::TypeInfo { .. }
-            | Kind::Continue(_)
-            | Kind::Lifting { .. }
-            | Kind::Drop { .. }
-            | Kind::MarkMoved(_)
-            | Kind::Unreachable => {}
+            Kind::Continue(_) | Kind::Lifting { .. } | Kind::Drop { .. } | Kind::MarkMoved(_) | Kind::Unreachable => {}
+            _ => {
+                let mut list = SmallVec::new();
+                operands(self.s, self.body, id, &mut list);
+                for operand in list {
+                    match operand {
+                        Operand::Value(v, how) => self.operand(v, how),
+                        Operand::Part(base) => self.base(base, ty, how),
+                        Operand::Receiver(v) => self.walk(v, Use::Take),
+                        Operand::Place(p) | Operand::Written(p) => self.place(p.root),
+                    }
+                }
+            }
         }
     }
 }

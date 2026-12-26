@@ -50,7 +50,7 @@ used with types that need their own copy makes an **instance** entity (9).
 | Entity `Declared` | the file's `Declared` | the name is in scope, its kind known | a pointer to it, an import, an overload set |
 | Entity `Header` | `CheckTask` over the signature / fields | a function's signature, a type's fields and their types, a constant's type | a call, a field access, a struct literal, a trait check |
 | Entity `Sized` | `SizeTask` | size, alignment, field offsets (DIL's `layout` rules) | a field by value, `sizeOf`, an array of it, a stack slot |
-| Entity `Body` | `CheckTask` over the body | every node typed and resolved | desugaring, a constant's value |
+| Entity `Body` | `CheckTask` over the body | every node typed and resolved; no use after move (the check lowers the body to its core for this, `desugar::moved_reads`) | desugaring, a constant's value |
 | Entity `Desugared` | `DesugarTask` | the body's core (`desugar::core::Body`): no sugar, calls resolved | lowering, inlining |
 | Entity `Lowered` | `LowerTask` | its DIL function or type exists | `Runnable`, emitting |
 | Entity `Runnable` | `LoadTask` | it and its callees loaded in the VM | `#run`, a form body, a predicate trait, a metaprogram |
@@ -693,6 +693,8 @@ crates/frontend/src/
     literal.rs        soft literals, FromBlock, FromInterpolation
     interp.rs         "{x:>8}" placeholders into an InterpPlan
     modes.rs          in/inout/out/move, borrow rules
+    moved.rs          use after move, reported from what `desugar/moves.rs` finds on the core
+    (desugar/place.rs: the places of the core and what each operand is used for, `place-checking.md`)
     exec.rs           ExecSide: where code runs, the compile-time-only check
   comptime/
     value.rs          CtValue, handles

@@ -1440,20 +1440,21 @@ impl<'a> Checker<'a> {
                 if let Val::Typed(t) = v {
                     // Match `t` against `p.some_fn` (`fn(...) -> $R`) to bind nested binders like `$R`.
                     let fn_view = match self.s.types.get(t).clone() {
-                        Type::Fn { params, result, .. } => {
-                            Some((params, result, true))
+                        Type::Fn { params, result, moves, .. } => {
+                            Some((params, result, moves, true))
                         }
-                        Type::SomeFn { params, result, .. } => {
-                            Some((params, result, false))
+                        Type::SomeFn { params, result, moves, .. } => {
+                            Some((params, result, moves, false))
                         }
                         _ => None,
                     };
-                    let Some((arg_params, arg_result, is_plain_fn)) = fn_view else {
+                    let Some((arg_params, arg_result, arg_moves, is_plain_fn)) = fn_view else {
                         return Ok(None);
                     };
                     let match_ty = self.s.types.intern(Type::Fn {
                         params: arg_params.clone(),
                         result: arg_result,
+                        moves: arg_moves,
                         thin: false,
                         contextless: false,
                         once: false,
@@ -1477,6 +1478,7 @@ impl<'a> Checker<'a> {
                             quote_id: self.quote_id,
                             params: arg_params,
                             result: arg_result,
+                            moves: arg_moves,
                         })
                     } else {
                         t
@@ -2460,7 +2462,7 @@ impl<'a> Checker<'a> {
                 let mut env_ty = ty;
                 if let Some(cargs) = call_args
                     && let Some(&(an, _)) = cargs.get(index)
-                    && let Type::Fn { params: fp, result: fr, thin: false, contextless, .. } =
+                    && let Type::Fn { params: fp, result: fr, moves, thin: false, contextless, .. } =
                         self.s.types.get(ty).clone()
                 {
                     let inner = self.unwrap_arg_for_some_fn(an);
@@ -2472,6 +2474,7 @@ impl<'a> Checker<'a> {
                             quote_id: self.quote_id,
                             params: fp,
                             result: fr,
+                            moves,
                         });
                     } else if matches!(
                         self.side.res(inner),
@@ -2481,6 +2484,7 @@ impl<'a> Checker<'a> {
                         env_ty = self.s.types.intern(Type::Fn {
                             params: fp,
                             result: fr,
+                            moves,
                             thin: true,
                             contextless,
                             once: false,

@@ -48,6 +48,30 @@ main :: fn() {
 16 8
 ```
 
+A function type also says which arguments it takes over. `fn(move String)` is given the value and frees it; `fn(String)` only borrows it. The two are different types.
+
+```dark
+use std.io.{ println }
+
+store :: fn(s: move String) { println(f"stored {s}") }
+
+apply :: fn(f: fn(move String)) {
+    s := String.new()
+    s.pushStr("key")
+    f(move s)
+}
+
+main :: fn() {
+    apply(store)
+    apply(fn(s) { println(f"got {s}") })
+}
+```
+
+```output
+stored key
+got key
+```
+
 ### fn: the ordinary function value
 
 `fn(A) -> R` holds any closure or function behind one uniform type, so it can be stored in a struct or a list. A call is indirect. It owns its environment, so it is moved, not copied.

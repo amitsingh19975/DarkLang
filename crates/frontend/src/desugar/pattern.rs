@@ -11,6 +11,7 @@ use super::{Desugarer, Tests, strip_parens};
 use crate::ids::TypeId;
 use crate::syntax::{NodeId, NodeKind as K, Tok};
 use crate::types::ty::Type;
+use crate::types::header::Mode;
 
 impl<'a> Desugarer<'a> {
     /// Whether `v` is an addressable projection rooted in a local or parameter so `Kind::AddrOf(v)`
@@ -360,6 +361,10 @@ impl<'a> Desugarer<'a> {
     /// What a payload bound out of `subject` takes ownership from. A borrowed parameter keeps its payload.
     fn taken_from(&self, subject: CoreId, ty: TypeId) -> Option<DropTarget> {
         let target = match self.nodes[subject.0 as usize].kind {
+            // (a copy of a global or of a captured value is bound to a hidden local, which owns nothing)
+            Kind::Local(l) if self.locals[l.0 as usize].name.is_none() => {
+                Some(DropTarget::Local(l)).filter(|&t| self.owned_targets.iter().any(|&(owned, _)| owned == t))?
+            }
             Kind::Local(l) => DropTarget::Local(l),
             Kind::Param(p) if self.owned_targets.iter().any(|&(t, _)| t == DropTarget::Param(p)) => DropTarget::Param(p),
             _ => return None,
@@ -367,7 +372,18 @@ impl<'a> Desugarer<'a> {
         (!self.is_primitive_no_drop(ty)).then_some(target)
     }
 
-    /// Whether the value a `match`'s subject is bound to is owned by nothing yet.
+    /// Whether `id` is what a call gave as a value of its own, `unsafe` blocks around it aside.
+    fn is_call_result(&self, mut id: CoreId) -> bool {
+        while let Kind::Block { value: Some(v), .. } = self.nodes[id.0 as usize].kind {
+            id = v;
+        }
+        let Kind::Call { f, .. } = self.nodes[id.0 as usize].kind else { return false };
+        matches!(self.s.entities.header(f), Some(Header::Function(h))
+            if h.result_mode_binder.is_none() && !matches!(h.result_mode, Mode::In | Mode::Inout))
+    }
+
+    /// Whether the value a `match`'s subject is bound to is owned by nothing yet. An `@unsafe` call's result is taken to
+    /// be: it may copy what something else owns, which is the caller's to know.
     fn is_new_subject(&self, subject: CoreId) -> bool {
         let Kind::Local(local) = self.nodes[subject.0 as usize].kind else { return false };
         let value = self.nodes.iter().rev().find_map(|node| match node.kind {
@@ -389,7 +405,7 @@ impl<'a> Desugarer<'a> {
                 })
             },
             };
-            core.is_new(self.stages, v)
+            core.is_new(self.stages, v) || self.is_call_result(v)
         })
     }
 
@@ -409,16 +425,23 @@ impl<'a> Desugarer<'a> {
         let Kind::Local(l) = self.nodes[subject.0 as usize].kind else { return None };
         let target = DropTarget::Local(l);
         self.register_owned(target, ty);
-        let mut taken = false;
+        let mut taken = SmallVec::<[super::LocalId; 4]>::new();
         for &(local, _) in binds {
             let held = self.locals[local.0 as usize].ty;
             if !self.is_primitive_no_drop(held) {
                 self.register_owned(DropTarget::Local(local), held);
                 self.drop_facts.moved.push((local, target));
-                taken = true;
+                taken.push(local);
             }
         }
-        taken.then(|| self.node(Kind::MarkMoved(target), self.unit(), at))
+        if taken.is_empty() {
+            return None;
+        }
+        let mark = self.node(Kind::MarkMoved(target), self.unit(), at);
+        if self.is_named(target) {
+            self.views.push(super::View { mark, from: target, binds: taken });
+        }
+        Some(mark)
     }
 
     /// `x is p`, `x !is p`: whether it matches; the bindings are set where it does.
@@ -459,6 +482,13 @@ impl<'a> Desugarer<'a> {
             }
             let stmts = self.push_items(&stmts);
             return Ok(self.node(Kind::Block { stmts, value: Some(test) }, bool_ty, n));
+        }
+        // the names are new at each test, matched or not: none is what a turn before moved out of it
+        if self.lenient {
+            for &(local, _) in &tests.binds {
+                let unit = self.node(Kind::Unit, self.unit(), n);
+                stmts.push(self.node(Kind::Let { local, value: unit }, self.unit(), n));
+            }
         }
         // the bindings are set when it matches: they live in slots read where the test holds
         let mut then = SmallVec::<[CoreId; 4]>::new();
@@ -510,7 +540,7 @@ impl<'a> Desugarer<'a> {
         Ok(self.node(Kind::Block { stmts, value: None }, unit, n))
     }
 
-    /// `a ?? b`: a `match` of two arms, the value's and the rest, which runs `b` (for `{ |err| ... }`, with the error
+    /// `a ?? b`: `if a holds a value { it } else { b }`, so `b` runs only without one (for `{ |err| ... }`, with the error
     /// bound). Payloads move and drop as in a `match`.
     pub(super) fn coalesce(&mut self, n: NodeId, lhs: NodeId, rhs: NodeId) -> Result<CoreId, String> {
         let t = self.tree;
@@ -521,6 +551,7 @@ impl<'a> Desugarer<'a> {
         let lent = self.is_lent(lhs, subject_ty);
         if !lent
             && !stmts.is_empty()
+            && self.is_new_subject(subject)
             && !self.is_primitive_no_drop(subject_ty)
             && let Kind::Local(l) = self.nodes[subject.0 as usize].kind
         {
@@ -529,8 +560,9 @@ impl<'a> Desugarer<'a> {
         let subject_target = self.taken_from(subject, subject_ty).filter(|_| !lent);
         // a payload that needs dropping takes the subject's place
         let moves = |this: &mut Self, held: TypeId| subject_target.filter(|_| !this.is_primitive_no_drop(held));
-        let id = self.enter_loop(false, false, None, None);
-        let result = (|| {
+        let first_local = self.locals.len();
+        // `if subject holds a value { it } else { what to do without one }`
+        let found = {
             let bool_ty = self.bool_ty();
             let never = self.s.types.never();
             let unit = self.unit();
@@ -545,11 +577,9 @@ impl<'a> Desugarer<'a> {
                 self.drop_facts.moved.push((local, st));
                 self.node(Kind::Local(local), ty, n)
             });
-            taken.push(self.node(Kind::Break { to: id, value }, unit, n));
             let taken = self.push_items(&taken);
-            let taken = self.node(Kind::Block { stmts: taken, value: None }, unit, n);
+            let taken = self.node(Kind::Block { stmts: taken, value }, ty, n);
             let cond = self.node(Kind::Is { value: subject, index: fallible.value_variant }, bool_ty, n);
-            let found = self.node(Kind::If { cond, then: taken, otherwise: None }, unit, n);
             // what to do without one
             let mut rest = SmallVec::<[CoreId; 4]>::new();
             // `$err` is a name too: the error is held for it as for a `|...|`
@@ -593,26 +623,22 @@ impl<'a> Desugarer<'a> {
             if mentions > 0 {
                 self.errors.pop();
             }
-            if self.ty_of(body) != never && ty != unit {
-                let value = self.consume_moved(body, rhs);
-                rest.push(self.node(Kind::Break { to: id, value: Some(value) }, unit, rhs));
+            let diverges = self.ty_of(body) == never;
+            let value = if !diverges && ty != unit {
+                Some(self.arm_value(body, first_local, rhs))
             } else {
                 rest.push(self.discard(body, rhs));
-                rest.push(self.node(Kind::Break { to: id, value: None }, unit, rhs));
-            }
+                None
+            };
             let rest = self.push_items(&rest);
-            let rest = self.node(Kind::Block { stmts: rest, value: None }, unit, rhs);
-            let arms = self.push_items(&[found, rest]);
-            Ok::<_, String>(self.node(Kind::Block { stmts: arms, value: None }, unit, n))
-        })();
-        self.leave();
-        let body = result?;
-        let scope = self.node(Kind::Scope { id, body }, ty, n);
+            let rest = self.node(Kind::Block { stmts: rest, value }, if diverges { never } else { ty }, rhs);
+            self.node(Kind::If { cond, then: taken, otherwise: Some(rest) }, ty, n)
+        };
         if stmts.is_empty() {
-            return Ok(scope);
+            return Ok(found);
         }
         let stmts = self.push_items(&stmts);
-        Ok(self.node(Kind::Block { stmts, value: Some(scope) }, ty, n))
+        Ok(self.node(Kind::Block { stmts, value: Some(found) }, ty, n))
     }
 
     /// `match x { p if g => e, ... }`: a scope each arm leaves with its value when its pattern and guard hold.
@@ -627,6 +653,7 @@ impl<'a> Desugarer<'a> {
         // `drops::insert_last_use_drops` drops it on any arm that does not consume its payload.
         if !lent
             && !stmts.is_empty()
+            && self.is_new_subject(subject)
             && !self.is_primitive_no_drop(subject_ty)
             && let Kind::Local(l) = self.nodes[subject.0 as usize].kind
         {
@@ -652,6 +679,7 @@ impl<'a> Desugarer<'a> {
                 let (p, guard, body) = (parts[0], parts[1], parts[2]);
                 let is_last = idx + 1 == arm_nodes.len();
                 let unguarded = t.kind(guard) == K::None;
+                let first_local = self.locals.len();
                 let mut tests = Tests::default();
                 self.pattern(p, subject, subject_ty, &mut tests)?;
                 let mut inner = SmallVec::<[CoreId; 4]>::new();
@@ -664,6 +692,7 @@ impl<'a> Desugarer<'a> {
                 if let Some(st) = subject_target
                     && tests.binds.iter().any(|&(local, _)| !self.is_primitive_no_drop(self.locals[local.0 as usize].ty))
                 {
+                    let mut held = SmallVec::<[super::LocalId; 4]>::new();
                     for &(local, _) in &tests.binds {
                         let bty = self.locals[local.0 as usize].ty;
                         let mut owned = local;
@@ -678,12 +707,17 @@ impl<'a> Desugarer<'a> {
                         }
                         self.register_owned(DropTarget::Local(owned), bty);
                         self.drop_facts.moved.push((owned, st));
+                        held.push(owned);
                     }
-                    arm_body_stmts.push(self.node(Kind::MarkMoved(st), self.unit(), arm));
+                    let mark = self.node(Kind::MarkMoved(st), self.unit(), arm);
+                    if self.is_named(st) {
+                        self.views.push(super::View { mark, from: st, binds: held });
+                    }
+                    arm_body_stmts.push(mark);
                 }
                 let raw_value = self.expr(body)?;
                 let value = if ty != self.unit() && self.ty_of(raw_value) != self.s.types.never() {
-                    self.consume_moved(raw_value, arm)
+                    self.arm_value(raw_value, first_local, arm)
                 } else {
                     raw_value
                 };

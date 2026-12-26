@@ -133,6 +133,54 @@ error[E324]: use of moved value `v`
      ╰──────────────────────────────────────────────────────────────────────╯
 ```
 
+Moved on one path is moved: the check does not assume which way an `if` goes. A value handed on through `if`, `match` or `??` is moved only if what gets the result takes it, so passing it to a parameter that borrows leaves it where it was.
+
+```dark
+use std.io.{ println }
+
+greet :: fn(name: String) { println(f"hello {name}") }
+
+main :: fn() {
+    name := String.new()
+    name.pushStr("ann")
+    nickname: Option(String) = .none
+    greet(nickname ?? name)
+    println(f"{name}")
+}
+```
+
+```output
+hello ann
+ann
+```
+
+```dark error
+keep :: fn(v: move String) {}
+
+main :: fn() {
+    name := String.new()
+    nickname: Option(String) = .none
+    keep(nickname ?? name)
+    n := name.len()
+}
+```
+
+```output
+error[E324]: use of moved value `name`
+   ├─[main.dk:7:6]
+   │
+ 7 | n := name.len()
+   ┆      ^^^^ invalid parameter/argument mode here
+   ┆
+ 6 | keep(nickname ?? name)
+   ┆      ~~~~~~~~ `name` was moved here
+   ┆
+   │
+   │ ╭─ Help ──────────────────────────────────────────────────────────────────╮
+   ╰─┤ reassign `name` before using it again, or call `.clone()` before moving │
+     ╰─────────────────────────────────────────────────────────────────────────╯
+```
+
 ## Copy and move types
 
 A struct or enum is copied on assignment when all its parts are, unless it says `: ~Copy` or has a `@drop` method. Types that own memory, such as `Vec` and `String`, are moved, and `clone()` makes an explicit second one. `: Copy` asserts that a type is copyable, and `: ~Move` pins a type whose address matters.

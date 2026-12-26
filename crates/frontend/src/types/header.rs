@@ -1743,7 +1743,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
             } else {
                 signature_type(f, &env, e, fold_node)?
             };
-            if is_some_fn && let Type::Fn { params: fp, result: fr, .. } = f.s.types.get(raw_res).clone() {
+            if is_some_fn && let Type::Fn { params: fp, result: fr, moves, .. } = f.s.types.get(raw_res).clone() {
                 let any_generic = params.iter().any(|p| {
                     p.binder.is_some()
                         || p.bound.is_some()
@@ -1769,7 +1769,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                 } else {
                     Box::new([])
                 };
-                Some(f.s.types.intern(Type::SomeFn { owner: e, args: sf_args, closure: None, quote_id: 0, params: fp, result: fr }))
+                Some(f.s.types.intern(Type::SomeFn { owner: e, args: sf_args, closure: None, quote_id: 0, params: fp, result: fr, moves }))
             } else {
                 Some(raw_res)
             }

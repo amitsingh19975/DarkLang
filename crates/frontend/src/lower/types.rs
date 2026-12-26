@@ -488,7 +488,7 @@ impl<'a> FnCx<'a> {
 
     pub(super) fn param_is_move(&self, i: u16) -> bool {
         if self.is_closure {
-            return false;
+            return i < 64 && self.closure_moves & (1 << i) != 0;
         }
         self.h
             .params

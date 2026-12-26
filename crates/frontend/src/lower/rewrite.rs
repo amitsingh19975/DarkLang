@@ -707,10 +707,10 @@ fn detect_compose_call(s: &Session, file: FileId, n: NodeId, vars: &HashSet<Stri
 /// Computes the Dark `TypeId` of `g(f(_))` given `g: fn(U) -> V` and `f: fn(T) -> U`.
 fn composed_fn_ty(s: &Session, g_ty: Option<TypeId>, f_ty: Option<TypeId>) -> Option<TypeId> {
     let (g_ty, f_ty) = (g_ty?, f_ty?);
-    let Type::Fn { params: gp, result: gr, thin: gt, contextless: gc, once: go } = s.types.get(g_ty).clone() else {
+    let Type::Fn { params: gp, result: gr, moves: _, thin: gt, contextless: gc, once: go } = s.types.get(g_ty).clone() else {
         return None;
     };
-    let Type::Fn { params: fp, result: fr, .. } = s.types.get(f_ty).clone() else {
+    let Type::Fn { params: fp, result: fr, moves: fm, .. } = s.types.get(f_ty).clone() else {
         return None;
     };
     if gp.len() != 1 || fp.len() != 1 || fr != gp[0] {
@@ -719,6 +719,7 @@ fn composed_fn_ty(s: &Session, g_ty: Option<TypeId>, f_ty: Option<TypeId>) -> Op
     Some(s.types.intern(Type::Fn {
         params: fp,
         result: gr,
+        moves: fm,
         thin: gt,
         contextless: gc,
         once: go,
@@ -911,9 +912,9 @@ fn unify_generic_param(
             unify_generic_param(s, fn_ent, ext_owner, p, c, fn_binders, fn_consts, ext_binders)
         }),
         (
-            Type::Fn { params: p1, result: r1, thin: t1, contextless: c1, once: o1 },
-            Type::Fn { params: p2, result: r2, thin: t2, contextless: c2, once: o2 },
-        ) if p1.len() == p2.len() && t1 == t2 && c1 == c2 && o1 == o2 => {
+            Type::Fn { params: p1, result: r1, moves: m1, thin: t1, contextless: c1, once: o1 },
+            Type::Fn { params: p2, result: r2, moves: m2, thin: t2, contextless: c2, once: o2 },
+        ) if p1.len() == p2.len() && m1 == m2 && t1 == t2 && c1 == c2 && o1 == o2 => {
             p1.iter().zip(p2.iter()).all(|(&a, &b)| {
                 unify_generic_param(s, fn_ent, ext_owner, a, b, fn_binders, fn_consts, ext_binders)
             }) && unify_generic_param(s, fn_ent, ext_owner, r1, r2, fn_binders, fn_consts, ext_binders)

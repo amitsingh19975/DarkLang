@@ -240,7 +240,7 @@ impl<'a> Folder<'a> {
             .map(|p| sub_ty(p.ty))
             .collect();
         let result = sub_ty(fh.result.unwrap_or_else(|| self.s.types.unit()));
-        let sig = self.s.types.intern(Type::Fn { params, result, thin: false, contextless: false, once: false });
+        let sig = self.s.types.intern(Type::Fn { params, result, moves: 0, thin: false, contextless: false, once: false });
         Ok(Some(CtValue::KeyPath(Box::new(CtKeyPath::Member {
             root,
             sig,

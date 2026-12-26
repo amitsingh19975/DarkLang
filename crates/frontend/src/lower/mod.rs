@@ -1875,6 +1875,7 @@ impl Lowerer {
             dil_value_params: smallvec::SmallVec::new(),
             dil_unsigned_mask: 0,
             closure_param_by_ptr: None,
+                closure_moves: 0,
             restore: None,
             core,
             params: Vec::new(),
@@ -2626,6 +2627,7 @@ impl Lowerer {
             dil_value_params: smallvec::SmallVec::new(),
             dil_unsigned_mask: 0,
                 closure_param_by_ptr: None,
+                closure_moves: 0,
                 restore: None,
                 core: &cl.body,
                 params: Vec::new(),
@@ -2660,6 +2662,10 @@ impl Lowerer {
                 let by_ptr = matches!(mode, crate::types::header::Mode::Inout | crate::types::header::Mode::Out)
                     || fx.type_pass_by_ptr(cty);
                 param_by_ptr_flags.push(by_ptr);
+                // (`Param(0)` is the environment)
+                if mode == crate::types::header::Mode::Move && pi < 63 {
+                    fx.closure_moves |= 1 << (1 + pi);
+                }
                 let ir = fx.ir(self, cl.at, cty).map_err(|e| map_err(self, e))?;
                 param_ir_tys.push(ir.map(|t| if by_ptr { ptr_ty } else { t }));
             }
@@ -3051,6 +3057,8 @@ pub(super) struct FnCx<'a> {
     pub(super) dil_unsigned_mask: u64,
     /// Per-parameter by-ptr flags when lowering a [`ClosureBody`] (`param 0 = %env` is `false`).
     pub(super) closure_param_by_ptr: Option<smallvec::SmallVec<[bool; 4]>>,
+    /// Bit `i`: the closure body being lowered takes its `Param(i)`, and frees it.
+    pub(super) closure_moves: u64,
     /// Where this body shows the `@invariant`s it breaks again (found when first needed).
     pub(super) restore: Option<Box<invariant::Restore>>,
     /// The body without its sugar: what is lowered.

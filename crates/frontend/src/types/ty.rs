@@ -55,12 +55,13 @@ pub enum Type {
     MemRef { elem: TypeId, dims: Option<CtValue> },
     /// `fn(A, B) -> R` (`thin: false`, 16B `{ fn_ptr, env_ptr }`), `fn.thin(A, B) -> R` (`thin: true`, 8B `!llvm.ptr`),
     /// or `fn.once(A, B) -> R` (`once: true`, 16B `{ fn_ptr, env_ptr }`, consumed on call).
-    Fn { params: Box<[TypeId]>, result: TypeId, thin: bool, contextless: bool, once: bool },
+    /// Bit `i` of `moves`: the function takes its `i`-th argument (`fn(move String)`); it borrows the others.
+    Fn { params: Box<[TypeId]>, result: TypeId, moves: u64, thin: bool, contextless: bool, once: bool },
     /// `some fn(A, B) -> R`: concrete value-closure opaque return/parameter type owned by `owner`.
     /// Stored inline by value (0 bytes if captureless, inline env struct if capturing); escapes safely by value
     /// and coerces to a non-escaping 16-byte `Type::Fn` view.
     /// `closure` is `None` for `-> some fn(...)` return types and `Some(node)` for an inline closure passed to a `some fn(...)` parameter.
-    SomeFn { owner: EntityId, args: Box<[CtValue]>, closure: Option<NodeId>, quote_id: u32, params: Box<[TypeId]>, result: TypeId },
+    SomeFn { owner: EntityId, args: Box<[CtValue]>, closure: Option<NodeId>, quote_id: u32, params: Box<[TypeId]>, result: TypeId, moves: u64 },
     /// A declared struct, enum, union or trait, with its parameters' arguments (none for one with no parameters).
     Nominal { entity: EntityId, args: Box<[CtValue]> },
     /// The `index`-th parameter of the generic declaration `owner` (`$T`), inside its own declaration: a function's

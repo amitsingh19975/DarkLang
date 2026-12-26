@@ -4459,7 +4459,7 @@ pub fn vtable_layout(f: &mut Folder<'_>, tr: EntityId) -> Result<Result<VTableLa
                     ty_node = tree.child(ty_node, 0);
                 }
                 if pi == 0 {
-                    rmode = if m == Mode::Inout { Mode::Inout } else { Mode::In };
+                    rmode = if matches!(m, Mode::Inout | Mode::Move) { m } else { Mode::In };
                     continue;
                 }
                 // `some Tr` makes the method generic as `$T` does: there is no type to read here

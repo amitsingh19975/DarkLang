@@ -207,7 +207,7 @@ impl<'a> Checker<'a> {
     ) {
         let mut stack = vec![root];
         while let Some(n) = stack.pop() {
-            if let Some(ty) = self.side.try_ty(n)
+            if let Some(ty) = self.side.ty(n)
                 && let Some((ty_name, reason, help)) = self.find_unsupported_gpu_type(ty, 0)
                 && reported.insert(ty_name.clone())
             {

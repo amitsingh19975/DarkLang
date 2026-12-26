@@ -99,6 +99,9 @@ fn a_forwarded_argument_is_checked_as_if_written_there() {
         "mDeep(s); borrow(s)",
         "t := mId(s); borrow(s)",
         "take(mId(s)); borrow(s)",
+        // moved on one path is moved
+        "take(if 1 == 2 { make() } else { s }); borrow(s)",
+        "o: Option(String) = .none; take(o ?? s); borrow(s)",
     ];
     for (i, body) in moved.iter().enumerate() {
         let out = run(&format!("moved-{i}"), &format!("    s := make()\n    {body}"), &[]);

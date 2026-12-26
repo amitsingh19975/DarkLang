@@ -14,6 +14,8 @@ pub mod core;
 mod drops;
 pub(crate) mod outline;
 mod moves;
+mod place;
+pub use moves::MovedRead;
 mod temporaries;
 mod expr;
 mod pattern;
@@ -43,12 +45,46 @@ pub enum Stop {
 /// an instance's).
 pub fn desugar(s: &Session, stages: &crate::units::Stages, e: EntityId, side: &Side, h: &FnHeader) -> Result<Body, Stop> {
     let need = std::cell::RefCell::new(Vec::new());
-    let out = run(s, stages, e, side, h, &need);
+    let out = run(s, stages, e, side, h, &need, false);
     let need = need.into_inner();
     match out {
         _ if !need.is_empty() => Err(Stop::Need(need)),
         Ok(b) => Ok(b),
         Err(e) => Err(Stop::Fail(e)),
+    }
+}
+
+/// What `e`'s body, and each closure in it, reads after having moved it. Any checked body has an answer, a generic
+/// one included: what only its instances can tell is taken as only reading the names written there.
+pub fn moved_reads(
+    s: &Session,
+    stages: &crate::units::Stages,
+    e: EntityId,
+    side: &Side,
+    h: &FnHeader,
+) -> Result<Vec<(Option<IdentifierId>, MovedRead)>, Stop> {
+    let need = std::cell::RefCell::new(Vec::new());
+    let out = run(s, stages, e, side, h, &need, true);
+    let need = need.into_inner();
+    if !need.is_empty() {
+        return Err(Stop::Need(need));
+    }
+    let body = out.map_err(Stop::Fail)?;
+    let mut found = Vec::new();
+    collect(s, &body, Some(h), &mut found);
+    Ok(found)
+}
+
+fn collect(s: &Session, body: &Body, h: Option<&FnHeader>, found: &mut Vec<(Option<IdentifierId>, MovedRead)>) {
+    for read in moves::read_after_move(s, body) {
+        let name = match read.target {
+            DropTarget::Local(l) => body.local(l).name,
+            DropTarget::Param(p) => h.and_then(|h| h.params.get(p as usize)).map(|p| p.name),
+        };
+        found.push((name, read));
+    }
+    for closure in &body.closures {
+        collect(s, &closure.body, None, found);
     }
 }
 
@@ -59,6 +95,7 @@ fn run(
     side: &Side,
     h: &FnHeader,
     need: &std::cell::RefCell<Vec<crate::units::Key>>,
+    lenient: bool,
 ) -> Result<Body, String> {
     let entity = s.entities.get(e);
     let file = entity.file;
@@ -124,12 +161,14 @@ fn run(
         contextless: h.contextless || h.export.as_ref().is_some_and(|e| e.cc != "dark"),
         owned_targets: SmallVec::new(),
         drop_facts: Default::default(),
+        views: SmallVec::new(),
         bool_ty: None,
         slice_u8_ty: None,
         expanding_curried: None,
         stages,
         need,
         lift: None,
+        lenient,
     };
     let base_fn = s.entities.instance_of(e).map_or(e, |of| of.f);
     let is_mem_forget = s.well_known.mem_forget == Some(base_fn);
@@ -180,6 +219,7 @@ fn run(
     } else {
         root
     };
+    d.settle_views();
     let (owned_targets, drop_facts) = (d.owned_targets, d.drop_facts);
     let mut body = Body {
         file,
@@ -203,6 +243,10 @@ fn run(
         measure: d.measure,
         root,
     };
+    // (the checker only asks what is read after a move: nothing is dropped for it)
+    if lenient {
+        return Ok(body);
+    }
     mark_closure_escapes(s, &mut body);
     let (owned, facts) = temporaries::own_temporaries(s, stages, &mut body, &owned_targets, &drop_facts);
     drops::insert_last_use_drops(s, &mut body, &owned, &facts);
@@ -1103,6 +1147,14 @@ struct Lift {
     unchecked: bool,
 }
 
+/// What a pattern binds out of a named value is a view of it, until the body takes one of the names: then the value
+/// is moved where `mark` stands, and the names own their parts.
+pub(super) struct View {
+    pub(super) mark: CoreId,
+    pub(super) from: DropTarget,
+    pub(super) binds: SmallVec<[LocalId; 4]>,
+}
+
 pub(super) struct Desugarer<'a> {
     pub(super) s: &'a Session,
     /// The function (or computed expression) desugared.
@@ -1121,6 +1173,8 @@ pub(super) struct Desugarer<'a> {
     pub(super) fields: Vec<IdentifierId>,
     /// Sparse sorted expansion-file ranges recorded for core nodes produced inside `Code` expansions.
     pub(super) exp_locs: Vec<(CoreId, ExpansionRange)>,
+    /// Lowering only to check: what isn't lowered yet (a generic body has much of it) reads its names and goes on.
+    pub(super) lenient: bool,
     /// Lambda-lifted closures defined inside this body.
     pub(super) closures: Vec<ClosureBody>,
     /// Compile-time `#code { ... }` quotes defined inside this body.
@@ -1192,6 +1246,8 @@ pub(super) struct Desugarer<'a> {
     /// Owned droppable targets (`move` params and owned locals) in creation order; consumed by `drops::insert_last_use_drops`.
     pub(super) owned_targets: SmallVec<[(DropTarget, TypeId); 8]>,
     pub(super) drop_facts: drops::DropFacts,
+    /// Names bound to parts of a named value: see [`View`].
+    pub(super) views: SmallVec<[View; 2]>,
     /// Cached `bool` `TypeId` for this function.
     bool_ty: Option<TypeId>,
     /// Cached `Slice(u8)` `TypeId` for string literals in this function.
@@ -1768,7 +1824,11 @@ impl<'a> Desugarer<'a> {
             },
             _ => self.side.ty(n),
         };
-        t.ok_or_else(|| self.not_yet(n, "a value with no type"))
+        match t {
+            Some(t) => Ok(t),
+            None if self.lenient => Ok(self.s.types.error()),
+            None => Err(self.not_yet(n, "a value with no type")),
+        }
     }
 
     /// The place of the declaration `decl` among the function's parameters, when it is one (`self`).
@@ -1938,6 +1998,18 @@ impl<'a> Desugarer<'a> {
             }
             _ => {}
         }
+        // and taking a scope's value takes what its `break`s give
+        if let Kind::Scope { id, .. } = self.nodes[val.0 as usize].kind {
+            for i in 0..self.nodes.len() {
+                if let Kind::Break { to, value: Some(v) } = self.nodes[i].kind
+                    && to == id
+                {
+                    let v = self.consume_moved(v, at);
+                    self.nodes[i].kind = Kind::Break { to, value: Some(v) };
+                }
+            }
+            return val;
+        }
         let mut cur = val;
         let mut projected = false;
         let target = loop {
@@ -1951,6 +2023,14 @@ impl<'a> Desugarer<'a> {
                 _ => return val,
             }
         };
+        // (a value already moved out is in a local of its own that nothing frees: it is taken as it is)
+        if let DropTarget::Local(l) = target
+            && !projected
+            && self.drop_facts.moved.iter().any(|&(into, _)| into == l)
+            && !self.owned_targets.iter().any(|&(t, _)| t == target)
+        {
+            return val;
+        }
         if projected && !self.owned_targets.iter().any(|&(t, _)| t == target) {
             return val;
         }
@@ -1966,6 +2046,58 @@ impl<'a> Desugarer<'a> {
         let stmts = self.push_items(&[s1, s2]);
         let out = self.node(Kind::Local(tmp), ty, at);
         self.node(Kind::Block { stmts, value: Some(out) }, ty, at)
+    }
+
+    /// Once the whole body is lowered, every transfer is written: a value none of whose views is taken stays where it
+    /// is, and its views own nothing.
+    pub(super) fn settle_views(&mut self) {
+        if self.views.is_empty() {
+            return;
+        }
+        let views = std::mem::take(&mut self.views);
+        let mut taken: dark_lang_adt::map::FastSet<LocalId> = (0..self.nodes.len())
+            .filter(|&i| !views.iter().any(|v| v.mark.0 as usize == i))
+            .filter_map(|i| match self.nodes[i].kind {
+                Kind::MarkMoved(DropTarget::Local(l)) => Some(l),
+                _ => None,
+            })
+            .collect();
+        // taking a view of a view takes what that one views too
+        let mut kept: SmallVec<[bool; 4]> = SmallVec::from_elem(false, views.len());
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (view, kept) in views.iter().zip(&mut kept) {
+                if !*kept && view.binds.iter().any(|b| taken.contains(b)) {
+                    *kept = true;
+                    changed = true;
+                    if let DropTarget::Local(l) = view.from {
+                        taken.insert(l);
+                    }
+                }
+            }
+        }
+        for (view, _) in views.iter().zip(kept).filter(|(_, kept)| !kept) {
+            self.nodes[view.mark.0 as usize].kind = Kind::Unit;
+            for &bind in &view.binds {
+                self.owned_targets.retain(|&mut (t, _)| t != DropTarget::Local(bind));
+                self.drop_facts.moved.retain(|&mut (into, from)| into != bind || from != view.from);
+            }
+        }
+    }
+
+    /// Whether `target` is written by name: a parameter, or a local the source declares.
+    pub(super) fn is_named(&self, target: DropTarget) -> bool {
+        match target {
+            DropTarget::Local(l) => self.locals[l.0 as usize].name.is_some(),
+            DropTarget::Param(_) => true,
+        }
+    }
+
+    /// The value an arm of a `match` or a `??` gives: moved out only of a local of its own, made since there were
+    /// `from`. A place from outside is forwarded, and moved by what takes the `match`'s value.
+    pub(super) fn arm_value(&mut self, value: CoreId, from: usize, at: NodeId) -> CoreId {
+        if self.declared_since(value, from) { self.consume_moved(value, at) } else { value }
     }
 
     /// Whether `value` is a place in a local made since there were `from` of them.
@@ -2528,6 +2660,44 @@ impl<'a> Desugarer<'a> {
     }
 
     pub(super) fn stmt(&mut self, n: NodeId) -> Result<CoreId, String> {
+        match self.lowered_stmt(n) {
+            Err(_) if self.lenient => Ok(self.opaque(n)),
+            done => done,
+        }
+    }
+
+    /// What can't be lowered yet, as far as a check needs it: the names written in it are read, and what is written
+    /// `move` is moved.
+    pub(super) fn opaque(&mut self, n: NodeId) -> CoreId {
+        let t = self.tree;
+        let mut stmts = SmallVec::<[CoreId; 4]>::new();
+        for i in crate::check::first(t, n).index()..=n.index() {
+            let at = NodeId::new(i as i32);
+            if !self.side.contains(at) {
+                continue;
+            }
+            match t.kind(at) {
+                K::Name => {
+                    if matches!(self.side.res(at), Resolution::Local(_) | Resolution::Param(_))
+                        && let Ok(read) = self.lowered_expr(at)
+                    {
+                        stmts.push(read);
+                    }
+                }
+                K::WithMode if t.token(at).is_some_and(|tok| self.tokens.get_identifier(tok) == self.s.common.move_) => {
+                    if let Ok(value) = self.lowered_expr(t.child(at, 0)) {
+                        stmts.push(self.consume_moved(value, at));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let stmts = self.push_items(&stmts);
+        let ty = self.s.types.error();
+        self.node(Kind::Block { stmts, value: None }, ty, n)
+    }
+
+    fn lowered_stmt(&mut self, n: NodeId) -> Result<CoreId, String> {
         let t = self.tree;
         let unit = self.unit();
         // an assignment that is no statement of a block (a `match` arm) is a block of its own

@@ -2521,6 +2521,11 @@ consume(move a)                        // `a` is dead from here
   for `T`).
 - **`move x`** ends `x`: the value goes to its destination and `x` is uninitialized until reassigned (proposed: explicit
   for named non-copy values, implicit for temporaries). On a copy type it copies and still ends the variable's use.
+- **Use after move** (`E324`) is any read that some path reaches after the value was moved, in a branch, a loop turn or a
+  macro's expansion alike. A value handed on through `if`, `match` or `??` moves only where that arm runs, and only when
+  what takes the result takes ownership: `borrow(if c { make() } else { s })` leaves `s`, `take(if c { make() } else { s })`
+  ends it. It is checked on every body, generic and unused ones too, on the body's lowered form, where each transfer of
+  ownership is written.
   `move x.field` is a partial move (the IR tracks fields). You can't move out of an `in` or `inout` parameter's contents or
   out of a slice element; `swap`, `take` and `replace` are functions over `inout`. A type containing `Pinned` can't be moved.
 - **Marker traits (`core.marker`, exported in the prelude)**:
@@ -2720,6 +2725,9 @@ extend Pool($T) {
   - Reassignment `x = next(x.id)` evaluates the RHS first, drops the old `x`, then stores the new value; partial field assignment `w.a = v`
     drops the old field first.
   - Dynamic drop flags (`i1` stack slots, folded away by LLVM when static) ensure conditionally moved values never double-drop.
+  - A function type says which arguments it takes: `fn(move String)` gets ownership and frees it, `fn(String)` borrows.
+    The two are different types, so a function that takes its argument can't stand where a borrowing one is wanted. A
+    closure written where `fn(move T)` is wanted owns that parameter, whether or not it writes `move`.
   - Calling `f.close()` or `core.mem.drop(move f)` moves `f` and runs its destructor immediately; `core.mem.forget(move f)` moves `f` without
     running its destructor.
   - Drop placement lives exclusively in the frontend (`desugar/drops.rs`); DIL's `ownership` / `verify-ownership` pass is a pure read-only verifier.
@@ -2843,6 +2851,9 @@ extend Context {
   }
   ```
   A context behind a `Ptr(u8)` lives as long as the frame it was made in: for a callback that outlives it, copy the context to the heap.
+- **Globals at the end of a program.** `std.start` runs `init`, then `main`, then `deinit`, which drops what the program's own
+  globals own, the last declared first. A `@threadLocal` global and a library's are left, and `process.exit` or a panic
+  drops none. A global is never moved from.
 - **The first context** is `Context.default()`, made by `std.start` before `main` (and by the compiler for `#run` and `--run`). `main`
   changes it for the whole program by assigning it.
 - **An `fn.ir` receives it where it asks:** a parameter of type `Ptr(Context)`, named `%ctx` by convention, which must be its **last**
@@ -4411,6 +4422,10 @@ f := fn(x: i32) -> i32 { return x * 2 }   // inline anonymous `fn` (multi-statem
 task := move { send(buf, count) }         // owns its captures
 ```
 
+**A closure that moves a captured value has it once.** A named one is called once (a second call is a use after move), and
+it is given only to a `fn.once` parameter, which is called at most once; a plain `fn()` could be called again. One stored
+in a field or returned is not followed yet.
+
 ### Syntax
 
 - **`{ |params| body }`.** A block can't start with `|` (it is never a prefix operator), so `{ |` is a closure at the second token. Swift's
@@ -4560,7 +4575,8 @@ match load("app.cfg") {
 - On an `Option(T)`, postfix `?` returns `none` from a function that returns an optional. Turning a none into an error is written:
   `x.okOr(NotFound{ key })?`.
 - **`a ?? b`** gives the `ok` (or `some`) value of `a`, else `b`. `b` is evaluated only when needed, and may be `never` (`?? return`,
-  `?? break`).
+  `?? break`). It is `if a holds a value { it } else { b }`, so what `b` moves is moved only where `b` runs, and is
+  dropped as usual where it does not.
 - **`a ?? { ... }`** and **`a ?? { |err| ... }`** run the braces when `a` fails, and give their last expression. `|err|` names the error of a
   `Result`; on an `Option` there is none, and it is an error. The braces have no positional parameters: `$0` there is an
   error (a closure nested inside has its own).

@@ -17,7 +17,7 @@ use dark_lang_common::lexer::token_buffer::{TokenIndex, TokenKind};
 use dark_lang_diagnostics::annotated_string::AnnotatedString;
 use dark_lang_diagnostics::diag_msg;
 use dark_lang_diagnostics::errors::diganostic_error::{
-    BadArgMode, DuplicateDeferredDrop, LinearBranchMismatch, UnconsumedLinear,
+    DuplicateDeferredDrop, LinearBranchMismatch, UnconsumedLinear,
 };
 use smallvec::SmallVec;
 
@@ -727,7 +727,7 @@ impl<'a> Checker<'a> {
     }
 
     #[inline]
-    fn needs_owned_move(&self, ty: TypeId) -> bool {
+    pub(super) fn needs_owned_move(&self, ty: TypeId) -> bool {
         if self.is_primitive_no_drop(ty) || self.is_copy_in_fn(ty) {
             return false;
         }
@@ -1190,15 +1190,49 @@ impl<'a> Checker<'a> {
         }
         // a linear scrutinee is moved into the `match`, which is checked where it is moved
         let linear = self.expr_type(subject).is_some_and(|ty| self.explicit_drop_of(ty).is_some());
-        (!linear && self.places().is_part(subject)).then_some(Borrowed::Part)
+        (!linear && (self.places().is_part(subject) || self.global_root(subject).is_some())).then_some(Borrowed::Part)
+    }
+
+    fn global_move(&mut self, at: NodeId, name: &str) {
+        let err = Problem::BadArgMode(format!("cannot move out of global `{name}`"))
+            .help("use it where it is, or call `.clone()` if its type implements `Clone`");
+        self.mode_error(at, err);
+    }
+
+    /// The name of the global `n` is, or is a part of. A global is never moved from: whatever reads it next would find
+    /// what was taken.
+    fn global_root(&self, mut n: NodeId) -> Option<String> {
+        let t = self.tree;
+        loop {
+            if let Resolution::Entity(e) = self.side.res(n)
+                && self.s.entities.get(e).kind == crate::units::entity::EntityKind::Variable
+            {
+                let name = self.s.entities.get(e).name?;
+                return Some(self.s.stores.identifiers().get(name).to_owned());
+            }
+            if !matches!(t.kind(n), K::Paren | K::Member | K::Index) {
+                return None;
+            }
+            n = t.child(n, 0);
+        }
     }
 
     /// Whether `decl` names a parameter of a closure or inline `fn` that is only lent to it: the caller keeps the value
     /// and drops it, so the body can't take it. `move` and `out` parameters are the body's own.
     fn is_borrowed_closure_param(&self, decl: NodeId) -> bool {
         let t = self.tree;
-        let mode_node = match t.kind(decl) {
-            K::Param | K::VariadicParam if !self.param_nodes.contains(&decl) => t.child(decl, 1),
+        let owns = |c: NodeId| {
+            matches!(t.kind(c), K::Mode | K::WithMode)
+                && t.token(c).map(|m| self.tokens.get_identifier(m)).is_some_and(|m| m == self.s.common.move_ || m == self.s.common.out)
+        };
+        match t.kind(decl) {
+            K::Param | K::VariadicParam if !self.param_nodes.contains(&decl) => {
+                // (`move` written on it, or taken because the function type the closure is written for takes it)
+                !t.nodes(decl).any(owns)
+                    && !self.walk.closure_moves.iter().any(|(&closure, &moves)| {
+                        t.nodes(t.child(closure, 1)).position(|p| p == decl).is_some_and(|i| i < 64 && moves & (1 << i) != 0)
+                    })
+            }
             K::PatBind => {
                 // a binding of the pattern in `|...|`, not one a `match` or a `:=` makes
                 // the tree is in post order: the first later nodes that reach back to `decl` are its ancestors
@@ -1216,20 +1250,10 @@ impl<'a> Checker<'a> {
                         _ => {}
                     }
                 }
-                if !in_closure_params {
-                    return false;
-                }
-                t.child(decl, 0)
+                in_closure_params && !owns(t.child(decl, 0))
             }
-            _ => return false,
-        };
-        if t.kind(mode_node) != K::Mode {
-            return true;
+            _ => false,
         }
-        let Some(mode) = t.token(mode_node).map(|m| self.tokens.get_identifier(m)) else {
-            return true;
-        };
-        mode != self.s.common.move_ && mode != self.s.common.out
     }
 
     /// The closure body from `lo` to `hi` moves `expr`: refused when that is (part of) a parameter only lent to it.
@@ -1417,6 +1441,10 @@ impl<'a> Checker<'a> {
         if !self.needs_owned_move(ty) {
             return;
         }
+        if let Some(name) = self.global_root(inner) {
+            self.global_move(at_node, &name);
+            return;
+        }
         let Some((decl, is_whole, param_idx)) = self.root_decl(inner) else {
             if self.places().is_part(inner) {
                 self.part_move(at_node);
@@ -1474,7 +1502,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn mode_error(&mut self, n: NodeId, p: Problem) {
+    pub(super) fn mode_error(&mut self, n: NodeId, p: Problem) {
         let at = self.tree.span(n).start_index();
         self.walk.problems.push((at, p));
     }
@@ -1644,12 +1672,8 @@ impl<'a> Checker<'a> {
                         self.mode_error(n, p);
                     }
                 }
-                VarState::Moved(moved_at) | VarState::MaybeMoved(moved_at) => {
-                    let p = Problem::BadArgMode(format!("use of moved value `{name}`"))
-                        .note(moved_at, format!("`{name}` was moved here"))
-                        .help(format!("reassign `{name}` before using it again, or call `.clone()` before moving"));
-                    self.mode_error(n, p);
-                }
+                // (a use after a move is `check_moves`'s to report)
+                VarState::Moved(_) | VarState::MaybeMoved(_) => {}
             }
             return;
         }
@@ -1670,46 +1694,9 @@ impl<'a> Checker<'a> {
             self.mode_error(n, p);
             return;
         }
-        // Reject reading a whole binding if one of its linear fields was moved out (partial move).
-        if let Some((&(_, fk), &vs)) = state.moved_fields.iter().find(|&(&(d, _), _)| d == decl) {
-            let name = self.decl_name(decl);
-            let ftxt = self.field_key_text(fk);
-            if let VarState::Moved(moved_at) | VarState::MaybeMoved(moved_at) = vs {
-                let mut diag = BadArgMode::diag("");
-                diag.message = AnnotatedString::builder()
-                    .text("use of partially moved value ")
-                    .identifier(name.as_str())
-                    .build();
-                let found_lbl = AnnotatedString::builder()
-                    .identifier(name.as_str())
-                    .text(" read here after field move")
-                    .build();
-                let moved_note = AnnotatedString::builder()
-                    .text("field ")
-                    .identifier(format!("{name}.{ftxt}"))
-                    .text(" was moved here")
-                    .build();
-                let help = AnnotatedString::builder()
-                    .text("reassign ")
-                    .identifier(format!("{name}.{ftxt}"))
-                    .text(" or ")
-                    .identifier(name.as_str())
-                    .text(" before using ")
-                    .identifier(name.as_str())
-                    .text(" as a whole")
-                    .build();
-                self.emit_mode_diag(n, |em| {
-                    em.error(CheckLoc::Node(n), diag)
-                        .found_at_loc(CheckLoc::Node(n), found_lbl)
-                        .note_at_loc(CheckLoc::Token(moved_at), moved_note)
-                        .help(help)
-                        .emit()
-                });
-            }
-        }
     }
 
-    fn check_field_readable(&mut self, n: NodeId, decl: NodeId, fk: LinearFieldKey, state: &ModeState) {
+    fn check_field_readable(&mut self, n: NodeId, decl: NodeId, state: &ModeState) {
         if let Some(&vs) = state.vars.get(&decl) {
             let name = self.decl_name(decl);
             match vs {
@@ -1729,47 +1716,10 @@ impl<'a> Checker<'a> {
                         self.mode_error(n, p);
                     }
                 }
-                VarState::Moved(moved_at) | VarState::MaybeMoved(moved_at) => {
-                    let p = Problem::BadArgMode(format!("use of moved value `{name}`"))
-                        .note(moved_at, format!("`{name}` was moved here"))
-                        .help(format!("reassign `{name}` before using it again, or call `.clone()` before moving"));
-                    self.mode_error(n, p);
-                }
+                // (a use after a move is `check_moves`'s to report)
+                VarState::Moved(_) | VarState::MaybeMoved(_) => {}
             }
             return;
-        }
-        if let Some(&vs) = state.moved_fields.get(&(decl, fk)) {
-            let name = self.decl_name(decl);
-            let ftxt = self.field_key_text(fk);
-            let full = format!("{name}.{ftxt}");
-            if let VarState::Moved(moved_at) | VarState::MaybeMoved(moved_at) = vs {
-                let mut diag = BadArgMode::diag("");
-                diag.message = AnnotatedString::builder()
-                    .text("use of moved field ")
-                    .identifier(full.as_str())
-                    .build();
-                let found_lbl = AnnotatedString::builder()
-                    .text("moved field ")
-                    .identifier(full.as_str())
-                    .text(" read here")
-                    .build();
-                let moved_note = AnnotatedString::builder()
-                    .identifier(full.as_str())
-                    .text(" was moved here")
-                    .build();
-                let help = AnnotatedString::builder()
-                    .text("reassign ")
-                    .identifier(full.as_str())
-                    .text(" before using it again")
-                    .build();
-                self.emit_mode_diag(n, |em| {
-                    em.error(CheckLoc::Node(n), diag)
-                        .found_at_loc(CheckLoc::Node(n), found_lbl)
-                        .note_at_loc(CheckLoc::Token(moved_at), moved_note)
-                        .help(help)
-                        .emit()
-                });
-            }
         }
     }
 
@@ -2259,6 +2209,7 @@ impl<'a> Checker<'a> {
             }
             K::LetElse => {
                 self.mode_node(t.child(n, 1), state, closures, linear);
+                self.view_pattern(t.child(n, 1), t.child(n, 0), state);
                 // the block leaves: what it moves is not moved after the statement
                 let mut leaving = state.clone();
                 self.mode_node(t.child(n, 2), &mut leaving, closures, linear);
@@ -2535,12 +2486,7 @@ impl<'a> Checker<'a> {
                                     .help(format!("initialize `{name}` before assigning to its fields"));
                                 self.mode_error(lhs, p);
                             }
-                            VarState::Moved(moved_at) | VarState::MaybeMoved(moved_at) => {
-                                let p = Problem::BadArgMode(format!("use of moved value `{name}`"))
-                                    .note(moved_at, format!("`{name}` was moved here"))
-                                    .help(format!("reassign `{name}` before using it again"));
-                                self.mode_error(lhs, p);
-                            }
+                            VarState::Moved(_) | VarState::MaybeMoved(_) => {}
                         }
                     }
                 } else {
@@ -2712,8 +2658,8 @@ impl<'a> Checker<'a> {
                 if let Resolution::Entity(f) = self.side.res(n) {
                     self.check_projection_value(n, f);
                 }
-                if let Some((decl, fk, _)) = self.direct_field_place(n) {
-                    self.check_field_readable(n, decl, fk, state);
+                if let Some((decl, _, _)) = self.direct_field_place(n) {
+                    self.check_field_readable(n, decl, state);
                 } else {
                     let base = t.child(n, 0);
                     self.mode_node(base, state, closures, linear);
@@ -2756,6 +2702,7 @@ impl<'a> Checker<'a> {
             K::Is | K::NotIs => {
                 let subject = t.child(n, 0);
                 self.mode_node(subject, state, closures, linear);
+                self.view_pattern(subject, t.child(n, 1), state);
             }
             // a clause is an expression like any other: what a `pre` moves is gone for the body
             K::Pre | K::Decreases => self.mode_node(t.child(n, 0), state, closures, linear),
@@ -2916,6 +2863,8 @@ impl<'a> Checker<'a> {
                 .is_some_and(|ty| matches!(self.s.types.get(ty), Type::Fn { once: true, .. }))
             {
                 self.mark_expr_moved(callee, n, state, linear);
+            } else {
+                self.call_consuming_closure(callee, n, state, closures);
             }
         }
         all_args.extend_from_slice(&raw_args);
@@ -3125,7 +3074,7 @@ impl<'a> Checker<'a> {
                                 && (linear.allows_field_move(fdecl, fk)
                                     || param_idx.is_some_and(|pi| self.is_ext_move_self_param(pi)))
                             {
-                                self.check_field_readable(inner, fdecl, fk, state);
+                                self.check_field_readable(inner, fdecl, state);
                                 moves.push((fdecl, Some(fk), t.span(a).start_index()));
                             } else {
                                 self.mode_node(inner, state, closures, linear);
@@ -3141,10 +3090,12 @@ impl<'a> Checker<'a> {
                         }
                     } else {
                         self.mode_node(inner, state, closures, linear);
-                        if self.places().is_part(inner)
-                            && self.expr_type(inner).is_some_and(|ty| self.needs_owned_move(ty))
-                        {
-                            self.part_move(a);
+                        if self.expr_type(inner).is_some_and(|ty| self.needs_owned_move(ty)) {
+                            if let Some(name) = self.global_root(inner) {
+                                self.global_move(a, &name);
+                            } else if self.places().is_part(inner) {
+                                self.part_move(a);
+                            }
                         }
                     }
                 }
@@ -3170,6 +3121,17 @@ impl<'a> Checker<'a> {
             }
             // Enforce closure capture mutability (`in` / `inout` / `move`) against the callee parameter's mode.
             self.check_closure_arg_mode(a, inner, mode, closures);
+            if mode == Mode::Move
+                && let Some(p) = param_opt
+                && matches!(self.s.types.get(p.ty), Type::Fn { once: false, .. })
+                && self.consumes_capture(inner, closures)
+            {
+                let err = Problem::ClosureModeViolation(
+                    "closure consumes a captured value and requires a `fn.once` parameter".into(),
+                )
+                .help("declare the parameter `move fn.once()`: a `fn()` may be called again");
+                self.mode_error(a, err);
+            }
             // Enforce that a `$drop: MemberPath(T, fn(T) -> ())` passed to `Any.dropThunk` or a
             // `drop` parameter targets a consuming `fn(move self)` method.
             if let Some(p) = param_opt
@@ -3563,6 +3525,7 @@ impl<'a> Checker<'a> {
                     }
                     linear.scopes.push(arm_scope);
                     linear.defers.push(SmallVec::new());
+                    self.view_pattern(captures[0], parts[0], &mut branch);
                     if t.kind(parts[1]) != K::None {
                         self.mode_node(parts[1], &mut branch, closures, linear);
                     }
@@ -5245,6 +5208,31 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether `n` is (a name of) a closure whose body moves a value it captured: it has the value only once.
+    fn consumes_capture(&self, n: NodeId, closures: &ClosureTracker) -> bool {
+        self.resolve_closure_node(n, closures)
+            .and_then(|cl| closures.summaries.get(&cl))
+            .is_some_and(|sum| sum.req() == ClosureReqMode::Move)
+    }
+
+    /// A call of a named closure that moves a capture, made a second time: what it would move is gone.
+    fn call_consuming_closure(&mut self, callee: NodeId, at: NodeId, state: &mut ModeState, closures: &ClosureTracker) {
+        if !self.consumes_capture(callee, closures) {
+            return;
+        }
+        let Some((decl, true, _)) = self.root_decl(callee) else {
+            return;
+        };
+        if let Some(&(VarState::Moved(first) | VarState::MaybeMoved(first))) = state.vars.get(&decl) {
+            let name = self.decl_name(decl);
+            let err = Problem::BadArgMode(format!("closure `{name}` moves a captured value and can only be called once"))
+                .note(first, format!("`{name}` was called here"))
+                .help("capture a copy (`.clone()`), or make the closure again before calling it");
+            self.mode_error(at, err);
+        }
+        state.vars.insert(decl, VarState::Moved(self.tree.span(at).start_index()));
+    }
+
     fn check_closure_arg_mode(
         &mut self,
         arg_node: NodeId,
@@ -5736,6 +5724,21 @@ impl<'a> Checker<'a> {
             return state.view_owners.get(&decl).copied();
         }
         None
+    }
+
+    /// What `pattern` binds out of the named value `subject` is a view of it, where there is something to own: moving
+    /// or changing the value ends the view.
+    fn view_pattern(&mut self, subject: NodeId, pattern: NodeId, state: &mut ModeState) {
+        let Some((decl, _, _)) = self.root_decl(subject) else { return };
+        let owner = state.view_owners.get(&decl).copied().unwrap_or(decl);
+        let t = self.tree;
+        for i in super::first(t, pattern).index()..=pattern.index() {
+            let bind = NodeId::new(i as i32);
+            if t.kind(bind) == K::PatBind && self.side.ty(bind).is_some_and(|ty| self.needs_drop_of(ty)) {
+                state.clear_decl(bind);
+                state.view_owners.insert(bind, owner);
+            }
+        }
     }
 
     /// Returns the local variable / `move` param / temporary origin borrowed by a view expression `val_node`

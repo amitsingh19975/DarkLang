@@ -235,6 +235,12 @@ impl<'a> FnCx<'a> {
         // Single pass over `core.nodes` for cf-loop counters, address-taken locals, and enum payload scratch slots.
         for node in &core.nodes {
             match &node.kind {
+                Kind::Assign { place, value } if matches!(place.root, Root::Global(_)) => {
+                    let ty = self.concrete(core.node(*value).ty);
+                    if !crate::types::header::is_copy(self.s, ty) {
+                        self.ensure_type_scratch(lw, b, node.at, ty)?;
+                    }
+                }
                 Kind::Counted { var, exits, step, .. } if *exits || *step <= 0 => {
                     need[var.0 as usize] = true;
                 }
@@ -2177,7 +2183,10 @@ impl<'a> FnCx<'a> {
                 Root::Global(_) => true,
                 Root::Expr(e) => self.expr_is_initialized_place(e),
             };
+        // a global's old value is dropped from a copy, once the new one is in place
+        let in_global = matches!(place.root, Root::Global(_)) && is_overwrite_drop_place;
         if !is_some_fn_coerce
+            && !in_global
             && (place.fields.is_empty() || !matches!(self.s.types.get(val_ty), Type::SomeFn { .. }))
             && (!place.fields.is_empty() || place_ty == val_ty)
             && self.place_is_ptr(place)
@@ -2209,9 +2218,15 @@ impl<'a> FnCx<'a> {
             && let Some(glue_sym) = self.intern_drop_glue(lw, at, val_ty)?
         {
             let target_ptr = self.place_ptr(lw, b, source, at, place)?;
-            b.op("func.call").attr("callee", Attr::sym(&glue_sym)).operand(target_ptr).build();
+            let old = if in_global { self.copy_out(lw, b, at, target_ptr, val_ty)? } else { target_ptr };
+            if !in_global {
+                b.op("func.call").attr("callee", Attr::sym(&glue_sym)).operand(old).build();
+            }
             if let Some(v) = v {
                 b.op("llvm.store").operand(v).operand(target_ptr).build();
+            }
+            if in_global {
+                b.op("func.call").attr("callee", Attr::sym(&glue_sym)).operand(old).build();
             }
             return Ok(None);
         }
@@ -2706,7 +2721,56 @@ impl<'a> FnCx<'a> {
             }
             self.lower(lw, b, source, check)?;
         }
+        if !self.is_closure && self.s.well_known.start_deinit == Some(self.me) {
+            self.drop_globals(lw, b)?;
+        }
         self.assert_at_exit(lw, b, source)
+    }
+
+    /// The value at `address` copied into the function's slot for its type, and the slot. What drops a global's value is
+    /// given the copy: handed the global itself by reference, what it calls could also reach the global by name (E378).
+    fn copy_out(&mut self, lw: &mut Lowerer, b: &mut Builder, at: NodeId, address: Value, ty: TypeId) -> Result<Value, String> {
+        self.ensure_type_scratch(lw, b, at, ty)?;
+        let ir = self.ir(lw, at, ty)?.ok_or_else(|| self.not_yet(at, "a global of no IR type"))?;
+        let slot = self.scratch.get(&ir).copied().ok_or_else(|| self.not_yet(at, "a global's slot"))?;
+        let value = b
+            .op("llvm.load")
+            .operand(address)
+            .result(ir)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "loading a global"))?;
+        b.op("llvm.store").operand(value).operand(slot).build();
+        Ok(slot)
+    }
+
+    /// Drops what the program's own globals own, the last declared first: the body of `std.start`'s `deinit`.
+    fn drop_globals(&mut self, lw: &mut Lowerer, b: &mut Builder) -> Result<(), String> {
+        let at = self.core.node(self.core.root).at;
+        for i in (0..self.s.entities.len()).rev() {
+            let e = crate::ids::EntityId::new(i as i32);
+            let entity = self.s.entities.get(e);
+            if entity.kind != EntityKind::Variable {
+                continue;
+            }
+            let package = Some(self.s.sources.get(entity.file).package);
+            if package == self.s.workspace.core || package == self.s.workspace.std {
+                continue;
+            }
+            // (one with no header is used nowhere, so nothing was ever put in it)
+            let Some(Header::Variable(global)) = self.s.entities.header(e) else { continue };
+            if global.thread_local {
+                continue;
+            }
+            let ty = self.concrete(global.ty);
+            let Some(glue) = self.intern_drop_glue(lw, at, ty)? else { continue };
+            let address = self.global_addr(lw, b, at, crate::desugar::core::GlobalRef::Entity(e))?;
+            let old = self.copy_out(lw, b, at, address, ty)?;
+            b.op("func.call").attr("callee", Attr::sym(&glue)).operand(old).build();
+        }
+        Ok(())
     }
 
     fn lower_return(
@@ -4010,6 +4074,10 @@ impl<'a> FnCx<'a> {
                             },
                             result: match self.s.types.get(target_ty) {
                                 Type::SomeFn { result, .. } => *result,
+                                _ => unreachable!(),
+                            },
+                            moves: match self.s.types.get(target_ty) {
+                                Type::SomeFn { moves, .. } => *moves,
                                 _ => unreachable!(),
                             },
                             thin: false,

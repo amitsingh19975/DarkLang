@@ -322,6 +322,8 @@ pub struct WellKnownBindings {
     pub ptr_deref: Option<EntityId>,
     pub ptr_of: Option<EntityId>,
     pub mem_forget: Option<EntityId>,
+    /// `std.start`'s `deinit`, whose body lowering writes.
+    pub start_deinit: Option<EntityId>,
     pub any_view_ty: Option<EntityId>,
     pub any_view: Option<EntityId>,
     pub any_view_of: Option<EntityId>,
@@ -1257,6 +1259,7 @@ impl Session {
             "Ptr.of" => self.well_known.ptr_of = Some(id),
             "Ptr.deref" => self.well_known.ptr_deref = Some(id),
             "mem.forget" => self.well_known.mem_forget = Some(id),
+            "start.deinit" => self.well_known.start_deinit = Some(id),
             "AnyView" => self.well_known.any_view_ty = Some(id),
             "Any.view" => self.well_known.any_view = Some(id),
             "AnyView.of" => {

@@ -1091,25 +1091,20 @@ impl Side {
 
     #[inline(always)]
     pub fn state(&self, n: NodeId) -> NodeState {
-        self.state[self.slot(n)]
+        self.state.get(n.index().wrapping_sub(self.base)).copied().unwrap_or(NodeState::Unvisited)
     }
 
     #[inline(always)]
     pub fn ty(&self, n: NodeId) -> Option<TypeId> {
-        let t = self.ty[self.slot(n)];
-        t.is_valid().then_some(t)
-    }
-
-    #[inline(always)]
-    pub fn try_ty(&self, n: NodeId) -> Option<TypeId> {
-        let idx = n.index().checked_sub(self.base)?;
-        let t = *self.ty.get(idx)?;
+        // (lowering to check reaches nodes of clauses this side never walked)
+        let t = *self.ty.get(n.index().checked_sub(self.base)?)?;
         t.is_valid().then_some(t)
     }
 
     #[inline(always)]
     pub fn res(&self, n: NodeId) -> Resolution {
-        self.res[self.slot(n)].unpack()
+        // (lowering to check reaches nodes of clauses this side never walked)
+        self.res.get(n.index().wrapping_sub(self.base)).map_or(Resolution::None, |r| r.unpack())
     }
 
     #[inline(always)]

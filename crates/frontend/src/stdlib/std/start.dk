@@ -182,6 +182,21 @@ shapeOf :: fn(F: type) -> u8 {
     }
 }
 
+/// What is done before `main` runs.
+@private(file)
+init :: fn() {
+    #if target().isWindows() {
+        recordMainThread()
+    }
+}
+
+/// What is done once `main` has returned: what the program's globals own is dropped, the last declared first. The compiler
+/// writes the drops into this body. A `@threadLocal` global and a library's are left, and a program that ends otherwise
+/// (`process.exit`, a panic) drops none.
+@private(file)
+@compiler(start.deinit)
+deinit :: fn() {}
+
 /// Runs `main`, as it is written when it takes nothing, and gives the exit status.
 call :: fn(main: $F, init: Init) -> i32 where shapeOf(F) == 0 = main().code()
 
@@ -205,10 +220,8 @@ call :: fn(main: $F, init: Init) -> i32 where shapeOf(F) == 2 {
 /// The native program's start, called by the C `main` with its `argc` and `argv` (the address of the vector): the
 /// arguments are read from them only when `main` asks for them.
 startProgram :: fn(main: $F, argc: i32, argv: u64) -> i32 where shapeOf(F) != 3 {
-    #if target().isWindows() {
-        recordMainThread()
-    }
-    init := Init.{
+    init()
+    given := Init.{
         args = Args.{
             count = argc.to(usize, .wrap),
             vector = pointerAt(Ptr(u8), argv),
@@ -216,18 +229,20 @@ startProgram :: fn(main: $F, argc: i32, argv: u64) -> i32 where shapeOf(F) != 3 
         },
         env = Env.{},
     }
-    return call(main, init)
+    status := call(main, given)
+    deinit()
+    return status
 }
 
 /// The start of a program run where there is no C `main` to give it `argc` and `argv` (`--run` on the VM): the arguments
 /// are the strings in `args`, the program's name first.
 startWith :: fn(main: $F, args: []str) -> i32 where shapeOf(F) != 3 {
-    #if target().isWindows() {
-        recordMainThread()
-    }
-    init := Init.{
+    init()
+    given := Init.{
         args = Args.{ count = args.len(), vector = pointerAt(Ptr(u8), 0u64), items = args },
         env = Env.{},
     }
-    return call(main, init)
+    status := call(main, given)
+    deinit()
+    return status
 }

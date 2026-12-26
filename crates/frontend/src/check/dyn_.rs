@@ -42,13 +42,13 @@ impl<'a> Checker<'a> {
     fn erase_method_sig(&self, sig: TypeId) -> TypeId {
         let ptr_u8 = self.ptr_u8_ty();
         match self.s.types.get(sig) {
-            Type::Fn { params, result, thin, contextless, once } => {
+            Type::Fn { params, result, moves, thin, contextless, once } => {
                 let mut erased = Vec::with_capacity(params.len().max(1));
                 erased.push(ptr_u8);
                 if params.len() > 1 {
                     erased.extend_from_slice(&params[1..]);
                 }
-                self.s.types.intern(Type::Fn { params: erased.into_boxed_slice(), result: *result, thin: *thin, contextless: *contextless, once: *once })
+                self.s.types.intern(Type::Fn { params: erased.into_boxed_slice(), result: *result, moves: *moves, thin: *thin, contextless: *contextless, once: *once })
             }
             _ => sig,
         }
@@ -553,6 +553,14 @@ impl<'a> Checker<'a> {
                     ))
                     .emit()
             });
+        }
+        // the container only lends the value it holds: nothing could stop its owner freeing it again
+        if method.receiver_mode == Mode::Move {
+            let mname = self.s.stores.identifiers().get(name);
+            let ty = self.ty_name(base_ty);
+            let p = Problem::BadArgMode(format!("cannot call `move self` method `{mname}` through `{ty}`"))
+                .help(format!("call `{mname}` on the value itself; a dynamic value only lends it"));
+            return self.problem(n, p);
         }
         if args.len() != method.params.len() {
             let what = format!("{} argument(s), not {}", method.params.len(), args.len());

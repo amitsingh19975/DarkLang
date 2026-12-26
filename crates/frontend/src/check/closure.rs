@@ -104,13 +104,37 @@ impl<'a> Checker<'a> {
         if let Some(&some_ty) = self.walk.closure_some_fn.get(&owner) {
             return some_ty;
         }
+        // what it is wanted to take, and what it says it does
+        let moves = self.walk.closure_moves.get(&owner).copied().unwrap_or(0) | self.written_moves(owner);
         let thin = self.walk.closure_thin.contains(&owner);
         let once = self.walk.closure_once.contains(&owner);
-        if self.walk.closure_contextless.contains(&owner) || once {
+        if self.walk.closure_contextless.contains(&owner) || once || moves != 0 {
             let contextless = self.walk.closure_contextless.contains(&owner);
-            return self.s.types.intern(Type::Fn { params: tys.into_iter().collect(), result, thin, contextless, once });
+            return self.s.types.intern(Type::Fn { params: tys.into_iter().collect(), result, moves, thin, contextless, once });
         }
         self.intern_fn_type_with_thin(tys, result, thin)
+    }
+
+    /// The parameters a closure literal writes `move` on.
+    fn written_moves(&self, owner: NodeId) -> u64 {
+        let t = self.tree;
+        if !matches!(t.kind(owner), K::Closure | K::Fn) {
+            return 0;
+        }
+        let params = t.child(owner, 1);
+        if t.kind(params) == K::None {
+            return 0;
+        }
+        let is_move = |c: NodeId| {
+            matches!(t.kind(c), K::Mode | K::WithMode)
+                && t.token(c).is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.move_)
+        };
+        t.nodes(params)
+            .filter(|&p| !matches!(t.kind(params), K::Params) || matches!(t.kind(p), K::Param | K::VariadicParam))
+            .take(64)
+            .enumerate()
+            .filter(|&(_, p)| t.nodes(p).any(|c| is_move(c) || (t.kind(c) == K::PatBind && is_move(t.child(c, 0)))))
+            .fold(0, |moves, (i, _)| moves | 1 << i)
     }
 
     /// Interns `fn(tys...) -> result` (fat closure), using the fast 0-/1-arg cache.
@@ -122,12 +146,12 @@ impl<'a> Checker<'a> {
     fn intern_fn_type_with_thin(&mut self, tys: SmallVec<[TypeId; 4]>, result: TypeId, thin: bool) -> TypeId {
         match tys.as_slice() {
             [] => *self.caches.fn1_types.entry((TypeId::INVALID, result, thin)).or_insert_with(|| {
-                self.s.types.intern(Type::Fn { params: Box::new([]), result, thin, contextless: false, once: false })
+                self.s.types.intern(Type::Fn { params: Box::new([]), result, moves: 0, thin, contextless: false, once: false })
             }),
             [p0] => *self.caches.fn1_types.entry((*p0, result, thin)).or_insert_with(|| {
-                self.s.types.intern(Type::Fn { params: Box::new([*p0]), result, thin, contextless: false, once: false })
+                self.s.types.intern(Type::Fn { params: Box::new([*p0]), result, moves: 0, thin, contextless: false, once: false })
             }),
-            _ => self.s.types.intern(Type::Fn { params: tys.into_iter().collect(), result, thin, contextless: false, once: false }),
+            _ => self.s.types.intern(Type::Fn { params: tys.into_iter().collect(), result, moves: 0, thin, contextless: false, once: false }),
         }
     }
 
@@ -1517,6 +1541,11 @@ impl<'a> Checker<'a> {
         if matches!(self.s.types.get(expected), Type::SomeFn { .. }) {
             self.walk.closure_some_fn.insert(inner, expected);
         } else {
+            if let Type::Fn { moves, .. } = *self.s.types.get(expected)
+                && moves != 0
+            {
+                self.walk.closure_moves.insert(inner, moves);
+            }
             if matches!(self.s.types.get(expected), Type::Fn { thin: true, .. }) {
                 self.walk.closure_thin.insert(inner);
             }
@@ -2089,7 +2118,14 @@ impl<'a> Checker<'a> {
         } else {
             h.result.unwrap_or_else(|| self.unit())
         };
-        Ok(Some(self.s.types.intern(Type::Fn { params, result, thin: false, contextless: h.contextless, once: false })))
+        let moves = h
+            .params
+            .iter()
+            .take(64)
+            .enumerate()
+            .filter(|(_, p)| p.mode == Mode::Move)
+            .fold(0u64, |moves, (i, _)| moves | 1 << i);
+        Ok(Some(self.s.types.intern(Type::Fn { params, result, moves, thin: false, contextless: h.contextless, once: false })))
     }
 
     /// A call of a value of function type (a local, a parameter, a call's result): its arguments by position.

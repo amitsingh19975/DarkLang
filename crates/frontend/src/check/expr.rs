@@ -1118,9 +1118,9 @@ impl<'a> Checker<'a> {
     pub(super) fn fn_coerces_to_once(&self, found: TypeId, expected: TypeId) -> bool {
         match (self.s.types.get(found), self.s.types.get(expected)) {
             (
-                Type::Fn { params: fp, result: fr, contextless: fc, once: false, .. },
-                Type::Fn { params: ep, result: er, thin: false, contextless: ec, once: true },
-            ) => fp == ep && fr == er && fc == ec,
+                Type::Fn { params: fp, result: fr, moves: fm, contextless: fc, once: false, .. },
+                Type::Fn { params: ep, result: er, moves: em, thin: false, contextless: ec, once: true },
+            ) => fp == ep && fr == er && fm == em && fc == ec,
             _ => false,
         }
     }
@@ -1139,9 +1139,9 @@ impl<'a> Checker<'a> {
         }
         match (self.s.types.get(found), self.s.types.get(expected)) {
             (
-                Type::Fn { params: fp, result: fr, thin: false, contextless: a, once: false },
-                Type::Fn { params: ep, result: er, thin: true, contextless: b, once: false },
-            ) => fp == ep && fr == er && a == b,
+                Type::Fn { params: fp, result: fr, moves: fm, thin: false, contextless: a, once: false },
+                Type::Fn { params: ep, result: er, moves: em, thin: true, contextless: b, once: false },
+            ) => fp == ep && fr == er && fm == em && a == b,
             _ => false,
         }
     }
@@ -1153,9 +1153,9 @@ impl<'a> Checker<'a> {
         matches!(self.tree.kind(n), K::Closure | K::MoveClosure | K::Fn | K::Block)
             && match (self.s.types.get(found), self.s.types.get(expected)) {
                 (
-                    Type::Fn { params: fp, result: fr, thin: false, contextless: false, once: fo },
-                    Type::Fn { params: ep, result: er, contextless: true, once: eo, .. },
-                ) => fp == ep && fr == er && (*eo || !*fo),
+                    Type::Fn { params: fp, result: fr, moves: fm, thin: false, contextless: false, once: fo },
+                    Type::Fn { params: ep, result: er, moves: em, contextless: true, once: eo, .. },
+                ) => fp == ep && fr == er && fm == em && (*eo || !*fo),
                 _ => false,
             }
     }
@@ -1171,9 +1171,9 @@ impl<'a> Checker<'a> {
         is_named
             && match (self.s.types.get(found), self.s.types.get(expected)) {
                 (
-                    Type::Fn { params: fp, result: fr, thin: false, contextless: true, once: false },
-                    Type::Fn { params: ep, result: er, thin: false, contextless: false, .. },
-                ) => fp == ep && fr == er,
+                    Type::Fn { params: fp, result: fr, moves: fm, thin: false, contextless: true, once: false },
+                    Type::Fn { params: ep, result: er, moves: em, thin: false, contextless: false, .. },
+                ) => fp == ep && fr == er && fm == em,
                 _ => false,
             }
     }
@@ -1186,9 +1186,9 @@ impl<'a> Checker<'a> {
         }
         match (self.s.types.get(found), self.s.types.get(expected)) {
             (
-                Type::Fn { params: fp, result: fr, thin: false, contextless: false, .. },
-                Type::SomeFn { owner, params: ep, result: er, .. },
-            ) => *owner == self.me && fp == ep && fr == er,
+                Type::Fn { params: fp, result: fr, moves: fm, thin: false, contextless: false, .. },
+                Type::SomeFn { owner, params: ep, result: er, moves: em, .. },
+            ) => *owner == self.me && fp == ep && fr == er && fm == em,
             _ => false,
         }
     }
@@ -1545,15 +1545,15 @@ impl<'a> Checker<'a> {
                     || matches!(
                         (self.s.types.get(t), self.s.types.get(ty)),
                         (
-                            Type::Fn { params: fp, result: fr, thin: false, contextless: false, .. },
-                            Type::SomeFn { owner, params: ep, result: er, .. },
-                        ) if *owner == self.me && fp == ep && fr == er
+                            Type::Fn { params: fp, result: fr, moves: fm, thin: false, contextless: false, .. },
+                            Type::SomeFn { owner, params: ep, result: er, moves: em, .. },
+                        ) if *owner == self.me && fp == ep && fr == er && fm == em
                     )
                     || matches!(
                         (self.s.types.get(t), self.s.types.get(ty)),
                         (
-                            Type::Fn { params: fp, result: fr, thin: false, contextless: a, once: false },
-                            Type::Fn { params: ep, result: er, thin: true, contextless: b, once: false },
+                            Type::Fn { params: fp, result: fr, moves: fm, thin: false, contextless: a, once: false },
+                            Type::Fn { params: ep, result: er, moves: em, thin: true, contextless: b, once: false },
                         ) if fp == ep && fr == er && a == b
                     )
                     || matches!(
@@ -3130,7 +3130,9 @@ impl<'a> Checker<'a> {
         if self.tokens.get_identifier(tok) != self.s.common.type_field {
             return None;
         }
-        if self.side.state(base) == NodeState::Done
+        // (a fact of another body's clause is written outside the nodes this one has checked)
+        if self.side.contains(base)
+            && self.side.state(base) == NodeState::Done
             && let Some(ty) = self.side.ty(base)
             && ty != TypeId::INVALID
             && ty != self.s.types.error()

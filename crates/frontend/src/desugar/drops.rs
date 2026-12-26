@@ -862,7 +862,9 @@ impl<'a> DropPass<'a> {
             }
             Kind::Scope { body, .. } => {
                 *has_cf = true;
-                self.collect_uses_and_moves(*body, uses, moves, has_cf);
+                // a `break` leaves past what comes after it: what the body moves is not moved on every way out, so it is
+                // still dropped where the scope's value goes (the drop looks at whether it was)
+                self.collect_uses_and_moves(*body, uses, &mut TargetSet::empty(self.n), has_cf);
             }
             Kind::While { cond, body, .. } => {
                 *has_cf = true;

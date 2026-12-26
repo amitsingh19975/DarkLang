@@ -18,6 +18,7 @@ mod generic;
 mod infer;
 mod keypath;
 pub(crate) mod modes;
+mod moved;
 pub(crate) mod place;
 mod returns;
 mod ordering;
@@ -581,6 +582,8 @@ pub struct Walk {
     /// node to that `Type::SomeFn` so finishing it stamps the concrete `Type::SomeFn` directly.
     pub(super) closure_some_fn: FastMap<NodeId, TypeId>,
     /// Closures fitted to a thin function pointer type (`fn.thin(...) -> ...`).
+    /// The parameters a closure is wanted to take, from the function type it is fitted to.
+    pub(super) closure_moves: dark_lang_adt::map::FastMap<NodeId, u64>,
     pub(super) closure_thin: dark_lang_adt::map::FastSet<NodeId>,
     /// Closures fitted to a once function type (`fn.once(...) -> ...`).
     pub(super) closure_once: dark_lang_adt::map::FastSet<NodeId>,
@@ -722,6 +725,7 @@ impl Walk {
             value_block_outer_owner: FastMap::default(),
             closure_ret: FastMap::default(),
             closure_some_fn: FastMap::default(),
+            closure_moves: Default::default(),
             closure_thin: dark_lang_adt::map::FastSet::default(),
             closure_once: dark_lang_adt::map::FastSet::default(),
             closure_contextless: dark_lang_adt::map::FastSet::default(),
@@ -794,6 +798,7 @@ impl Walk {
         self.finished.clear();
         self.closure_ret.clear();
         self.closure_some_fn.clear();
+        self.closure_moves.clear();
         self.closure_thin.clear();
         self.closure_once.clear();
         self.closure_contextless.clear();
@@ -925,6 +930,7 @@ impl Walk {
         self.value_block_outer_owner.clear();
         self.closure_ret.clear();
         self.closure_some_fn.clear();
+        self.closure_moves.clear();
         self.closure_thin.clear();
         self.closure_once.clear();
         self.closure_contextless.clear();
@@ -1684,6 +1690,9 @@ impl Walk {
                         if let Err(wait_keys) = crate::profile::span("fe.check.modes", || c.check_modes()) {
                             return wait_keys;
                         }
+                        if let Err(wait_keys) = crate::profile::span("fe.check.moves", || c.check_moves()) {
+                            return wait_keys;
+                        }
                         c.check_missing_return();
                     }
                 }
@@ -1691,7 +1700,7 @@ impl Walk {
             }
             if !progressed && !c.unstick() {
                 if c.walk.is_done() && c.walk.problems.is_empty()
-                    && let Err(wait_keys) = crate::profile::span("fe.check.modes", || c.check_modes())
+                    && let Err(wait_keys) = crate::profile::span("fe.check.modes", || c.check_modes()).and_then(|()| crate::profile::span("fe.check.moves", || c.check_moves()))
                 {
                     return wait_keys;
                 }

@@ -4,26 +4,40 @@
 use dark_lang_common::value_store::IdentifierId;
 use smallvec::SmallVec;
 
-use super::core::{Arg, AssertLabel, Body, CoreId, CoreRange, DropTarget, DynSource, Kind, LocalId, LoopId, Place, Root};
+use super::core::{AssertLabel, Body, CoreId, CoreRange, DropTarget, Kind, LocalId, LoopId, Place, Root};
+use super::place::{Base, Operand, Path, Step, operands};
 use crate::ids::TypeId;
 use crate::session::Session;
-
-/// One part of a value taken from it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Step {
-    Field(IdentifierId),
-    Element(u32),
-    /// A variant's payload value: the tag, and the other variants' payloads, stay.
-    Payload(u32, u32),
-}
-
-type Path = SmallVec<[Step; 2]>;
+use crate::syntax::NodeId;
 
 #[derive(Clone)]
 struct Moved {
     target: DropTarget,
     /// The part moved: empty for the whole value.
     path: Path,
+    ty: TypeId,
+    at: NodeId,
+}
+
+/// A read that some path reaches after what it reads was moved.
+#[derive(Clone, Copy, Debug)]
+pub struct MovedRead {
+    pub target: DropTarget,
+    /// The type of the part moved (invalid where only reading it would say).
+    pub ty: TypeId,
+    /// Where only a part of the value was moved: the field it is in.
+    pub field: Option<IdentifierId>,
+    /// Whether the read takes in more than what was moved.
+    pub whole: bool,
+    pub read: NodeId,
+    pub moved: NodeId,
+}
+
+fn target_of(base: Base) -> DropTarget {
+    match base {
+        Base::Local(l) => DropTarget::Local(l),
+        Base::Param(p) => DropTarget::Param(p),
+    }
 }
 
 /// Whether one of the two paths is inside the other: reading either reads what the other took.
@@ -42,20 +56,23 @@ struct Moves<'a> {
     state: State,
     /// Per enclosing loop or scope: what reaches its end by `break`, and its next turn by `continue`.
     exits: SmallVec<[(LoopId, State, State); 4]>,
-    found: SmallVec<[DropTarget; 4]>,
+    found: Vec<MovedRead>,
+    /// Where the node walked is written.
+    at: NodeId,
     /// Off while a loop is walked to learn what a turn moves.
     report: bool,
 }
 
-/// The targets some path reads after moving them, or a part of them.
-pub(super) fn read_after_move(s: &Session, body: &Body) -> SmallVec<[DropTarget; 4]> {
+/// The reads some path reaches after moving what they read, or a part of it: one per target and place read.
+pub(super) fn read_after_move(s: &Session, body: &Body) -> Vec<MovedRead> {
     let mut pass = Moves {
         s,
         body,
         declared: SmallVec::new(),
         state: Some(SmallVec::new()),
         exits: SmallVec::new(),
-        found: SmallVec::new(),
+        found: Vec::new(),
+        at: body.node(body.root).at,
         report: true,
     };
     pass.walk(body.root);
@@ -82,30 +99,27 @@ impl Moves<'_> {
         let hit = state.iter().find(|m| {
             m.target == target && overlap(&m.path, path) && (!tag || m.path.len() <= path.len())
         });
-        if hit.is_some() && !self.found.contains(&target) {
-            self.found.push(target);
+        let Some(hit) = hit else { return };
+        if !self.found.iter().any(|f| f.target == target && f.read == self.at) {
+            self.found.push(MovedRead {
+                target,
+                ty: hit.ty,
+                field: hit.path.iter().find_map(|step| match step {
+                    Step::Field(name) => Some(*name),
+                    _ => None,
+                }),
+                whole: path.len() < hit.path.len(),
+                read: self.at,
+                moved: hit.at,
+            });
         }
-    }
-
-    /// The value and the part of it `id` names, if it names one; the other operands it reads are walked.
-    fn projection(&mut self, id: CoreId) -> Option<(DropTarget, Path)> {
-        let (base, step) = match self.body.node(id).kind {
-            Kind::Local(l) => return Some((DropTarget::Local(l), Path::new())),
-            Kind::Param(p) => return Some((DropTarget::Param(p), Path::new())),
-            Kind::Field { base, name } => (base, Step::Field(name)),
-            Kind::Element { base, index } => (base, Step::Element(index)),
-            Kind::Payload { value, index, field } => (value, Step::Payload(index, field)),
-            _ => return None,
-        };
-        let (target, mut path) = self.projection(base)?;
-        path.push(step);
-        Some((target, path))
     }
 
     /// Reads `id` as the part of a value it names, or walks it.
     fn part(&mut self, id: CoreId, tag: bool) {
-        match self.projection(id) {
-            Some((target, path)) => self.read(target, &path, tag),
+        self.at = self.body.node(id).at;
+        match self.body.place_of(id) {
+            Some((base, path)) => self.read(target_of(base), &path, tag),
             None => self.walk_operands(id),
         }
     }
@@ -118,10 +132,10 @@ impl Moves<'_> {
     }
 
     /// `target` (or the parts of it the lets before this bound) is moved.
-    fn moved(&mut self, target: DropTarget, from: &[CoreId]) {
+    fn moved(&mut self, target: DropTarget, from: &[CoreId], at: NodeId) {
         let mut paths: SmallVec<[(Path, TypeId); 2]> = SmallVec::new();
         for &value in from {
-            if let Some((t, path)) = self.projection(value)
+            if let Some((t, path)) = self.body.place_of(value).map(|(base, path)| (target_of(base), path))
                 && t == target
             {
                 paths.push((path, self.body.node(value).ty));
@@ -137,9 +151,9 @@ impl Moves<'_> {
         // the lowering records a move of every generic value: one the bounds make `Copy` is only copied
         paths.retain(|(_, ty)| *ty == TypeId::INVALID || !self.is_copy(*ty));
         if let Some(state) = &mut self.state {
-            for (path, _) in paths {
+            for (path, ty) in paths {
                 if !state.iter().any(|m| m.target == target && m.path == path) {
-                    state.push(Moved { target, path });
+                    state.push(Moved { target, path, ty, at });
                 }
             }
         }
@@ -152,34 +166,23 @@ impl Moves<'_> {
         }
     }
 
+    /// `place` is given a value, whole.
+    fn write(&mut self, place: Place) {
+        let path = self.body.path_of(place);
+        match place.root {
+            Root::Local(l) => self.assigned(DropTarget::Local(l), &path),
+            Root::Param(p) => self.assigned(DropTarget::Param(p), &path),
+            _ => self.place(place),
+        }
+    }
+
     fn place(&mut self, place: Place) {
-        let path: Path = self.body.fields(place.fields).iter().map(|&f| Step::Field(f)).collect();
+        let path = self.body.path_of(place);
         match place.root {
             Root::Local(l) => self.read(DropTarget::Local(l), &path, false),
             Root::Param(p) => self.read(DropTarget::Param(p), &path, false),
             Root::Expr(e) => self.walk(e),
             Root::Global(_) => {}
-        }
-    }
-
-    fn items(&mut self, range: CoreRange) {
-        for i in range.as_usize_range() {
-            self.walk(self.body.items[i]);
-        }
-    }
-
-    fn args(&mut self, range: CoreRange) {
-        for i in range.as_usize_range() {
-            match self.body.args[i] {
-                Arg::Value(v) => self.walk(v),
-                Arg::Place(p) => self.place(p),
-                Arg::Type(_)
-                | Arg::KnownType(_)
-                | Arg::Const { .. }
-                | Arg::DefaultConst(_)
-                | Arg::ModeBind { .. }
-                | Arg::ModeForward { .. } => {}
-            }
         }
     }
 
@@ -225,6 +228,63 @@ impl Moves<'_> {
         self.state = after;
     }
 
+    fn stmts(&mut self, stmts: CoreRange) {
+        // what the lets just before a move bound says which part moved
+        let mut bound: SmallVec<[CoreId; 4]> = SmallVec::new();
+        for i in stmts.as_usize_range() {
+            let stmt = self.body.items[i];
+            match self.body.node(stmt).kind {
+                Kind::Let { value, .. } => {
+                    bound.push(value);
+                    self.walk(stmt);
+                }
+                Kind::MarkMoved(target) => {
+                    if self.state.is_some() {
+                        self.moved(target, &bound, self.body.node(stmt).at);
+                    }
+                }
+                _ => {
+                    bound.clear();
+                    self.walk(stmt);
+                }
+            }
+        }
+    }
+
+    /// Walks a condition: what is moved where it holds, and where it does not. A test that binds, `&&` and `||` are
+    /// branches of their own, and only the side taken moves what it moves.
+    fn cond(&mut self, id: CoreId) -> (State, State) {
+        if self.state.is_none() {
+            return (None, None);
+        }
+        match self.body.node(id).kind {
+            Kind::Bool(true) => (self.state.take(), None),
+            Kind::Bool(false) => (None, self.state.take()),
+            Kind::Not(v) => {
+                let (holds, fails) = self.cond(v);
+                (fails, holds)
+            }
+            Kind::Block { stmts, value: Some(value) } => {
+                self.stmts(stmts);
+                self.cond(value)
+            }
+            Kind::If { cond, then, otherwise: Some(otherwise) } => {
+                let (holds, fails) = self.cond(cond);
+                self.state = holds;
+                let (mut on, mut off) = self.cond(then);
+                self.state = fails;
+                let (other_on, other_off) = self.cond(otherwise);
+                join(&mut on, &other_on);
+                join(&mut off, &other_off);
+                (on, off)
+            }
+            _ => {
+                self.walk(id);
+                (self.state.clone(), self.state.take())
+            }
+        }
+    }
+
     fn walk(&mut self, id: CoreId) {
         if self.state.is_none() {
             return;
@@ -235,7 +295,7 @@ impl Moves<'_> {
     fn walk_operands(&mut self, id: CoreId) {
         match &self.body.node(id).kind {
             Kind::Local(_) | Kind::Param(_) => {}
-            Kind::MarkMoved(target) => self.moved(*target, &[]),
+            Kind::MarkMoved(target) => self.moved(*target, &[], self.body.node(id).at),
             Kind::Let { local, value } => {
                 let (local, value) = (*local, *value);
                 self.walk(value);
@@ -247,19 +307,13 @@ impl Moves<'_> {
             Kind::Assign { place, value } => {
                 let place = *place;
                 self.walk(*value);
-                let path: Path = self.body.fields(place.fields).iter().map(|&f| Step::Field(f)).collect();
-                match place.root {
-                    Root::Local(l) => self.assigned(DropTarget::Local(l), &path),
-                    Root::Param(p) => self.assigned(DropTarget::Param(p), &path),
-                    _ => self.place(place),
-                }
+                self.write(place);
             }
             Kind::If { cond, then, otherwise } => {
                 let (then, otherwise) = (*then, *otherwise);
-                self.walk(*cond);
-                let from = self.state.clone();
-                let mut after = self.branch(&from, |this| this.walk(then));
-                let other = self.branch(&from, |this| {
+                let (holds, fails) = self.cond(*cond);
+                let mut after = self.branch(&holds, |this| this.walk(then));
+                let other = self.branch(&fails, |this| {
                     if let Some(e) = otherwise {
                         this.walk(e);
                     }
@@ -330,100 +384,19 @@ impl Moves<'_> {
                 }
                 self.state = None;
             }
-            Kind::Call { args, .. } | Kind::CallClosure { args, .. } | Kind::MakeClosure { captures: args, .. } => {
-                self.args(*args)
-            }
-            Kind::IndirectCall { callee, args } => {
-                let args = *args;
-                self.walk(*callee);
-                self.args(args);
-            }
-            Kind::DynCall { receiver, args, .. } => {
-                let args = *args;
-                self.walk(*receiver);
-                self.args(args);
-            }
-            Kind::Struct(items)
-            | Kind::Tuple(items)
-            | Kind::Array(items)
-            | Kind::Variant { payload: items, .. }
-            | Kind::CtBuiltin { args: items, .. }
-            | Kind::VariadicSliceConcat { parts: items, .. } => self.items(*items),
             Kind::Block { stmts, value } => {
                 let (stmts, value) = (*stmts, *value);
-                // what the lets just before a move bound says which part moved
-                let mut bound: SmallVec<[CoreId; 4]> = SmallVec::new();
-                for i in stmts.as_usize_range() {
-                    let stmt = self.body.items[i];
-                    match self.body.node(stmt).kind {
-                        Kind::Let { value, .. } => {
-                            bound.push(value);
-                            self.walk(stmt);
-                        }
-                        Kind::MarkMoved(target) => {
-                            if self.state.is_some() {
-                                self.moved(target, &bound);
-                            }
-                        }
-                        _ => {
-                            bound.clear();
-                            self.walk(stmt);
-                        }
-                    }
-                }
+                self.stmts(stmts);
                 if let Some(v) = value {
                     self.walk(v);
                 }
             }
-            Kind::Union { value: v, .. }
-            // (a part of what is not a local's)
-            | Kind::Field { base: v, .. }
-            | Kind::Element { base: v, .. }
-            | Kind::ArrayElem { base: v, .. }
-            | Kind::Payload { value: v, .. }
-            | Kind::DynField { receiver: v, .. }
-            | Kind::Deref(v)
-            | Kind::AddrOf(v)
-            | Kind::Not(v)
-            | Kind::IntAssume(v)
-            | Kind::IntBase(v)
-            | Kind::IntHolds { val: v, .. }
-            | Kind::VTableMeta { vtable: v, .. }
-            | Kind::DynUpcast { source: v, .. } => self.walk(*v),
             Kind::Is { value, .. } => self.part(*value, true),
-            Kind::ArrayIndex { base: a, index: b }
-            | Kind::KeyPathGet { base: a, kp: b }
-            | Kind::TypeCmp { lhs: a, rhs: b, .. }
-            | Kind::Compare { a, b, .. }
-            | Kind::GenOp { lhs: a, rhs: b, .. } => {
-                let b = *b;
-                self.walk(*a);
-                self.walk(b);
-            }
             Kind::KeyPathSet { place, kp, value } => {
                 let (place, value) = (*place, *value);
                 self.walk(*kp);
                 self.walk(value);
                 self.place(place);
-            }
-            Kind::SliceFromArray { array, .. } => {
-                if let Some(a) = array {
-                    self.walk(*a);
-                }
-            }
-            Kind::TypeInfoField { ty_expr, .. } => {
-                if let Some(e) = ty_expr {
-                    self.walk(*e);
-                }
-            }
-            Kind::MakeDyn { source, .. } => match source {
-                DynSource::Place(p) => self.place(*p),
-                DynSource::Value(v) => self.walk(*v),
-            },
-            Kind::Ir { values, .. } => {
-                for &(_, v) in values.iter() {
-                    self.walk(v);
-                }
             }
             Kind::Assert { cond, msg, labels, .. } => {
                 self.walk(*cond);
@@ -441,34 +414,26 @@ impl Moves<'_> {
                 let (target, body) = (*target, *body);
                 self.assigned(target, &[]);
                 self.walk(body);
-                self.moved(target, &[]);
+                self.moved(target, &[], self.body.node(id).at);
             }
-            // no operands (an outlined loop's are compile-time or places read each turn)
-            Kind::Unit
-            | Kind::Int(_)
-            | Kind::BigInt(_)
-            | Kind::Real(_)
-            | Kind::Bool(_)
-            | Kind::Const(_)
-            | Kind::Fold { .. }
-            | Kind::TraitHolds { .. }
-            | Kind::CtQuote(_)
-            | Kind::CtTokens(_)
-            | Kind::CtInterp(_)
-            | Kind::Bytes(_)
-            | Kind::Global(_)
-            | Kind::KeyPathOffset(_)
-            | Kind::KeyPathInfo(_)
-            | Kind::OutlinedLoop(_)
-            | Kind::WitnessVTable { .. }
-            | Kind::WitnessMethod { .. }
-            | Kind::WitnessFieldOffset { .. }
-            | Kind::WitnessLayout { .. }
-            | Kind::MemberDropThunk { .. }
-            | Kind::DropFn { .. }
-            | Kind::TypeInfo { .. }
-            | Kind::Lifting { .. }
-            | Kind::Drop { .. } => {}
+            Kind::Drop { .. } | Kind::Lifting { .. } => {}
+            _ => {
+                let mut list = SmallVec::new();
+                operands(self.s, self.body, id, &mut list);
+                for operand in &list {
+                    match *operand {
+                        Operand::Value(v, _) | Operand::Part(v) | Operand::Receiver(v) => self.walk(v),
+                        Operand::Place(p) => self.place(p),
+                        Operand::Written(_) => {}
+                    }
+                }
+                // (written by the call, once its arguments are read)
+                for operand in list {
+                    if let Operand::Written(p) = operand {
+                        self.write(p);
+                    }
+                }
+            }
         }
     }
 }

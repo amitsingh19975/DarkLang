@@ -153,6 +153,61 @@ impl<'a> Desugarer<'a> {
     }
 
     pub(super) fn expr(&mut self, n: NodeId) -> Result<CoreId, String> {
+        match self.lowered_expr(n) {
+            Err(_) if self.lenient => Ok(self.opaque(n)),
+            Ok(value) if self.lenient && self.tree.kind(n) == K::Call => Ok(self.moved_by_call(n, value)),
+            done => done,
+        }
+    }
+
+    /// What a call moves that its lowering doesn't say, for the check: a `fn.once` it calls, and an argument written
+    /// `move` that the expansion of a macro only borrows.
+    fn moved_by_call(&mut self, n: NodeId, call: CoreId) -> CoreId {
+        let t = self.tree;
+        let callee = t.child(n, 0);
+        let mut written = SmallVec::<[NodeId; 2]>::new();
+        if self.side.contains(callee)
+            && let Ok(ty) = self.ty(callee)
+            && matches!(self.s.types.get(ty), Type::Fn { once: true, .. })
+        {
+            written.push(callee);
+        }
+        if self.side.expansion(n).is_some() {
+            written.extend(t.nodes(n).skip(1).filter(|&a| {
+                t.kind(a) == K::WithMode
+                    && t.token(a).is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.move_)
+            }));
+        }
+        let mut marks = SmallVec::<[CoreId; 4]>::new();
+        for at in written {
+            let name = if t.kind(at) == K::WithMode { t.child(at, 0) } else { at };
+            if t.kind(name) != K::Name {
+                continue;
+            }
+            let Ok(value) = self.lowered_expr(name) else { continue };
+            let target = match self.nodes[value.0 as usize].kind {
+                Kind::Local(l) => super::DropTarget::Local(l),
+                Kind::Param(p) => super::DropTarget::Param(p),
+                _ => continue,
+            };
+            marks.push(self.node(Kind::MarkMoved(target), self.unit(), at));
+        }
+        if marks.is_empty() {
+            return call;
+        }
+        // (marked once the call has read them)
+        let ty = self.ty_of(call);
+        let tmp = self.hidden(n, ty, false);
+        let unit = self.unit();
+        let mut stmts = SmallVec::<[CoreId; 4]>::new();
+        stmts.push(self.node(Kind::Let { local: tmp, value: call }, unit, n));
+        stmts.extend(marks);
+        let stmts = self.push_items(&stmts);
+        let value = self.node(Kind::Local(tmp), ty, n);
+        self.node(Kind::Block { stmts, value: Some(value) }, ty, n)
+    }
+
+    pub(super) fn lowered_expr(&mut self, n: NodeId) -> Result<CoreId, String> {
         if self.expanding_curried != Some(n) && self.side.curried_body(n).is_some() {
             return self.desugar_closure(n);
         }
@@ -1031,8 +1086,12 @@ impl<'a> Desugarer<'a> {
                 Some(BuiltinForm::If | BuiltinForm::CtIf) => self.if_chain(n),
                 Some(BuiltinForm::Match) => self.match_(n),
                 Some(BuiltinForm::While) => {
-                    let captures: SmallVec<[NodeId; 3]> = t.nodes(n).collect();
-                    self.while_loop(n, Some(captures[0]), Some(captures[1]), Some(captures[2]), captures[3])
+                    let captures: SmallVec<[NodeId; 4]> = t.nodes(n).collect();
+                    // (a `while` declared with other parts than the standard one has)
+                    let &[first, cond, checks, body] = captures.as_slice() else {
+                        return Err(self.not_yet(n, "a `while` form of another shape"));
+                    };
+                    self.while_loop(n, Some(first), Some(cond), Some(checks), body)
                 }
                 Some(BuiltinForm::Loop) => {
                     let captures: SmallVec<[NodeId; 2]> = t.nodes(n).collect();
@@ -1800,7 +1859,7 @@ impl<'a> Desugarer<'a> {
         if (self.side.res(n) == Resolution::None || is_constant(self.side.res(n)))
             && (!matches!(self.side.res(callee), Resolution::Entity(_)) || is_constant(self.side.res(callee)))
             && let Ok(callee_ty) = self.ty(callee)
-            && let Type::Fn { params: fn_params, .. } | Type::SomeFn { params: fn_params, .. } =
+            && let Type::Fn { params: fn_params, moves, .. } | Type::SomeFn { params: fn_params, moves, .. } =
                 self.s.types.get(callee_ty).clone()
         {
             let callee_val = self.expr(callee)?;
@@ -1814,7 +1873,10 @@ impl<'a> Desugarer<'a> {
                 let arg_ty = self.ty(inner).ok();
                 let is_pinned = pty.is_some_and(|pt| crate::types::header::is_pinned(self.s, pt))
                     || arg_ty.is_some_and(|at| crate::types::header::is_pinned(self.s, at));
-                if inner != a {
+                if idx < 64 && moves & (1 << idx) != 0 && !is_pinned {
+                    let val = self.expr(inner)?;
+                    out.push(Arg::Value(self.consume_moved(val, a)));
+                } else if inner != a {
                     out.push(Arg::Place(self.place(inner)?));
                 } else if is_pinned {
                     if let Some(place) = self.place_for_pinned(inner) {
@@ -4648,8 +4710,8 @@ impl<'a> Desugarer<'a> {
         let fn_ty = self.ty(n)?;
         let is_thin = matches!(self.s.types.get(fn_ty), Type::Fn { thin: true, .. });
         let contextless = matches!(self.s.types.get(fn_ty), Type::Fn { contextless: true, .. });
-        let (params, result) = match self.s.types.get(fn_ty).clone() {
-            Type::Fn { params, result, .. } | Type::SomeFn { params, result, .. } => (params, result),
+        let (params, result, moves) = match self.s.types.get(fn_ty).clone() {
+            Type::Fn { params, result, moves, .. } | Type::SomeFn { params, result, moves, .. } => (params, result, moves),
             _ => return Err(self.not_yet(n, "a closure with non-function type")),
         };
         let mut available_outer = if is_thin { SmallVec::new() } else { self.snapshot_outer() };
@@ -4665,6 +4727,7 @@ impl<'a> Desugarer<'a> {
                             pending_checks: None,
             olds: Vec::new(),
             lift: None,
+            lenient: self.lenient,
             default_owner: None,
             posts: Vec::new(),
             contract: Vec::new(),
@@ -4726,6 +4789,7 @@ impl<'a> Desugarer<'a> {
             contextless,
             owned_targets: SmallVec::new(),
             drop_facts: Default::default(),
+            views: SmallVec::new(),
             bool_ty: self.bool_ty,
             slice_u8_ty: self.slice_u8_ty,
             expanding_curried: None,
@@ -4955,6 +5019,16 @@ impl<'a> Desugarer<'a> {
             _ => return Err(self.not_yet(inner, "this closure form")),
         }
 
+        // what the closure's type says it takes is its own to free, written `move` or not
+        for (i, (&pty, mode)) in params.iter().zip(param_modes.iter_mut()).enumerate() {
+            if i < 64 && moves & (1 << i) != 0 && *mode == Mode::Default {
+                *mode = Mode::Move;
+            }
+            if *mode == Mode::Move {
+                child.register_owned(super::DropTarget::Param(1 + i as u16), pty);
+            }
+        }
+
         let unit = child.unit();
         let body_core = match t.kind(inner) {
             K::Closure => {
@@ -5034,6 +5108,7 @@ impl<'a> Desugarer<'a> {
             parent_args.push(self.materialize_capture(n, key, cap.ty, cap.by_ref)?);
         }
         let closure_captures: Box<[super::core::ClosureCapture]> = closure_captures_vec.into_boxed_slice();
+        child.settle_views();
         let (mut child_owned, child_facts) = (child.owned_targets, child.drop_facts);
         let consumes_captures = child.nodes.iter().any(|node| {
             matches!(
@@ -5070,8 +5145,10 @@ impl<'a> Desugarer<'a> {
             root,
         };
         super::mark_closure_escapes(self.s, &mut child_body);
-        let (kept, facts) = super::temporaries::own_temporaries(self.s, self.stages, &mut child_body, &child_owned, &child_facts);
-        super::drops::insert_last_use_drops(self.s, &mut child_body, &kept, &facts);
+        if !self.lenient {
+            let (kept, facts) = super::temporaries::own_temporaries(self.s, self.stages, &mut child_body, &child_owned, &child_facts);
+            super::drops::insert_last_use_drops(self.s, &mut child_body, &kept, &facts);
+        }
         let closure_idx = self.closures.len() as u32;
         self.closures.push(super::core::ClosureBody {
             at: n,
@@ -5440,6 +5517,7 @@ impl<'a> Desugarer<'a> {
         let render_fn_ty = self.s.types.intern(Type::Fn {
             params: Box::new([dyn_writer_ty]),
             result: unit,
+            moves: 0,
             thin: false,
             contextless: false,
             once: false,
@@ -5452,6 +5530,7 @@ impl<'a> Desugarer<'a> {
                             pending_checks: None,
             olds: Vec::new(),
             lift: None,
+            lenient: self.lenient,
             default_owner: None,
             posts: Vec::new(),
             contract: Vec::new(),
@@ -5504,6 +5583,7 @@ impl<'a> Desugarer<'a> {
             contextless: false,
             owned_targets: SmallVec::new(),
             drop_facts: Default::default(),
+            views: SmallVec::new(),
             bool_ty: self.bool_ty,
             slice_u8_ty: Some(slice_u8_ty),
             expanding_curried: None,
@@ -5770,6 +5850,7 @@ impl<'a> Desugarer<'a> {
         body_stmts.push(ret_node);
         let stmts_range = child.push_items(&body_stmts);
         let root = child.node(Kind::Block { stmts: stmts_range, value: None }, unit, n);
+        child.settle_views();
         let (child_owned, child_facts) = (child.owned_targets, child.drop_facts);
         let mut child_body = super::core::Body {
             posts: Box::default(),
@@ -5793,8 +5874,10 @@ impl<'a> Desugarer<'a> {
             call_tailcalls: child.call_tailcalls.into_boxed_slice(),
             root,
         };
-        let (kept, facts) = super::temporaries::own_temporaries(self.s, self.stages, &mut child_body, &child_owned, &child_facts);
-        super::drops::insert_last_use_drops(self.s, &mut child_body, &kept, &facts);
+        if !self.lenient {
+            let (kept, facts) = super::temporaries::own_temporaries(self.s, self.stages, &mut child_body, &child_owned, &child_facts);
+            super::drops::insert_last_use_drops(self.s, &mut child_body, &kept, &facts);
+        }
 
         let closure_idx = self.closures.len() as u32;
         self.closures.push(super::core::ClosureBody {

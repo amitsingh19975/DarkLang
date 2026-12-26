@@ -1046,6 +1046,24 @@ fn takes_start_form(text: &str, name: &str) -> bool {
     params.contains(": Init") || params.contains(": []str") || params.contains(": Slice(str)") || result.contains(" ! ") || result.contains("Result(")
 }
 
+/// Whether `text` declares a global and its `name` returns nothing: run through `std.start`, which drops what the globals
+/// own once it has returned. A `name` that returns a value is run as it is, so that the value is shown.
+fn leaves_globals(text: &str, name: &str) -> bool {
+    let returns_nothing = text.lines().any(|line| {
+        line.strip_prefix(name)
+            .map(str::trim_start)
+            .and_then(|rest| rest.strip_prefix("::"))
+            .is_some_and(|rest| rest.trim_start().starts_with("fn()") && !rest.contains("->"))
+    });
+    returns_nothing
+        && text.lines().any(|line| {
+            let after = line.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_');
+            let declared = after.len() < line.len() && line.starts_with(|c: char| c.is_alphabetic() || c == '_');
+            let after = after.trim_start();
+            declared && (after.starts_with(":=") || (after.starts_with(':') && !after.starts_with("::") && after.contains('=')))
+        })
+}
+
 /// The `.dk` files of the package in `dir` but `entry`, each with its path inside `dir` (which names its module).
 fn package_files(dir: &Path, entry: &Path) -> std::io::Result<Vec<(String, String)>> {
     let entry = std::fs::canonicalize(entry)?;
@@ -1255,7 +1273,7 @@ fn run_frontend(args: &Args) {
     let run_starts = !starts
         && args.output.is_none()
         && matches!(args.lib, LibArg::Std)
-        && args.run.as_deref().is_some_and(|f| takes_start_form(&text, f));
+        && args.run.as_deref().is_some_and(|f| takes_start_form(&text, f) || leaves_globals(&text, f));
     if run_starts {
         let entry = args.run.as_deref().unwrap_or("main");
         let mut words = vec![dark_string(&args.input)];

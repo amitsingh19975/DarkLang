@@ -256,7 +256,10 @@ impl<'a> Desugarer<'a> {
     pub(super) fn for_loop(&mut self, n: NodeId) -> Result<CoreId, String> {
         let t = self.tree;
         let captures: SmallVec<[NodeId; 3]> = t.nodes(n).collect();
-        let (clauses, opts, checks, body) = (captures[0], captures[1], captures[2], captures[3]);
+        // (a `for` declared with other parts than the standard one has)
+        let &[clauses, opts, checks, body] = captures.as_slice() else {
+            return Err(self.not_yet(n, "a `for` form of another shape"));
+        };
         let hints = self.extract_loop_hints(opts);
         let body = self.unwrap_loop_body(body);
         let clauses: SmallVec<[NodeId; 2]> = t.nodes(clauses).collect();

@@ -129,6 +129,12 @@ fn type_decl_inner(
     }
 }
 
+/// A function type's parameters as written: `move` on the ones it takes.
+fn param_names_of(params: &[TypeId], moves: u64, name: impl Fn(TypeId) -> String) -> Vec<String> {
+    let taken = |i: usize| i < 64 && moves & (1 << i) != 0;
+    params.iter().enumerate().map(|(i, &p)| format!("{}{}", if taken(i) { "move " } else { "" }, name(p))).collect()
+}
+
 pub fn name(s: &Session, t: TypeId) -> String {
     let lanes = |n: u32, scalable: bool| {
         if scalable {
@@ -239,7 +245,7 @@ pub fn name(s: &Session, t: TypeId) -> String {
             }
             Some(_) => format!("memref({}, ?)", name(s, *elem)),
         },
-        Type::Fn { params, result, thin, contextless, once } => {
+        Type::Fn { params, result, moves, thin, contextless, once } => {
             let kw = match (*thin, *once, *contextless) {
                 (true, _, true) => "@contextless fn.thin",
                 (true, _, false) => "fn.thin",
@@ -248,14 +254,14 @@ pub fn name(s: &Session, t: TypeId) -> String {
                 (false, false, true) => "@contextless fn",
                 (false, false, false) => "fn",
             };
-            let params: Vec<String> = params.iter().map(|&p| name(s, p)).collect();
+            let params = param_names_of(params, *moves, |p| name(s, p));
             match s.types.get(*result) {
                 Type::Unit => format!("{kw}({})", params.join(", ")),
                 _ => format!("{kw}({}) -> {}", params.join(", "), name(s, *result)),
             }
         }
-        Type::SomeFn { params, result, .. } => {
-            let params: Vec<String> = params.iter().map(|&p| name(s, p)).collect();
+        Type::SomeFn { params, result, moves, .. } => {
+            let params = param_names_of(params, *moves, |p| name(s, p));
             match s.types.get(*result) {
                 Type::Unit => format!("some fn({})", params.join(", ")),
                 _ => format!("some fn({}) -> {}", params.join(", "), name(s, *result)),
