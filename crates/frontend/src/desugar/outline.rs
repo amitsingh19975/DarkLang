@@ -1183,7 +1183,7 @@ impl<'a> Desugarer<'a> {
                 ops.push(CanonOp::Call(*f, args.len as usize, ty));
                 self.canonicalize_args(*args, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
             }
-            Kind::DynCall { receiver, trait_entity, slot, args } => {
+            Kind::DynCall { receiver, trait_entity, slot, args, .. } => {
                 ops.push(CanonOp::DynCall(*trait_entity, *slot, args.len as usize, ty));
                 self.canonicalize_node(*receiver, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
                 self.canonicalize_args(*args, inner_map, inner_loop_map, mutated_outer, params, slots, ops)?;
@@ -1584,6 +1584,8 @@ impl<'a> Desugarer<'a> {
             loop_hints: Box::new([]),
             call_tailcalls: Box::new([]),
             root,
+            owned: Box::default(),
+            copies: self.side.copies.as_slice().into(),
         };
         // Run last-use drop insertion on the outlined helper for any owned inner locals.
         let mut child_owned: SmallVec<[(DropTarget, TypeId); 4]> = SmallVec::new();
@@ -1826,10 +1828,10 @@ impl<'a> Desugarer<'a> {
                 let a = self.clone_args_into_child(*args, ctx)?;
                 Kind::Call { f: *f, args: a }
             }
-            Kind::DynCall { receiver, trait_entity, slot, args } => {
+            Kind::DynCall { receiver, trait_entity, slot, args, outs } => {
                 let r = self.clone_arm_into_child(*receiver, ctx)?;
                 let a = self.clone_args_into_child(*args, ctx)?;
-                Kind::DynCall { receiver: r, trait_entity: *trait_entity, slot: *slot, args: a }
+                Kind::DynCall { receiver: r, trait_entity: *trait_entity, slot: *slot, args: a, outs: *outs }
             }
             Kind::IndirectCall { callee, args } => {
                 let c = self.clone_arm_into_child(*callee, ctx)?;

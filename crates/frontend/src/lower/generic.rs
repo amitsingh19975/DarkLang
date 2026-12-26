@@ -619,7 +619,7 @@ fn can_lower_generic_core_inner(
             | Kind::Compare { .. }
             | Kind::GenOp { .. }
             | Kind::Not(_)
-            | Kind::MarkMoved(_) => {}
+            | Kind::MarkMoved(_) | Kind::Undefined(_) => {}
             Kind::Int(0 | 1) => {
                 if contains_owner_param(s, node.ty, owner)
                     && !matches!(s.types.get(node.ty), Type::Param { owner: o, .. } if *o == owner)
@@ -672,6 +672,43 @@ fn can_lower_generic_core_inner(
         }
     }
     true
+}
+
+/// Whether everything the body of `f` drops, and everything the generic functions it calls drop, is either a type
+/// parameter itself or has no parameter in it.
+fn drops_bare_parameters(s: &Session, core: &Body, f: EntityId, visited: &mut SmallVec<[EntityId; 8]>) -> bool {
+    if visited.contains(&f) {
+        return true;
+    }
+    visited.push(f);
+    let Some(crate::types::header::Header::Function(h)) = s.entities.header(f) else {
+        return false;
+    };
+    let Some(owner) = param_owner(s, f, h) else {
+        return false;
+    };
+    let bare = |ty: TypeId| !contains_owner_param(s, ty, owner) || matches!(s.types.get(ty), Type::Param { .. });
+    core.nodes.iter().all(|node| match &node.kind {
+        Kind::Drop { ty, .. } => bare(*ty),
+        Kind::Call { f: callee, args } if *callee != f => {
+            let passes_bare = core.args(*args).iter().all(|a| match a {
+                Arg::Value(v) => bare(core.node(*v).ty),
+                Arg::KnownType(t) => bare(*t),
+                _ => true,
+            });
+            passes_bare
+                && match s.cores.get(callee) {
+                    Some(Ok(body)) => match s.entities.header(*callee) {
+                        Some(crate::types::header::Header::Function(ch)) if generic_param_map(s, *callee, ch).is_some() => {
+                            drops_bare_parameters(s, body, *callee, visited)
+                        }
+                        _ => true,
+                    },
+                    _ => true,
+                }
+        }
+        _ => true,
+    })
 }
 
 /// Collects all direct DIL-generic callees inside `core` whose template `EntityStage::Desugared`
@@ -741,8 +778,9 @@ pub(super) fn can_call_generic_dil(
         return false;
     }
     let usages = param_usages(s, core, f);
+    let mut dropped = false;
     // Every parameter must be bound to a concrete non-negative extent (for value params) or
-    // concrete, non-ZST, pass-by-value, non-Drop type (for type params).
+    // concrete, non-ZST, pass-by-value type (for type params).
     for gp in &param_map {
         if gp.is_value {
             let val = if is_ext {
@@ -796,8 +834,9 @@ pub(super) fn can_call_generic_dil(
         if super::types::type_pass_by_ptr_with(s, stages, ty, comptime_vm) {
             return false;
         }
-        if !matches!(crate::types::layout::needs_drop_of_ty(s, stages, ty), Ok(false)) {
-            return false;
+        match crate::types::layout::needs_drop_of_ty(s, stages, ty) {
+            Ok(needs) => dropped |= needs,
+            Err(_) => return false,
         }
     }
     // Also verify every runtime parameter and result type instantiated with `binders`/`ext` is pass-by-value
@@ -813,13 +852,19 @@ pub(super) fn can_call_generic_dil(
             });
         }
     }
+    // a value that needs dropping is dropped through `gen.drop`, which says only a parameter itself
+    if dropped && !drops_bare_parameters(s, core, f, &mut SmallVec::new()) {
+        return false;
+    }
     for p in &h.params {
         if matches!(p.kind, ParamKind::Run) && contains_owner_param(s, p.ty, owner) {
             let mut concrete = crate::types::subst::subst(s, p.ty, owner, &sub_args);
             if !const_binders.is_empty() {
                 concrete = crate::types::subst::subst_const(s, concrete, owner, const_binders);
             }
-            if super::types::type_pass_by_ptr_with(s, stages, concrete, comptime_vm) {
+            if super::types::type_pass_by_ptr_with(s, stages, concrete, comptime_vm)
+                || (dropped && super::types::param_mode_by_ptr(s, stages, h, p.mode, concrete, comptime_vm))
+            {
                 return false;
             }
         }

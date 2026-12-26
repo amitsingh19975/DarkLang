@@ -10,6 +10,7 @@
 //!   %z = gen.zero : !T                  arith.constant 0, or 0.0
 //!   %w = gen.cast %a : !T to f64        extsi, trunci, sitofp, fptosi, extf, truncf
 //!   %u = gen.cast %a {unsigned} : !T to i64   the integer side is unsigned: extui, uitofp, fptoui
+//!   gen.drop %a : !T                    a call of the drop function the instance is given for `T`, or nothing
 //!   ...
 //! }
 //! ```
@@ -27,7 +28,7 @@ use std::sync::{Arc, RwLock};
 use dark_lang_adt::map::ConcurrentMap;
 use dark_lang_diagnostics::{
     annotated_string::AnnotatedString,
-    errors::diganostic_error::{GenNoMeaning, GenOpNotInBound, GenUnknownOperation},
+    errors::diganostic_error::{GenDropExplicit, GenNoMeaning, GenOpNotInBound, GenUnknownOperation},
 };
 
 use crate::{
@@ -52,7 +53,7 @@ use crate::{
             traits::TraitTable,
             types::Type,
         },
-        verify::{Finding, TypeEnv, TypeVerify},
+        verify::{DialectVerify, Finding, TypeEnv, TypeVerify, VerifyCx},
     },
 };
 
@@ -446,6 +447,9 @@ pub fn lower(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, root: OpId
 }
 
 fn lower_one(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, op: OpId) -> Option<()> {
+    if ed.module().get_string(ed.module().op(op).name) == "gen.drop" {
+        return lower_drop(ed, ctx, op);
+    }
     let (name, operands, result, result_ty) = {
         let module = ed.module();
         let data = module.op(op);
@@ -522,6 +526,38 @@ pub fn is_unsigned(module: &Module, ctx: &Context, op: OpId) -> bool {
 
 /// The unit attribute that makes a `gen` op (`gen.cast`, `gen.div`, `gen.rem`, `gen.shr`, `gen.lt`, `gen.le`, `gen.gt`, `gen.ge`) unsigned.
 pub const UNSIGNED: &str = "unsigned";
+
+/// On a call of a generic function: what drops a value of each of its type parameters, by position: a `(T) -> ()`
+/// function, or a unit for a type with nothing to drop.
+pub const DROPS: &str = "drops";
+
+/// On a `gen.drop` of an instance: the function its value is dropped with, or [`EXPLICIT`].
+pub const DROP_FN: &str = "fn";
+
+/// In [`DROPS`], a type whose values have to be consumed by hand: a `gen.drop` that reaches one is an error.
+pub const EXPLICIT: &str = "explicit";
+
+/// Makes `op`, a `gen.drop` on a concrete type, the call of its function, or erases it.
+fn lower_drop(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, op: OpId) -> Option<()> {
+    let operands: Vec<ValueId> = ed.module().op(op).operands.iter().map(|u| u.value).collect();
+    if crate::parser::ir::types::is_generic(ctx, ed.module().value(*operands.first()?).ty) {
+        return None;
+    }
+    let key = ed.module().attr_key(DROP_FN);
+    let function = match ctx.get_attr(ed.module().op(op).attrs) {
+        Some(AttrValue::Dict(items, _)) => items.iter().find(|(k, _)| *k == key).map(|&(_, v)| v),
+        _ => None,
+    };
+    if let Some(function) = function {
+        // (left for `verify-dialects` to refuse)
+        if matches!(ctx.get_attr(function), Some(AttrValue::Str(..))) {
+            return None;
+        }
+        ed.create_op_before(ctx, op, "func.call", &operands, &[], &[("callee", function)]);
+    }
+    ed.erase_op(op);
+    Some(())
+}
 
 /// The type attribute on `gen.sizeof` / `gen.alignof`.
 pub const TARGET_TYPE: &str = "target_type";
@@ -770,13 +806,30 @@ static ALIGNOF: OpSpec = OpSpec {
     type_attrs: &[TypeAttrSpec { name: "target", attr: TARGET_TYPE, constraint: Constraint::Sized }],
 };
 
+/// `gen.drop %a : !T`: the value is done with. What that takes depends on the instance, and the call that makes the
+/// instance says it ([`DROPS`]); specialization writes it into the op ([`DROP_FN`]) and makes it a call, erases it when
+/// there is nothing to do, or leaves it to be refused ([`EXPLICIT`]). The operands after the value are handed to the
+/// function with it (the context). Every bound allows it, and it is not pure: it is never removed as unused.
+static DROP: OpSpec = OpSpec {
+    name: "gen.drop",
+    operands: &[
+        OperandSpec { name: "value", arity: Arity::One, constraint: Constraint::Any, ty: TypeRule::Free },
+        OperandSpec { name: "context", arity: Arity::Variadic, constraint: Constraint::Ptr, ty: TypeRule::Ptr },
+    ],
+    results: &[],
+    format: "$value, $context attr-dict : type($value)",
+    flags: OpFlags::empty(),
+    hidden: &[],
+    type_attrs: &[],
+};
+
 static SPECS: &[&OpSpec] = &[
-    &ADD, &SUB, &MUL, &DIV, &REM, &AND, &OR, &XOR, &SHL, &SHR, &EQ, &NE, &LT, &LE, &GT, &GE, &ZERO, &ONE_, &NEG, &CAST, &SIZEOF, &ALIGNOF,
+    &ADD, &SUB, &MUL, &DIV, &REM, &AND, &OR, &XOR, &SHL, &SHR, &EQ, &NE, &LT, &LE, &GT, &GE, &ZERO, &ONE_, &NEG, &CAST, &SIZEOF, &ALIGNOF, &DROP,
 ];
 
 const OPS: &[&str] = &[
     "gen.trait", "gen.add", "gen.sub", "gen.mul", "gen.div", "gen.rem", "gen.and", "gen.or", "gen.xor", "gen.shl", "gen.shr", "gen.eq",
-    "gen.ne", "gen.lt", "gen.le", "gen.gt", "gen.ge", "gen.zero", "gen.one", "gen.neg", "gen.cast", "gen.sizeof", "gen.alignof",
+    "gen.ne", "gen.lt", "gen.le", "gen.gt", "gen.ge", "gen.zero", "gen.one", "gen.neg", "gen.cast", "gen.sizeof", "gen.alignof", "gen.drop",
 ];
 
 fn find(name: &str) -> Option<&'static OpSpec> {
@@ -907,6 +960,28 @@ fn dump_trait(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &crate::pa
 
 // MARK: Checks
 
+impl DialectVerify for GenDialect {
+    /// A `gen.drop` left with [`EXPLICIT`] drops a value that only its owner may consume (`E388`).
+    fn verify(&self, cx: &VerifyCx<'_>, ops: &[OpId]) {
+        let (module, ctx) = (cx.module(), cx.ctx());
+        let key = module.attr_key(DROP_FN);
+        for &op in ops {
+            if module.get_string(module.op(op).name) != "gen.drop" {
+                continue;
+            }
+            let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(op).attrs) else { continue };
+            let explicit = items
+                .iter()
+                .any(|(k, v)| *k == key && matches!(ctx.get_attr(*v), Some(AttrValue::Str(..))));
+            if let Some(value) = module.op(op).operands.first().filter(|_| explicit) {
+                let mut ty = String::new();
+                let _ = Writer::new(&mut ty).write_type(ctx, module, module.value(value.value).ty);
+                cx.diagnostics().error_at(op, GenDropExplicit::diag(&ty));
+            }
+        }
+    }
+}
+
 impl TypeVerify for GenDialect {
     fn checks_op(&self, name: &str) -> bool {
         name != "gen.trait" && name.starts_with("gen.")
@@ -991,6 +1066,10 @@ impl IrDialect for GenDialect {
         Some(self)
     }
 
+    fn as_verifier(&self) -> Option<&dyn DialectVerify> {
+        Some(self)
+    }
+
     fn as_type_verifier(&self) -> Option<&dyn TypeVerify> {
         Some(self)
     }
@@ -1019,6 +1098,13 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for GenDialect {
                 "`gen.cast`: a value of one number type as another, chosen per instance by the two kinds and widths: `arith.extsi`, \
                  `arith.trunci`, `arith.sitofp`, `arith.fptosi`, `arith.extf` or `arith.truncf`, and nothing between equal types. With \
                  `{unsigned}` the integer side is unsigned: `arith.extui`, `arith.uitofp`, `arith.fptoui`."
+                    .to_owned(),
+            );
+        }
+        if op_name == "gen.drop" {
+            return Some(
+                "`gen.drop %a : T`: the value is done with. In an instance it is a call of the function the generic call gave for `T` \
+                 (`{drops = [@f]}`), and nothing when it gave none."
                     .to_owned(),
             );
         }

@@ -71,6 +71,10 @@ pub(super) enum Operand {
     Place(Place),
     /// A place passed to an `out` parameter: it holds a value after the call, whatever it held before.
     Written(Place),
+    /// A view given to an `out` slice parameter, which writes its elements: an array it views needn't have a value.
+    Filled(CoreId),
+    /// The same, the array itself passed: viewed by the callee's lowering.
+    Lent(Place),
 }
 
 /// How `f` takes its argument `i`.
@@ -84,9 +88,21 @@ fn takes(s: &Session, f: crate::ids::EntityId, i: usize) -> Use {
     }
 }
 
-/// Whether `f`'s parameter `i` is `out`.
-fn writes(s: &Session, f: crate::ids::EntityId, i: usize) -> bool {
-    matches!(s.entities.header(f), Some(Header::Function(h)) if h.params.get(i).is_some_and(|p| p.mode == Mode::Out))
+/// How `f`'s parameter `i` is written, when it is `out`: a slice's elements through the view it is given, any other
+/// value as the place itself.
+fn writes(s: &Session, f: crate::ids::EntityId, i: usize) -> Option<Out> {
+    match s.entities.header(f) {
+        Some(Header::Function(h)) => h.params.get(i).filter(|p| p.mode == Mode::Out).map(|p| {
+            if crate::check::Checker::is_slice_ty(s, p.ty) { Out::Elements } else { Out::Value }
+        }),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Out {
+    Value,
+    Elements,
 }
 
 /// The operands of the expression `id`. A statement or a node with control flow of its own (a block, a branch, a loop, an
@@ -95,11 +111,15 @@ pub(super) fn operands(s: &Session, body: &Body, id: CoreId, out: &mut SmallVec<
     let values = |out: &mut SmallVec<[Operand; 4]>, items: CoreRange, how: Use| {
         out.extend(body.items(items).iter().map(|&v| Operand::Value(v, how)));
     };
-    let args = |out: &mut SmallVec<[Operand; 4]>, range: CoreRange, how: &dyn Fn(usize) -> Use, is_out: &dyn Fn(usize) -> bool| {
+    let args = |out: &mut SmallVec<[Operand; 4]>, range: CoreRange, how: &dyn Fn(usize) -> Use, is_out: &dyn Fn(usize) -> Option<Out>| {
         for (i, arg) in body.args(range).iter().enumerate() {
             match *arg {
+                Arg::Value(v) if is_out(i) == Some(Out::Elements) => out.push(Operand::Filled(v)),
                 Arg::Value(v) => out.push(Operand::Value(v, how(i))),
-                Arg::Place(p) if is_out(i) => out.push(Operand::Written(p)),
+                Arg::Place(p) if is_out(i) == Some(Out::Value) => out.push(Operand::Written(p)),
+                Arg::Place(p) if is_out(i) == Some(Out::Elements) && !crate::check::Checker::is_slice_ty(s, p.ty) => {
+                    out.push(Operand::Lent(p))
+                }
                 Arg::Place(p) => out.push(Operand::Place(p)),
                 Arg::Type(_)
                 | Arg::KnownType(_)
@@ -121,21 +141,26 @@ pub(super) fn operands(s: &Session, body: &Body, id: CoreId, out: &mut SmallVec<
             args(out, *a, &|i| match moves {
                 Some(moves) if i < 64 && moves & (1 << i) == 0 => Use::Borrow,
                 _ => Use::Take,
-            }, &|_| false);
+            }, &|_| None);
         }
-        // the modes of a method's parameters are not kept here
-        Kind::DynCall { receiver, args: a, .. } => {
+        Kind::DynCall { receiver, args: a, outs, .. } => {
             out.push(Operand::Receiver(*receiver));
-            args(out, *a, &|_| Use::Take, &|_| false);
+            let list = body.args(*a);
+            args(out, *a, &|_| Use::Take, &|i| {
+                (i < 64 && outs & (1 << i) != 0).then(|| match list.get(i) {
+                    Some(Arg::Place(p)) if crate::check::Checker::is_slice_ty(s, p.ty) => Out::Elements,
+                    _ => Out::Value,
+                })
+            });
         }
         Kind::CallClosure { closure, args: a } => {
             let modes = &body.closures[*closure as usize].param_modes;
             args(out, *a, &|i| match modes.get(i) {
                 Some(Mode::Default | Mode::In) => Use::Borrow,
                 _ => Use::Take,
-            }, &|i| modes.get(i) == Some(&Mode::Out));
+            }, &|i| (modes.get(i) == Some(&Mode::Out)).then_some(Out::Value));
         }
-        Kind::MakeClosure { captures, .. } => args(out, *captures, &|_| Use::Take, &|_| false),
+        Kind::MakeClosure { captures, .. } => args(out, *captures, &|_| Use::Take, &|_| None),
         // (its operands are in `items`, not `args`)
         Kind::CtBuiltin { args: items, .. } => values(out, *items, Use::Borrow),
         Kind::Struct(items) | Kind::Tuple(items) | Kind::Array(items) | Kind::Variant { payload: items, .. } => {
@@ -216,7 +241,7 @@ pub(super) fn operands(s: &Session, body: &Body, id: CoreId, out: &mut SmallVec<
         | Kind::Panic { .. }
         | Kind::Drop { .. }
         | Kind::IfAlive { .. }
-        | Kind::MarkMoved(_)
+        | Kind::MarkMoved(_) | Kind::Undefined(_)
         | Kind::Unreachable => {}
     }
 }

@@ -711,6 +711,8 @@ fn known_attr_doc(key: &str) -> &'static str {
         "callee" => "symbol reference to called function",
         "generics" => "generic parameter declarations",
         "bindings" => "explicit generic type/value argument bindings on a generic call",
+        "drops" => "what each type argument of a generic call is dropped with: a drop function, `\"explicit\"` (may not be dropped) or `unit` (nothing)",
+        "fn" => "on an instance's `gen.drop`: the drop function it calls",
         "target_type" => "target type operand for `gen.sizeof` / `gen.alignof`",
         "unsigned" => "unsigned integer semantics for `gen.cast`, `gen.div`, `gen.rem`, `gen.shr`, and `gen.lt`/`le`/`gt`/`ge`",
         "value" => "constant literal value",

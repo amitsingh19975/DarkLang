@@ -312,6 +312,10 @@ fn find_calls(module: &Module, ctx: &Context, target: OpId, threshold: i64) -> V
                     if callee_params.len() > owner_params.len() {
                         return None;
                     }
+                    // (a call that names what drops its values keeps them: an inlined `gen.drop` would take the caller's)
+                    if m_attr(module, ctx, o, crate::parser::dialects::generic::DROPS).is_some() {
+                        return None;
+                    }
                     if let Some(AttrValue::List(binds, _)) = m_attr(module, ctx, o, "bindings") {
                         let identity = binds.len() == callee_params.len()
                             && binds.iter().enumerate().all(|(i, b)| {

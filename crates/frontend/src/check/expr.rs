@@ -1471,6 +1471,12 @@ impl<'a> Checker<'a> {
             || matches!(s.types.get(ty), Type::Nominal { entity, .. } if Some(*entity) == s.well_known.slice)
     }
 
+    /// Whether `ty` is a fixed array.
+    pub(crate) fn is_array_ty(s: &crate::session::Session, ty: TypeId) -> bool {
+        matches!(s.types.get(ty), Type::Array { .. })
+            || matches!(s.types.get(ty), Type::Nominal { entity, .. } if Some(*entity) == s.well_known.fixed_array)
+    }
+
     /// Returns `true` when `found` is `Slice(Uninit(E))` and `expected` is `Slice(E)`.
     pub(crate) fn is_uninit_slice_of(s: &crate::session::Session, found: TypeId, expected: TypeId) -> bool {
         let Some(slice_ent) = s.well_known.slice else { return false };

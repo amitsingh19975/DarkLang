@@ -515,6 +515,11 @@ impl<'a> Desugarer<'a> {
         Ok(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: vty })
     }
 
+    /// Whether a fixed array is given as a slice to `out`: its elements are written, not read.
+    fn fills_array(&self, array: TypeId, target: TypeId) -> bool {
+        crate::check::Checker::is_slice_ty(self.s, target) && crate::check::Checker::is_array_ty(self.s, array)
+    }
+
     fn desugar_view_coerce_inout_place(
         &mut self,
         at: NodeId,
@@ -538,6 +543,10 @@ impl<'a> Desugarer<'a> {
         }
         debug_assert!(!vc.view_steps.is_empty(), "View(.inout) coerce has view steps");
         let src_place = self.place(src)?;
+        // for the check an array lent to be filled is passed as itself: the view function would count as a read of it
+        if self.lenient && self.fills_array(src_place.ty, vc.target_ty) {
+            return Ok(src_place);
+        }
         let view_val = self.apply_view_steps(at, src_place, &vc.view_steps, true, prelude);
         let tmp = self.hidden(at, vc.target_ty, true);
         prelude.push(self.node(Kind::Let { local: tmp, value: view_val }, self.unit(), at));
@@ -1581,7 +1590,8 @@ impl<'a> Desugarer<'a> {
                 }
             }
             let args = self.push_args(&out);
-            let call = self.node(Kind::DynCall { receiver, trait_entity, slot, args }, result, n);
+            let outs = param_modes.iter().take(64).enumerate().fold(0, |bits, (i, &m)| bits | (u64::from(m == Mode::Out) << i));
+            let call = self.node(Kind::DynCall { receiver, trait_entity, slot, args, outs }, result, n);
             if prelude.is_empty() {
                 return Ok(call);
             }
@@ -3974,6 +3984,8 @@ impl<'a> Desugarer<'a> {
                 loop_hints: Default::default(),
                 call_tailcalls: Default::default(),
                 root: cur,
+                owned: Box::default(),
+                copies: self.side.copies.as_slice().into(),
             },
         });
         let captures = self.push_args(&[]);
@@ -5143,6 +5155,8 @@ impl<'a> Desugarer<'a> {
             loop_hints: child.loop_hints.into_boxed_slice(),
             call_tailcalls: child.call_tailcalls.into_boxed_slice(),
             root,
+            owned: if self.lenient { child_owned.iter().copied().collect() } else { Box::default() },
+            copies: self.side.copies.as_slice().into(),
         };
         super::mark_closure_escapes(self.s, &mut child_body);
         if !self.lenient {
@@ -5604,7 +5618,7 @@ impl<'a> Desugarer<'a> {
             let bytes_node = child.node(Kind::Bytes(bytes), slice_u8_ty, at);
             let args = child.push_args(&[Arg::Value(bytes_node)]);
             let call = child.node(
-                Kind::DynCall { receiver: w_val, trait_entity: writer_entity, slot: crate::types::traits::VTABLE_HEADER_WORDS, args },
+                Kind::DynCall { receiver: w_val, trait_entity: writer_entity, slot: crate::types::traits::VTABLE_HEADER_WORDS, args, outs: 0 },
                 unit,
                 at,
             );
@@ -5873,6 +5887,8 @@ impl<'a> Desugarer<'a> {
             loop_hints: child.loop_hints.into_boxed_slice(),
             call_tailcalls: child.call_tailcalls.into_boxed_slice(),
             root,
+            owned: Box::default(),
+            copies: self.side.copies.as_slice().into(),
         };
         if !self.lenient {
             let (kept, facts) = super::temporaries::own_temporaries(self.s, self.stages, &mut child_body, &child_owned, &child_facts);

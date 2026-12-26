@@ -36,6 +36,15 @@ pub fn parse(p: &mut Parser, spec: &OpSpec) -> CstParserResult {
     let items = compile(spec.format);
     let mut i = 0;
     while i < items.len() {
+        // the comma before a list of any number of operands goes with the list: none, no comma
+        if matches!(items[i].elem, Elem::Punct(Tok::Comma, _))
+            && let Some(Elem::Var(name)) = items.get(i + 1).map(|n| &n.elem)
+            && operand_spec(spec, name).is_some_and(|o| o.arity == Arity::Variadic)
+            && !p.at(Tok::Comma)
+        {
+            i += 2;
+            continue;
+        }
         match &items[i].elem {
             Elem::Var(name) => {
                 match operand_spec(spec, name).map(|o| o.arity) {
@@ -371,7 +380,14 @@ pub fn dump(
 
     Some((|| {
         w.write_str(spec.name)?;
-        for it in &items {
+        for (i, it) in items.iter().enumerate() {
+            // (no comma before an empty list)
+            if matches!(it.elem, Elem::Punct(Tok::Comma, _))
+                && let Some(Elem::Var(name)) = items.get(i + 1).map(|n| &n.elem)
+                && slices.get(name.as_str()).is_some_and(|r| r.is_empty())
+            {
+                continue;
+            }
             if it.space_before && it.elem != Elem::AttrDict {
                 w.write_str(" ")?;
             }

@@ -27,6 +27,7 @@ use dark_lang_common::{index::Index as _, value_store::IdentifierId};
 
 use crate::parser::{
     dialects::func::bindings::bindings_for_call,
+    dialects::generic::{DROP_FN, DROPS},
     ir::{
         attr::AttrValue,
         context::Context,
@@ -133,7 +134,7 @@ impl Pass for SpecializePass {
                 .filter(|&&(_, generic)| !generic)
                 .map(|&(op, _)| op)
                 .collect();
-            let mut cache: AHashMap<(OpId, Bindings), OpId> = AHashMap::new();
+            let mut cache: AHashMap<(OpId, Bindings, Drops), OpId> = AHashMap::new();
             let mut names: AHashMap<String, u32> = AHashMap::new();
             // what each instance holds, as a list of numbers that does not depend on how its values
             // were named or numbered: two instances with the same list are one function
@@ -146,7 +147,8 @@ impl Pass for SpecializePass {
                 if left.contains(&callee) {
                     continue;
                 }
-                let instance = match cache.get(&(callee, bindings.clone())) {
+                let drops = drops_of(ed.module(), ctx, call);
+                let instance = match cache.get(&(callee, bindings.clone(), drops.clone())) {
                     Some(&known) => known,
                     None => {
                         let name = instance_name(ed.module(), ctx, callee, &bindings, &mut names);
@@ -156,6 +158,7 @@ impl Pass for SpecializePass {
                         };
                         // let any frontend specialization hook patch or annotate the instance before lowering `gen.*` ops
                         crate::parser::dialects::generic::run_specialize_hooks(&mut ed, ctx, callee, new, &bindings);
+                        bind_drops(&mut ed, ctx, callee, new, &drops);
                         // what the body does to its parameters becomes the ops it means for these types, before the content is
                         // compared, so two types whose code comes out the same share one function
                         crate::parser::dialects::generic::lower(&mut ed, ctx, new);
@@ -181,7 +184,7 @@ impl Pass for SpecializePass {
                                 new
                             }
                         };
-                        cache.insert((callee, bindings.clone()), kept);
+                        cache.insert((callee, bindings.clone(), drops), kept);
                         kept
                     }
                 };
@@ -244,6 +247,105 @@ fn answerable(
         }
     }
     Some((callee, bindings))
+}
+
+/// What drops each type parameter's values, by position (`None`: nothing to do).
+type Drops = Vec<Option<AttrId>>;
+
+/// The `drops` a call says: each the symbol of a function, or [`EXPLICIT`](crate::parser::dialects::generic::EXPLICIT).
+fn drops_of(module: &Module, ctx: &Context, call: OpId) -> Drops {
+    let key = module.attr_key(DROPS);
+    let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(call).attrs) else {
+        return Drops::new();
+    };
+    let list = items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v));
+    let Some(AttrValue::List(list, _)) = list else {
+        return Drops::new();
+    };
+    let mut drops: Drops = list
+        .iter()
+        .map(|v| matches!(v, AttrValue::SymbolRef(..) | AttrValue::Str(..)).then(|| ctx.intern_attr(v.clone())))
+        .collect();
+    while drops.last() == Some(&None) {
+        drops.pop();
+    }
+    drops
+}
+
+/// Gives `instance` what its parameters' values are dropped with: each `gen.drop` of a parameter gets its function, and
+/// each call of another generic function that passes a parameter on passes the function on with it. `generic` and
+/// `instance` have the same ops in the same order (one is a copy of the other).
+fn bind_drops(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, generic: OpId, instance: OpId, drops: &Drops) {
+    use crate::parser::ir::types::Type;
+    if drops.is_empty() {
+        return;
+    }
+    let drop_of = |ty: TypeId| match ctx.get_type(ty.base()) {
+        Some(Type::Generic(var)) => drops.get(var.index as usize).copied().flatten(),
+        _ => None,
+    };
+    let (mut functions, mut passed) = (Vec::new(), Vec::new());
+    {
+        let module = ed.module();
+        let (generic_ops, instance_ops) =
+            (crate::parser::ir::walk::ops_under(module, generic), crate::parser::ir::walk::ops_under(module, instance));
+        if generic_ops.len() != instance_ops.len() {
+            return;
+        }
+        for (&g, &i) in generic_ops.iter().zip(&instance_ops) {
+            match module.get_string(module.op(g).name) {
+                "gen.drop" => {
+                    let value = module.op(g).operands.first().map(|u| u.value);
+                    if let Some(function) = value.and_then(|v| drop_of(module.value(v).ty)) {
+                        functions.push((i, function));
+                    }
+                }
+                "func.call" => {
+                    let Some(callee) = callee_of(module, ctx, g) else { continue };
+                    let Some(bindings) = bindings_for_call(module, ctx, g, callee) else { continue };
+                    let mut list: Drops = (0..drops_len(module, ctx, callee))
+                        .map(|j| match bindings.at(j as u32) {
+                            Some(Binding::Type(ty)) => drop_of(ty),
+                            _ => None,
+                        })
+                        .collect();
+                    // (what the call itself says stands)
+                    for (j, own) in drops_of(module, ctx, g).into_iter().enumerate() {
+                        if let Some(slot) = list.get_mut(j)
+                            && own.is_some()
+                        {
+                            *slot = own;
+                        }
+                    }
+                    if list.iter().any(Option::is_some) {
+                        passed.push((i, list));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for (op, function) in functions {
+        ed.set_attr(ctx, op, DROP_FN, function);
+    }
+    for (call, list) in passed {
+        let list = list
+            .into_iter()
+            .map(|f| f.and_then(|f| ctx.get_attr(f).cloned()).unwrap_or(AttrValue::Unit(TokenSpanIndex::INVALID)))
+            .collect();
+        let attr = ctx.intern_attr(AttrValue::List(list, TokenSpanIndex::INVALID));
+        ed.set_attr(ctx, call, DROPS, attr);
+    }
+}
+
+/// The number of parameters `func` is generic over.
+fn drops_len(module: &Module, ctx: &Context, func: OpId) -> usize {
+    let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(func).attrs) else { return 0 };
+    let key = module.keys.generics;
+    match items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v)) {
+        Some(AttrValue::List(params, _)) => params.len(),
+        _ => 0,
+    }
 }
 
 /// An allocation whose size is a value parameter bound to `?` (the call's size is not known) has that size as no operand in the instance: it
@@ -1047,6 +1149,7 @@ fn point_call_at(
         let attr = ctx.intern_attr(new);
         ed.set_attr(ctx, call, "callee", attr);
         ed.remove_attr(ctx, call, "bindings");
+        ed.remove_attr(ctx, call, DROPS);
     }
 }
 

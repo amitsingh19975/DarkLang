@@ -754,6 +754,70 @@ func.func @lanes(%v: vector<4x!gen.param<1>>, %m: memref<?x!gen.param<0>>) -> ve
         assert_eq!(vm.call("u8_div", &[Value::Int(200), Value::Int(2)]), Ok(Value::Int(100)));
     }
 
+    /// `gen.drop` in a native instance calls what the generic call names for the type, also through a nested generic call,
+    /// and is nothing without one: the VM's answers.
+    #[test]
+    fn gen_drop_calls_the_instances_drop_function_natively_as_the_vm_does() {
+        use dark_lang_dil::vm::{Value, Vm};
+
+        use crate::orc::OrcJit;
+
+        // dropping a counter adds one to it
+        const DROPS: &str = "func.func @record(%m: memref<1xi64>) {\n\
+              %z = arith.constant 0 : index\n\
+              %one = arith.constant 1 : i64\n\
+              %old = memref.load %m[%z] : memref<1xi64>\n\
+              %new = arith.addi %old, %one : i64\n\
+              memref.store %new, %m[%z] : memref<1xi64>\n\
+              func.return\n\
+            }\n\
+            func.func @done(%x: !gen.t<0>) {\n gen.drop %x : !gen.t<0>\n func.return\n }\n\
+            func.func @twice(%x: !gen.t<0>, %y: !gen.t<0>) {\n\
+              func.call @done(%x) : (!gen.t<0>) -> ()\n\
+              func.call @done(%y) : (!gen.t<0>) -> ()\n\
+              func.return\n\
+            }\n\
+            func.func @f(%start: i64) -> i64 {\n\
+              %c = memref.alloca() : memref<1xi64>\n\
+              %z = arith.constant 0 : index\n\
+              memref.store %start, %c[%z] : memref<1xi64>\n\
+              func.call @twice(%c, %c) {drops = [@record]} : (memref<1xi64>, memref<1xi64>) -> ()\n\
+              func.call @done(%c) : (memref<1xi64>) -> ()\n\
+              %r = memref.load %c[%z] : memref<1xi64>\n\
+              func.return %r : i64\n\
+            }";
+
+        let context = jit::context();
+        let compiled = crate::frontend::compile(DROPS).unwrap_or_else(|e| panic!("{e}"));
+        let mut built = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}"));
+        let printed = built.as_operation().to_string();
+        assert!(printed.contains("gen.drop") && printed.contains("gen.drops = [@record]"), "{printed}");
+        jit::lower(&context, &mut built).unwrap_or_else(|e| panic!("{e}"));
+        let orc = OrcJit::new().expect("a JIT");
+        orc.add_module(&built, 2).expect("compiles");
+        // SAFETY: a function of this module, with this signature
+        let f: extern "C" fn(i64) -> i64 = unsafe { std::mem::transmute(orc.lookup("f").expect("f")) };
+
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.add_source(DROPS).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(vm.call("f", &[Value::Int(5)]), Ok(Value::Int(f(5))));
+        // two drops through `twice`, none through the plain call
+        assert_eq!(f(40), 42);
+    }
+
+    /// `gen-specialize` refuses a `gen.drop` of a type the call says is consumed by hand.
+    #[test]
+    fn gen_specialize_refuses_to_drop_a_value_consumed_by_hand() {
+        const SRC: &str = "func.func @done(%x: !gen.t<0>) {\n gen.drop %x : !gen.t<0>\n func.return\n }\n\
+            func.func @f(%a: i64) {\n func.call @done(%a) {drops = [\"explicit\"]} : (i64) -> ()\n func.return\n }";
+        let context = jit::context();
+        let compiled = crate::frontend::compile(SRC).unwrap_or_else(|e| panic!("{e}"));
+        let mut built = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}"));
+        let error = jit::lower(&context, &mut built).expect_err("an explicit value is dropped").to_string();
+        assert!(error.contains("consumed by hand"), "{error}");
+    }
+
     #[test]
     fn the_verifier_rejects_mismatched_operands() {
         let context = jit::context();

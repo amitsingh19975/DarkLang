@@ -88,7 +88,7 @@ fn the_meaning_table() {
     // every arithmetic/comparison op has a meaning for an integer, and every one but the bit ones for a float
     for op in OPS
         .iter()
-        .filter(|o| !matches!(**o, "gen.trait" | "gen.cast" | "gen.sizeof" | "gen.alignof"))
+        .filter(|o| !matches!(**o, "gen.trait" | "gen.cast" | "gen.sizeof" | "gen.alignof" | "gen.drop"))
     {
         let operation = Operation::of_op(op).expect("an operation");
         assert!(meaning(op, Kind::Int).is_some(), "{op}");
@@ -327,4 +327,72 @@ fn generic_algebra_simplifies_before_specialization() {
     assert!(!text.contains("gen.add"), "gen.add should fold:\n{text}");
     assert!(!text.contains("gen.and"), "gen.and should fold:\n{text}");
     assert!(text.contains("func.return %x : !gen.t<0: integer>"), "expected `func.return %x`:\n{text}");
+}
+
+/// `gen.drop` calls what the generic call says for its parameter's type, passes it on through a nested generic call, and
+/// is nothing when the call says nothing. Two calls with the same types and different drops are two instances.
+#[test]
+fn gen_drop_calls_the_instances_drop_function_on_the_vm() {
+    use crate::vm::{Value, Vm};
+    let src = "func.func @count(%x: i64, %into: memref<1xi64>) {\n\
+                 %z = arith.constant 0 : index\n\
+                 %old = memref.load %into[%z] : memref<1xi64>\n\
+                 %new = arith.addi %old, %x : i64\n\
+                 memref.store %new, %into[%z] : memref<1xi64>\n\
+                 func.return\n\
+               }\n\
+               memref.global @seen : memref<1xi64> = dense<0> : tensor<1xi64>\n\
+               func.func @record(%x: i64) {\n\
+                 %g = memref.get_global @seen : memref<1xi64>\n\
+                 func.call @count(%x, %g) : (i64, memref<1xi64>) -> ()\n\
+                 func.return\n\
+               }\n\
+               func.func @done(%x: !gen.t<0>) {\n\
+                 gen.drop %x : !gen.t<0>\n\
+                 func.return\n\
+               }\n\
+               func.func @twice(%x: !gen.t<0>, %y: !gen.t<0>) {\n\
+                 func.call @done(%x) : (!gen.t<0>) -> ()\n\
+                 func.call @done(%y) : (!gen.t<0>) -> ()\n\
+                 func.return\n\
+               }\n\
+               func.func @f(%a: i64, %b: i64) -> i64 {\n\
+                 func.call @twice(%a, %b) {drops = [@record]} : (i64, i64) -> ()\n\
+                 func.call @done(%a) : (i64) -> ()\n\
+                 %g = memref.get_global @seen : memref<1xi64>\n\
+                 %z = arith.constant 0 : index\n\
+                 %r = memref.load %g[%z] : memref<1xi64>\n\
+                 func.return %r : i64\n\
+               }";
+    assert_eq!(checked(src), "");
+    let printed = round_trip(src);
+    assert!(printed.contains("gen.drop %") && printed.contains("drops = [@record]"), "{printed}");
+    // the context handed to the function comes after the value
+    let with_context = "func.func @d(%x: !gen.t<0>, %c: !llvm.ptr) {\n gen.drop %x, %c : !gen.t<0>\n func.return\n }";
+    assert_eq!(checked(with_context), "");
+    let printed = round_trip(with_context);
+    assert!(printed.contains(", %c : !gen.t<0>"), "{printed}");
+    assert_eq!(checked(&printed), "", "{printed}");
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_source(src).unwrap_or_else(|e| panic!("{e}"));
+    // both values of `twice` are recorded once; the plain call of `done` records nothing
+    assert_eq!(vm.call("f", &[Value::Int(3), Value::Int(4)]), Ok(Value::Int(7)));
+}
+
+/// A call that says its type is consumed by hand (`"explicit"`) is refused once a `gen.drop` reaches it, through a nested
+/// generic call too; an instance that drops nothing is fine.
+#[test]
+fn an_instance_that_drops_a_value_consumed_by_hand_is_refused() {
+    use crate::vm::Vm;
+    let src = "func.func @done(%x: !gen.t<0>) {\n gen.drop %x : !gen.t<0>\n func.return\n }\n\
+               func.func @on(%x: !gen.t<0>) {\n func.call @done(%x) : (!gen.t<0>) -> ()\n func.return\n }\n\
+               func.func @f(%a: i64) {\n func.call @on(%a) {drops = [\"explicit\"]} : (i64) -> ()\n func.return\n }";
+    let vm = Vm::new();
+    let error = vm.add_source(src).expect_err("an explicit value is dropped").to_string();
+    assert!(error.contains("E388") && error.contains("has to be consumed by hand"), "{error}");
+
+    let kept = "func.func @hand(%x: !gen.t<0>) -> !gen.t<0> {\n func.return %x : !gen.t<0>\n }\n\
+                func.func @f(%a: i64) -> i64 {\n %r = func.call @hand(%a) {drops = [\"explicit\"]} : (i64) -> i64\n func.return %r : i64\n }";
+    Vm::new().add_source(kept).unwrap_or_else(|e| panic!("{e}"));
 }

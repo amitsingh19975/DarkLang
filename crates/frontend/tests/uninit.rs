@@ -281,3 +281,70 @@ badInterpUninit :: fn() -> String {
         "expected uninit read inside f-string placeholder, got:\n{d9}"
     );
 }
+
+#[test]
+fn a_value_of_any_type_is_filled_through_out() {
+    let src = r#"
+use std.core.dyn.{ Dyn }
+
+P :: struct { a: i32, b: i32 }
+E :: enum { x, y }
+mkI :: fn(o: out i32) { o = 1 }
+mkP :: fn(o: out P) { o = P.{ a = 1, b = 2 } }
+mkE :: fn(o: out E) { o = .y }
+mkT :: fn(o: out (i32, bool)) { o = (3, true) }
+mkA :: fn(o: out [4]i32) { o = [1, 2, 3, 4] }
+mk :: fn(o: out $T, v: T) { o = v }
+Fill :: trait { fill :: fn(self, o: out i32) }
+H :: struct {}
+extend H: Fill { fill :: fn(self, o: out i32) { o = 5 } }
+
+main :: fn() -> i32 {
+    i: i32 = _
+    mkI(out i)
+    p: P = _
+    mkP(&p)
+    e: E = _
+    mkE(out e)
+    t: (i32, bool) = _
+    mkT(out t)
+    a: [4]i32 = _
+    mkA(out a)
+    g: P = _
+    mk(out g, P.{ a = 3, b = 4 })
+    h := H.{}
+    d: Dyn(Fill) = h
+    j: i32 = _
+    d.fill(out j)
+    w: [2]P = _
+    w[0] = P.{ a = 1, b = 2 }
+    mkP(out w[1])
+    r: [3]i32 = _
+    n := 0usize
+    while n < 3 {
+        r[n] = 1
+        n += 1
+    }
+    return i + p.a + g.b + j + t.0 + a[0]
+}
+"#;
+    assert_eq!(run_main(src).unwrap(), Value::Int(15));
+}
+
+#[test]
+fn every_return_gives_an_out_parameter_its_value() {
+    let diags = check_diags(
+        r#"
+may :: fn(x: i32) -> Result(i32, bool) { return .ok(x) }
+tried :: fn(o: out i32, x: i32) -> Result((), bool) {
+    o = may(x)?
+    return .ok(())
+}
+early :: fn(o: out i32, x: i32) {
+    if x > 0 { return }
+    o = 1
+}
+"#,
+    );
+    assert_eq!(diags.matches("`out` parameter `o` must be initialized before returning").count(), 2, "{diags}");
+}

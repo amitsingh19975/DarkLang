@@ -489,6 +489,8 @@ impl Pass for ThreadContextPass {
                     "func.call" => callee_name(module, &ctx, op).and_then(|c| by_name.get(&c)) == Some(&Has::Hidden),
                     // what is called through a value is a Dark function, which takes the context
                     "func.call_indirect" | "dyn.call" => !has_attr(module, &ctx, op, "cc") && !has_attr(module, &ctx, op, "contextless"),
+                    // what drops the value is a Dark function too, known only once the body is instantiated
+                    "gen.drop" => true,
                     _ => false,
                 };
                 if !read && !passes {

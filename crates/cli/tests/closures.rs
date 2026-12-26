@@ -114,13 +114,13 @@ fn a_borrowing_closure_objects_when_what_it_borrows_ends() {
     );
 }
 
-/// A consuming `move f: fn()` whose body moves a capture out drops it once when called,
+/// A consuming `move f: fn.once()` whose body moves a capture out drops it once when called,
 /// drops it when never called, and drops it on the branch that did not move it.
 #[test]
 fn a_consuming_closure_drops_each_capture_once() {
     says(
         &format!(
-            "{HEAD}consume :: fn(move v: [..]i64) -> usize = v.len()\nrun :: fn(do_call: bool, move f: fn() -> usize) -> usize {{\n    if do_call {{ return f() }}\n    return 0\n}}\nmain :: fn() -> i64 {{\n    v1: [..]i64 = [1, 2, 3]\n    println(f\"{{run(true, move {{ consume(v1) }})}}\")\n    v2: [..]i64 = [1, 2, 3, 4]\n    println(f\"{{run(false, move {{ consume(v2) }})}}\")\n    v3: [..]i64 = [1, 2]\n    println(f\"{{run(true, move {{ if true {{ v3.len() }} else {{ consume(v3) }} }})}}\")\n    return 0\n}}\n"
+            "{HEAD}consume :: fn(move v: [..]i64) -> usize = v.len()\nrun :: fn(do_call: bool, move f: fn.once() -> usize) -> usize {{\n    if do_call {{ return f() }}\n    return 0\n}}\nmain :: fn() -> i64 {{\n    v1: [..]i64 = [1, 2, 3]\n    println(f\"{{run(true, move {{ consume(v1) }})}}\")\n    v2: [..]i64 = [1, 2, 3, 4]\n    println(f\"{{run(false, move {{ consume(v2) }})}}\")\n    v3: [..]i64 = [1, 2]\n    println(f\"{{run(true, move {{ if true {{ v3.len() }} else {{ consume(v3) }} }})}}\")\n    return 0\n}}\n"
         ),
         "3\n0\n2\n",
     );

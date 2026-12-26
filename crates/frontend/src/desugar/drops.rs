@@ -585,7 +585,7 @@ impl<'a> DropPass<'a> {
             | Kind::TypeInfo { .. }
             | Kind::Drop { .. }
             | Kind::IfAlive { .. }
-            | Kind::MarkMoved(_)
+            | Kind::MarkMoved(_) | Kind::Undefined(_)
             | Kind::Return(_)
             | Kind::Yield(_)
             | Kind::Unreachable => {}
@@ -783,7 +783,7 @@ impl<'a> DropPass<'a> {
         match &self.body.node(id).kind {
             Kind::Local(l) => self.add_local_uses(*l, uses),
             Kind::Param(p) => self.add_param_uses(*p, uses),
-            Kind::Global(_) => {}
+            Kind::Global(_) | Kind::Undefined(_) => {}
             Kind::MarkMoved(t) => {
                 self.add_target_uses(*t, uses);
                 if let Some(idx) = self.target_idx(*t) {
@@ -1240,7 +1240,7 @@ impl<'a> DropPass<'a> {
                     self.body.nodes[id.0 as usize].kind = Kind::IndirectCall { callee: c2, args: range };
                 }
             }
-            Kind::DynCall { receiver, trait_entity, slot, args } => {
+            Kind::DynCall { receiver, trait_entity, slot, args, outs } => {
                 let r2 = self.process_subexpr(receiver, keep_live);
                 let mut new_args: SmallVec<[Arg; 6]> = self.body.args(args).iter().copied().collect();
                 let mut changed = r2 != receiver;
@@ -1266,7 +1266,7 @@ impl<'a> DropPass<'a> {
                     self.body.args.extend_from_slice(&new_args);
                     let range = CoreRange { start, len: new_args.len() as u32 };
                     self.body.nodes[id.0 as usize].kind =
-                        Kind::DynCall { receiver: r2, trait_entity, slot, args: range };
+                        Kind::DynCall { receiver: r2, trait_entity, slot, args: range, outs };
                 }
             }
             Kind::MakeClosure { closure, captures } | Kind::CallClosure { closure, args: captures } => {
@@ -1643,7 +1643,7 @@ impl<'a> DropPass<'a> {
             | Kind::TypeInfoField { ty_expr: None, .. }
             | Kind::TypeInfo { .. }
             | Kind::Drop { .. }
-            | Kind::MarkMoved(_)
+            | Kind::MarkMoved(_) | Kind::Undefined(_)
             | Kind::Let { .. }
             | Kind::Block { .. }
             | Kind::Scope { .. }

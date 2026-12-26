@@ -379,6 +379,7 @@ impl<'a> FnCx<'a> {
                     }
                     let cty = self.concrete(*ty);
                     let needs = match crate::types::layout::needs_drop_of_ty(self.s, self.stages, cty) {
+                        _ if self.drops_by_instance(cty) => true,
                         Ok(v) => v,
                         Err(crate::types::layout::SizeStop::Wait(k)) => {
                             if !lw.need.contains(&k) {
@@ -654,7 +655,7 @@ impl<'a> FnCx<'a> {
             }
             self.locate_core(b, source, id, at);
             return match &node.kind {
-            Kind::Unit => Ok(None),
+            Kind::Unit | Kind::Undefined(_) => Ok(None),
             Kind::Global(g) => {
                 let cty = self.concrete(ty);
                 let Some(elem_ir) = self.ir(lw, at, cty)? else {
@@ -3936,6 +3937,7 @@ impl<'a> FnCx<'a> {
             }
         };
         let mut dil_gen_bindings: Option<Vec<Attr>> = None;
+        let mut dil_gen_drops = None;
         let call_inst = if !self.comptime_vm
             && (!binders.is_empty() || !const_binders.is_empty() || !ext.is_empty())
             && let Some(pmap) = super::generic::generic_param_map(self.s, f, h)
@@ -3973,6 +3975,7 @@ impl<'a> FnCx<'a> {
             };
             if eligible {
                 let mut bound_attrs = Vec::with_capacity(pmap.len());
+                let mut drops = Vec::with_capacity(pmap.len());
                 let mut all_ok = true;
                 let callee_usages = self
                     .s
@@ -3993,6 +3996,7 @@ impl<'a> FnCx<'a> {
                             && *n >= 0
                         {
                             bound_attrs.push(Attr::int(*n));
+                            drops.push(Attr::unit());
                         } else {
                             all_ok = false;
                             break;
@@ -4024,6 +4028,20 @@ impl<'a> FnCx<'a> {
                             }
                         }
                         bound_attrs.push(Attr::Type(ir_t));
+                        // (a parameter of this body's own is passed on by specialization)
+                        let glue = match self.drops_by_instance(cty) {
+                            true => None,
+                            false => self.intern_drop_glue(lw, at, cty)?,
+                        };
+                        // (a type consumed by hand is never dropped: an instance that would is refused)
+                        let explicit = !self.drops_by_instance(cty)
+                            && crate::types::layout::explicit_drop_info_of_ty(self.s, self.stages, cty)
+                                .is_ok_and(|info| info.is_some());
+                        drops.push(match glue {
+                            _ if explicit => Attr::str(dark_lang_dil::parser::dialects::generic::EXPLICIT),
+                            Some(glue) => Attr::sym(&lw.intern_value_drop(&glue, ir_t)),
+                            None => Attr::unit(),
+                        });
                     } else {
                         all_ok = false;
                         break;
@@ -4031,6 +4049,9 @@ impl<'a> FnCx<'a> {
                 }
                 if all_ok {
                     dil_gen_bindings = Some(bound_attrs);
+                    if drops.iter().any(|d| *d != Attr::unit()) {
+                        dil_gen_drops = Some(drops);
+                    }
                     lw.has_dil_generics = true;
                     let inst_consts: Box<[(u16, CtValue)]> = if unsigned_mask != 0 {
                         Box::new([(
@@ -4189,6 +4210,9 @@ impl<'a> FnCx<'a> {
         if let Some(bound_attrs) = dil_gen_bindings {
             call_op = call_op.attr("bindings", Attr::list(bound_attrs));
         }
+        if let Some(drops) = dil_gen_drops {
+            call_op = call_op.attr(dark_lang_dil::parser::dialects::generic::DROPS, Attr::list(drops));
+        }
         match self.core.call_tailcall(id) {
             crate::types::header::TailCallMode::Hint => {
                 call_op = call_op.attr("tail", Attr::unit());
@@ -4214,6 +4238,11 @@ impl<'a> FnCx<'a> {
     }
 
     #[inline]
+    /// Whether this is a shared generic body and `ty` one of its type parameters.
+    fn drops_by_instance(&self, ty: TypeId) -> bool {
+        self.is_dil_generic() && matches!(self.s.types.get(ty), Type::Param { .. })
+    }
+
     pub(super) fn set_drop_flag(&self, b: &mut Builder, target: DropTarget, alive: bool) {
         if let Some(&flag) = self.drop_flags.get(&target)
             && !b.is_terminated()
@@ -4238,8 +4267,17 @@ impl<'a> FnCx<'a> {
             return Ok(());
         };
         let cty = self.concrete(ty);
-        let Some(glue_sym) = self.intern_drop_glue(lw, at, cty)? else {
-            return Ok(());
+        // in a shared generic body, what dropping a `T` takes is the instance's to say: `gen.drop` of the value
+        let by_instance = match self.drops_by_instance(cty) {
+            true => self.ir(lw, at, cty)?,
+            false => None,
+        };
+        let glue_sym = match by_instance {
+            Some(_) => None,
+            None => match self.intern_drop_glue(lw, at, cty)? {
+                Some(glue) => Some(glue),
+                None => return Ok(()),
+            },
         };
         let ptr_ty = b.ptr();
         let slot_ptr = match target {
@@ -4282,7 +4320,17 @@ impl<'a> FnCx<'a> {
         let emit_body = |b: &mut Builder| {
             let zero = b.const_bool(false);
             b.op("llvm.store").operand(zero).operand(flag).build();
-            b.op("func.call").attr("callee", Attr::sym(&glue_sym)).operand(slot_ptr).build();
+            match (by_instance, &glue_sym) {
+                (Some(ir_ty), _) => {
+                    if let Some(value) = b.op("llvm.load").operand(slot_ptr).result(ir_ty).build().iter().next().copied() {
+                        b.op("gen.drop").operand(value).build();
+                    }
+                }
+                (None, Some(glue)) => {
+                    b.op("func.call").attr("callee", Attr::sym(glue)).operand(slot_ptr).build();
+                }
+                (None, None) => {}
+            }
         };
         if self.single_block {
             b.execute_region(&[], |b| {

@@ -3099,3 +3099,171 @@ nested :: fn() {
     let rep = check_only(bad);
     assert!(rep.contains("use of moved value `h`"), "{rep}");
 }
+
+#[test]
+fn a_linear_value_is_consumed_however_its_scope_is_left() {
+    let diags = check_only(
+        r#"
+Tx :: struct { id: i64 }
+extend Tx {
+    @drop(.explicit)
+    done :: fn(move self) {}
+}
+Pair :: struct { tx: Tx, n: i64 }
+mk :: fn() -> Tx = .{ id = 1 }
+fill :: fn(o: out Tx) { o = mk() }
+brk :: fn() {
+    for i in 0..3 {
+        t := mk()
+        if i == 1 { break }
+        t.done()
+    }
+}
+cont :: fn() {
+    for i in 0..3 {
+        t := mk()
+        if i == 1 { continue }
+        t.done()
+    }
+}
+skip :: fn(n: usize) {
+    t := mk()
+    for i in 0usize..n {
+        t.done()
+        break
+    }
+}
+overOut :: fn() {
+    t := mk()
+    fill(out t)
+    t.done()
+}
+overField :: fn() {
+    p := Pair.{ tx = mk(), n = 1 }
+    p.tx = mk()
+    p.tx.done()
+}
+block :: fn() {
+    {
+        t := mk()
+    }
+}
+fineDefer :: fn(c: bool) {
+    t := mk()
+    defer t.done()
+    if c { t.done() }
+}
+fineDeferRet :: fn(c: bool) -> Tx {
+    t := mk()
+    defer t.done()
+    if c { return t }
+    return mk()
+}
+fineLoop :: fn() {
+    for i in 0..3 {
+        t := mk()
+        t.done()
+    }
+}
+fineBoth :: fn(c: bool) {
+    t := mk()
+    if c { t.done() } else { t.done() }
+}
+fineUninit :: fn(c: bool) {
+    t: Tx = _
+    fill(out t)
+    t.done()
+}
+fineGiven :: fn() -> Pair {
+    p := Pair.{ tx = mk(), n = 1 }
+    return p
+}
+main :: fn() {}
+"#,
+    );
+    for expected in [
+        "linear value t of type Tx is not consumed before `break`",
+        "linear value t of type Tx is not consumed before `continue`",
+        "linear value t of type Tx may not be consumed if the loop runs 0 times",
+        "linear value t of type Tx is overwritten by `out` parameter",
+        "linear value p.tx of type Tx is overwritten",
+        "linear value t of type Tx goes out of scope",
+    ] {
+        let flat: String = diags.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(flat.contains(expected), "expected `{expected}`:\n{diags}");
+    }
+    // the functions named `fine..` consume what they have to
+    assert_eq!(diags.matches("error[").count(), 6, "{diags}");
+}
+
+/// A generic value is moved like any other unless a bound makes it `Copy`: any type may be given, and one that drops
+/// would be dropped twice.
+#[test]
+fn a_generic_value_is_moved_unless_a_bound_copies_it() {
+    let twice = |bound: &str| {
+        check_only(&format!(
+            "take :: fn($T: type, v: move T) {{}}\n\
+             both :: fn($T: type, x: move T) {bound}{{\n    take(T, move x)\n    take(T, move x)\n}}\n"
+        ))
+    };
+    let unbounded = twice("");
+    assert!(unbounded.contains("use of moved value `x`") && unbounded.contains("with `Clone`"), "{unbounded}");
+    let cloned = twice("where Clone(T) ");
+    assert!(cloned.contains("use of moved value `x`") && !cloned.contains("with `Clone`"), "{cloned}");
+    assert_eq!(twice("where Copy(T) "), "");
+}
+
+/// A view of an owner is not read after the owner moves, however the view got to where it is: out of a call, in a
+/// struct, a tuple or a branch's value.
+#[test]
+fn a_view_is_not_read_after_its_owner_moves() {
+    let moved = |held: &str, read: &str| {
+        check_only(&format!(
+            "Own :: struct {{ n: i64 }}\n\
+             extend Own {{\n    @drop\n    bye :: fn(move self) {{}}\n}}\n\
+             take :: fn(s: move Own) {{}}\n\
+             look :: fn(v: []i64) {{}}\n\
+             first :: fn(s: in Own, v: []i64) -> []i64 = v\n\
+             H :: struct {{ v: []i64 }}\n\
+             main :: fn(c: bool, other: []i64) {{\n    s := Own.{{ n = 1 }}\n    {held}\n    take(move s)\n    {read}\n}}\n"
+        ))
+    };
+    for (held, read) in [
+        ("v := first(s, other)", "look(v)"),
+        ("h := H.{ v = first(s, other) }", "look(h.v)"),
+        ("t := (first(s, other), 1)", "look(t.0)"),
+        ("v := if c { first(s, other) } else { other }", "look(v)"),
+        ("v := other\n    v = first(s, other)", "look(v)"),
+    ] {
+        let diags = moved(held, read);
+        assert!(diags.contains("cannot use borrowed view") && diags.contains("`s` was moved"), "{held}: {diags}");
+    }
+    // the view is done with before the move, or is given something else
+    assert_eq!(moved("v := first(s, other)\n    look(v)", ""), "");
+    assert_eq!(moved("v := first(s, other)\n    v = other", "look(v)"), "");
+}
+
+/// A local of one branch is gone where the branches meet, the lowering's own too: a `?` inside an `if` leaves its
+/// value in one, which the other branch never had.
+#[test]
+fn a_linear_value_a_branch_binds_with_try_is_not_missing_from_the_other() {
+    let diags = check_only(
+        r#"
+Tx :: struct { id: i64 }
+extend Tx {
+    @drop(.explicit)
+    done :: fn(move self) {}
+}
+mk :: fn() -> Option((Tx, Tx)) = .some((Tx.{ id = 1 }, Tx.{ id = 2 }))
+f :: fn(c: bool) -> Option(i64) {
+    if c {
+        pair := mk()?
+        pair.0.done()
+        pair.1.done()
+    }
+    return .some(0)
+}
+"#,
+    );
+    assert_eq!(diags, "");
+}

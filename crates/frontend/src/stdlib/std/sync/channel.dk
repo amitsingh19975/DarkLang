@@ -346,6 +346,7 @@ extend Sender($T) {
                     }
                     out = .ok(())
                     done = true
+                    break
                 } else if cas is .err(nextPos) {
                     pos = nextPos
                 }
@@ -356,6 +357,7 @@ extend Sender($T) {
                     out = .err(.full(cur))
                 }
                 done = true
+                break
             } else {
                 pos = unsafe { p.*.tail.load(.relaxed) }
             }

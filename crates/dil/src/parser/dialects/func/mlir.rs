@@ -1126,4 +1126,13 @@ fn generic_bindings(ctx: &Context, module: &Module, call: OpId, attrs: &mut Mlir
         })
         .collect();
     attrs.set("gen.types", MlirAttr::Array(entries));
+    // what drops each parameter's values, for `gen-specialize`: a function, or a unit
+    let drops = crate::parser::dialects::generic::DROPS;
+    if let Some(MlirAttr::Ir(AttrValue::List(list, _))) = attrs.take(drops) {
+        let list = list
+            .into_iter()
+            .map(|v| if matches!(v, AttrValue::SymbolRef(..) | AttrValue::Str(..)) { MlirAttr::Ir(v) } else { MlirAttr::Unit })
+            .collect();
+        attrs.set("gen.drops", MlirAttr::Array(list));
+    }
 }

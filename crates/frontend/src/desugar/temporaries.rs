@@ -222,7 +222,7 @@ impl Values<'_> {
             | Kind::Panic { .. }
             | Kind::Drop { .. }
             | Kind::IfAlive { .. }
-            | Kind::MarkMoved(_)
+            | Kind::MarkMoved(_) | Kind::Undefined(_)
             | Kind::Return(_)
             | Kind::Yield(_)
             | Kind::Unreachable => false,
@@ -255,7 +255,7 @@ pub(super) fn own_temporaries(
         .collect();
     let moved_into = facts.moved.iter().map(|&(l, _)| l).collect();
     // what is read again after it was moved out is still its owner's to the program: what took it must not free it
-    let read_again: SmallVec<[DropTarget; 4]> = super::moves::read_after_move(s, body).iter().map(|r| r.target).collect();
+    let read_again: SmallVec<[DropTarget; 4]> = super::moves::read_after_move(s, body, &[], &[], false, None).iter().map(|r| r.target).collect();
     // and only an owner hands a value on: a move out of a name that borrows is still a borrow (in the order the
     // moves were made, so a chain of them is followed)
     let mut taken_over = FastSet::<LocalId>::default();
@@ -692,16 +692,17 @@ impl Temporaries<'_> {
                     self.operand(m, Use::Borrow);
                 }
             }
-            Kind::Continue(_) | Kind::Lifting { .. } | Kind::Drop { .. } | Kind::MarkMoved(_) | Kind::Unreachable => {}
+            Kind::Continue(_) | Kind::Lifting { .. } | Kind::Drop { .. } | Kind::MarkMoved(_) | Kind::Undefined(_) | Kind::Unreachable => {}
             _ => {
                 let mut list = SmallVec::new();
                 operands(self.s, self.body, id, &mut list);
                 for operand in list {
                     match operand {
                         Operand::Value(v, how) => self.operand(v, how),
+                        Operand::Filled(v) => self.operand(v, Use::Borrow),
                         Operand::Part(base) => self.base(base, ty, how),
                         Operand::Receiver(v) => self.walk(v, Use::Take),
-                        Operand::Place(p) | Operand::Written(p) => self.place(p.root),
+                        Operand::Place(p) | Operand::Written(p) | Operand::Lent(p) => self.place(p.root),
                     }
                 }
             }

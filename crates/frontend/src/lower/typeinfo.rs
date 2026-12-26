@@ -873,6 +873,22 @@ fn emit_byte_gep(b: &mut Builder, base_ptr: Value, off: u64) -> Value {
         .unwrap_or(Value::POISON)
 }
 
+/// Emits `@sym(%v: ty)`, which puts `%v` in a place of its own and drops it there with `glue`.
+pub(super) fn emit_value_drop(b: &mut Builder, sym: &str, glue: &str, ty: Ty) {
+    let ptr_ty = b.ptr();
+    let mut f = b.func(sym);
+    f.private().args(&[("v", ty)]).returns(&[]).attr("inline", Attr::unit());
+    f.define(|b, values| {
+        let value = values[0];
+        let one = b.const_int(b.i64(), 1);
+        let place = b.op("llvm.alloca").operand(one).attr("elem_type", Attr::ty(ty)).result(ptr_ty).build();
+        let place = place.iter().next().copied().unwrap_or(Value::POISON);
+        b.op("llvm.store").operand(value).operand(place).build();
+        b.op("func.call").attr("callee", Attr::sym(glue)).operand(place).build();
+        Values::new()
+    });
+}
+
 /// Emits one planned recursive drop-glue function `@plan.name(%ptr: !llvm.ptr) -> ()` into `b`.
 pub(super) fn emit_drop_glue(
     s: &Session,

@@ -421,3 +421,45 @@ main :: fn() {
     let out = build("state-set", source);
     assert!(out.contains("checked"), "{out}");
 }
+
+/// A generic body is shared by types that drop: its `gen.drop` calls the instance's own drop, once per value, and is
+/// nothing for a type with no drop. `pick` drops whichever value it does not return, and `pass` hands the drop on.
+#[test]
+fn a_shared_generic_body_drops_what_its_instance_has_to() {
+    let source = r#"use std.io.{ println }
+
+Noisy :: struct { id: i64 }
+extend Noisy {
+    @drop
+    bye :: fn(move self) { println(f"drop {self.id}") }
+}
+
+eat :: fn($T: type, x: move T) {}
+// a `Copy` value is copied: there is nothing to move or to drop
+twice :: fn($T: type, x: move T) -> (T, T) where Copy(T) { return (x, x) }
+pick :: fn($T: type, c: bool, a: move T, b: move T) -> T {
+    if c { return a }
+    return b
+}
+pass :: fn($T: type, x: move T) { eat(T, x) }
+
+main :: fn() {
+    eat(Noisy, Noisy.{ id = 1 })
+    n := pick(Noisy, true, Noisy.{ id = 2 }, Noisy.{ id = 3 })
+    println(f"picked {n.id}")
+    pass(Noisy, Noisy.{ id = 4 })
+    eat(i64, 5)
+    pass(i64, 6)
+    p := twice(i64, 7)
+    println(f"{p.0} {p.1}")
+    println("end")
+}
+"#;
+    let expected = "drop 1\ndrop 3\npicked 2\ndrop 2\ndrop 4\n7 7\nend\n";
+    for mode in ["--no-jit", "--jit-eager"] {
+        let out = run("shared-drop", source, mode);
+        assert!(out.starts_with(expected), "{mode}: {out}");
+    }
+    let out = build("shared-drop", source);
+    assert!(out.starts_with(expected), "build: {out}");
+}

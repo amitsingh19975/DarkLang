@@ -289,7 +289,7 @@ extend Step(RangeInclusive($T), $S): Iterator, FastIterator where Integer(T) && 
         #if Signed(S) {
             if st < 0 {
                 if i < end {
-                    return init
+                    return acc
                 }
                 mag := (0 -% st).to(T, .wrap)
                 while true {
@@ -303,7 +303,7 @@ extend Step(RangeInclusive($T), $S): Iterator, FastIterator where Integer(T) && 
             }
         }
         if i > end {
-            return init
+            return acc
         }
         mag := st.to(T, .wrap)
         while true {

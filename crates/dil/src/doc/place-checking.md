@@ -1,6 +1,6 @@
 # Place checking: one analysis for moves, borrows and drops in the front end
 
-Status: **step 1 of section 8 is built and step 2 in part; the rest is a proposal.** It says why ownership is redone as one analysis, what that analysis reads, and
+Status: **step 1 of section 8 is built, step 2 and step 3 in part; the rest is a proposal.** It says why ownership is redone as one analysis, what that analysis reads, and
 the order to build it in.
 
 ## 1. Problem
@@ -150,7 +150,20 @@ under `--check-memory`.
    called once and given only to a `fn.once` parameter (`check/modes.rs`; one stored or returned is not followed). Not
    built: captures have no inference of their own, and the special cases remain.
 3. **Initialised places.** Pass 1 replaces `moves.rs` and the move states of `modes.rs`.
+   Built: use after move; a value declared without one (reads of it, and an `out` parameter on every return), for
+   values of every type, with `dyn` calls and elements of fixed arrays; and linear values (left unconsumed at a scope
+   end, return, `break` or `continue`, overwritten, consumed on one branch only or only in a loop that may not run),
+   with `defer`, in plain functions and in instances of generic ones. A part of a generic body that is not typed until
+   an instance is made is taken to consume the values its source names. `out` slices and the move states the view,
+   closure and `defer` rules read are still in `modes.rs` (they go with step 4), and a discarded linear value is seen
+   from the syntax alone there. Function types keep no `out`/`inout`, so a value of one cannot be given an unset place;
+   a closure's `out` parameters are not checked.
 4. **Loans.** Pass 2 replaces the view and closure-borrow tracking of `modes.rs`.
+   **In part:** the lowered pass records what each local holds a view of: from a call (by the header's `@borrows` rules),
+   a struct, tuple, variant, array, `if` or block value, another view, and a view pushed into a container. Moving an
+   owner makes its holders unreadable. Not built: mutation and reassignment of an owner (a borrow here names the owner,
+   not the field viewed, so it would refuse changes the IR's `E176` rightly allows), closure borrows and bindings of
+   patterns: those are still `modes.rs`, whose view tracking is not yet removed, and `E176`; a result of an indirect or `dyn` call borrows nothing.
 5. **Drops.** Pass 3 replaces `drops.rs` and `temporaries.rs`. *Gate: no leak and no double free in the test programs, the
    examples and the standard library's tests.*
 

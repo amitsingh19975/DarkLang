@@ -1381,6 +1381,11 @@ pub mod diganostic_error {
             msg: [code(form) " expects " expected(expected) " here, found " found(found)]
             , class: User
         };
+        GenDropExplicit("E388", ty: &str) {
+            msg: ["a " code(ty) " that has to be consumed by hand is dropped here"]
+            , help: ["consume it on every path, or give the parameter a type that drops itself"]
+            , class: User
+        };
         GenNoMeaning("E243", op: &str, ty: &str) {
             msg: [code(op) " has no meaning for " code(ty)]
             , help: ["a " code("gen") " op means one op per kind of type: integers have every operation, floats all but the bit ones, and other types none"]

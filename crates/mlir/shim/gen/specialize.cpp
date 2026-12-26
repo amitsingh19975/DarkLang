@@ -391,6 +391,17 @@ LogicalResult lower(Operation *root, std::string &error, const Rules &rules) {
   });
   for (Operation *op : ops) {
     OpBuilder b(op);
+    // a call of the function the instance was given for its type, or nothing to do
+    if (llvm::isa<DropOp>(op)) {
+      if (op->getAttrOfType<StringAttr>("fn")) {
+        error = "a value that has to be consumed by hand is dropped by gen.drop";
+        return failure();
+      }
+      if (auto fn = op->getAttrOfType<FlatSymbolRefAttr>("fn"))
+        func::CallOp::create(b, op->getLoc(), fn.getValue(), TypeRange{}, op->getOperands());
+      op->erase();
+      continue;
+    }
     FailureOr<Value> value = meaning(b, op, rules);
     if (failed(value)) {
       std::string type;
@@ -404,6 +415,47 @@ LogicalResult lower(Operation *root, std::string &error, const Rules &rules) {
     op->erase();
   }
   return success();
+}
+
+// What drops a value of `t`: the function `drops` (a call's `gen.drops`, by position) names for the parameter `t` is.
+static Attribute dropOf(ArrayAttr drops, Type t) {
+  auto param = llvm::dyn_cast<ParamType>(t);
+  if (!param || !drops || param.getIndex() >= drops.size())
+    return {};
+  Attribute entry = drops[param.getIndex()];
+  return llvm::isa<FlatSymbolRefAttr, StringAttr>(entry) ? entry : Attribute();
+}
+
+// Gives an instance, while its types still name the parameters, what their values are dropped with: each `gen.drop` of one
+// gets its function, and each call that passes a parameter on passes the function on with it. What a call says itself stands.
+static void bindDrops(func::FuncOp instance, ArrayAttr drops) {
+  if (!drops)
+    return;
+  instance.walk([&](Operation *op) {
+    if (auto drop = llvm::dyn_cast<DropOp>(op)) {
+      if (auto fn = dropOf(drops, drop.getOperands().front().getType()))
+        op->setAttr("fn", fn);
+      return;
+    }
+    if (!llvm::isa<CallOp>(op))
+      return;
+    auto types = op->getAttrOfType<ArrayAttr>("gen.types");
+    if (!types)
+      return;
+    auto own = op->getAttrOfType<ArrayAttr>("gen.drops");
+    SmallVector<Attribute> list;
+    bool any = false;
+    for (auto [j, entry] : llvm::enumerate(types)) {
+      Attribute fn = own && j < own.size() && llvm::isa<FlatSymbolRefAttr, StringAttr>(own[j]) ? own[j] : Attribute();
+      if (!fn)
+        if (auto t = llvm::dyn_cast<TypeAttr>(entry))
+          fn = dropOf(drops, t.getValue());
+      any |= static_cast<bool>(fn);
+      list.push_back(fn ? fn : Attribute(UnitAttr::get(op->getContext())));
+    }
+    if (any)
+      op->setAttr("gen.drops", ArrayAttr::get(op->getContext(), list));
+  });
 }
 
 // The types an instance has: a type parameter is what it was bound to, a placeholder size of a vector or a parameter length of an array the
@@ -694,6 +746,10 @@ int dark_mlir_gen_specialize(MlirOperation module, const DarkGenRules *asked, ch
       else
         keyParts.push_back(TypeAttr::get(bound[i]));
     }
+    // two calls with one set of types and different drop functions are two instances
+    auto drops = call->getAttrOfType<ArrayAttr>("gen.drops");
+    if (drops)
+      keyParts.push_back(drops);
     Attribute key = ArrayAttr::get(top.getContext(), keyParts);
     func::FuncOp instance = made.lookup({callee.getOperation(), key});
     if (!instance) {
@@ -728,6 +784,7 @@ int dark_mlir_gen_specialize(MlirOperation module, const DarkGenRules *asked, ch
       });
       if (unanswered)
         return fail("@" + callee.getName().str() + ": DIL has no layout for a struct of the types its call gives");
+      bindDrops(instance, drops);
       AttrTypeReplacer replacer;
       replacer.addReplacement([&](ParamType p) -> std::optional<Type> {
         if (p.getIndex() < bound.size())

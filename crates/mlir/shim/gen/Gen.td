@@ -144,6 +144,13 @@ def Gen_CallOp : Gen_Op<"call"> {
   let assemblyFormat = "$callee `(` $args `)` attr-dict `:` functional-type($args, $results)";
 }
 
+// `gen.drop %a : T`: the value is done with. `gen-specialize` gives it the function the instance's call names for `T`
+// (`fn`), and it is that call, or nothing. Not `Pure`: it is never removed as unused.
+def Gen_DropOp : Gen_Op<"drop"> {
+  let arguments = (ins Variadic<AnyType>:$operands);
+  let assemblyFormat = "$operands attr-dict `:` type($operands)";
+}
+
 // `%w = gen.cast %a : T to U`; `{unsigned}` (a discardable unit attribute) makes its integer side unsigned
 def Gen_CastOp : Gen_Op<"cast", [Pure]> {
   let arguments = (ins AnyType:$operand);

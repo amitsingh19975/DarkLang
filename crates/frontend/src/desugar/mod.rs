@@ -13,9 +13,10 @@ mod control;
 pub mod core;
 mod drops;
 pub(crate) mod outline;
+mod linear;
 mod moves;
 mod place;
-pub use moves::MovedRead;
+pub use moves::{MovedRead, Why};
 mod temporaries;
 mod expr;
 mod pattern;
@@ -69,22 +70,140 @@ pub fn moved_reads(
     if !need.is_empty() {
         return Err(Stop::Need(need));
     }
-    let body = out.map_err(Stop::Fail)?;
+    let mut body = out.map_err(Stop::Fail)?;
     let mut found = Vec::new();
-    collect(s, &body, Some(h), &mut found);
+    // an `out` slice is given with its header: its elements are what is unwritten, which the syntax check follows
+    let unset: Vec<u16> = h
+        .params
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.mode == crate::types::header::Mode::Out && !crate::check::Checker::is_slice_ty(s, p.ty))
+        .map(|(i, _)| i as u16)
+        .collect();
+    // (an instance's linear values are the syntax check's still)
+    if s.entities.instance_of(e).is_some() {
+        body.owned = Box::default();
+    }
+    let consumer = consumer_of(s, e, h).filter(|_| s.entities.instance_of(e).is_none());
+    let ends = s.fn_result(e, h) == s.types.unit();
+    collect(s, stages, &body, Some(h), &unset, consumer, ends, &mut found);
     Ok(found)
 }
 
-fn collect(s: &Session, body: &Body, h: Option<&FnHeader>, found: &mut Vec<(Option<IdentifierId>, MovedRead)>) {
-    for read in moves::read_after_move(s, body) {
-        let name = match read.target {
-            DropTarget::Local(l) => body.local(l).name,
-            DropTarget::Param(p) => h.and_then(|h| h.params.get(p as usize)).map(|p| p.name),
-        };
+/// A call a generic body makes to another function, with what says the type arguments it is given.
+pub struct GenericCall {
+    pub at: NodeId,
+    pub f: EntityId,
+    /// Each parameter given a value here, with the value's type.
+    pub args: Vec<(usize, TypeId)>,
+    pub result: TypeId,
+}
+
+/// What an instance of a generic body leaves unconsumed, and the calls it makes; `concrete` gives a type of the body its
+/// meaning in the instance.
+pub fn instance_linear(
+    s: &Session,
+    stages: &crate::units::Stages,
+    e: EntityId,
+    side: &Side,
+    h: &FnHeader,
+    concrete: &dyn Fn(TypeId) -> TypeId,
+) -> Result<(Vec<MovedRead>, Vec<GenericCall>), Stop> {
+    let need = std::cell::RefCell::new(Vec::new());
+    let out = run(s, stages, e, side, h, &need, true);
+    let need = need.into_inner();
+    if !need.is_empty() {
+        return Err(Stop::Need(need));
+    }
+    let body = out.map_err(Stop::Fail)?;
+    let linear = linear::linear_targets(s, stages, &body, concrete, consumer_of(s, e, h));
+    let ends = concrete(s.fn_result(e, h)) == s.types.unit();
+    let found = moves::read_after_move(s, &body, &[], &linear, ends, Some(&unlowered(s, &body, h, &linear)))
+        .into_iter()
+        .filter(|read| matches!(read.why, Why::Unconsumed(_) | Why::OneBranch | Why::SkippableLoop))
+        .collect();
+    let calls = body
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            let Kind::Call { f, args } = node.kind else { return None };
+            let args = body
+                .args(args)
+                .iter()
+                .enumerate()
+                .filter_map(|(i, arg)| match *arg {
+                    Arg::Value(v) => Some((i, concrete(body.node(v).ty))),
+                    Arg::Place(p) => Some((i, concrete(p.ty))),
+                    _ => None,
+                })
+                .collect();
+            Some(GenericCall { at: node.at, f, args, result: concrete(node.ty) })
+        })
+        .collect();
+    Ok((found, calls))
+}
+
+/// Which of the linear values each part of `body` left to the instance names.
+fn unlowered(s: &Session, body: &Body, h: &FnHeader, linear: &[linear::Linear]) -> moves::Instance {
+    let mut named = Vec::new();
+    for (i, node) in body.nodes.iter().enumerate() {
+        let Kind::Fold { file, node } = node.kind else { continue };
+        let tree = s.sources.tree(file);
+        let tokens = s.sources.lexed(file);
+        let mut names: dark_lang_adt::map::FastSet<IdentifierId> = Default::default();
+        let mut stack = vec![node];
+        while let Some(n) = stack.pop() {
+            if tree.kind(n) == K::Name
+                && let Some(tok) = tree.token(n)
+            {
+                names.insert(tokens.get_identifier(tok));
+            }
+            stack.extend(tree.nodes(n));
+        }
+        for target in linear.iter().map(|l| l.target) {
+            let name = match target {
+                DropTarget::Local(l) => body.local(l).name,
+                DropTarget::Param(p) => h.params.get(p as usize).map(|p| p.name),
+            };
+            if name.is_some_and(|name| names.contains(&name)) {
+                named.push((CoreId(i as u32), target));
+            }
+        }
+    }
+    moves::Instance { named }
+}
+
+/// The receiver `e` consumes, when it is a `@drop` or `@drop(.explicit)` method.
+fn consumer_of(s: &Session, e: EntityId, h: &FnHeader) -> Option<(DropTarget, TypeId)> {
+    let entity = s.entities.get(e);
+    let tree = s.sources.tree(entity.file);
+    let drops = tree.attr(s.sources.lexed(entity.file), tree.child(entity.node, 0), s.common.drop).is_some();
+    let first = h.params.first().filter(|p| p.mode == Mode::Move)?;
+    drops.then_some((DropTarget::Param(0), first.ty))
+}
+
+fn collect(
+    s: &Session,
+    stages: &crate::units::Stages,
+    body: &Body,
+    h: Option<&FnHeader>,
+    unset: &[u16],
+    consumer: Option<(DropTarget, TypeId)>,
+    ends: bool,
+    found: &mut Vec<(Option<IdentifierId>, MovedRead)>,
+) {
+    let linear = linear::linear_targets(s, stages, body, &|ty| ty, consumer);
+    let named = |target| match target {
+        DropTarget::Local(l) => body.local(l).name,
+        DropTarget::Param(p) => h.and_then(|h| h.params.get(p as usize)).map(|p| p.name),
+    };
+    for mut read in moves::read_after_move(s, body, unset, &linear, ends, None) {
+        let name = named(read.target);
+        read.owner_name = read.owner.and_then(named);
         found.push((name, read));
     }
     for closure in &body.closures {
-        collect(s, &closure.body, None, found);
+        collect(s, stages, &closure.body, None, &[], None, closure.result == s.types.unit(), found);
     }
 }
 
@@ -182,7 +301,8 @@ fn run(
             if !matches!(p.kind, crate::types::header::ParamKind::Run | crate::types::header::ParamKind::Pack) {
                 continue;
             }
-            if is_auto_drop_fn && i == 0 {
+            // (for the check a destructor owns its receiver too: what a pattern takes of it is to be consumed)
+            if is_auto_drop_fn && i == 0 && !lenient {
                 continue;
             }
             if p.mode == Mode::Move || p.mode_binder.is_some() {
@@ -242,9 +362,12 @@ fn run(
         olds: d.entry_olds.into_boxed_slice(),
         measure: d.measure,
         root,
+        owned: Box::default(),
+        copies: side.copies.as_slice().into(),
     };
     // (the checker only asks what is read after a move: nothing is dropped for it)
     if lenient {
+        body.owned = owned_targets.into_iter().collect();
         return Ok(body);
     }
     mark_closure_escapes(s, &mut body);
@@ -355,7 +478,7 @@ pub(super) fn mark_closure_escapes(s: &Session, body: &mut Body) {
             }
             Kind::Block { .. }
             | Kind::Drop { .. }
-            | Kind::MarkMoved(_)
+            | Kind::MarkMoved(_) | Kind::Undefined(_)
             | Kind::IfAlive { .. }
             | Kind::Local(_)
             | Kind::Param(_)
@@ -1362,7 +1485,7 @@ impl<'a> Desugarer<'a> {
         }
         let src = state.available_outer.iter().find(|s| s.key == key).copied()?;
         let forced = state.forced_by_ref.contains(&key);
-        let can_copy = crate::types::header::is_copy(self.s, src.ty)
+        let can_copy = crate::types::header::is_copy_with_bounds(self.s, src.ty, &self.side.copies)
             && !crate::types::header::is_pinned(self.s, src.ty);
         let small_copy = can_copy
             && !src.written
@@ -1440,7 +1563,7 @@ impl<'a> Desugarer<'a> {
         let arg = self.capture_arg(at, key, ty, by_ref)?;
         // what goes into a closure by value is the closure's from here: it is not dropped where it was
         match arg {
-            Arg::Value(v) if !by_ref && !crate::types::header::is_copy(self.s, ty) => Ok(Arg::Value(self.consume_moved(v, at))),
+            Arg::Value(v) if !by_ref && !self.is_copy(ty) => Ok(Arg::Value(self.consume_moved(v, at))),
             arg => Ok(arg),
         }
     }
@@ -1961,11 +2084,16 @@ impl<'a> Desugarer<'a> {
                 ) {
                     return false;
                 }
-                crate::types::header::is_copy(self.s, ty)
+                self.is_copy(ty)
             }
-            Type::Tuple { .. } | Type::Array { .. } => crate::types::header::is_copy(self.s, ty),
+            Type::Tuple { .. } | Type::Array { .. } => self.is_copy(ty),
             _ => false,
         }
+    }
+
+    /// Whether `ty` is `Copy` here: by itself, or by the body's bounds.
+    pub(super) fn is_copy(&self, ty: TypeId) -> bool {
+        crate::types::header::is_copy_with_bounds(self.s, ty, &self.side.copies)
     }
 
     #[inline]
@@ -1975,7 +2103,8 @@ impl<'a> Desugarer<'a> {
 
     #[inline]
     pub(super) fn register_owned(&mut self, target: DropTarget, ty: TypeId) {
-        if !self.is_primitive_no_drop(ty) {
+        let bound_copy = matches!(*self.s.types.get(ty), Type::Param { .. }) && self.is_copy(ty);
+        if !bound_copy && !self.is_primitive_no_drop(ty) {
             self.owned_targets.push((target, ty));
         }
     }
@@ -2732,7 +2861,8 @@ impl<'a> Desugarer<'a> {
                     // Uninitialized locals (`x: T`) live in a stack slot so `out` calls and later assignments write in place.
                     self.locals[local.0 as usize].assigned = true;
                     self.register_owned(DropTarget::Local(local), ty);
-                    return Ok(self.node(Kind::Unit, unit, n));
+                    let declared = if self.lenient { Kind::Undefined(local) } else { Kind::Unit };
+                    return Ok(self.node(declared, unit, n));
                 }
                 let raw = self.expr(value)?;
                 let v = self.consume_moved(raw, n);
@@ -3091,6 +3221,14 @@ impl<'a> Desugarer<'a> {
     }
 
     /// The place `n` names: a local, an `inout`/`out` parameter, an `-> inout T` projection call/index, or `p.*`, then fields.
+    /// Whether `n` is one element of a fixed array (`a[i]`).
+    fn indexes_array(&self, n: NodeId) -> bool {
+        let t = self.tree;
+        t.nodes(n).count() == 2
+            && self.ty(t.child(n, 0)).is_ok_and(|ty| crate::check::Checker::is_array_ty(self.s, ty))
+            && self.ty(t.child(n, 1)).is_ok_and(|ty| matches!(self.s.types.get(ty), Type::Int { .. } | Type::Index { .. }))
+    }
+
     pub(super) fn place(&mut self, n: NodeId) -> Result<Place, String> {
         let mut fields = SmallVec::<[IdentifierId; 4]>::new();
         let mut cur = n;
@@ -3158,6 +3296,13 @@ impl<'a> Desugarer<'a> {
             (Root::Param(1 + idx), self.ty(cur)?)
         } else {
             match self.tree.kind(cur) {
+            // for the check an element of a fixed array is itself, not what `indexMut` gives: writing it reads no array
+            K::Index if self.lenient && self.indexes_array(cur) => {
+                let base = self.expr(self.tree.child(cur, 0))?;
+                let index = self.expr(self.tree.child(cur, 1))?;
+                let ty = self.ty(cur)?;
+                (Root::Expr(self.node(Kind::ArrayIndex { base, index }, ty, cur)), ty)
+            }
             K::Name => match self.side.res(cur) {
                 Resolution::Local(decl) => {
                     if let Some(sl) = self.side.static_local(decl) {

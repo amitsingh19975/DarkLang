@@ -427,6 +427,8 @@ pub struct Side {
     /// An `if`/`#if` arm's condition known at compile time (`if T == i32`, `#if`): only the arm it picks is checked.
     pub known: Vec<(NodeId, bool)>,
     known_sorted: bool,
+    /// The generic parameters the bounds make `Copy` (`where Copy(T)`): their values are copied, never moved or dropped.
+    pub copies: Vec<(EntityId, u16)>,
     /// Resolved key path metadata (`\Point.y`, `\.name`, `\Writer.write`, `\Option(i32).some`).
     pub keypaths: Vec<(NodeId, CtKeyPath)>,
     keypaths_sorted: bool,
@@ -502,6 +504,7 @@ impl Side {
             iterations: Vec::new(),
             iterations_sorted: true,
             known: Vec::new(),
+            copies: Vec::new(),
             known_sorted: true,
             keypaths: Vec::new(),
             keypaths_sorted: true,
@@ -548,6 +551,7 @@ impl Side {
         self.iterations_sorted = true;
         self.known.clear();
         self.known_sorted = true;
+        self.copies.clear();
         self.keypaths.clear();
         self.keypaths_sorted = true;
         self.dyn_ops.clear();
@@ -891,6 +895,7 @@ impl Side {
             dst.extend_iterations(self.iterations.drain(..));
             self.iterations_sorted = true;
         }
+        dst.copies.append(&mut self.copies);
         if !self.known.is_empty() {
             dst.extend_known(self.known.drain(..));
             self.known_sorted = true;

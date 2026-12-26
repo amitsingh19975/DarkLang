@@ -62,6 +62,31 @@ attribute), so all of them are declarative. The table is `meaning(op, kind)` / `
 the comparisons, division, remainder and right shift, and `{unsigned}` selects the unsigned integer ops (`divui`, `remui`, `shrui`, `ult`, `ule`, `ugt`, `uge`) in both DIL and MLIR (`gen-specialize`). A cast says it itself: `gen.cast {unsigned}` takes its
 integer side as unsigned (`cast_meaning(ctx, from, to, unsigned)`, which the MLIR specializer asks too). `gen.sizeof : !T` and `gen.alignof : !T` return `index` and lower to `arith.constant` via DIL's `layout_of`/`layout_for` rules in both DIL and MLIR.
 
+#### Dropping a value: `gen.drop` (built)
+
+A body shared by every type cannot know whether a `T` has a drop function, has nothing to drop, or may not be dropped at all. It says only
+that it is done with the value, and the call that makes the instance says what that takes:
+
+```text
+func.func @eat(%x: !gen.t<0>) {
+  gen.drop %x : !gen.t<0>                                 // also `gen.drop %x, %context : !gen.t<0>`
+  func.return
+}
+func.call @eat(%a) {drops = [@drop_noisy]} : (!noisy) -> ()   // one entry per type parameter
+```
+
+| `drops` entry | the instance's `gen.drop` |
+| --- | --- |
+| a symbol | calls it with the operands (the value, then the context) |
+| `unit`, or no `drops` | is erased |
+| `"explicit"` | is refused (`E388` in `verify-dialects`; `gen-specialize` fails): the value has to be consumed by hand |
+
+- Specialization writes the entry into the op (`fn`) and hands `drops` on to the generic calls inside the body, so it reaches any depth.
+  Instances are keyed by `drops` as well as by types: two types of one layout with different drop functions do not share.
+- `thread-context` gives a `gen.drop` in a function that has a context that context as an operand, so the drop function reads the caller's.
+- `gen.drop` is not pure: no pass removes it as unused. Every bound allows it. A generic call that says `drops` is not inlined.
+- The front end places it with its ordinary drop placement, wherever it would drop a `T` of its own, and never for a `T` bounded by `Copy`.
+
 - **Frontend specialization hooks (`SpecializeHook`)**: frontends can register a `SpecializeHook` on DIL's `Context` (`generic::register_specialize_hook`) to observe or customize per-instance lowering (`on_specialize`), override `gen` op meanings (`meaning`), or opt specific generic functions into DIL-side specialization (`keep_for_mlir`).
 - **Typed DIL builder (`GenOps`)**: `crates/dil/src/builder/dialects/generic.rs` provides typed builder methods (`gen_add`, …, `gen_sizeof`, `gen_alignof`) in `builder::prelude`.
 

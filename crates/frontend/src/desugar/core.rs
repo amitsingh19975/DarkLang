@@ -262,6 +262,10 @@ pub struct Body {
     pub call_tailcalls: Box<[(CoreId, crate::types::header::TailCallMode)]>,
     /// The body: a `Block` that returns with `Return`, or a `Return` of the value (an expression body, a computed one).
     pub root: CoreId,
+    /// What the body owns, for the check's lowering only (`moved_reads`): empty otherwise.
+    pub owned: Box<[(DropTarget, TypeId)]>,
+    /// The generic parameters the bounds make `Copy`.
+    pub copies: Box<[(crate::ids::EntityId, u16)]>,
 }
 
 impl Body {
@@ -572,7 +576,8 @@ pub enum Kind {
     /// Covariant trait upcast from a `DynDispatch(Sub)` container to borrowed `Dyn(Super)`.
     DynUpcast { source: CoreId, sub_trait: EntityId, super_trait: EntityId, slot: u32 },
     /// Virtual method dispatch through a container conforming to `DynDispatch(Tr)`.
-    DynCall { receiver: CoreId, trait_entity: EntityId, slot: u32, args: CoreRange },
+    /// `outs` has a bit for each `out` argument.
+    DynCall { receiver: CoreId, trait_entity: EntityId, slot: u32, args: CoreRange, outs: u64 },
     /// Virtual field read through a container conforming to `DynDispatch(Tr)`.
     DynField { receiver: CoreId, trait_entity: EntityId, slot: u32 },
     /// Indirect call through a function-typed value (`self.writeFn(data, n)` or `f(x)`).
@@ -662,6 +667,9 @@ pub enum Kind {
     IfAlive { target: DropTarget, body: CoreId },
     /// Clears `target`'s drop flag after ownership transfer (no-op when `!needs_drop(ty)`).
     MarkMoved(DropTarget),
+    /// The local is declared without a value: not to be read before it is given one. Only the check's lowering
+    /// (`moved_reads`) writes it.
+    Undefined(LocalId),
     Return(Option<CoreId>),
     /// `yield v`: suspends a `-> Coroutine(Y)` function and yields `v` to its caller.
     Yield(Option<CoreId>),

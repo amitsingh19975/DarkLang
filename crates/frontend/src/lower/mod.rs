@@ -302,6 +302,7 @@ impl LowerSession {
                 type_details: FastMap::default(),
                 drop_thunks: FastMap::default(),
                 drop_glues: FastMap::default(),
+                value_drops: FastMap::default(),
                 pending_drop_glues: Vec::new(),
                 next_drop_glue: 0,
                 dyn_thunks: FastMap::default(),
@@ -558,6 +559,11 @@ impl LowerSession {
         let drop_glues = std::mem::take(&mut lw.pending_drop_glues);
         for plan in &drop_glues {
             typeinfo::emit_drop_glue(s, stages, &mut lw, &mut b, plan).map_err(LowerStop::Fail)?;
+        }
+        let mut value_drops: Vec<(String, (String, Ty))> = std::mem::take(&mut lw.value_drops).into_iter().collect();
+        value_drops.sort_by(|a, b| a.0.cmp(&b.0));
+        for (glue, (sym, ty)) in &value_drops {
+            typeinfo::emit_value_drop(&mut b, sym, glue, *ty);
         }
         // Erased dynamic-dispatch thunks referenced by vtable relocations or `Witness.method`
         for thunk in &lw.pending_thunks {
@@ -1313,6 +1319,8 @@ pub(super) struct Lowerer {
     pub(super) drop_thunks: FastMap<TypeId, String>,
     /// Deduplicated recursive drop-glue functions (`(!llvm.ptr) -> ()`) per concrete `TypeId`.
     pub(super) drop_glues: FastMap<TypeId, Option<String>>,
+    /// Wrappers taking a value to the drop glue that takes its place (`(T) -> ()`), by glue symbol.
+    pub(super) value_drops: FastMap<String, (String, Ty)>,
     /// Recursive drop-glue functions queued for module-level emission.
     pub(in crate::lower) pending_drop_glues: Vec<typeinfo::DropGluePlan>,
     /// Counter for unique `drop_glue$...` symbol names.
@@ -1708,6 +1716,16 @@ impl Lowerer {
 
     /// Interns a private `inline` closure-ABI wrapper taking a leading `%env: !llvm.ptr` for `target_sym`. `contextless`:
     /// the value is of a `@contextless fn` type, so the wrapper takes no context either.
+    /// The function `gen.drop` calls for a type dropped by `glue`: it takes the value, where the glue takes a place.
+    pub(super) fn intern_value_drop(&mut self, glue: &str, ty: Ty) -> String {
+        if let Some((existing, _)) = self.value_drops.get(glue) {
+            return existing.clone();
+        }
+        let sym = if self.reuse { format!("vdrop${}${glue}", self.module) } else { format!("vdrop${glue}") };
+        self.value_drops.insert(glue.to_owned(), (sym.clone(), ty));
+        sym
+    }
+
     pub(super) fn intern_fn_env_wrapper(
         &mut self,
         target_sym: &str,
@@ -3030,6 +3048,8 @@ static EMPTY: std::sync::LazyLock<crate::desugar::core::Body> = std::sync::LazyL
     call_tailcalls: Box::new([]),
     loop_hints: Box::new([]),
     root: crate::desugar::core::CoreId(0),
+    owned: Box::default(),
+    copies: Box::default(),
 });
 
 /// One function's lowering.
