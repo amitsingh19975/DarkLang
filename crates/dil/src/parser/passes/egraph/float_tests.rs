@@ -152,13 +152,10 @@ fn a_value_of_another_block_is_seen_as_what_made_it() {
 }
 
 #[test]
-fn contract_makes_a_fused_op_of_a_product_and_the_rest_of_a_sum() {
+fn contract_does_not_fuse_a_sum_that_may_be_reordered() {
     let flags = "{fastmath = \"reassoc,contract\"}";
     let src = func(&format!(" %p = arith.mulf %x, %y {flags} : f64\n %s = arith.addf %p, %z {flags} : f64\n %t = arith.addf %s, %w {flags} : f64\n func.return %t : f64"));
     let t = after(&src, RUN);
-    assert_eq!(count(&t, "math.fma"), 1, "{t}");
-    assert!(!t.contains("arith.mulf"), "{t}");
-    // without contract it is not
-    let t = after(&func(&format!(" %p = arith.mulf %x, %y {F} : f64\n %s = arith.addf %p, %z {F} : f64\n %t = arith.addf %s, %w {F} : f64\n func.return %t : f64")), RUN);
     assert_eq!(count(&t, "math.fma"), 0, "{t}");
+    assert!(t.contains("arith.mulf") && t.contains("reassoc,contract"), "{t}");
 }

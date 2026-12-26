@@ -5,6 +5,9 @@
 //! a sum inside a sum is one sum, constants fold (rounded in the type), a value repeated in a sum is a product (`x + x` is `2x`), a factor two terms share comes out of both
 //! (`a*b + a*c` is `a*(b + c)`, `x + 3x` is `4x`), and a product of a constant and a sum goes into it. The cheapest form of each root is taken, with the ops that several roots share written once.
 //!
+//! No fused multiply-add is made: the backend fuses a product and a sum that say `contract` itself, and LLVM splits a sum over lanes made of `fadd`s,
+//! not one made of `llvm.fma` calls.
+//!
 //! A result that is zero (`x - x`, `x * 0`) is made only when every op says `nnan`, `ninf` and `nsz`, and a `+ 0.0` is dropped only under `nsz`: otherwise the sign of a zero or a NaN is
 //! not the same. The graph replaces the ops only when it makes fewer.
 
@@ -37,8 +40,6 @@ enum N {
     Const(u64),
     Add(Vec<Id>),
     Mul(Vec<Id>),
-    /// `a * b + c`, rounded once (`contract`).
-    Fma(Id, Id, Id),
 }
 
 /// The limits of one graph.
@@ -54,8 +55,6 @@ struct G {
     memo: AHashMap<N, Id>,
     single: bool,
     limit: usize,
-    /// A product and a sum may be one fused op (`contract` on every op).
-    contract: bool,
     /// A zero may be made (`nnan`, `ninf`, `nsz` on every op).
     may_zero: bool,
     /// The sign of a zero does not matter (`nsz` on every op).
@@ -63,8 +62,8 @@ struct G {
 }
 
 impl G {
-    fn new(single: bool, may_zero: bool, nsz: bool, contract: bool, limit: usize) -> G {
-        G { limit, contract, uf: UnionFind::new(), classes: Vec::new(), memo: AHashMap::new(), single, may_zero, nsz }
+    fn new(single: bool, may_zero: bool, nsz: bool, limit: usize) -> G {
+        G { limit, uf: UnionFind::new(), classes: Vec::new(), memo: AHashMap::new(), single, may_zero, nsz }
     }
 
     fn find(&self, x: Id) -> Id {
@@ -81,10 +80,6 @@ impl G {
                 let mut k: Vec<Id> = k.iter().map(|&c| self.find(c)).collect();
                 k.sort_unstable();
                 if matches!(n, N::Add(_)) { N::Add(k) } else { N::Mul(k) }
-            }
-            N::Fma(a, b, c) => {
-                let (a, b) = (self.find(*a), self.find(*b));
-                N::Fma(a.min(b), a.max(b), self.find(*c))
             }
             other => other.clone(),
         }
@@ -228,20 +223,6 @@ impl G {
                     out.push((class, N::Add(next)));
                 }
             }
-            // a product and the rest of the sum are one fused op
-            if self.contract && kids.len() >= 2 {
-                for (i, &k) in kids.iter().enumerate() {
-                    for inner in self.classes[self.find(k) as usize].clone() {
-                        if let N::Mul(f) = inner {
-                            if let [a, b] = f[..] {
-                                let rest: Vec<Id> = kids.iter().enumerate().filter(|&(j, _)| j != i).map(|(_, &c)| c).collect();
-                                let c = self.add(N::Add(rest));
-                                out.push((class, N::Fma(a, b, c)));
-                            }
-                        }
-                    }
-                }
-            }
             // a factor two terms have in common comes out of both
             let n = kids.len().min(PAIRS);
             for i in 0..n {
@@ -347,7 +328,6 @@ impl G {
                             if ok(*l) { 0 } else { INF }
                         }
                         N::Const(_) => 0,
-                        N::Fma(a, b, c) => [a, b, c].iter().fold(u64::from(model.multiply), |t, &&x| t.saturating_add(best[self.find(x) as usize])).min(INF),
                         N::Add(k) | N::Mul(k) => {
                             let unit = if matches!(node, N::Add(_)) { u64::from(model.simple) } else { u64::from(model.multiply) };
                             let mut total = unit * (k.len() as u64 - 1);
@@ -493,7 +473,7 @@ fn block_graph(ed: &mut Editor<'_>, ctx: &Context, model: CostModel, block: Bloc
 
 fn graph_of(ed: &mut Editor<'_>, ctx: &Context, model: CostModel, block: BlockId, ty: TypeId, members: Vec<Member>) -> u64 {
     let single = float_kind(ctx, ty).unwrap();
-    let (flag, may_zero, nsz, contract) = {
+    let (flag, may_zero, nsz) = {
         let m = Matchers::new(ed.module(), ctx);
         let first = fastmath_attr(&m, ctx, members[0].op);
         // one set of flags for all of them: what is written is allowed what the ops were
@@ -502,10 +482,10 @@ fn graph_of(ed: &mut Editor<'_>, ctx: &Context, model: CostModel, block: BlockId
         }
         let Some(flag) = first else { return 0 };
         let f = flags_of(&m, members[0].op);
-        (flag, f.has(FastMath::NNAN) && f.has(FastMath::NINF) && f.has(FastMath::NSZ), f.has(FastMath::NSZ), f.has(FastMath::CONTRACT))
+        (flag, f.has(FastMath::NNAN) && f.has(FastMath::NINF) && f.has(FastMath::NSZ), f.has(FastMath::NSZ))
     };
     let in_graph: AHashSet<OpId> = members.iter().map(|m| m.op).collect();
-    let mut g = G::new(single, may_zero, nsz, contract, (members.len() * NODES_PER_OP).max(NODES_MIN));
+    let mut g = G::new(single, may_zero, nsz, (members.len() * NODES_PER_OP).max(NODES_MIN));
     let mut class_of: AHashMap<ValueId, Id> = AHashMap::new();
     let position: AHashMap<OpId, usize> = ed.module().block_ops(block).enumerate().map(|(i, o)| (o, i)).collect();
     let mut st = Leaves { values: Vec::new(), pos: Vec::new(), class: AHashMap::new() };
@@ -600,12 +580,6 @@ fn graph_of(ed: &mut Editor<'_>, ctx: &Context, model: CostModel, block: BlockId
             }
             let node = &g.classes[c as usize][pick[c as usize]];
             match node {
-                N::Fma(fa, fb, fc) if !expanded => {
-                    stack.push((c, true));
-                    stack.push((*fa, false));
-                    stack.push((*fb, false));
-                    stack.push((*fc, false));
-                }
                 N::Add(k) | N::Mul(k) if !expanded => {
                     stack.push((c, true));
                     for &x in k {
@@ -621,7 +595,6 @@ fn graph_of(ed: &mut Editor<'_>, ctx: &Context, model: CostModel, block: BlockId
     }
     let new_ops: usize = order.iter().map(|&(c, n, _)| match &g.classes[c as usize][n] {
         N::Add(k) | N::Mul(k) => k.len() - 1,
-        N::Fma(..) => 1,
         _ => 0,
     }).sum();
     if new_ops >= members.len() {
@@ -640,12 +613,6 @@ fn graph_of(ed: &mut Editor<'_>, ctx: &Context, model: CostModel, block: BlockId
                     crate::parser::passes::float_value(&m, ty, f64::from_bits(bits)).expect("a float constant")
                 };
                 let made = ed.create_op_before(ctx, anchor, "arith.constant", &[], &[cty], &[("value", attr)]);
-                ed.module().op(made).results[0].0
-            }
-            N::Fma(a, b, c) => {
-                let (a, b, c) = (values[&g.find(a)], values[&g.find(b)], values[&g.find(c)]);
-                let made = ed.create_op_before(ctx, anchor, "math.fma", &[a, b, c], &[ty], &[("fastmath", flag)]);
-                ed.copy_loc(made, anchor);
                 ed.module().op(made).results[0].0
             }
             N::Add(k) | N::Mul(k) => {

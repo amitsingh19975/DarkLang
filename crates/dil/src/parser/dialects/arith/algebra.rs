@@ -394,13 +394,15 @@ pub fn add_patterns(set: &mut PatternSet) {
         let r = rw.constant(op, attr, ty);
         rw.replace_with(op, OpSpec::new("arith.mulf").operands(&[x, r]).result(ty).attr("fastmath", flag))
     });
-    // `contract`: a product and a sum may be one fused op, rounded once
+    // `contract`: a product and a sum may be one fused op, rounded once. With `reassoc` too they are left apart: the backend
+    // fuses them itself, and LLVM splits a sum over lanes made of `fadd`s, not one made of `llvm.fma` calls
     set.on("arith.addf").named("arith-float-contract").run(|rw, op| {
         use super::fastmath::FastMath;
-        let (x, y, z, ty, is_vec) = {
+        let (x, y, z, ty, is_vec, flag) = {
             let m = rw.m();
             let contract = |o| FastMath::of(m.module(), m.attr(o, "fastmath")).has(FastMath::CONTRACT);
             contract(op).then_some(())?;
+            (!FastMath::of(m.module(), m.attr(op, "fastmath")).has(FastMath::REASSOC)).then_some(())?;
             let [a, b] = m.operands::<2>(op)?;
             let ty = m.module().value(a).ty;
             let (product, other) = [(a, b), (b, a)].into_iter().find(|&(p, _)| {
@@ -408,10 +410,16 @@ pub fn add_patterns(set: &mut PatternSet) {
             })?;
             let [x, y] = m.operands::<2>(m.defined_by(product, "arith.mulf")?)?;
             let is_vec = matches!(m.ctx.get_type(ty.base()), Some(Type::Vector { .. }));
-            (x, y, other, ty, is_vec)
+            // the fused op may do only what the sum it replaces was allowed to
+            let key = m.module().attr_key("fastmath");
+            let flag = match m.ctx.get_attr(m.module().op(op).attrs)? {
+                AttrValue::Dict(items, _) => items.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)?,
+                _ => return None,
+            };
+            (x, y, other, ty, is_vec, flag)
         };
         let fma_op = if is_vec { "vector.fma" } else { "math.fma" };
-        rw.replace_with(op, OpSpec::new(fma_op).operands(&[x, y, z]).result(ty))
+        rw.replace_with(op, OpSpec::new(fma_op).operands(&[x, y, z]).result(ty).attr("fastmath", flag))
     });
     // `reassoc`: a constant in the middle of a chain goes to the outside, where the rule above folds it with the next (`(x + c1) + y` is `(x + y) + c1`)
     for name in ["arith.addf", "arith.mulf"] {
@@ -937,6 +945,10 @@ mod tests {
         let fused = run_with(&body("{fastmath = \"contract\"}"));
         assert!(fused.contains("math.fma") && !fused.contains("arith.mulf"), "{fused}");
         assert!(run_with(&body("")).contains("arith.mulf"));
+        let kept = run_with(&body("{fastmath = \"contract,nnan\"}"));
+        assert!(kept.lines().any(|l| l.contains("math.fma") && l.contains("nnan")), "{kept}");
+        let reordered = run_with(&body("{fastmath = \"reassoc,contract\"}"));
+        assert!(!reordered.contains("math.fma") && reordered.contains("reassoc"), "{reordered}");
         let shared = run_with(" %p = arith.mulf %x, %y {fastmath = \"contract\"} : f32\n %s = arith.addf %z, %p {fastmath = \"contract\"} : f32\n %t = arith.addf %s, %p : f32\n func.return %t : f32");
         assert!(shared.contains("arith.mulf"), "{shared}");
     }
