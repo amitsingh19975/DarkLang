@@ -12,40 +12,42 @@ libc :: @library("c")
 
 // MARK: Darwin Syscall & Errno Stubs
 
-/// Opens NUL-terminated [`path`] with [`flags`] and creation [`mode`].
-///
-/// Binds Darwin's non-variadic `__open` stub so [`mode`] is passed safely in registers on arm64.
-///
-/// > [!SAFETY]
-/// > [`path`] must point to a valid NUL-terminated byte string.
-@unsafe
-@noexit
-@resource(release = "close")
-@extern(libc, name = "__open", cc = .c)
-open :: fn(path: Ptr(u8), flags: i32, mode: u32) -> i32
+@import(libc, .c) {
+    /// Opens NUL-terminated [`path`] with [`flags`] and creation [`mode`].
+    ///
+    /// Binds Darwin's non-variadic `__open` stub so [`mode`] is passed safely in registers on arm64.
+    ///
+    /// > [!SAFETY]
+    /// > [`path`] must point to a valid NUL-terminated byte string.
+    @unsafe
+    @noexit
+    @resource(release = "close")
+    @import(name = "__open")
+    open :: fn(path: Ptr(u8), flags: i32, mode: u32) -> i32
 
-/// Opens NUL-terminated [`path`] relative to directory descriptor [`dirfd`] with [`flags`] and [`mode`].
-///
-/// Binds Darwin's non-variadic `__openat` stub so [`mode`] is passed safely in registers on arm64.
-///
-/// > [!SAFETY]
-/// > [`path`] must point to a valid NUL-terminated byte string.
-@unsafe
-@noexit
-@resource(release = "close")
-@extern(libc, name = "__openat", cc = .c)
-openat :: fn(dirfd: i32, path: Ptr(u8), flags: i32, mode: u32) -> i32
+    /// Opens NUL-terminated [`path`] relative to directory descriptor [`dirfd`] with [`flags`] and [`mode`].
+    ///
+    /// Binds Darwin's non-variadic `__openat` stub so [`mode`] is passed safely in registers on arm64.
+    ///
+    /// > [!SAFETY]
+    /// > [`path`] must point to a valid NUL-terminated byte string.
+    @unsafe
+    @noexit
+    @resource(release = "close")
+    @import(name = "__openat")
+    openat :: fn(dirfd: i32, path: Ptr(u8), flags: i32, mode: u32) -> i32
 
-/// Performs file descriptor control command [`cmd`] with integer argument [`arg`] on [`fd`].
-///
-/// Binds Darwin's non-variadic `__fcntl` stub so [`arg`] is passed safely in registers on arm64.
-///
-/// > [!SAFETY]
-/// > [`cmd`] and [`arg`] must form a valid `fcntl` request for [`fd`].
-@unsafe
-@noexit
-@extern(libc, name = "__fcntl", cc = .c)
-fcntl :: fn(fd: i32, cmd: i32, arg: isize) -> i32
+    /// Performs file descriptor control command [`cmd`] with integer argument [`arg`] on [`fd`].
+    ///
+    /// Binds Darwin's non-variadic `__fcntl` stub so [`arg`] is passed safely in registers on arm64.
+    ///
+    /// > [!SAFETY]
+    /// > [`cmd`] and [`arg`] must form a valid `fcntl` request for [`fd`].
+    @unsafe
+    @noexit
+    @import(name = "__fcntl")
+    fcntl :: fn(fd: i32, cmd: i32, arg: isize) -> i32
+}
 
 /// Terminal window size ioctl request (`TIOCGWINSZ`).
 TIOCGWINSZ :: 0x4008_7468usize
@@ -62,7 +64,7 @@ CLOCK_MONOTONIC :: 6i32
 /// > The returned pointer is thread-local and must not be shared across threads.
 @unsafe
 @noexit
-@extern(libc, name = "__error", cc = .c)
+@import(libc, .c, name = "__error")
 errnoPtr :: fn() -> Ptr(i32)
 
 /// Reads the calling thread's current POSIX `errno` value.
@@ -88,23 +90,25 @@ ULF_NO_ERRNO :: 0x0100_0000u32
 /// `sysconf` selector for the number of online logical CPUs on Darwin (`_SC_NPROCESSORS_ONLN`).
 SC_NPROCESSORS_ONLN :: 58i32
 
-/// Parks the calling thread while `*addr == value` (up to [`timeoutUs`] microseconds, or indefinitely when `0`).
-///
-/// > [!SAFETY]
-/// > [`addr`] must point to a valid, 4-byte-aligned 32-bit word that remains alive while parked.
-@unsafe
-@noexit
-@extern(libc, name = "__ulock_wait", cc = .c)
-ulockWait :: fn(operation: u32, addr: Ptr(u32), value: u64, timeoutUs: u32) -> i32
+@import(libc, .c) {
+    /// Parks the calling thread while `*addr == value` (up to [`timeoutUs`] microseconds, or indefinitely when `0`).
+    ///
+    /// > [!SAFETY]
+    /// > [`addr`] must point to a valid, 4-byte-aligned 32-bit word that remains alive while parked.
+    @unsafe
+    @noexit
+    @import(name = "__ulock_wait")
+    ulockWait :: fn(operation: u32, addr: Ptr(u32), value: u64, timeoutUs: u32) -> i32
 
-/// Wakes one (or all with [`ULF_WAKE_ALL`]) threads parked on [`addr`].
-///
-/// > [!SAFETY]
-/// > [`addr`] must point to a valid, 4-byte-aligned 32-bit word.
-@unsafe
-@noexit
-@extern(libc, name = "__ulock_wake", cc = .c)
-ulockWake :: fn(operation: u32, addr: Ptr(u32), wakeValue: u64) -> i32
+    /// Wakes one (or all with [`ULF_WAKE_ALL`]) threads parked on [`addr`].
+    ///
+    /// > [!SAFETY]
+    /// > [`addr`] must point to a valid, 4-byte-aligned 32-bit word.
+    @unsafe
+    @noexit
+    @import(name = "__ulock_wake")
+    ulockWake :: fn(operation: u32, addr: Ptr(u32), wakeValue: u64) -> i32
+}
 
 // MARK: Open Flags & fcntl Commands
 
@@ -277,43 +281,43 @@ Kevent :: struct {
     udata: usize,
 }
 
-/// Creates a new kernel event queue (`kqueue`).
-///
-/// > [!SAFETY]
-/// > Caller must close the returned descriptor when no longer needed.
-@unsafe
-@noexit
-@resource(release = "close")
-@extern(libc, name = "kqueue", cc = .c)
-kqueue :: fn() -> i32
+@import(libc, .c) {
+    /// Creates a new kernel event queue (`kqueue`).
+    ///
+    /// > [!SAFETY]
+    /// > Caller must close the returned descriptor when no longer needed.
+    @unsafe
+    @noexit
+    @resource(release = "close")
+    kqueue :: fn() -> i32
 
-/// Registers changes and/or waits for events on `kqueue` [`kq`] (`kevent`).
-///
-/// Nullable pointer arguments (`changelist`, `eventlist`, `timeout`) are passed as raw `usize`
-/// addresses (`0usize` for `NULL`).
-///
-/// > [!SAFETY]
-/// > Any non-zero pointer address must point to valid memory for the requested count/struct.
-@unsafe
-@noexit
-@extern(libc, name = "kevent", cc = .c)
-kevent :: fn(
-    kq: i32,
-    changelist: usize,
-    nchanges: i32,
-    eventlist: usize,
-    nevents: i32,
-    timeout: usize,
-) -> i32
+    /// Registers changes and/or waits for events on `kqueue` [`kq`] (`kevent`).
+    ///
+    /// Nullable pointer arguments (`changelist`, `eventlist`, `timeout`) are passed as raw `usize`
+    /// addresses (`0usize` for `NULL`).
+    ///
+    /// > [!SAFETY]
+    /// > Any non-zero pointer address must point to valid memory for the requested count/struct.
+    @unsafe
+    @noexit
+    kevent :: fn(
+        kq: i32,
+        changelist: usize,
+        nchanges: i32,
+        eventlist: usize,
+        nevents: i32,
+        timeout: usize,
+    ) -> i32
 
-/// Fills [`buf`] with [`nbytes`] cryptographically secure random bytes (`arc4random_buf`).
-///
-/// > [!SAFETY]
-/// > [`buf`] must be valid for writes of at least [`nbytes`] bytes.
-@unsafe
-@noexit
-@extern(libc, name = "arc4random_buf", cc = .c)
-arc4randomBuf :: fn(buf: Ptr(u8), nbytes: usize)
+    /// Fills [`buf`] with [`nbytes`] cryptographically secure random bytes (`arc4random_buf`).
+    ///
+    /// > [!SAFETY]
+    /// > [`buf`] must be valid for writes of at least [`nbytes`] bytes.
+    @unsafe
+    @noexit
+    @import(name = "arc4random_buf")
+    arc4randomBuf :: fn(buf: Ptr(u8), nbytes: usize)
+}
 
 /// `mmap` flag: anonymous memory not backed by a file (`MAP_ANON` on Apple/BSD).
 MAP_ANON :: 0x1000i32

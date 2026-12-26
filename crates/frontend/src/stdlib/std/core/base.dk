@@ -106,7 +106,7 @@ MaskType :: fn(T: type) -> bool = builtin.mask.is(T)
     }
 }
 
-/// Calling conventions for `@export(..., cc = ...)` and `@extern(..., cc = ...)`.
+/// Calling conventions for `@export(..., cc = ...)` and `@import(..., cc = ...)`.
 ///
 /// [`CallingConvention.naked`] omits the function prologue and epilogue and is valid only on
 /// definitions (`@export`).

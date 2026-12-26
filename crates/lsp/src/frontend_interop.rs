@@ -287,7 +287,7 @@ impl DkAnalysis {
                 });
             }
         }
-        // Candidate C names: the `@extern(name = "...")` link name, then stripped prefixes restored.
+        // Candidate C names: the `@import(name = "...")` link name, then stripped prefixes restored.
         let mut cands: Vec<String> = Vec::new();
         if let Some(i) = decl.find("name = \"") {
             let rest = &decl[i + 8..];
@@ -299,11 +299,11 @@ impl DkAnalysis {
             cands.push(format!("{p}{dark_name}"));
         }
         cands.push(dark_name);
-        // Functions without `@extern` (`cstr`, `null`, `fromCStr`, ...) are helpers the importer wrote itself:
+        // Functions without `@import` (`cstr`, `null`, `fromCStr`, ...) are helpers the importer wrote itself:
         // they have no foreign declaration, so show the generated Dark binding instead.
         // (Python / Rust / Swift wrappers are plain functions of the foreign source, so only C-family imports apply.)
         let is_helper = matches!(ent.kind, EntityKind::Function(_))
-            && !decl.contains("@extern")
+            && !decl.contains("@import")
             && matches!(spec.lang, ClangLang::C | ClangLang::Cpp | ClangLang::ObjC);
         if !is_helper && let Some(loc) = self.find_in_headers(&spec, &cands) {
             return Some(loc);
@@ -505,7 +505,7 @@ impl DkAnalysis {
         let (md, span) = match hit {
             InteropHit::Lang(l) => (
                 format!(
-                    "```dark\n@{}(\"header\", ...)\n```\n\n**{} interop import.** Generates Dark bindings (`@repr(c)` structs, enums, `@extern` functions, constants and macros) from the header at compile time. Use as `name :: use @{}(...)`.",
+                    "```dark\n@{}(\"header\", ...)\n```\n\n**{} interop import.** Generates Dark bindings (`@repr(c)` structs, enums, `@import` functions, constants and macros) from the header at compile time. Use as `name :: use @{}(...)`.",
                     lang_attr(l),
                     lang_label(l),
                     lang_attr(l)

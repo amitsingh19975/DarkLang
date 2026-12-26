@@ -451,8 +451,8 @@ fn doctests_run_in_process_with_inline_assertions_setup_and_all_modifiers() {
 use std.core.base
 
 libc :: @library(\"c\")
-@extern(libc, cc = .c) exit :: fn(code: i32)
-@extern(libc, cc = .c) abort :: fn()
+@import(libc, cc = .c) exit :: fn(code: i32)
+@import(libc, cc = .c) abort :: fn()
 
 /// Adds two integers.
 ///

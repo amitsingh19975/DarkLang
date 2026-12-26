@@ -989,7 +989,7 @@ impl<'a> FnCx<'a> {
     }
 
     /// Parameter `i`'s type: a binder's, a dependent type folded with the parameters before it, or as written.
-    /// For `cc = .c` functions (`@extern(..., cc = .c)` / `@export(..., cc = .c)`), `Type::Fn` parameters
+    /// For `cc = .c` functions (`@import(..., cc = .c)` / `@export(..., cc = .c)`), `Type::Fn` parameters
     /// use an 8-byte thin C function pointer (`!llvm.ptr`) rather than a 16-byte `{ fn_ptr, env_ptr }` pair.
     pub(super) fn param_type(&self, lw: &mut Lowerer, i: usize) -> Result<Option<Ty>, String> {
         let at = self.tree.child(self.s.entities.get(self.me).node, 3);

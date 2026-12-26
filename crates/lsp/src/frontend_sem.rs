@@ -2534,11 +2534,15 @@ fn attr_arg_items(before: &str) -> Option<Vec<CompletionItem>> {
             ("cycles", CompletionItemKind::PROPERTY, "Estimated cycle count", "Fine-grained cycle estimate for tie-breaking."),
         ],
         "export" => &[
+            (".c", CompletionItemKind::PROPERTY, "C calling convention", "Short for `cc = .c`."),
+            (".naked", CompletionItemKind::PROPERTY, "Naked function", "Short for `cc = .naked`."),
             ("cc = .c", CompletionItemKind::PROPERTY, "C calling convention", "Export with the platform C ABI calling convention."),
             ("cc = .dark", CompletionItemKind::PROPERTY, "Dark calling convention", "Export with Dark's default calling convention."),
             ("cc = .naked", CompletionItemKind::PROPERTY, "Naked function (no prologue/epilogue)", "Emit no prologue or epilogue (for assembly entry points)."),
         ],
-        "extern" => &[
+        "import" => &[
+            ("naming = .snake", CompletionItemKind::PROPERTY, "snake_case symbols", "A function with no `name` imports its name in snake_case: `fdRead` is `fd_read`."),
+            (".c", CompletionItemKind::PROPERTY, "C calling convention", "Short for `cc = .c`."),
             ("cc = .c", CompletionItemKind::PROPERTY, "C calling convention", "Call using the platform C ABI calling convention."),
             ("cc = .dark", CompletionItemKind::PROPERTY, "Dark calling convention", "Call using Dark's default calling convention."),
         ],

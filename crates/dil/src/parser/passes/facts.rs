@@ -195,7 +195,7 @@ impl Pass for ExportFactsPass {
                 hinted += 1;
             }
             // Propagate verified/declared `@semantics(no_unwind)` and `@semantics(no_alloc)` to LLVM
-            // (`nounwind` on `@extern` and bodies; `nofree` on functions that free nothing).
+            // (`nounwind` on `@import` and bodies; `nofree` on functions that free nothing).
             if sym.is_valid() && !has_attr(ed.module(), ctx, f, "naked") {
                 if !may_unwind.contains(&sym) && !has_attr(ed.module(), ctx, f, "nounwind") {
                     ed.set_attr(ctx, f, "nounwind", unit);

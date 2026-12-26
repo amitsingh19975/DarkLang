@@ -17,7 +17,7 @@ use dark_lang_diagnostics::code_registry::DiagnosticCodeRegistry;
 use dark_lang_diagnostics::consumer::Consumer;
 use dark_lang_diagnostics::diag_msg;
 use dark_lang_diagnostics::emitter::Emitter;
-use dark_lang_diagnostics::errors::diganostic_error::{DuplicateName, ImportOption, UnknownModule};
+use dark_lang_diagnostics::errors::diganostic_error::{DuplicateName, ImportOption, LinkBlock, UnknownModule};
 use smallvec::SmallVec;
 
 use super::scope::{Scope, suggest};
@@ -292,6 +292,10 @@ impl Declarer<'_> {
         let t = self.tree;
         match t.kind(n) {
             K::Discard => self.item(t.child(n, 0), make),
+            // `@import(lib) { ... }`, `@export(cc = .c) { ... }`: its declarations are as written outside it
+            K::Attributed if t.kind(t.child(n, 1)) == K::Block && self.link_word(t.child(n, 0)).is_some() => {
+                self.link_block(n, make);
+            }
             // `#[test] { ... }`: its declarations are the file's, kept to the file
             K::Attributed if t.kind(t.child(n, 1)) == K::Block => {
                 let outer = std::mem::replace(&mut self.in_test_block, true);
@@ -326,6 +330,13 @@ impl Declarer<'_> {
                     } else {
                         raw_m
                     };
+                    if self.tree.kind(m) == K::Attributed
+                        && self.tree.kind(self.tree.child(m, 1)) == K::Block
+                        && self.link_word(self.tree.child(m, 0)).is_some()
+                    {
+                        self.link_error(m, "`@import` and `@export` blocks are written among a module's declarations", "write the attribute on each function of the `extend`");
+                        continue;
+                    }
                     if !((self.tree.kind(m) == K::Const && self.tree.kind(self.tree.child(m, 3)) != K::Rewrite)
                         || (self.tree.kind(m) == K::Var
                             && self.tree.kind(self.tree.child(m, 2)) != K::None
@@ -348,7 +359,7 @@ impl Declarer<'_> {
                         visibility: self.visibility(attrs),
                         owner: Some(ext),
                     });
-                    self.computed_arguments(m, id, make);
+                    self.computed_arguments(m, make);
                     if let Some(path) = self.tree.compiler_binding(self.tokens, attrs, self.common.compiler) {
                         self.bindings.push((path, id));
                     }
@@ -405,6 +416,72 @@ impl Declarer<'_> {
         }
     }
 
+    /// `@import` or `@export`, when the attributes `attrs` have one: that of a block of declarations.
+    fn link_word(&self, attrs: NodeId) -> Option<&'static str> {
+        let t = self.tree;
+        t.nodes(attrs).filter(|&a| t.kind(a) == K::Attr).find_map(|a| {
+            let name = t.child(a, 0);
+            if self.is_id(name, self.common.import) {
+                Some("@import")
+            } else if self.is_id(name, self.common.export) {
+                Some("@export")
+            } else {
+                None
+            }
+        })
+    }
+
+    fn link_error(&self, at: NodeId, why: &str, help: &str) {
+        let span = self.tree.span(at).start_index();
+        let _ = self.emitter.error(span, LinkBlock::diag(why)).help(diag_msg!(val(help))).emit();
+    }
+
+    /// An `@import` or `@export` block: its attribute takes what every declaration in it shares, and it holds functions.
+    fn link_block(&mut self, n: NodeId, make: &mut impl FnMut(Entity) -> EntityId) {
+        let t = self.tree;
+        let (attrs, block) = (t.child(n, 0), t.child(n, 1));
+        let word = self.link_word(attrs).expect("a link block");
+        let extern_ = word == "@import";
+        let mut written = t.nodes(attrs);
+        let attr = written.next().expect("its attribute");
+        if t.kind(attr) != K::Attr || written.next().is_some() {
+            self.link_error(attrs, "a block takes one attribute, `@import` or `@export`", "write the others on each function in it");
+            return;
+        }
+        for (i, arg) in t.nodes(attr).skip(1).enumerate() {
+            // `cc = .c`, or `.c` alone
+            let cc = t.kind(arg) == K::ImplicitMember || (t.kind(arg) == K::NamedArg && self.is_id(t.child(arg, 0), self.common.cc));
+            let library = extern_ && i == 0 && t.kind(arg) == K::Name;
+            let naming = extern_ && t.kind(arg) == K::NamedArg && self.is_id(t.child(arg, 0), self.common.naming);
+            if !cc && !library && !naming {
+                if extern_ {
+                    self.link_error(arg, "an `@import` block takes a library, a convention and `naming`", "a symbol's `name` is written on its function: `@import(name = \"free\")`");
+                } else {
+                    self.link_error(arg, "an `@export` block takes only a convention", "a symbol's name is written on its function: `@export(\"my_add\")`");
+                }
+            }
+        }
+        if extern_ && t.nodes(attr).nth(1).is_none() {
+            self.link_error(attr, "an `@import` block takes a library or a convention", "write `@import(libc, .c) { ... }`");
+        }
+        self.computed_values(&[attr], make);
+        let mut items: SmallVec<[NodeId; 16]> = SmallVec::new();
+        t.each_block_item(block, &mut |item| items.push(item));
+        for &item in &items {
+            let is_fn = t.kind(item) == K::Const && t.kind(t.child(item, 3)) == K::Fn;
+            if !is_fn {
+                self.link_error(item, &format!("only functions are written in an `{word}` block"), "move this out of the block");
+                continue;
+            }
+            if self.link_word(t.child(item, 0)).is_some_and(|w| w != word) {
+                self.link_error(t.child(item, 0), "a function is imported or exported, not both", "move it out of the block");
+            }
+        }
+        for item in t.nodes(block) {
+            self.item(item, make);
+        }
+    }
+
     /// A `Const` or `Var` declaration: its entity, and its name in the scope (a path names none).
     fn named(&mut self, n: NodeId, kind: EntityKind, make: &mut impl FnMut(Entity) -> EntityId) {
         let name_node = self.tree.child(n, 1);
@@ -422,7 +499,7 @@ impl Declarer<'_> {
             visibility,
             owner: None,
         });
-        self.computed_arguments(n, id, make);
+        self.computed_arguments(n, make);
         if let Some((name, at)) = name {
             self.bind(name, at, id, kind);
         }
@@ -449,7 +526,7 @@ impl Declarer<'_> {
 
     /// The arguments of the declaration `n`'s attributes (and of its value when that is a directive, `@library(...)`) that
     /// are computed: an entity each, run at compile time when what reads it needs it (section 3).
-    fn computed_arguments(&mut self, n: NodeId, owner: EntityId, make: &mut impl FnMut(Entity) -> EntityId) {
+    fn computed_arguments(&mut self, n: NodeId, make: &mut impl FnMut(Entity) -> EntityId) {
         let t = self.tree;
         let mut attrs: SmallVec<[NodeId; 4]> = SmallVec::new();
         let decl_attrs = t.child(n, 0);
@@ -462,7 +539,12 @@ impl Declarer<'_> {
                 attrs.extend(t.nodes(value).flat_map(|a| t.nodes(a)).filter(|&a| t.kind(a) == K::Attr));
             }
         }
-        for attr in attrs {
+        self.computed_values(&attrs, make);
+    }
+
+    fn computed_values(&mut self, attrs: &[NodeId], make: &mut impl FnMut(Entity) -> EntityId) {
+        let t = self.tree;
+        for &attr in attrs {
             let aname = t.child(attr, 0);
             if self.is_id(aname, self.common.repr)
                 || self.is_id(aname, self.common.inline)
@@ -474,9 +556,8 @@ impl Declarer<'_> {
             for arg in t.nodes(attr).skip(1).collect::<SmallVec<[NodeId; 4]>>() {
                 let value = if t.kind(arg) == K::NamedArg { t.child(arg, 1) } else { arg };
                 if computed(t, value) {
-                    // no owner: `owner` is an extension's (its header and its `Self`), and the declaration it is written on
-                    // waits on this value
-                    let _ = owner;
+                    // no owner: an entity's owner is an extension (its header and its `Self`), and the declaration this
+                    // is written on waits on this value
                     make(Entity {
                         kind: EntityKind::Comptime,
                         name: None,

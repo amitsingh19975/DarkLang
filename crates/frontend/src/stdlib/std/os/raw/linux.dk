@@ -9,34 +9,33 @@ libc :: @library("c")
 
 // MARK: Linux / Android Syscall & Errno Stubs
 
-/// Opens NUL-terminated [`path`] with [`flags`] and creation [`mode`].
-///
-/// > [!SAFETY]
-/// > [`path`] must point to a valid NUL-terminated byte string.
-@unsafe
-@noexit
-@resource(release = "close")
-@extern(libc, name = "open", cc = .c)
-open :: fn(path: Ptr(u8), flags: i32, mode: u32) -> i32
+@import(libc, .c) {
+    /// Opens NUL-terminated [`path`] with [`flags`] and creation [`mode`].
+    ///
+    /// > [!SAFETY]
+    /// > [`path`] must point to a valid NUL-terminated byte string.
+    @unsafe
+    @noexit
+    @resource(release = "close")
+    open :: fn(path: Ptr(u8), flags: i32, mode: u32) -> i32
 
-/// Opens NUL-terminated [`path`] relative to directory descriptor [`dirfd`] with [`flags`] and [`mode`].
-///
-/// > [!SAFETY]
-/// > [`path`] must point to a valid NUL-terminated byte string.
-@unsafe
-@noexit
-@resource(release = "close")
-@extern(libc, name = "openat", cc = .c)
-openat :: fn(dirfd: i32, path: Ptr(u8), flags: i32, mode: u32) -> i32
+    /// Opens NUL-terminated [`path`] relative to directory descriptor [`dirfd`] with [`flags`] and [`mode`].
+    ///
+    /// > [!SAFETY]
+    /// > [`path`] must point to a valid NUL-terminated byte string.
+    @unsafe
+    @noexit
+    @resource(release = "close")
+    openat :: fn(dirfd: i32, path: Ptr(u8), flags: i32, mode: u32) -> i32
 
-/// Performs file descriptor control command [`cmd`] with integer argument [`arg`] on [`fd`].
-///
-/// > [!SAFETY]
-/// > [`cmd`] and [`arg`] must form a valid `fcntl` request for [`fd`].
-@unsafe
-@noexit
-@extern(libc, name = "fcntl", cc = .c)
-fcntl :: fn(fd: i32, cmd: i32, arg: isize) -> i32
+    /// Performs file descriptor control command [`cmd`] with integer argument [`arg`] on [`fd`].
+    ///
+    /// > [!SAFETY]
+    /// > [`cmd`] and [`arg`] must form a valid `fcntl` request for [`fd`].
+    @unsafe
+    @noexit
+    fcntl :: fn(fd: i32, cmd: i32, arg: isize) -> i32
+}
 
 /// Terminal window size ioctl request (`TIOCGWINSZ`).
 TIOCGWINSZ :: 0x5413usize
@@ -54,7 +53,7 @@ using #if target().os == .android {
     /// > The returned pointer is thread-local and must not be shared across threads.
     @unsafe
     @noexit
-    @extern(libc, name = "__errno", cc = .c)
+    @import(libc, .c, name = "__errno")
     errnoPtr :: fn() -> Ptr(i32)
 } else {
     /// Returns a pointer to the calling thread's `errno` storage (`__errno_location`).
@@ -63,7 +62,7 @@ using #if target().os == .android {
     /// > The returned pointer is thread-local and must not be shared across threads.
     @unsafe
     @noexit
-    @extern(libc, name = "__errno_location", cc = .c)
+    @import(libc, .c, name = "__errno_location")
     errnoPtr :: fn() -> Ptr(i32)
 }
 
@@ -103,7 +102,7 @@ SYS_FUTEX :: #if target().arch == .x86_64 {
 /// > [`uaddr`] must point to a valid, 4-byte-aligned 32-bit word; [`timeout`] must be null or point to a valid `TimeSpec`.
 @unsafe
 @noexit
-@extern(libc, name = "syscall", cc = .c)
+@import(libc, .c, name = "syscall")
 futexSyscall :: fn(
     num: isize,
     uaddr: Ptr(u32),
@@ -299,46 +298,47 @@ using #if target().arch == .x86_64 {
     }
 }
 
-/// Creates a new `epoll` instance with [`flags`] (`epoll_create1`).
-///
-/// > [!SAFETY]
-/// > Caller must close the returned descriptor when no longer needed.
-@unsafe
-@noexit
-@resource(release = "close")
-@extern(libc, name = "epoll_create1", cc = .c)
-epollCreate1 :: fn(flags: i32) -> i32
+@import(libc, .c) {
+    /// Creates a new `epoll` instance with [`flags`] (`epoll_create1`).
+    ///
+    /// > [!SAFETY]
+    /// > Caller must close the returned descriptor when no longer needed.
+    @unsafe
+    @noexit
+    @resource(release = "close")
+    @import(name = "epoll_create1")
+    epollCreate1 :: fn(flags: i32) -> i32
 
-/// Controls descriptor [`fd`] on `epoll` instance [`epfd`] (`epoll_ctl`).
-///
-/// [`event`] is passed as a raw `usize` address (`0usize` for `NULL` on `EPOLL_CTL_DEL`).
-///
-/// > [!SAFETY]
-/// > Any non-zero [`event`] address must point to a valid [`EpollEvent`].
-@unsafe
-@noexit
-@extern(libc, name = "epoll_ctl", cc = .c)
-epollCtl :: fn(epfd: i32, op: i32, fd: i32, event: usize) -> i32
+    /// Controls descriptor [`fd`] on `epoll` instance [`epfd`] (`epoll_ctl`).
+    ///
+    /// [`event`] is passed as a raw `usize` address (`0usize` for `NULL` on `EPOLL_CTL_DEL`).
+    ///
+    /// > [!SAFETY]
+    /// > Any non-zero [`event`] address must point to a valid [`EpollEvent`].
+    @unsafe
+    @noexit
+    @import(name = "epoll_ctl")
+    epollCtl :: fn(epfd: i32, op: i32, fd: i32, event: usize) -> i32
 
-/// Waits for events on `epoll` instance [`epfd`] (`epoll_wait`).
-///
-/// > [!SAFETY]
-/// > [`events`] must point to writable storage for at least [`maxevents`] [`EpollEvent`] entries.
-@unsafe
-@noexit
-@extern(libc, name = "epoll_wait", cc = .c)
-epollWait :: fn(epfd: i32, events: Ptr(EpollEvent), maxevents: i32, timeoutMs: i32) -> i32
+    /// Waits for events on `epoll` instance [`epfd`] (`epoll_wait`).
+    ///
+    /// > [!SAFETY]
+    /// > [`events`] must point to writable storage for at least [`maxevents`] [`EpollEvent`] entries.
+    @unsafe
+    @noexit
+    @import(name = "epoll_wait")
+    epollWait :: fn(epfd: i32, events: Ptr(EpollEvent), maxevents: i32, timeoutMs: i32) -> i32
 
-/// Fills [`buf`] with up to [`buflen`] cryptographically secure random bytes (`getrandom`).
-///
-/// Returns bytes written on success, or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`buf`] must be valid for writes of at least [`buflen`] bytes.
-@unsafe
-@noexit
-@extern(libc, name = "getrandom", cc = .c)
-getrandom :: fn(buf: Ptr(u8), buflen: usize, flags: u32) -> isize
+    /// Fills [`buf`] with up to [`buflen`] cryptographically secure random bytes (`getrandom`).
+    ///
+    /// Returns bytes written on success, or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`buf`] must be valid for writes of at least [`buflen`] bytes.
+    @unsafe
+    @noexit
+    getrandom :: fn(buf: Ptr(u8), buflen: usize, flags: u32) -> isize
+}
 
 /// `mmap` flag: anonymous memory not backed by a file (`MAP_ANONYMOUS` on Linux/Android).
 MAP_ANON :: 0x0020i32

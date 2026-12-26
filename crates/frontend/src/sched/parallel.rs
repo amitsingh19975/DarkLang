@@ -273,7 +273,7 @@ impl ParallelDriver for Session {
                 EntityKind::Extension => 1,
                 _ => 2,
             },
-            // Tier 0: non-body no-ops (`Struct`/`Enum`/`Const`/`Trait`, plus `@extern`/body-less functions).
+            // Tier 0: non-body no-ops (`Struct`/`Enum`/`Const`/`Trait`, plus `@import`/body-less functions).
             // Tier 1: real function bodies (first scout settles `trusted_declared` and warms `core`/`std` headers).
             // Tier 2: extensions (trait conformance checks, which don't need `trusted_declared`).
             AnyTask::Check(t) => {

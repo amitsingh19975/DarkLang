@@ -439,11 +439,11 @@ pub fn fold_report<'e>(
             emitter.error(at, ExternBody::diag(name)),
             at,
             len,
-            diag_msg!(code("@extern") " function " found(name) " cannot have a body"),
+            diag_msg!(code("@import") " function " found(name) " cannot have a body"),
         )
         .help(diag_msg!(
             "remove the body; the declaration describes the foreign signature: "
-            code(format!("@extern(libc, cc = .c) {name} :: fn(...) -> R"))
+            code(format!("@import(libc, cc = .c) {name} :: fn(...) -> R"))
         )),
         FoldProblem::ExternLibrary(name) => with_primary_label(
             emitter.error(at, ExternLibrary::diag(name)),
@@ -452,14 +452,14 @@ pub fn fold_report<'e>(
             diag_msg!(found(name) " is not declared with " code("@library")),
         )
         .help(diag_msg!(
-            "declare a library once and pass it to " code("@extern") ": "
-            code("libc :: @library(\"c\")") ", then " code("@extern(libc)")
+            "declare a library once and pass it to " code("@import") ": "
+            code("libc :: @library(\"c\")") ", then " code("@import(libc)")
         )),
         FoldProblem::ExternArguments(what, help) => with_primary_label(
             emitter.error(at, ExternArguments::diag(what)),
             at,
             len,
-            diag_msg!("invalid " code("@extern") " argument"),
+            diag_msg!("invalid " code("@import") " argument"),
         )
         .help(rich_text(help)),
         FoldProblem::EnumValueNeeded(variant) => with_primary_label(

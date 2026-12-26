@@ -52,7 +52,7 @@ thread, or across a suspension outside a structured scope.
 A function with a body needs no annotation. The IR pass computes which parameters' loans (the hidden context among them) reach
 the result and the `inout` parameters, and callers use that summary. A result may borrow from several parameters.
 
-`@borrows` is needed only where there is no body to read: `@extern` and `@compiler` declarations, trait method requirements,
+`@borrows` is needed only where there is no body to read: `@import` and `@compiler` declarations, trait method requirements,
 `fn` types, and a recursion the fixpoint can't settle. Absent there, a result borrows from `self`, else from every borrowed
 parameter. Written on a function with a body, it is a limit: borrowing more than it names is an error.
 
@@ -286,7 +286,7 @@ the kinds join into the IR attribute `semantics = "check,allocates"`.
 | `invalidates_views` | on a call that conflicts with a live borrow the error reads "cannot call `push` on `a` because it may reallocate, and `a` is borrowed" |
 | `pre cond`, `post cond` | clauses between the signature and the body: what the caller owes and what the function owes (`post` names the value `result`). With a body, any `bool` expression, asserted with safety checks on and `llvm.intr.assume` without. Comparisons with constants joined by `&&` (`n > 0 && n <= 100`) also become `{lo, hi}` in `arg_attrs` / `res_attrs` through `semantics-facts` (`pre` ranges only without safety checks, so the optimizer cannot remove their own check). A declaration with no body (a trait requirement, `@compiler`, extern) takes only such ranges; a trait method's are inherited by position |
 | `assume(cond)` (a macro in `std.core.assert`) | for a block: any expression, `assume(i < n && n % 8 == 0)`. With safety checks it is an `assert`; without, `llvm.intr.assume` (undefined behaviour if false), `a && b` split into two facts so `vrp` can use each. Test `assume_is_an_assert_with_safety_checks_and_a_fact_without` |
-| `no_unwind`, `no_alloc` | `verify-effects` (E364, E365) holds the body to it: no `cf.assert` / `cf.panic` / division / indirect call (resp. `memref.alloc` / `realloc` / indirect call), and only calls to functions that cannot (resp. do not allocate). A function with no body (`@extern`) is taken to unwind and to allocate unless tagged; `allocates` says the second outright, and a tag on it is trusted by callers |
+| `no_unwind`, `no_alloc` | `verify-effects` (E364, E365) holds the body to it: no `cf.assert` / `cf.panic` / division / indirect call (resp. `memref.alloc` / `realloc` / indirect call), and only calls to functions that cannot (resp. do not allocate). A function with no body (`@import`) is taken to unwind and to allocate unless tagged; `allocates` says the second outright, and a tag on it is trusted by callers |
 | `@contract(no_resize(a)) unsafe { ... }` | the same promise for one block and one local: a write to `a` from inside the block is a shared access, so views of `a` survive it. The attribute goes before `unsafe { }` (the `Unsafe` node is `(Attrs, Block)`; the checker skips the attributes). The front end lists the blocks of a function as the IR attribute `no_resize_in = "a:source:first:last;.."` and the ownership pass matches an access by the local's name and the op's source tokens. Test `a_block_that_promises_no_resize_keeps_the_views_of_that_local`, `examples/loans/views.dk` (`blockKept`) |
 | `@contract(no_resize(a))` | on an `@unsafe` function: it never moves or frees the storage of parameter `a`, so a view of that argument survives the call. It is `@loans(keep)` for one parameter. Test `a_call_that_does_not_resize_an_argument_keeps_the_views_of_it` |
 
@@ -334,7 +334,7 @@ code, mainly where there is no body to read.
 | `pure_read` | reads only | never conflicts with a read-only view; calls may be merged and hoisted |
 
 Where the body is visible the compiler computes the same fact and a mismatch with the tag is an error, so a tag is a
-checked claim. A tag with no body (`@extern`, trait requirement) is trusted, like `@borrows`. Both attributes are meant
+checked claim. A tag with no body (`@import`, trait requirement) is trusted, like `@borrows`. Both attributes are meant
 for the stdlib first.
 
 Why `writeUnderView` (write `a[0]`, then read an earlier `a.asSlice()`) is refused today: a read-only view promises
@@ -376,7 +376,7 @@ A fact is killed when anything it depends on may change: a write to the length o
 ### Rules for every tag
 
 - A tag on a function with a visible body is **checked**: the compiler computes the fact from the body and a mismatch is an
-  error. A tag on a declaration with no body (`@extern`, trait requirement) is trusted, like `@borrows`.
+  error. A tag on a declaration with no body (`@import`, trait requirement) is trusted, like `@borrows`.
 - A tag only ever adds information the optimizer or checker may use. It never makes a program that was refused legal; that is
   `@contract`'s job, and it needs `unsafe`.
 - Tags are written by the stdlib first. User code may write them once the checked form is reliable.

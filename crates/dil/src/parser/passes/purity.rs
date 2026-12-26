@@ -12,7 +12,7 @@
 //! acyclic CFG / bounded `affine.for` or positive-constant-step `scf.for`, non-recursive) are
 //! automatically inferred pure via a bottom-up fixed point in [`pure_functions`], so callers and
 //! optimizers (`purity`, `licm`, `gvn`, `hl-egraph`, `export-facts`) get purity without noise on
-//! trivial helpers. Explicit `pure` is required for declarations (`@extern`), complex functions
+//! trivial helpers. Explicit `pure` is required for declarations (`@import`), complex functions
 //! (loops, recursion), and enforced API contracts checked by [`PurityVerifyPass`] (`verify-purity`).
 //! [`PurityPass`] (`purity`) then uses the pure set to:
 //!

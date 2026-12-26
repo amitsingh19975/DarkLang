@@ -813,7 +813,7 @@ unsafe extern "C" fn stub_entry(
 struct Inner {
     /// The programs' heap (`malloc`/`free`...): every block they allocate is known; what is left at the end is reported.
     heap: Arc<heap::Heap>,
-    /// Live `@resource(...)` OS/C handles acquired through `@extern` functions.
+    /// Live `@resource(...)` OS/C handles acquired through `@import` functions.
     resources: resources::ResourceTable,
     /// Print the memory report when the last handle of the VM goes (see [`Vm::set_leak_report`]).
     leak_report: std::sync::atomic::AtomicBool,

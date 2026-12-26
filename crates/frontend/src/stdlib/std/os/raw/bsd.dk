@@ -9,34 +9,33 @@ libc :: @library("c")
 
 // MARK: BSD Syscall & Errno Stubs
 
-/// Opens NUL-terminated [`path`] with [`flags`] and creation [`mode`].
-///
-/// > [!SAFETY]
-/// > [`path`] must point to a valid NUL-terminated byte string.
-@unsafe
-@noexit
-@resource(release = "close")
-@extern(libc, name = "open", cc = .c)
-open :: fn(path: Ptr(u8), flags: i32, mode: u32) -> i32
+@import(libc, .c) {
+    /// Opens NUL-terminated [`path`] with [`flags`] and creation [`mode`].
+    ///
+    /// > [!SAFETY]
+    /// > [`path`] must point to a valid NUL-terminated byte string.
+    @unsafe
+    @noexit
+    @resource(release = "close")
+    open :: fn(path: Ptr(u8), flags: i32, mode: u32) -> i32
 
-/// Opens NUL-terminated [`path`] relative to directory descriptor [`dirfd`] with [`flags`] and [`mode`].
-///
-/// > [!SAFETY]
-/// > [`path`] must point to a valid NUL-terminated byte string.
-@unsafe
-@noexit
-@resource(release = "close")
-@extern(libc, name = "openat", cc = .c)
-openat :: fn(dirfd: i32, path: Ptr(u8), flags: i32, mode: u32) -> i32
+    /// Opens NUL-terminated [`path`] relative to directory descriptor [`dirfd`] with [`flags`] and [`mode`].
+    ///
+    /// > [!SAFETY]
+    /// > [`path`] must point to a valid NUL-terminated byte string.
+    @unsafe
+    @noexit
+    @resource(release = "close")
+    openat :: fn(dirfd: i32, path: Ptr(u8), flags: i32, mode: u32) -> i32
 
-/// Performs file descriptor control command [`cmd`] with integer argument [`arg`] on [`fd`].
-///
-/// > [!SAFETY]
-/// > [`cmd`] and [`arg`] must form a valid `fcntl` request for [`fd`].
-@unsafe
-@noexit
-@extern(libc, name = "fcntl", cc = .c)
-fcntl :: fn(fd: i32, cmd: i32, arg: isize) -> i32
+    /// Performs file descriptor control command [`cmd`] with integer argument [`arg`] on [`fd`].
+    ///
+    /// > [!SAFETY]
+    /// > [`cmd`] and [`arg`] must form a valid `fcntl` request for [`fd`].
+    @unsafe
+    @noexit
+    fcntl :: fn(fd: i32, cmd: i32, arg: isize) -> i32
+}
 
 using #if target().os == .netbsd || target().os == .openbsd {
     /// Returns a pointer to the calling thread's `errno` storage (`__errno`).
@@ -45,7 +44,7 @@ using #if target().os == .netbsd || target().os == .openbsd {
     /// > The returned pointer is thread-local and must not be shared across threads.
     @unsafe
     @noexit
-    @extern(libc, name = "__errno", cc = .c)
+    @import(libc, .c, name = "__errno")
     errnoPtr :: fn() -> Ptr(i32)
 } else {
     /// Returns a pointer to the calling thread's `errno` storage (`__error`).
@@ -54,7 +53,7 @@ using #if target().os == .netbsd || target().os == .openbsd {
     /// > The returned pointer is thread-local and must not be shared across threads.
     @unsafe
     @noexit
-    @extern(libc, name = "__error", cc = .c)
+    @import(libc, .c, name = "__error")
     errnoPtr :: fn() -> Ptr(i32)
 }
 
@@ -255,43 +254,43 @@ Kevent :: struct {
     udata: usize,
 }
 
-/// Creates a new kernel event queue (`kqueue`).
-///
-/// > [!SAFETY]
-/// > Caller must close the returned descriptor when no longer needed.
-@unsafe
-@noexit
-@resource(release = "close")
-@extern(libc, name = "kqueue", cc = .c)
-kqueue :: fn() -> i32
+@import(libc, .c) {
+    /// Creates a new kernel event queue (`kqueue`).
+    ///
+    /// > [!SAFETY]
+    /// > Caller must close the returned descriptor when no longer needed.
+    @unsafe
+    @noexit
+    @resource(release = "close")
+    kqueue :: fn() -> i32
 
-/// Registers changes and/or waits for events on `kqueue` [`kq`] (`kevent`).
-///
-/// Nullable pointer arguments (`changelist`, `eventlist`, `timeout`) are passed as raw `usize`
-/// addresses (`0usize` for `NULL`).
-///
-/// > [!SAFETY]
-/// > Any non-zero pointer address must point to valid memory for the requested count/struct.
-@unsafe
-@noexit
-@extern(libc, name = "kevent", cc = .c)
-kevent :: fn(
-    kq: i32,
-    changelist: usize,
-    nchanges: i32,
-    eventlist: usize,
-    nevents: i32,
-    timeout: usize,
-) -> i32
+    /// Registers changes and/or waits for events on `kqueue` [`kq`] (`kevent`).
+    ///
+    /// Nullable pointer arguments (`changelist`, `eventlist`, `timeout`) are passed as raw `usize`
+    /// addresses (`0usize` for `NULL`).
+    ///
+    /// > [!SAFETY]
+    /// > Any non-zero pointer address must point to valid memory for the requested count/struct.
+    @unsafe
+    @noexit
+    kevent :: fn(
+        kq: i32,
+        changelist: usize,
+        nchanges: i32,
+        eventlist: usize,
+        nevents: i32,
+        timeout: usize,
+    ) -> i32
 
-/// Fills [`buf`] with [`nbytes`] cryptographically secure random bytes (`arc4random_buf`).
-///
-/// > [!SAFETY]
-/// > [`buf`] must be valid for writes of at least [`nbytes`] bytes.
-@unsafe
-@noexit
-@extern(libc, name = "arc4random_buf", cc = .c)
-arc4randomBuf :: fn(buf: Ptr(u8), nbytes: usize)
+    /// Fills [`buf`] with [`nbytes`] cryptographically secure random bytes (`arc4random_buf`).
+    ///
+    /// > [!SAFETY]
+    /// > [`buf`] must be valid for writes of at least [`nbytes`] bytes.
+    @unsafe
+    @noexit
+    @import(name = "arc4random_buf")
+    arc4randomBuf :: fn(buf: Ptr(u8), nbytes: usize)
+}
 
 /// `mmap` flag: anonymous memory not backed by a file (`MAP_ANON` on BSD).
 MAP_ANON :: 0x1000i32

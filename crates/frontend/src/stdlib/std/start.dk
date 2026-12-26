@@ -35,7 +35,7 @@ libc :: @library("c")
 @private(file)
 @unsafe
 @noexit
-@extern(libc, name = "getenv", cc = .c)
+@import(libc, .c)
 getenv :: fn(name: Ptr(u8)) -> Ptr(u8)
 
 /// A pointer from the number the C side passed.

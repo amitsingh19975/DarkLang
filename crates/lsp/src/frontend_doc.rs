@@ -1733,7 +1733,7 @@ pub(crate) const BUILTIN_DK_ATTRS: &[(&str, &str, &str)] = &[
     (
         "pure",
         "Mark function or operator as pure (`pure` in IR)",
-        "```dark\n@pure f :: fn(x: i64) -> i64 = x * 2\n@pure + :: fn.op(a: Vec2, b: Vec2) -> Vec2 = ...\n@pure @extern(libm, cc = .c) sqrt :: fn(x: f64) -> f64\n```\n\nPromises the function, operator, or `@extern` declaration has no observable external side effects. Verified on bodies, enables CSE/LICM/comptime caching, and implies `@noexit`.",
+        "```dark\n@pure f :: fn(x: i64) -> i64 = x * 2\n@pure + :: fn.op(a: Vec2, b: Vec2) -> Vec2 = ...\n@pure @import(libm, cc = .c) sqrt :: fn(x: f64) -> f64\n```\n\nPromises the function, operator, or `@import` declaration has no observable external side effects. Verified on bodies, enables CSE/LICM/comptime caching, and implies `@noexit`.",
     ),
     (
         "inline",
@@ -1813,17 +1813,17 @@ pub(crate) const BUILTIN_DK_ATTRS: &[(&str, &str, &str)] = &[
     (
         "export",
         "Export function symbol (`@export`, `@export(\"name\", cc = .c | .naked)`)",
-        "```dark\n@export\n@export(\"my_entry\", cc = .c)\n@export(\"__start\", cc = .naked)\n```\n\nExports a function with an unmangled symbol name and optional calling convention (`cc = .c`, `.dark`, `.naked`).",
+        "```dark\n@export\n@export(\"my_entry\", cc = .c)\n@export(\"__start\", cc = .naked)\n```\n\nExports a function with an unmangled symbol name and optional calling convention (`cc = .c`, `.dark`, `.naked`; `.c` alone is short for `cc = .c`).\n\nA block gives its `cc` to every function in it:\n\n```dark\n@export(cc = .c) {\n    add :: fn(a: i32, b: i32) -> i32 = a + b\n}\n```",
     ),
     (
-        "extern",
-        "External FFI declaration (`@extern` / `@extern(lib, cc = .c)`)",
-        "```dark\n@extern(\"puts\", cc = .c)\nputs :: fn(s: Ptr(u8)) -> i32\n```\n\nDeclares an external symbol resolved from a linked C/system library or runtime.",
+        "import",
+        "External FFI declaration (`@import` / `@import(lib, cc = .c)`)",
+        "```dark\nlibc :: @library(\"c\")\n@import(libc, cc = .c)\nputs :: fn(s: Ptr(u8)) -> i32\n```\n\nDeclares an external symbol resolved from a linked C/system library or runtime. `.c` alone is short for `cc = .c`: `@import(libc, .c)`. With `naming = .snake`, a function with no `name` imports its name in snake_case (`fdRead` is `fd_read`).\n\nA block gives its library and `cc` to every function in it:\n\n```dark\n@import(libc, cc = .c) {\n    abs :: fn(x: i32) -> i32\n    @import(name = \"free\")\n    release :: fn(p: Ptr(u8))\n}\n```",
     ),
     (
         "library",
-        "Declare an external native library for `@extern`",
-        "```dark\n@library(\"m\")\nlibm :: struct {}\n```\n\nAssociates a library handle with a native library name passed to the linker.",
+        "Declare an external native library for `@import`",
+        "```dark\nlibm :: @library(\"m\")\n```\n\nAssociates a library handle with a native library name passed to the linker.",
     ),
     (
         "contextless",

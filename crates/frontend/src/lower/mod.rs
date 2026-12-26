@@ -1039,7 +1039,7 @@ impl Lowerer {
         Self::default_context_instance(s).and_then(|i| self.names.get(&i).cloned())
     }
 
-    /// The `@extern` declaration `e` (its library known) says the same of its symbol as the session's first declaration of it.
+    /// The `@import` declaration `e` (its library known) says the same of its symbol as the session's first declaration of it.
     fn agrees(&self, s: &Session, e: EntityId) -> Result<(), String> {
         let Some(Header::Function(FnHeader { extern_: Some(ext), .. })) = s.entities.header(e) else { return Ok(()) };
         let first = *s.vm.loaded().externs.entry(ext.symbol.clone()).or_insert(e);
@@ -1281,10 +1281,10 @@ pub(super) struct Lowerer {
     pub(super) fn_sigs: FastMap<Instance, FnSigInfo>,
     /// The `@export` symbols given so far, and whose: two functions can't have one.
     pub(super) exported: FastMap<String, EntityId>,
-    /// `@extern` declarations named before their library's name was known: checked against the session's first
+    /// `@import` declarations named before their library's name was known: checked against the session's first
     /// declaration of their symbol (`agrees`) at the end.
     pub(super) unchecked: Vec<EntityId>,
-    /// The `@extern` symbols declared so far in this module, and the declaration that made each.
+    /// The `@import` symbols declared so far in this module, and the declaration that made each.
     pub(super) externs: FastMap<String, EntityId>,
     /// The string literals' bytes, each a constant global (made at the end, at the module's level), by their bytes.
     pub(super) strings: FastMap<Vec<u8>, String>,
@@ -1974,7 +1974,7 @@ impl Lowerer {
             f.declare();
             return Ok(());
         }
-        // `@extern`: a declaration the VM (or the linker) finds in the library, called by the convention it says
+        // `@import`: a declaration the VM (or the linker) finds in the library, called by the convention it says
         if let Some(ext) = &h.extern_ {
             let ids = s.stores.identifiers();
             let args: smallvec::SmallVec<[(&str, Ty); 8]> = h

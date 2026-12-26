@@ -133,7 +133,7 @@ impl Kind {
     /// [`Kind::of`] for the places that have no struct by value: a boxed entry, a call from native code, an exported function, a callback.
     pub fn of_scalar(ctx: &Context, ty: TypeId) -> Result<Kind, String> {
         match Kind::of(ctx, ty)? {
-            Kind::Struct(_) => Err("a struct by value is passed to a C function the program declares (`extern`), not through a boxed entry, a callback or native code".into()),
+            Kind::Struct(_) => Err("a struct by value is passed to a C function the program declares (`@import`), not through a boxed entry, a callback or native code".into()),
             kind => Ok(kind),
         }
     }

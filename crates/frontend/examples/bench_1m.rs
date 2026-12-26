@@ -3,7 +3,7 @@
 //! Exercises the entire supported language surface against the real `core` and `std` libraries across
 //! hundreds of cross-importing modules:
 //! - structs (plain, `using` fields, function fields, `()` fields, generic structs & default type args)
-//! - enums (unit + payload variants), unions, constants, `@library` + `@extern`
+//! - enums (unit + payload variants), unions, constants, `@library` + `@import`
 //! - `trait` sugar (required/provided methods, assoc types, refinement `trait: A, B`)
 //! - `fn.trait(r: Requires($T))` (`r.method`, `r.field`, `r.extends`, `r.require`, `r.hasDrop`)
 //! - `extend T: Tr1, Tr2` (full trait conformance, methods, static members, `inout self`, `+ :: fn.op`,
@@ -52,7 +52,7 @@ fn gen_full_syntax_file(m: usize, funcs_per_file: usize) -> String {
         writeln!(s, "use .m{}", m - 1).unwrap();
     }
 
-    // Constants, `@library`, `@extern`, structs (`using`, unit field, fn field, generics with defaults), enum, union
+    // Constants, `@library`, `@import`, structs (`using`, unit field, fn field, generics with defaults), enum, union
     writeln!(
         s,
         r#"
@@ -60,7 +60,7 @@ FLAG_{m} :: true
 LIMIT_{m} :: 12
 
 lib_{m} :: @library("c")
-@extern(lib_{m}, cc = .c)
+@import(lib_{m}, cc = .c)
 @pure
 ext_abs_{m} :: fn(x: i32) -> i32
 

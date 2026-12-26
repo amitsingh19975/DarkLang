@@ -237,7 +237,7 @@ main :: fn() {
 3
 ```
 
-A declaration with no body, such as an `@extern` one, has clauses nothing checks. Its `pre` is the caller's to prove and its
+A declaration with no body, such as an `@import` one, has clauses nothing checks. Its `pre` is the caller's to prove and its
 `post` is taken on trust. `--verify-report` prints what the proofs rely on without proving.
 
 ### Structs, arrays and slices

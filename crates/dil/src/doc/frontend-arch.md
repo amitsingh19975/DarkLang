@@ -584,7 +584,7 @@ an empty struct where a layout holds it.
 ### Compile-time arguments (built)
 
 An argument of an attribute or directive that is computed (it holds a call or an operator: `@library(findLib("ssl"))`,
-`@export(symbolFor("add"))`, `@extern(lib, name = f("x"))`) is declared as an entity of its own, kind `Comptime`, whose node is
+`@export(symbolFor("add"))`, `@import(lib, name = f("x"))`) is declared as an entity of its own, kind `Comptime`, whose node is
 the expression. Its `Header` is a function of no parameters; its `Body` is the checker's walk over the expression (the root
 settled to its default type); its `Runnable` is a `RunTask`: `lower_in` lowers it (as `comptime$<id>`) with everything it
 calls, stopping with the keys it still needs (a body, a header: the task waits on them and lowers again, which makes the same
@@ -604,7 +604,7 @@ with no entity. Each argument runs once, when something reads it.
   the `#run` waits on the entity's `Runnable` and takes `e`'s type. Lowering writes the value as constants
   (`lower/constant.rs`: integers, `bool`, floats, tuples, structs, payload-less enums, bytes as `Slice(u8)` or `str`); a
   constant read by name is written the same way (`answer :: #run f()`). A local of the function around it is E307.
-- **Pure calls are cached.** Pure = the value depends on the arguments alone: no other library's function (`@extern`), unless
+- **Pure calls are cached.** Pure = the value depends on the arguments alone: no other library's function (`@import`), unless
   it is declared `@pure` (`FnHeader.pure`, lowered with a `pure` attribute), and no mutable global is reached, through
   anything called. Constants (globals marked `constant`, string bytes) may be read. Each
   loaded function's purity is kept (`Loaded::impure`: impure symbols, to a fixed point over calls), so a declared callee

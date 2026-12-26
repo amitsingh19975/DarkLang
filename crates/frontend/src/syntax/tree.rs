@@ -337,6 +337,9 @@ pub struct Tree {
     pub ir: Vec<(NodeId, dark_lang_dil::parser::cst::Cst)>,
     /// True if the file contains any non-quoted `#run` expression (lets `DeclareTask` skip scanning the tree in O(1)).
     pub has_run: bool,
+    /// Each declaration written in an `@import(...) { }` or `@export(...) { }` block, with the block's attribute, in
+    /// node order.
+    pub block_members: Vec<(NodeId, NodeId)>,
 }
 
 /// A scope of a body: the one around it, if any, plus its per-scope local chain and 64-bit Bloom filter (16 bytes).
@@ -396,6 +399,48 @@ impl Tree {
 
     pub fn is_empty(&self) -> bool {
         self.cst.is_empty()
+    }
+
+    /// The `@import` / `@export` attribute of the block the declaration `n` is written in.
+    pub fn block_attr(&self, n: NodeId) -> Option<NodeId> {
+        let i = self.block_members.binary_search_by_key(&n.index(), |(member, _)| member.index()).ok()?;
+        Some(self.block_members[i].1)
+    }
+
+    /// Calls `f` with each item of `block` (a `;` looked through), and with those of a `#if`'s branches in it.
+    pub fn each_block_item(&self, block: NodeId, f: &mut impl FnMut(NodeId)) {
+        for mut item in self.nodes(block) {
+            while self.kind(item) == NodeKind::Discard {
+                item = self.child(item, 0);
+            }
+            if self.builtin_form(item) == Some(super::forms::BuiltinForm::CtIf) {
+                self.each_branch_item(item, f);
+            } else {
+                f(item);
+            }
+        }
+    }
+
+    fn each_branch_item(&self, n: NodeId, f: &mut impl FnMut(NodeId)) {
+        for c in self.nodes(n) {
+            match self.kind(c) {
+                NodeKind::Block => self.each_block_item(c, f),
+                _ => self.each_branch_item(c, f),
+            }
+        }
+    }
+
+    pub(crate) fn record_block_members(&mut self, blocks: &[NodeId]) {
+        let mut members = Vec::new();
+        for &block in blocks {
+            // the block's one attribute (more than one is reported where the block is declared)
+            let Some(attr) = self.nodes(self.child(block, 0)).find(|&a| self.kind(a) == NodeKind::Attr) else {
+                continue;
+            };
+            self.each_block_item(self.child(block, 1), &mut |item| members.push((item, attr)));
+        }
+        members.sort_by_key(|(member, _)| member.index());
+        self.block_members = members;
     }
 
     /// The scope a name inside a body is in.

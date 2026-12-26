@@ -27,7 +27,7 @@ pub enum EntityKind {
     /// `- :: @operator(.prefix, ...)`: an operator's declaration (section 22). An operator has one per fixity, so
     /// several share its name.
     Operator,
-    /// `libc :: @library("c")`: a library whose functions `@extern` declares (section 7).
+    /// `libc :: @library("c")`: a library whose functions `@import` declares (section 7).
     Library,
     /// An argument of an attribute or a directive that is computed (`findLib("ssl")` in `@library(...)`, section 3): its
     /// node is the expression; checked (`Body`), then run at compile time (`Runnable`), its value kept

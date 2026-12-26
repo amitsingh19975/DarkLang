@@ -26,5 +26,5 @@ main :: fn() {
 
 - Reading or writing through a pointer.
 - Pointer arithmetic that can leave the object.
-- Calling an `@unsafe` or `extern` function.
+- Calling an `@unsafe` or `@import` function.
 - Unchecked operations.

@@ -1,4 +1,4 @@
-//! Cross-platform OS / C resource tracking for `@resource(...)` `@extern` functions in the DIL VM.
+//! Cross-platform OS / C resource tracking for `@resource(...)` `@import` functions in the DIL VM.
 //!
 //! Functions marked with `@resource(release = "close")` (or `invalid = -1`, `args = [.ret, 1]`) record
 //! valid handles here when called; functions marked with `@resource(releases = 0)` untrack the handle
@@ -11,7 +11,7 @@ use parking_lot::Mutex;
 
 use crate::vm::{Value, ffi};
 
-/// Resource lifecycle metadata attached to an `@extern` declaration via `@resource(...)`.
+/// Resource lifecycle metadata attached to an `@import` declaration via `@resource(...)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResourceSpec {
     /// Acquires a resource handle (in the return value) that must be released by `release`.

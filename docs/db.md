@@ -8,7 +8,7 @@
 | :--- | :--- |
 | **macOS / iOS / Linux / Android / BSD** | System `libsqlite3` (`<sqlite3.h>`, `lib = "sqlite3"`) |
 | **Windows (10/11)** | Built-in `winsqlite3` (`<winsqlite/winsqlite3.h>`, `lib = "winsqlite3"` in `System32`) |
-| **WASM / Web** | `@extern("dark_web_sq_*", lib = "env")` host bridge (browser SQLite WASM + OPFS / IndexedDB) |
+| **WASM / Web** | `@import(name = "dark_web_sq_*", .c)` host bridge (browser SQLite WASM + OPFS / IndexedDB) |
 
 ---
 
@@ -126,8 +126,8 @@ _ := useDbWatch(&conn, tableName = "note", key = "watch-notes")
 | **macOS / iOS** | Apple Keychain Services (`Security.framework`, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`) |
 | **Windows** | Windows Credential Manager (`advapi32.dll`: `CredWriteW` / `CredReadW` / `CredDeleteW`, OS DPAPI encrypted) |
 | **Linux / BSD** | User-private (`0700`/`0600`) ChaCha20-Poly1305 AEAD vault under `$XDG_DATA_HOME/dark_secure/` keyed via HKDF-SHA256 from `/etc/machine-id` + `getuid()` |
-| **Android** | `@extern("dark_android_keystore_*", lib = "env")` JNI host bridge (Android Keystore / StrongBox) |
-| **WASM / Web** | `@extern("dark_web_secure_*", lib = "env")` JS host bridge (WebCrypto `SubtleCrypto` + IndexedDB) |
+| **Android** | `@import(name = "dark_android_keystore_*", .c)` JNI host bridge (Android Keystore / StrongBox) |
+| **WASM / Web** | `@import(name = "dark_web_secure_*", .c)` JS host bridge (WebCrypto `SubtleCrypto` + IndexedDB) |
 
 Combine `SecureStore` with `Prefs.openEncrypted` (**ChaCha20-Poly1305 AEAD** with fresh 12-byte nonces and key-bound AAD):
 

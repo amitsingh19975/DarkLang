@@ -276,7 +276,7 @@ pub enum DropAttr {
     Explicit(Option<String>),
 }
 
-/// `@resource(...)` lifecycle metadata on an `@extern` function for VM tracking, leak reporting, and panic reclamation.
+/// `@resource(...)` lifecycle metadata on an `@import` function for VM tracking, leak reporting, and panic reclamation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResourceAttr {
     Acquire {
@@ -317,9 +317,9 @@ pub struct FnHeader {
     /// `@export`, `@export("name")`, `@export("name", cc = .c)`, `@export(cc = .naked)`: the symbol its IR function has
     /// (its own name, or the one given), not a mangled one, and its calling convention.
     pub export: Option<Export>,
-        /// `@extern(lib, name = "...", cc = .c)`: a function of another library, with no body here.
+        /// `@import(lib, name = "...", cc = .c)`: a function of another library, with no body here.
     pub extern_: Option<Extern>,
-    /// `@pure`: promises no observable external side effects (verified on bodies; trusted on `@extern`).
+    /// `@pure`: promises no observable external side effects (verified on bodies; trusted on `@import`).
     /// Implies `@noexit`.
     pub pure: bool,
     /// `@noexit` (or `@pure`, which implies `@noexit`): promises not to terminate the host process (`exit`/`abort`).
@@ -328,7 +328,7 @@ pub struct FnHeader {
     pub has_contract: bool,
     /// `#[test]`: never proved, and its asserts are only checked as it runs.
     pub is_test: bool,
-    /// `@resource(release = "...", invalid = -1, args = [...])` or `@resource(releases = 0)` on `@extern` declarations.
+    /// `@resource(release = "...", invalid = -1, args = [...])` or `@resource(releases = 0)` on `@import` declarations.
     pub resource: Option<ResourceAttr>,
     /// `@unsafe`: function has safety preconditions; callers must be in an unsafe context, and the body itself is an unsafe context.
     pub is_unsafe: bool,
@@ -559,7 +559,7 @@ pub struct Export {
     pub cc: String,
 }
 
-/// A function of another library (`@extern`): which library, its symbol there, and how it is called.
+/// A function of another library (`@import`): which library, its symbol there, and how it is called.
 #[derive(Debug, Clone)]
 pub struct Extern {
     /// The library it is in; none for a symbol that whatever links or hosts the program provides.
@@ -1804,8 +1804,9 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
             },
         });
     }
-    let export = if has_attrs { export(f, e, &env, func, &params, result)? } else { None };
-    let extern_ = if has_attrs { extern_(f, e, &env, func, &params, result)? } else { None };
+    let linked = has_attrs || tree.block_attr(f.s.entities.get(e).node).is_some();
+    let export = if linked { export(f, e, &env, func, &params, result)? } else { None };
+    let extern_ = if linked { extern_(f, e, &env, func, &params, result)? } else { None };
     let pure = if has_attrs { parse_pure_attr(f, env.file, attrs) } else { false };
     let noexit = pure
         || (has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.noexit).is_some());
@@ -3021,13 +3022,9 @@ fn export(
     let tree = f.tree(env.file);
     let tokens = f.tokens(env.file);
     let attrs = tree.child(entity.node, 0);
-    let attr = tree.nodes(attrs).filter(|&a| tree.kind(a) == K::Attr).find(|&a| {
-        tree.nodes(a).next().is_some_and(|p| {
-            tree.kind(p) == K::Name
-                && tree.token(p).is_some_and(|t| tokens.get_kind(t) == Tok::Identifier && tokens.get_identifier(t) == f.s.common.export)
-        })
-    });
-    let Some(attr) = attr else { return Ok(None) };
+    let own = tree.attr_node(tokens, attrs, f.s.common.export);
+    let block = tree.block_attr(entity.node).filter(|&a| is_attr(tree, tokens, a, f.s.common.export));
+    let Some(first_written) = own.or(block) else { return Ok(None) };
     let name = entity.name.map(|n| f.text(n).to_string()).unwrap_or_default();
     let open = |t: TypeId| matches!(f.s.types.get(t), Type::Param { .. } | Type::Dependent { .. });
     let in_generic_extension = entity
@@ -3036,13 +3033,14 @@ fn export(
     let generic = in_generic_extension
         || params.iter().any(|p| p.kind != ParamKind::Run || p.bound.is_some() || p.binder.is_some() || open(p.ty))
         || result.is_some_and(open);
-    let at = tree.span(attrs).start_index();
+    let written = if tree.kind(attrs) == K::None { first_written } else { attrs };
+    let at = tree.span(written).start_index();
     if generic {
-        f.problems.push(Located { file: env.file, at, node: Some(attrs), problem: Problem::ExportGeneric(name) });
+        f.problems.push(Located { file: env.file, at, node: Some(written), problem: Problem::ExportGeneric(name) });
         return Ok(None);
     }
-    let usage = "an optional symbol name, and optional `cc = .c` / `cc = .naked`";
-    let help = |s: &str| format!("{s}: `@export(\"__start\", cc = .naked)` or `@export(cc = .c)`");
+    let usage = "an optional symbol name, and an optional `.c` / `.naked` (or `cc = ...`)";
+    let help = |s: &str| format!("{s}: `@export(\"__start\", .naked)` or `@export(.c)`");
     let fail = |f: &mut Folder<'_>, at: TokenIndex, p: Problem| {
         f.problems.push(Located { file: env.file, at, node: None, problem: p });
         Ok(None)
@@ -3050,11 +3048,15 @@ fn export(
     let mut symbol = name;
     let mut cc = "dark".to_string();
     let mut seen_name = false;
-    for (i, arg) in tree.nodes(attr).skip(1).enumerate() {
+    // the block's arguments first: the function's own add to them, and name no other convention than the block's
+    let mut block_cc = None;
+    let args = block.into_iter().chain(own).flat_map(|attr| tree.nodes(attr).skip(1).enumerate().map(move |(i, arg)| (attr, i, arg)));
+    for (attr, i, arg) in args {
         let arg_at = tree.span(arg).start_index();
-        if tree.kind(arg) == K::NamedArg {
-            let key = f.ident(env.file, tree.child(arg, 0)).0;
-            let value = tree.child(arg, 1);
+        // `.c` alone is `cc = .c`
+        let short_cc = tree.kind(arg) == K::ImplicitMember;
+        if short_cc || tree.kind(arg) == K::NamedArg {
+            let (key, value) = if short_cc { (f.s.common.cc, arg) } else { (f.ident(env.file, tree.child(arg, 0)).0, tree.child(arg, 1)) };
             if key == f.s.common.name {
                 match string_of(f, env, value)? {
                     Some(s) if !s.is_empty() => {
@@ -3065,7 +3067,15 @@ fn export(
                 }
             } else if key == f.s.common.cc {
                 match parse_cc(f, env, value, true)? {
-                    CcArg::Ok(w) => cc = w,
+                    CcArg::Ok(w) if block_cc.as_ref().is_some_and(|b| *b != w) => {
+                        return fail(f, arg_at, Problem::ExportArguments(ONE_CC, one_cc(block_cc.as_deref(), &w)));
+                    }
+                    CcArg::Ok(w) => {
+                        if block == Some(attr) {
+                            block_cc = Some(w.clone());
+                        }
+                        cc = w;
+                    }
                     CcArg::Bad(h) => return fail(f, arg_at, Problem::ExportArguments("a `CallingConvention` value", h)),
                     CcArg::Reported => return Ok(None),
                 }
@@ -3119,6 +3129,49 @@ fn library(f: &mut Folder<'_>, env: &Env, directive: NodeId) -> Result<Header, S
     }
 }
 
+/// Whether `value` is `.snake`.
+fn is_snake(f: &Folder<'_>, env: &Env, value: NodeId) -> bool {
+    let tree = f.tree(env.file);
+    let tokens = f.tokens(env.file);
+    tree.kind(value) == K::ImplicitMember
+        && tree
+            .tokens(value)
+            .find(|&t| matches!(tokens.get_kind(t), Tok::Identifier | Tok::RawIdentifier))
+            .is_some_and(|t| f.s.stores.identifiers().get(tokens.get_identifier(t)) == "snake")
+}
+
+/// `fdPwrite` as `fd_pwrite`, `getHTTPCode` as `get_http_code`: `naming = .snake`. A digit stays with the word before it.
+fn snake_case(name: &str) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    let mut out = String::with_capacity(name.len() + 4);
+    for (i, &c) in chars.iter().enumerate() {
+        if c.is_uppercase() && i > 0 {
+            let before = chars[i - 1];
+            let ends_acronym = before.is_uppercase() && chars.get(i + 1).is_some_and(|n| n.is_lowercase());
+            if before.is_lowercase() || before.is_ascii_digit() || ends_acronym {
+                out.push('_');
+            }
+        }
+        out.extend(c.to_lowercase());
+    }
+    out
+}
+
+const ONE_CC: &str = "the calling convention of its block";
+
+/// The help for a function whose `cc` is not its block's.
+fn one_cc(block: Option<&str>, own: &str) -> String {
+    let block = block.unwrap_or_default();
+    format!("the block says `cc = .{block}`, not `.{own}`: leave `cc` out, or move the function out of the block")
+}
+
+/// Whether the attribute `attr` is `@name`.
+fn is_attr(tree: &crate::syntax::Tree, tokens: &crate::syntax::Tokens, attr: NodeId, name: IdentifierId) -> bool {
+    tree.nodes(attr).next().is_some_and(|p| {
+        tree.kind(p) == K::Name && tree.token(p).is_some_and(|t| tokens.get_kind(t) == Tok::Identifier && tokens.get_identifier(t) == name)
+    })
+}
+
 /// A string literal's text.
 /// A string argument of an attribute: a literal as written, or a computed one's value once it has run at compile time
 /// (section 3: the header waits for it). None when it is neither (or what it computed is no string).
@@ -3134,7 +3187,7 @@ pub(super) fn string_of(f: &Folder<'_>, env: &Env, n: NodeId) -> Result<Option<S
 }
 
 /// Fallback calling convention names when a minimal test runs without `core`'s `@compiler(CallingConvention)` enum.
-/// `"naked"` (last) is valid only on definitions (`@export`), not `@extern`.
+/// `"naked"` (last) is valid only on definitions (`@export`), not `@import`.
 const CONVENTIONS: &[&str] = &[
     "dark", "c", "sysv", "unix64", "win64", "gnuw64", "aapcs64", "cdecl", "stdcall", "fastcall", "thiscall", "pascal", "register", "vfp", "naked",
 ];
@@ -3160,7 +3213,7 @@ fn calling_convention_enum<'a>(f: &Folder<'a>) -> Result<Option<(EntityId, &'a E
     }
 }
 
-/// Resolves `cc = ...` on `@export` (`allow_naked = true`) or `@extern` (`allow_naked = false`) against `CallingConvention`:
+/// Resolves `cc = ...` on `@export` (`allow_naked = true`) or `@import` (`allow_naked = false`) against `CallingConvention`:
 /// accepts `.c` / `.naked`, `CallingConvention.c`, compile-time constants, and computed functions returning `CallingConvention`.
 fn parse_cc(f: &mut Folder<'_>, env: &Env, value: NodeId, allow_naked: bool) -> Result<CcArg, Stop> {
     let s = f.s;
@@ -3245,7 +3298,7 @@ fn parse_cc(f: &mut Folder<'_>, env: &Env, value: NodeId, allow_naked: bool) -> 
     }
 }
 
-/// `@extern(lib, name = "...", cc = .c)` on the function `e`: its library (a `@library`), its symbol there (its own name by
+/// `@import(lib, name = "...", cc = .c)` on the function `e`: its library (a `@library`), its symbol there (its own name by
 /// default) and its calling convention (the language's own, `dark`, by default). It has no body (E301), isn't generic
 /// (E299), and names a library (E302).
 fn extern_(
@@ -3260,7 +3313,9 @@ fn extern_(
     let tree = f.tree(env.file);
     let tokens = f.tokens(env.file);
     let attrs = tree.child(entity.node, 0);
-    let Some(first) = tree.attr(tokens, attrs, f.s.common.extern_) else {
+    let block = tree.block_attr(entity.node).filter(|&a| is_attr(tree, tokens, a, f.s.common.import));
+    let own = tree.attr_node(tokens, attrs, f.s.common.import);
+    if own.or(block).is_none() {
         if tree.kind(tree.child(func, 4)) == K::None
             && let Some(binding) = tree.compiler_binding(tokens, attrs, f.s.common.compiler)
             && let Some((prefix, suffix)) = binding
@@ -3292,11 +3347,12 @@ fn extern_(
             }));
         }
         return Ok(None);
-    };
+    }
     // `@pure`: what the library's function gives depends on its arguments alone
     let pure = tree.attr(tokens, attrs, f.s.common.pure).is_some();
     let name = entity.name.map(|n| f.text(n).to_string()).unwrap_or_default();
-    let at = tree.span(attrs).start_index();
+    let written = own.filter(|_| tree.kind(attrs) != K::None).map(|_| attrs).or(block).unwrap_or(attrs);
+    let at = tree.span(written).start_index();
     let fail = |f: &mut Folder<'_>, at: TokenIndex, p: Problem| {
         f.problems.push(Located { file: env.file, at, node: None, problem: p });
         Ok(None)
@@ -3308,12 +3364,16 @@ fn extern_(
     if params.iter().any(|p| p.kind != ParamKind::Run || p.bound.is_some() || p.binder.is_some() || open(p.ty)) || result.is_some_and(open) {
         return fail(f, at, Problem::ExportGeneric(name));
     }
-    let usage = "a library if it is in one, then `name = \"...\"` and `cc = .c` as it needs them";
-    let help = |s: &str| format!("{s}: `@extern(libc, name = \"malloc\", cc = .c)`");
-    // the library: a first argument that is a name; left out, the symbol is for the linker or the host to provide
-    let lib_node = first.filter(|&a| tree.kind(a) == K::Name);
-    if lib_node.is_none() && !first.is_some_and(|a| tree.kind(a) == K::NamedArg) {
-        return fail(f, at, Problem::ExternArguments(usage, help("a library, or `name` and `cc` alone")));
+    let usage = "a library if it is in one, then `name = \"...\"` and `.c` (or `cc = ...`) as it needs them";
+    let help = |s: &str| format!("{s}: `@import(libc, .c, name = \"malloc\")`");
+    // the library: a first argument that is a name; left out, the block's, else the symbol is for the linker or the host
+    // to provide
+    let own_first = own.and_then(|a| tree.nodes(a).nth(1));
+    let own_library = own_first.filter(|&a| tree.kind(a) == K::Name);
+    let block_library = block.and_then(|a| tree.nodes(a).nth(1)).filter(|&a| tree.kind(a) == K::Name);
+    let lib_node = own_library.or(block_library);
+    if lib_node.is_none() && block.is_none() && !own_first.is_some_and(|a| matches!(tree.kind(a), K::NamedArg | K::ImplicitMember)) {
+        return fail(f, at, Problem::ExternArguments(usage, help("a library, or `name` and a convention alone")));
     }
     let library = match lib_node {
         Some(lib_node) => {
@@ -3326,35 +3386,51 @@ fn extern_(
         }
         None => None,
     };
-    let mut symbol = name.clone();
+    // the symbol written with `name`, else the declaration's name, as `naming` says to write it
+    let mut written_symbol = None;
+    let mut snake = false;
     let mut cc = "dark".to_string();
-    let attr = tree.nodes(attrs).filter(|&a| tree.kind(a) == K::Attr).find(|&a| tree.nodes(a).next().is_some_and(|p| {
-        tree.kind(p) == K::Name && tree.token(p).is_some_and(|t| tokens.get_kind(t) == Tok::Identifier && tokens.get_identifier(t) == f.s.common.extern_)
-    }));
-    if let Some(attr) = attr {
-        for arg in tree.nodes(attr).skip(1 + usize::from(library.is_some())) {
-            let arg_at = tree.span(arg).start_index();
-            if tree.kind(arg) != K::NamedArg {
-                return fail(f, arg_at, Problem::ExternArguments(usage, help("one library, then named arguments")));
+    // the block's arguments first: the function's own add to them, and name no other convention than the block's
+    let mut block_cc = None;
+    let block_args = block.into_iter().flat_map(|a| tree.nodes(a).skip(1 + usize::from(block_library.is_some())).map(|arg| (true, arg)));
+    let own_args = own.into_iter().flat_map(|a| tree.nodes(a).skip(1 + usize::from(own_library.is_some())).map(|arg| (false, arg)));
+    for (of_block, arg) in block_args.chain(own_args) {
+        let arg_at = tree.span(arg).start_index();
+        // `.c` alone is `cc = .c`
+        let short_cc = tree.kind(arg) == K::ImplicitMember;
+        if !short_cc && tree.kind(arg) != K::NamedArg {
+            return fail(f, arg_at, Problem::ExternArguments(usage, help("one library, then `.c` or named arguments")));
+        }
+        let (key, value) = if short_cc { (f.s.common.cc, arg) } else { (f.ident(env.file, tree.child(arg, 0)).0, tree.child(arg, 1)) };
+        if key == f.s.common.name {
+            match string_of(f, env, value)? {
+                Some(s) if !s.is_empty() => written_symbol = Some(s),
+                _ => return fail(f, arg_at, Problem::ExternArguments(usage, help("the symbol is a string"))),
             }
-            let key = f.ident(env.file, tree.child(arg, 0)).0;
-            let value = tree.child(arg, 1);
-            if key == f.s.common.name {
-                match string_of(f, env, value)? {
-                    Some(s) if !s.is_empty() => symbol = s,
-                    _ => return fail(f, arg_at, Problem::ExternArguments(usage, help("the symbol is a string"))),
-                }
-            } else if key == f.s.common.cc {
-                match parse_cc(f, env, value, false)? {
-                    CcArg::Ok(w) => cc = w,
-                    CcArg::Bad(help) => return fail(f, arg_at, Problem::ExternArguments("a known calling convention", help)),
-                    CcArg::Reported => return Ok(None),
-                }
-            } else {
-                return fail(f, arg_at, Problem::ExternArguments(usage, help("its named arguments are `name` and `cc`")));
+        } else if key == f.s.common.naming {
+            if !is_snake(f, env, value) {
+                return fail(f, arg_at, Problem::ExternArguments("`naming = .snake`", help("`.snake` is the one naming")));
             }
+            snake = true;
+        } else if key == f.s.common.cc {
+            match parse_cc(f, env, value, false)? {
+                CcArg::Ok(w) if block_cc.as_ref().is_some_and(|b| *b != w) => {
+                    return fail(f, arg_at, Problem::ExternArguments(ONE_CC, one_cc(block_cc.as_deref(), &w)));
+                }
+                CcArg::Ok(w) => {
+                    if of_block {
+                        block_cc = Some(w.clone());
+                    }
+                    cc = w;
+                }
+                CcArg::Bad(help) => return fail(f, arg_at, Problem::ExternArguments("a known calling convention", help)),
+                CcArg::Reported => return Ok(None),
+            }
+        } else {
+            return fail(f, arg_at, Problem::ExternArguments(usage, help("its named arguments are `name`, `cc` and `naming`")));
         }
     }
+    let symbol = written_symbol.unwrap_or_else(|| if snake { snake_case(&name) } else { name });
     Ok(Some(Extern { library, symbol, cc, pure }))
 }
 

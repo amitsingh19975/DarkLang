@@ -5,7 +5,7 @@
 //! * **`no_alloc`**: the body has no `memref.alloc` / `memref.realloc`, no indirect or `dyn` call, and calls only functions that do not allocate.
 //!
 //! What a function does is found bottom-up, as `purity` does for `pure`: a function with a body is judged by it; a function with none (an
-//! `@extern`) is taken to unwind and to allocate unless it is tagged (`no_unwind`, `no_alloc`; `allocates` says the second outright).
+//! `@import`) is taken to unwind and to allocate unless it is tagged (`no_unwind`, `no_alloc`; `allocates` says the second outright).
 //! A tag is trusted for the callers of a function with no body, and checked against the body of one that has it.
 
 use ahash::{AHashMap, AHashSet};
@@ -107,13 +107,13 @@ fn may(module: &Module, ctx: &Context, what: Effect2) -> AHashSet<IdentifierId> 
     }
 }
 
-/// Whole-program set of functions that may unwind (including bodyless `@extern` functions not tagged
+/// Whole-program set of functions that may unwind (including bodyless `@import` functions not tagged
 /// `@semantics(no_unwind)`).
 pub fn may_unwind_functions(module: &Module, ctx: &Context) -> AHashSet<IdentifierId> {
     may(module, ctx, Effect2::Unwind)
 }
 
-/// Whole-program set of functions that may free memory (including bodyless `@extern` functions not
+/// Whole-program set of functions that may free memory (including bodyless `@import` functions not
 /// tagged `@semantics(no_alloc)`). Freeing is not allocating: a destructor only frees.
 pub fn may_free_functions(module: &Module, ctx: &Context) -> AHashSet<IdentifierId> {
     may(module, ctx, Effect2::Free)

@@ -285,6 +285,21 @@ darkVec2LenSq :: fn(v: Ptr(DarkVec2)) -> f64 {
 }
 ```
 
+Functions that share a convention can go in one block, and `.c` is short for `cc = .c`. `@import` has the same block form for importing:
+
+```dark
+@export(.c) {
+    @export("dark_add")
+    darkAdd :: fn(a: i64, b: i64) -> i64 = a + b
+}
+
+libc :: @library("c")
+
+@import(libc, .c) {
+    abs :: fn(n: i32) -> i32
+}
+```
+
 ```sh
 # Emit shared library + C/C++ header
 dark examples/export_to_c/darkmath.dk \

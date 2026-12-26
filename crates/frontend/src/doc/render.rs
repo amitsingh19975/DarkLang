@@ -3505,7 +3505,7 @@ fn node_line_range(tokens: &Tokens, tree: &Tree, node: NodeId) -> Option<(u32, u
 }
 
 /// Strips compiler-internal attributes (`@compiler(...)`, `@inline`, `@doc(...)`) from a rendered
-/// signature while preserving user-facing attributes (`@unsafe`, `@export`, `@extern`, `@drop`,
+/// signature while preserving user-facing attributes (`@unsafe`, `@export`, `@import`, `@drop`,
 /// `@copy`, `@noexit`, `@operator`, `@fn.flavour`).
 fn strip_internal_attrs(src: &str) -> String {
     const INTERNAL_ATTRS: &[&str] = &["compiler", "inline", "doc"];

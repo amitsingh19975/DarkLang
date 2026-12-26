@@ -1,6 +1,6 @@
 //! Translates an extracted C++ [`CUnit`] into idiomatic Dark bindings (`use @cpp(...)`):
 //! - Namespaces (`namespace = "math"` promotion or `math_Name` qualification)
-//! - Overloaded C++ free functions (direct Itanium-mangled `@extern` or in-process `.bc` trampolines)
+//! - Overloaded C++ free functions (direct Itanium-mangled `@import` or in-process `.bc` trampolines)
 //! - `@repr(c)` standard-layout C++ structs (direct fields) and opaque-storage C++ classes (exact size/align)
 //! - `extend ClassName` with `new`, `init`, `delete`, `destroy`, static methods, and instance methods
 //! - C++ references (`const T&`, `T&`), `enum class`, and explicit template instantiations (`std::vector<int>`, etc.)
@@ -667,7 +667,7 @@ pub fn emit_cpp_module(spec: &CImportSpec, unit: &CUnit) -> Result<String, Strin
         );
         let _ = writeln!(
             extern_decls,
-            "@unsafe\n@extern(__cpp_wrap_lib, name = \"{sym_pfx}_last_error\", cc = .c)\n__dark_cpp_last_error :: fn() -> Ptr(i8)"
+            "@unsafe\n@import(__cpp_wrap_lib, name = \"{sym_pfx}_last_error\", cc = .c)\n__dark_cpp_last_error :: fn() -> Ptr(i8)"
         );
     }
 
@@ -721,7 +721,7 @@ pub fn emit_cpp_module(spec: &CImportSpec, unit: &CUnit) -> Result<String, Strin
             );
             let _ = writeln!(
                 extern_decls,
-                "@unsafe\n@extern(__cpp_wrap_lib, name = \"{del_sym}\", cc = .c)\n{del_sym} :: fn(self_ptr: Ptr({dname}))"
+                "@unsafe\n@import(__cpp_wrap_lib, name = \"{del_sym}\", cc = .c)\n{del_sym} :: fn(self_ptr: Ptr({dname}))"
             );
 
             let dtor_sym = format!("{sym_pfx}_dtor_{wrap_count}");
@@ -732,7 +732,7 @@ pub fn emit_cpp_module(spec: &CImportSpec, unit: &CUnit) -> Result<String, Strin
             );
             let _ = writeln!(
                 extern_decls,
-                "@unsafe\n@extern(__cpp_wrap_lib, name = \"{dtor_sym}\", cc = .c)\n{dtor_sym} :: fn(self_ptr: Ptr({dname}))"
+                "@unsafe\n@import(__cpp_wrap_lib, name = \"{dtor_sym}\", cc = .c)\n{dtor_sym} :: fn(self_ptr: Ptr({dname}))"
             );
 
             let del_safe = is_safe_item(spec, &["delete", &format!("{dname}.delete")]);
@@ -1153,7 +1153,7 @@ fn emit_cpp_ctor(
         new_ext_params.push(format!("out_ptr: Ptr(Option(Ptr({dname})))"));
         let _ = writeln!(
             extern_decls,
-            "@unsafe\n@extern(__cpp_wrap_lib, name = \"{new_sym}\", cc = .c)\n{new_sym} :: fn({}) -> bool",
+            "@unsafe\n@import(__cpp_wrap_lib, name = \"{new_sym}\", cc = .c)\n{new_sym} :: fn({}) -> bool",
             new_ext_params.join(", ")
         );
         let mut new_call_args: Vec<String> = call_args.iter().map(|s| (*s).to_owned()).collect();
@@ -1181,7 +1181,7 @@ fn emit_cpp_ctor(
         );
         let _ = writeln!(
             extern_decls,
-            "@unsafe\n@extern(__cpp_wrap_lib, name = \"{new_sym}\", cc = .c)\n{new_sym} :: fn({}) -> Ptr({dname})",
+            "@unsafe\n@import(__cpp_wrap_lib, name = \"{new_sym}\", cc = .c)\n{new_sym} :: fn({}) -> Ptr({dname})",
             ext_params.join(", ")
         );
         if !new_safe {
@@ -1223,7 +1223,7 @@ fn emit_cpp_ctor(
         );
         let _ = writeln!(
             extern_decls,
-            "@unsafe\n@extern(__cpp_wrap_lib, name = \"{init_sym}\", cc = .c)\n{init_sym} :: fn({}) -> bool",
+            "@unsafe\n@import(__cpp_wrap_lib, name = \"{init_sym}\", cc = .c)\n{init_sym} :: fn({}) -> bool",
             init_ext_params.join(", ")
         );
         if !init_safe {
@@ -1258,7 +1258,7 @@ fn emit_cpp_ctor(
         );
         let _ = writeln!(
             extern_decls,
-            "@unsafe\n@extern(__cpp_wrap_lib, name = \"{init_sym}\", cc = .c)\n{init_sym} :: fn({})",
+            "@unsafe\n@import(__cpp_wrap_lib, name = \"{init_sym}\", cc = .c)\n{init_sym} :: fn({})",
             init_ext_params.join(", ")
         );
         if !init_safe {
@@ -1330,7 +1330,7 @@ fn emit_trampoline_pair(
             );
             let _ = writeln!(
                 extern_decls,
-                "@unsafe\n@extern(__cpp_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({})",
+                "@unsafe\n@import(__cpp_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({})",
                 ext_params.join(", ")
             );
             let _ = writeln!(
@@ -1349,7 +1349,7 @@ fn emit_trampoline_pair(
             );
             let _ = writeln!(
                 extern_decls,
-                "@unsafe\n@extern(__cpp_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> bool",
+                "@unsafe\n@import(__cpp_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> bool",
                 ext_params.join(", ")
             );
             let _ = writeln!(
@@ -1383,7 +1383,7 @@ fn emit_trampoline_pair(
             );
             let _ = writeln!(
                 extern_decls,
-                "@unsafe\n@extern(__cpp_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> {extern_ret_ty}",
+                "@unsafe\n@import(__cpp_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> {extern_ret_ty}",
                 ext_params.join(", ")
             );
             let _ = writeln!(
@@ -1421,7 +1421,7 @@ fn emit_trampoline_pair(
                 call_args.push("Ptr.of(ret_val)".to_owned());
                 let _ = writeln!(
                     extern_decls,
-                    "@unsafe\n@extern(__cpp_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> bool",
+                    "@unsafe\n@import(__cpp_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> bool",
                     ext_params.join(", ")
                 );
                 let _ = writeln!(
@@ -1435,7 +1435,7 @@ fn emit_trampoline_pair(
                 call_args.push("Ptr.of(ret_val)".to_owned());
                 let _ = writeln!(
                     extern_decls,
-                    "@unsafe\n@extern(__cpp_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> bool",
+                    "@unsafe\n@import(__cpp_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> bool",
                     ext_params.join(", ")
                 );
                 let _ = writeln!(
@@ -1463,7 +1463,7 @@ fn emit_trampoline_pair(
             );
             let _ = writeln!(
                 extern_decls,
-                "@unsafe\n@extern(__cpp_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({})",
+                "@unsafe\n@import(__cpp_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({})",
                 ext_params.join(", ")
             );
             let _ = writeln!(
@@ -1490,7 +1490,7 @@ fn emit_trampoline_pair(
             );
             let _ = writeln!(
                 extern_decls,
-                "@unsafe\n@extern(__cpp_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> bool",
+                "@unsafe\n@import(__cpp_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> bool",
                 ext_params.join(", ")
             );
             let _ = writeln!(
@@ -1688,7 +1688,7 @@ fn emit_cpp_container_traits(
     );
     let _ = writeln!(
         extern_decls,
-        "@unsafe\n@extern(__cpp_wrap_lib, name = \"{size_sym}\", cc = .c)\n{size_sym} :: fn(self_ptr: Ptr({dname})) -> usize"
+        "@unsafe\n@import(__cpp_wrap_lib, name = \"{size_sym}\", cc = .c)\n{size_sym} :: fn(self_ptr: Ptr({dname})) -> usize"
     );
 
     let data_sym = format!("{sym_pfx}_cdata_{}", *wrap_count);
@@ -1706,7 +1706,7 @@ fn emit_cpp_container_traits(
     }
     let _ = writeln!(
         extern_decls,
-        "@unsafe\n@extern(__cpp_wrap_lib, name = \"{data_sym}\", cc = .c)\n{data_sym} :: fn(self_ptr: Ptr({dname})) -> Ptr({elem_ty})"
+        "@unsafe\n@import(__cpp_wrap_lib, name = \"{data_sym}\", cc = .c)\n{data_sym} :: fn(self_ptr: Ptr({dname})) -> Ptr({elem_ty})"
     );
 
     // 4. Synthesize safe, idiomatic container methods inside `extend {dname}`
@@ -1854,19 +1854,19 @@ fn emit_swift_string_helpers(
 
     let _ = writeln!(
         extern_decls,
-        "@unsafe\n@extern(__cpp_wrap_lib, name = \"{from_sym}\", cc = .c)\n{from_sym} :: fn(slot: Ptr({dname}), p: Ptr(u8), n: usize)"
+        "@unsafe\n@import(__cpp_wrap_lib, name = \"{from_sym}\", cc = .c)\n{from_sym} :: fn(slot: Ptr({dname}), p: Ptr(u8), n: usize)"
     );
     let _ = writeln!(
         extern_decls,
-        "@unsafe\n@extern(__cpp_wrap_lib, name = \"{len_sym}\", cc = .c)\n{len_sym} :: fn(self_ptr: Ptr({dname})) -> usize"
+        "@unsafe\n@import(__cpp_wrap_lib, name = \"{len_sym}\", cc = .c)\n{len_sym} :: fn(self_ptr: Ptr({dname})) -> usize"
     );
     let _ = writeln!(
         extern_decls,
-        "@unsafe\n@extern(__cpp_wrap_lib, name = \"{eq_sym}\", cc = .c)\n{eq_sym} :: fn(self_ptr: Ptr({dname}), p: Ptr(u8), n: usize) -> bool"
+        "@unsafe\n@import(__cpp_wrap_lib, name = \"{eq_sym}\", cc = .c)\n{eq_sym} :: fn(self_ptr: Ptr({dname}), p: Ptr(u8), n: usize) -> bool"
     );
     let _ = writeln!(
         extern_decls,
-        "@unsafe\n@extern(__cpp_wrap_lib, name = \"{copy_sym}\", cc = .c)\n{copy_sym} :: fn(self_ptr: Ptr({dname}), dst: Ptr(u8), cap: usize) -> usize"
+        "@unsafe\n@import(__cpp_wrap_lib, name = \"{copy_sym}\", cc = .c)\n{copy_sym} :: fn(self_ptr: Ptr({dname}), dst: Ptr(u8), cap: usize) -> usize"
     );
 
     let from_safe = is_safe_item(spec, &["fromStr", &format!("{dname}.fromStr")]);
@@ -1953,11 +1953,11 @@ fn emit_swift_collection_helpers(
         );
         let _ = writeln!(
             extern_decls,
-            "@unsafe\n@extern(__cpp_wrap_lib, name = \"{len_sym}\", cc = .c)\n{len_sym} :: fn(self_ptr: Ptr({dname})) -> usize"
+            "@unsafe\n@import(__cpp_wrap_lib, name = \"{len_sym}\", cc = .c)\n{len_sym} :: fn(self_ptr: Ptr({dname})) -> usize"
         );
         let _ = writeln!(
             extern_decls,
-            "@unsafe\n@extern(__cpp_wrap_lib, name = \"{get_sym}\", cc = .c)\n{get_sym} :: fn(self_ptr: Ptr({dname}), idx: usize) -> {elem_dty}"
+            "@unsafe\n@import(__cpp_wrap_lib, name = \"{get_sym}\", cc = .c)\n{get_sym} :: fn(self_ptr: Ptr({dname}), idx: usize) -> {elem_dty}"
         );
         if !existing_methods.contains("len") {
             let _ = writeln!(
@@ -2052,7 +2052,7 @@ fn emit_cpp_free_fn(
             RetPlan::Void => {
                 let _ = writeln!(
                     fn_decls,
-                    "{unsafe_attr}@extern(__c_lib, name = \"{}\", cc = .c)\n{dname} :: fn({})",
+                    "{unsafe_attr}@import(__c_lib, name = \"{}\", cc = .c)\n{dname} :: fn({})",
                     escape_dark_str(&f.symbol),
                     dark_params.join(", ")
                 );
@@ -2061,7 +2061,7 @@ fn emit_cpp_free_fn(
             RetPlan::Direct { extern_ret_ty, .. } => {
                 let _ = writeln!(
                     fn_decls,
-                    "{unsafe_attr}@extern(__c_lib, name = \"{}\", cc = .c)\n{dname} :: fn({}) -> {extern_ret_ty}",
+                    "{unsafe_attr}@import(__c_lib, name = \"{}\", cc = .c)\n{dname} :: fn({}) -> {extern_ret_ty}",
                     escape_dark_str(&f.symbol),
                     dark_params.join(", ")
                 );

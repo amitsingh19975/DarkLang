@@ -767,7 +767,7 @@ fn c_import_disk_cache_path(spec: &CImportSpec) -> Option<PathBuf> {
         return None;
     }
     let mut h: u64 = 0xcbf29ce484222325;
-    fnv1a_update(&mut h, b"dark-c-import-disk-v1");
+    fnv1a_update(&mut h, b"dark-c-import-disk-v2");
     fnv1a_update(&mut h, env!("DARK_CLANG_RESOURCE_DIR").as_bytes());
     fnv1a_opt_str(&mut h, detect_sysroot());
     fnv1a_update(&mut h, &[spec.lang as u8]);
@@ -965,8 +965,8 @@ mod tests {
         assert!(dark.contains("Word :: union"), "{dark}");
         assert!(dark.contains("OpaqueHandle :: struct.opaque"), "{dark}");
         assert!(dark.contains("COLOR_BLUE :: 2"), "{dark}");
-        assert!(dark.contains("@unsafe\n@extern(__c_lib, name = \"reset_point\", cc = .c)\nreset_point :: fn(p: Ptr(Point))"), "{dark}");
-        assert!(dark.contains("@unsafe\n@extern(__c_inline_lib, name = \"__dark_c_inline_double_val\", cc = .c)\ndouble_val :: fn(x: i32) -> i32"), "{dark}");
+        assert!(dark.contains("@unsafe\n@import(__c_lib, name = \"reset_point\", cc = .c)\nreset_point :: fn(p: Ptr(Point))"), "{dark}");
+        assert!(dark.contains("@unsafe\n@import(__c_inline_lib, name = \"__dark_c_inline_double_val\", cc = .c)\ndouble_val :: fn(x: i32) -> i32"), "{dark}");
         assert!(dark.contains("MAGIC_NUM :: 42"), "{dark}");
         assert!(dark.contains("MAX :: fn(a: Code, b: Code) -> Code = #tokens"), "{dark}");
 
@@ -982,11 +982,11 @@ mod tests {
         assert!(ergo.contains("BLUE :: 2"), "{ergo}");
         assert!(ergo.contains("reset_point :: fn(p: Option(Ptr(Point)))"), "{ergo}");
         assert!(
-            !ergo.contains("@unsafe\n@extern(__c_lib, name = \"add_ints\""),
+            !ergo.contains("@unsafe\n@import(__c_lib, name = \"add_ints\""),
             "safe-listed fn must not be @unsafe:\n{ergo}"
         );
         assert!(
-            ergo.contains("@unsafe\n@extern(__c_lib, name = \"reset_point\""),
+            ergo.contains("@unsafe\n@import(__c_lib, name = \"reset_point\""),
             "non-safe fn must stay @unsafe:\n{ergo}"
         );
     }

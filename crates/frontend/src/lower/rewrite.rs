@@ -154,6 +154,9 @@ fn collect_facts(s: &Session, files: &[FileId]) -> HashMap<String, String> {
             }
             facts.insert(name, join);
         };
+        for &(item, _) in &tree.block_members {
+            scan_decl(item);
+        }
         for item in tree.nodes(tree.root()) {
             match tree.kind(item) {
                 K::Const => scan_decl(item),

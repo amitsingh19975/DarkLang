@@ -1,5 +1,5 @@
 //! Translates an extracted [`CUnit`] into clean, idiomatic Dark source bindings
-//! (`@repr(c)` structs, unions, enums, typedefs, `@extern` functions, `static inline` wrappers,
+//! (`@repr(c)` structs, unions, enums, typedefs, `@import` functions, `static inline` wrappers,
 //! object-like constants, and function-like `Code` macros built with `#tokens { ... }.toCode()`).
 
 use std::collections::{HashMap, HashSet};
@@ -566,7 +566,7 @@ pub fn emit_dark_module(spec: &CImportSpec, unit: &CUnit) -> Result<String, Stri
         }
         let _ = writeln!(
             out,
-            "@extern({lib_ident}, name = \"{}\", cc = .c)",
+            "@import({lib_ident}, name = \"{}\", cc = .c)",
             escape_dark_str(link_sym)
         );
         if ret_s == "()" {

@@ -217,7 +217,7 @@ Rendered documentation (both LSP hover and `dark doc`) combines the author's `//
 compiler already computes, so API contracts cannot drift:
 
 - **Signature & qualifiers**: visibility (`public` / `@private` / `@private(file)`), `@pure`, `@noexit`, `@unsafe`,
-  `@export("sym", cc = .c)` / `cc = .naked`, `@extern(lib, ...)`, `where` constraints.
+  `@export("sym", cc = .c)` / `cc = .naked`, `@import(lib, ...)`, `where` constraints.
 - **Inferred facts** (`frontend-syntax.md` §43): `allocates`, `io`, `usesContext`, `panics` / `noexit`, pure `asm.block`
   vs effectful `asm.block` (from `OpFlags`).
 - **Type layout** (for concrete structs/enums/unions): byte size, alignment, `@repr` (`c` / `packed` / `transparent`),

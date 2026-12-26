@@ -161,49 +161,51 @@ static inline int64_t dark_sq_changes(void *db) { return db ? (int64_t)sqlite3_c
 ",
     )
 } else #if target().isWasm() {
-    // WebAssembly host bridge (implemented in JS via official SQLite WASM + OPFS or IndexedDB).
-    @extern("dark_web_sq_open", lib = "env")
-    wasm_sq_open :: fn(path: Ptr(u8), pathLen: u64, outDb: Ptr(Ptr(u8))) -> i32
-    @extern("dark_web_sq_close", lib = "env")
-    wasm_sq_close :: fn(db: Ptr(u8))
-    @extern("dark_web_sq_errmsg", lib = "env")
-    wasm_sq_errmsg :: fn(db: Ptr(u8), outLen: Ptr(u64)) -> Ptr(u8)
-    @extern("dark_web_sq_exec", lib = "env")
-    wasm_sq_exec :: fn(db: Ptr(u8), sql: Ptr(u8), sqlLen: u64) -> i32
-    @extern("dark_web_sq_prepare", lib = "env")
-    wasm_sq_prepare :: fn(db: Ptr(u8), sql: Ptr(u8), sqlLen: u64, outStmt: Ptr(Ptr(u8))) -> i32
-    @extern("dark_web_sq_finalize", lib = "env")
-    wasm_sq_finalize :: fn(stmt: Ptr(u8))
-    @extern("dark_web_sq_reset", lib = "env")
-    wasm_sq_reset :: fn(stmt: Ptr(u8)) -> i32
-    @extern("dark_web_sq_step", lib = "env")
-    wasm_sq_step :: fn(stmt: Ptr(u8)) -> i32
-    @extern("dark_web_sq_bind_null", lib = "env")
-    wasm_sq_bind_null :: fn(stmt: Ptr(u8), idx: i32) -> i32
-    @extern("dark_web_sq_bind_int64", lib = "env")
-    wasm_sq_bind_int64 :: fn(stmt: Ptr(u8), idx: i32, v: i64) -> i32
-    @extern("dark_web_sq_bind_double", lib = "env")
-    wasm_sq_bind_double :: fn(stmt: Ptr(u8), idx: i32, v: f64) -> i32
-    @extern("dark_web_sq_bind_text", lib = "env")
-    wasm_sq_bind_text :: fn(stmt: Ptr(u8), idx: i32, s: Ptr(u8), len: u64) -> i32
-    @extern("dark_web_sq_bind_blob", lib = "env")
-    wasm_sq_bind_blob :: fn(stmt: Ptr(u8), idx: i32, b: Ptr(u8), len: u64) -> i32
-    @extern("dark_web_sq_col_count", lib = "env")
-    wasm_sq_col_count :: fn(stmt: Ptr(u8)) -> i32
-    @extern("dark_web_sq_col_is_null", lib = "env")
-    wasm_sq_col_is_null :: fn(stmt: Ptr(u8), idx: i32) -> i32
-    @extern("dark_web_sq_col_int64", lib = "env")
-    wasm_sq_col_int64 :: fn(stmt: Ptr(u8), idx: i32) -> i64
-    @extern("dark_web_sq_col_double", lib = "env")
-    wasm_sq_col_double :: fn(stmt: Ptr(u8), idx: i32) -> f64
-    @extern("dark_web_sq_col_text", lib = "env")
-    wasm_sq_col_text :: fn(stmt: Ptr(u8), idx: i32, outLen: Ptr(u64)) -> Ptr(u8)
-    @extern("dark_web_sq_col_blob", lib = "env")
-    wasm_sq_col_blob :: fn(stmt: Ptr(u8), idx: i32, outLen: Ptr(u64)) -> Ptr(u8)
-    @extern("dark_web_sq_last_insert_rowid", lib = "env")
-    wasm_sq_last_insert_rowid :: fn(db: Ptr(u8)) -> i64
-    @extern("dark_web_sq_changes", lib = "env")
-    wasm_sq_changes :: fn(db: Ptr(u8)) -> i64
+    @import(.c) {
+        // WebAssembly host bridge (implemented in JS via official SQLite WASM + OPFS or IndexedDB).
+        @import(name = "dark_web_sq_open")
+        wasm_sq_open :: fn(path: Ptr(u8), pathLen: u64, outDb: Ptr(Ptr(u8))) -> i32
+        @import(name = "dark_web_sq_close")
+        wasm_sq_close :: fn(db: Ptr(u8))
+        @import(name = "dark_web_sq_errmsg")
+        wasm_sq_errmsg :: fn(db: Ptr(u8), outLen: Ptr(u64)) -> Ptr(u8)
+        @import(name = "dark_web_sq_exec")
+        wasm_sq_exec :: fn(db: Ptr(u8), sql: Ptr(u8), sqlLen: u64) -> i32
+        @import(name = "dark_web_sq_prepare")
+        wasm_sq_prepare :: fn(db: Ptr(u8), sql: Ptr(u8), sqlLen: u64, outStmt: Ptr(Ptr(u8))) -> i32
+        @import(name = "dark_web_sq_finalize")
+        wasm_sq_finalize :: fn(stmt: Ptr(u8))
+        @import(name = "dark_web_sq_reset")
+        wasm_sq_reset :: fn(stmt: Ptr(u8)) -> i32
+        @import(name = "dark_web_sq_step")
+        wasm_sq_step :: fn(stmt: Ptr(u8)) -> i32
+        @import(name = "dark_web_sq_bind_null")
+        wasm_sq_bind_null :: fn(stmt: Ptr(u8), idx: i32) -> i32
+        @import(name = "dark_web_sq_bind_int64")
+        wasm_sq_bind_int64 :: fn(stmt: Ptr(u8), idx: i32, v: i64) -> i32
+        @import(name = "dark_web_sq_bind_double")
+        wasm_sq_bind_double :: fn(stmt: Ptr(u8), idx: i32, v: f64) -> i32
+        @import(name = "dark_web_sq_bind_text")
+        wasm_sq_bind_text :: fn(stmt: Ptr(u8), idx: i32, s: Ptr(u8), len: u64) -> i32
+        @import(name = "dark_web_sq_bind_blob")
+        wasm_sq_bind_blob :: fn(stmt: Ptr(u8), idx: i32, b: Ptr(u8), len: u64) -> i32
+        @import(name = "dark_web_sq_col_count")
+        wasm_sq_col_count :: fn(stmt: Ptr(u8)) -> i32
+        @import(name = "dark_web_sq_col_is_null")
+        wasm_sq_col_is_null :: fn(stmt: Ptr(u8), idx: i32) -> i32
+        @import(name = "dark_web_sq_col_int64")
+        wasm_sq_col_int64 :: fn(stmt: Ptr(u8), idx: i32) -> i64
+        @import(name = "dark_web_sq_col_double")
+        wasm_sq_col_double :: fn(stmt: Ptr(u8), idx: i32) -> f64
+        @import(name = "dark_web_sq_col_text")
+        wasm_sq_col_text :: fn(stmt: Ptr(u8), idx: i32, outLen: Ptr(u64)) -> Ptr(u8)
+        @import(name = "dark_web_sq_col_blob")
+        wasm_sq_col_blob :: fn(stmt: Ptr(u8), idx: i32, outLen: Ptr(u64)) -> Ptr(u8)
+        @import(name = "dark_web_sq_last_insert_rowid")
+        wasm_sq_last_insert_rowid :: fn(db: Ptr(u8)) -> i64
+        @import(name = "dark_web_sq_changes")
+        wasm_sq_changes :: fn(db: Ptr(u8)) -> i64
+    }
 
     /// Unified `sq` namespace forwarding to the WASM host imports.
     @private(file)
@@ -211,26 +213,82 @@ static inline int64_t dark_sq_changes(void *db) { return db ? (int64_t)sqlite3_c
 
     extend sq {
         @inline sqlite3_libversion :: fn() -> i32 = 0i32
-        @inline dark_sq_open :: fn(path: Ptr(u8), pathLen: u64, outDb: Ptr(Ptr(u8))) -> i32 = unsafe { wasm_sq_open(path, pathLen, outDb) }
+        @inline dark_sq_open :: fn(
+            path: Ptr(u8),
+            pathLen: u64,
+            outDb: Ptr(Ptr(u8)),
+        ) -> i32 = unsafe { wasm_sq_open(path, pathLen, outDb) }
         @inline dark_sq_close :: fn(db: Ptr(u8)) { unsafe { wasm_sq_close(db) } }
-        @inline dark_sq_errmsg :: fn(db: Ptr(u8), outLen: Ptr(u64)) -> Ptr(u8) = unsafe { wasm_sq_errmsg(db, outLen) }
-        @inline dark_sq_exec :: fn(db: Ptr(u8), sql: Ptr(u8), sqlLen: u64) -> i32 = unsafe { wasm_sq_exec(db, sql, sqlLen) }
-        @inline dark_sq_prepare :: fn(db: Ptr(u8), sql: Ptr(u8), sqlLen: u64, outStmt: Ptr(Ptr(u8))) -> i32 = unsafe { wasm_sq_prepare(db, sql, sqlLen, outStmt) }
+        @inline dark_sq_errmsg :: fn(
+            db: Ptr(u8),
+            outLen: Ptr(u64),
+        ) -> Ptr(u8) = unsafe { wasm_sq_errmsg(db, outLen) }
+        @inline dark_sq_exec :: fn(
+            db: Ptr(u8),
+            sql: Ptr(u8),
+            sqlLen: u64,
+        ) -> i32 = unsafe { wasm_sq_exec(db, sql, sqlLen) }
+        @inline dark_sq_prepare :: fn(
+            db: Ptr(u8),
+            sql: Ptr(u8),
+            sqlLen: u64,
+            outStmt: Ptr(Ptr(u8)),
+        ) -> i32 = unsafe { wasm_sq_prepare(db, sql, sqlLen, outStmt) }
         @inline dark_sq_finalize :: fn(stmt: Ptr(u8)) { unsafe { wasm_sq_finalize(stmt) } }
         @inline dark_sq_reset :: fn(stmt: Ptr(u8)) -> i32 = unsafe { wasm_sq_reset(stmt) }
         @inline dark_sq_step :: fn(stmt: Ptr(u8)) -> i32 = unsafe { wasm_sq_step(stmt) }
-        @inline dark_sq_bind_null :: fn(stmt: Ptr(u8), idx: i32) -> i32 = unsafe { wasm_sq_bind_null(stmt, idx) }
-        @inline dark_sq_bind_int64 :: fn(stmt: Ptr(u8), idx: i32, v: i64) -> i32 = unsafe { wasm_sq_bind_int64(stmt, idx, v) }
-        @inline dark_sq_bind_double :: fn(stmt: Ptr(u8), idx: i32, v: f64) -> i32 = unsafe { wasm_sq_bind_double(stmt, idx, v) }
-        @inline dark_sq_bind_text :: fn(stmt: Ptr(u8), idx: i32, s: Ptr(u8), len: u64) -> i32 = unsafe { wasm_sq_bind_text(stmt, idx, s, len) }
-        @inline dark_sq_bind_blob :: fn(stmt: Ptr(u8), idx: i32, b: Ptr(u8), len: u64) -> i32 = unsafe { wasm_sq_bind_blob(stmt, idx, b, len) }
+        @inline dark_sq_bind_null :: fn(
+            stmt: Ptr(u8),
+            idx: i32,
+        ) -> i32 = unsafe { wasm_sq_bind_null(stmt, idx) }
+        @inline dark_sq_bind_int64 :: fn(
+            stmt: Ptr(u8),
+            idx: i32,
+            v: i64,
+        ) -> i32 = unsafe { wasm_sq_bind_int64(stmt, idx, v) }
+        @inline dark_sq_bind_double :: fn(
+            stmt: Ptr(u8),
+            idx: i32,
+            v: f64,
+        ) -> i32 = unsafe { wasm_sq_bind_double(stmt, idx, v) }
+        @inline dark_sq_bind_text :: fn(
+            stmt: Ptr(u8),
+            idx: i32,
+            s: Ptr(u8),
+            len: u64,
+        ) -> i32 = unsafe { wasm_sq_bind_text(stmt, idx, s, len) }
+        @inline dark_sq_bind_blob :: fn(
+            stmt: Ptr(u8),
+            idx: i32,
+            b: Ptr(u8),
+            len: u64,
+        ) -> i32 = unsafe { wasm_sq_bind_blob(stmt, idx, b, len) }
         @inline dark_sq_col_count :: fn(stmt: Ptr(u8)) -> i32 = unsafe { wasm_sq_col_count(stmt) }
-        @inline dark_sq_col_is_null :: fn(stmt: Ptr(u8), idx: i32) -> i32 = unsafe { wasm_sq_col_is_null(stmt, idx) }
-        @inline dark_sq_col_int64 :: fn(stmt: Ptr(u8), idx: i32) -> i64 = unsafe { wasm_sq_col_int64(stmt, idx) }
-        @inline dark_sq_col_double :: fn(stmt: Ptr(u8), idx: i32) -> f64 = unsafe { wasm_sq_col_double(stmt, idx) }
-        @inline dark_sq_col_text :: fn(stmt: Ptr(u8), idx: i32, outLen: Ptr(u64)) -> Ptr(u8) = unsafe { wasm_sq_col_text(stmt, idx, outLen) }
-        @inline dark_sq_col_blob :: fn(stmt: Ptr(u8), idx: i32, outLen: Ptr(u64)) -> Ptr(u8) = unsafe { wasm_sq_col_blob(stmt, idx, outLen) }
-        @inline dark_sq_last_insert_rowid :: fn(db: Ptr(u8)) -> i64 = unsafe { wasm_sq_last_insert_rowid(db) }
+        @inline dark_sq_col_is_null :: fn(
+            stmt: Ptr(u8),
+            idx: i32,
+        ) -> i32 = unsafe { wasm_sq_col_is_null(stmt, idx) }
+        @inline dark_sq_col_int64 :: fn(
+            stmt: Ptr(u8),
+            idx: i32,
+        ) -> i64 = unsafe { wasm_sq_col_int64(stmt, idx) }
+        @inline dark_sq_col_double :: fn(
+            stmt: Ptr(u8),
+            idx: i32,
+        ) -> f64 = unsafe { wasm_sq_col_double(stmt, idx) }
+        @inline dark_sq_col_text :: fn(
+            stmt: Ptr(u8),
+            idx: i32,
+            outLen: Ptr(u64),
+        ) -> Ptr(u8) = unsafe { wasm_sq_col_text(stmt, idx, outLen) }
+        @inline dark_sq_col_blob :: fn(
+            stmt: Ptr(u8),
+            idx: i32,
+            outLen: Ptr(u64),
+        ) -> Ptr(u8) = unsafe { wasm_sq_col_blob(stmt, idx, outLen) }
+        @inline dark_sq_last_insert_rowid :: fn(db: Ptr(u8)) -> i64 = unsafe {
+            wasm_sq_last_insert_rowid(db)
+        }
         @inline dark_sq_changes :: fn(db: Ptr(u8)) -> i64 = unsafe { wasm_sq_changes(db) }
     }
 } else {
@@ -395,7 +453,10 @@ extend Row {
     @inline columnCount :: fn(in self) -> i32 = unsafe { sq.dark_sq_col_count(self.stmt) }
 
     /// Returns `true` if column `idx` (0-based) is SQL `NULL`.
-    @inline isNull :: fn(in self, idx: i32) -> bool = unsafe { sq.dark_sq_col_is_null(self.stmt, idx) != 0i32 }
+    @inline isNull :: fn(
+        in self,
+        idx: i32,
+    ) -> bool = unsafe { sq.dark_sq_col_is_null(self.stmt, idx) != 0i32 }
 
     /// Reads column `idx` (0-based) as `i64`.
     @inline int :: fn(in self, idx: i32) -> i64 = unsafe { sq.dark_sq_col_int64(self.stmt, idx) }
@@ -693,7 +754,10 @@ extend Database {
     }
 
     /// Runs `body` inside a SQLite transaction, committing on `.ok` and rolling back on `.err`.
-    transaction :: fn(inout self, body: inout fn(inout Database) -> Result($R, DbError)) -> Result(R, DbError) {
+    transaction :: fn(
+        inout self,
+        body: inout fn(inout Database) -> Result($R, DbError),
+    ) -> Result(R, DbError) {
         self.begin()?
         res := body(&self)
         match res {

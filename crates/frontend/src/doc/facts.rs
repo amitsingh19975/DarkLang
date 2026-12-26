@@ -1,7 +1,7 @@
 //! Auto-surfaced compiler facts for documented items (`frontend-docs.md` §4).
 //!
 //! Combines structural metadata the compiler already knows (visibility, `@pure`, `@noexit`,
-//! `@export`, `@extern`, calling conventions, `Layout` size/alignment, trait conformances, and
+//! `@export`, `@import`, calling conventions, `Layout` size/alignment, trait conformances, and
 //! `fn.syntax` usage lines) so documentation never drifts from the actual code.
 
 use crate::ids::EntityId;
@@ -65,7 +65,7 @@ impl CompilerFacts {
             out.push(format!("@export(\"{sym}\")"));
         }
         if let Some(sym) = &self.extern_symbol {
-            out.push(format!("@extern(\"{sym}\")"));
+            out.push(format!("@import(\"{sym}\")"));
         }
         if self.has_auto_drop {
             out.push("@drop".to_owned());

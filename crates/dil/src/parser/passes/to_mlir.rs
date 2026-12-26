@@ -638,7 +638,7 @@ mod tests {
         );
         assert!(always_attrs.get("alwaysinline").is_none());
 
-        // 1c. Bodyless `@extern` with `@semantics(no_alloc, no_unwind)` propagates `nounwind` + `nofree`.
+        // 1c. Bodyless `@import` with `@semantics(no_alloc, no_unwind)` propagates `nounwind` + `nofree`.
         let ext_attrs = asked(
             "func.func private @ext_math(f64) -> f64 attributes {semantics = \"no_alloc,no_unwind\"}",
             "func.func",

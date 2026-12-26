@@ -277,10 +277,10 @@ main :: fn() {}
     std::fs::remove_dir_all(&root).ok();
 }
 
-/// `@extern` with no library names a symbol whatever links or hosts the program provides, here the C library's.
+/// `@import` with no library names a symbol whatever links or hosts the program provides, here the C library's.
 #[test]
 fn an_external_function_needs_no_library_named() {
-    let main = "use std.io.{ println }\n@extern(name = \"abs\", cc = .c)\nmagnitude :: fn(x: i32) -> i32\nmain :: fn() { println(f\"{unsafe { magnitude(-7) }}\") }\n";
+    let main = "use std.io.{ println }\n@import(name = \"abs\", cc = .c)\nmagnitude :: fn(x: i32) -> i32\nmain :: fn() { println(f\"{unsafe { magnitude(-7) }}\") }\n";
     let root = project("extern", &[("main.dk", main)]);
     let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
     for mode in ["--no-jit", "--jit-eager"] {
@@ -1258,7 +1258,7 @@ public func swiftTriple(_ x: Int32) -> Int32 {
 use std.io.{ println }
 cppm :: use @c("cppmath.h")
 
-@extern(name = "swift_triple", cc = .c)
+@import(name = "swift_triple", cc = .c)
 swiftTriple :: fn(x: i32) -> i32
 
 main :: fn() {

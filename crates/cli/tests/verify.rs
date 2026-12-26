@@ -453,7 +453,7 @@ fn a_lent_variable_is_known_by_the_post() {
 #[test]
 fn a_declaration_with_no_body_is_trusted_and_reported() {
     let p = Program::new("trusted");
-    let source = "libc :: @library(\"c\")\n@extern(libc)\nabs :: fn(x: i32) -> i32\npre x > -1000 && x < 1000\npost result >= 0 && result < 1000\n\nf :: fn() -> i32\npost result >= 0\n= unsafe { abs(-3) }\nmain :: fn() { println(f\"{f()}\") }";
+    let source = "libc :: @library(\"c\")\n@import(libc)\nabs :: fn(x: i32) -> i32\npre x > -1000 && x < 1000\npost result >= 0 && result < 1000\n\nf :: fn() -> i32\npost result >= 0\n= unsafe { abs(-3) }\nmain :: fn() { println(f\"{f()}\") }";
     assert!(p.accepts(source, &["main.dk", "--run", "main"]).starts_with("3\n"));
     let report = p.dark(source, &["main.dk", "--verify-report"]);
     let report = String::from_utf8_lossy(&report.stderr);

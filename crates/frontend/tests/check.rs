@@ -1299,8 +1299,8 @@ fn export_cc_and_naked_are_checked() {
 @export(\"bad_cc\", cc = .bogus) a :: fn() { }
 @export(\"no_body\", cc = .naked) b :: fn()
 @export(\"wrong_enum\", cc = FloatFormat.f32) w :: fn() { }
-@extern(libc, cc = .naked) c :: fn()
-@extern(libc, cc = CallingConvention.naked) d :: fn()
+@import(libc, cc = .naked) c :: fn()
+@import(libc, cc = CallingConvention.naked) d :: fn()
 ",
     );
     assert_eq!(codes(&report), ["E315", "E315", "E315", "E303", "E303"], "{report}");
@@ -1311,16 +1311,76 @@ fn export_cc_and_naked_are_checked() {
 fn extern_and_library_say_how_to_write_them() {
     let (_, _, report) = checked(
         "libc :: @library(\"c\")
-@extern(libc) a :: fn() -> i32 = 1
-@extern(nothing) b :: fn() -> i32
+@import(libc) a :: fn() -> i32 = 1
+@import(nothing) b :: fn() -> i32
 notLib :: 3
-@extern(notLib) c :: fn() -> i32
-@extern(libc, cc = .fancy) d :: fn() -> i32
-@extern(libc, \"x\") e :: fn() -> i32
+@import(notLib) c :: fn() -> i32
+@import(libc, cc = .fancy) d :: fn() -> i32
+@import(libc, \"x\") e :: fn() -> i32
 ",
     );
     assert_eq!(codes(&report), ["E301", "E302", "E302", "E303", "E303"], "{report}");
     assert!(report.contains(".c, .sysv"), "{report}");
+}
+
+#[test]
+fn extern_and_export_blocks_take_what_their_functions_share() {
+    let (_, _, report) = checked(
+        "libc :: @library(\"c\")
+@import(libc, name = \"x\") { a :: fn() }
+@export(\"x\") { b :: fn() {} }
+@private @export { c :: fn() {} }
+@import { d :: fn() }
+@import(libc) {
+    N :: 1
+    @export e :: fn()
+}
+",
+    );
+    assert_eq!(codes(&report), ["E387"; 6], "{report}");
+}
+
+#[test]
+fn a_function_has_no_other_calling_convention_than_its_block() {
+    let (_, _, report) = checked(
+        "libc :: @library(\"c\")
+@export(cc = .c) {
+    @export(\"same\", cc = .c) a :: fn() {}
+    @export(cc = .sysv) b :: fn() {}
+}
+@import(libc, cc = .c) {
+    @import(name = \"abs\", cc = .sysv) c :: fn(x: i32) -> i32
+}
+@export(.c) { @export(.sysv) e :: fn() {} }
+@export {
+    @export(cc = .sysv) d :: fn() {}
+}
+",
+    );
+    assert_eq!(codes(&report), ["E315", "E303", "E315"], "{report}");
+}
+
+#[test]
+fn what_is_wrong_with_a_block_function_is_said_as_outside_one() {
+    let (_, _, report) = checked(
+        "libc :: @library(\"c\")
+@import(libc) { a :: fn() -> i32 = 1 }
+@import(nothing) { b :: fn() }
+@export { id :: fn(x: $T) -> T = x }
+",
+    );
+    assert_eq!(codes(&report), ["E301", "E302", "E299"], "{report}");
+}
+
+#[test]
+fn naming_is_snake_and_only_for_imports() {
+    let (_, _, report) = checked(
+        "libc :: @library(\"c\")
+@import(libc, naming = .camel) a :: fn()
+@export(naming = .snake) b :: fn() {}
+",
+    );
+    assert_eq!(codes(&report), ["E303", "E315"], "{report}");
 }
 
 /// Every header and body of `src`'s file made (traits and extensions are made lazily otherwise; an extension's conformance

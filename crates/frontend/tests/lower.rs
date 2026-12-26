@@ -235,6 +235,80 @@ fn export_names_the_symbol() {
     assert_eq!(vm.call("add", &[Value::Int(1), Value::Int(2)]), Ok(Value::Int(3)));
 }
 
+/// An `@import` or `@export` block gives its library and `cc` to each function in it; what a function writes adds to it.
+#[test]
+fn extern_and_export_blocks_give_their_arguments_to_each_function() {
+    let (built, main) = lowered(
+        "libc :: @library(\"c\")
+@import(libc, cc = .c) {
+    abs :: fn(x: i32) -> i32
+    @import(name = \"labs\")
+    wide :: fn(x: i64) -> i64;
+}
+@export(cc = .c) {
+    add :: fn(a: i32, b: i32) -> i32 = a + b
+    @export(\"dk_sub\") sub :: fn(a: i32, b: i32) -> i32 = a - b
+}
+main :: fn() -> i32 = add(abs(-40), sub(if wide(-5) == 5 { 5 } else { 0 }, 3))
+",
+    )
+    .expect("lowers");
+    let text = built.text();
+    let line = |name: &str| text.lines().find(|l| l.contains(&format!("func.func @{name}("))).unwrap_or_else(|| panic!("no {name}: {text}"));
+    for name in ["abs", "labs"] {
+        assert!(line(name).contains("lib = \"c\"") && line(name).contains("cc = \"c\""), "{text}");
+    }
+    assert!(line("labs").contains("symbol = \"labs\""), "{text}");
+    assert!(line("add").contains("cc = \"c\"") && line("dk_sub").contains("cc = \"c\""), "{text}");
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_built(&built).expect("loads");
+    assert_eq!(vm.call(&main, &[]), Ok(Value::Int(42)));
+}
+
+/// `.c` alone is `cc = .c`, on a function and on a block.
+#[test]
+fn a_bare_convention_is_cc() {
+    let (built, _) = lowered(
+        "libc :: @library(\"c\")
+@import(libc, .c) abs :: fn(x: i32) -> i32
+@import(.c, name = \"labs\") wide :: fn(x: i64) -> i64
+@import(libc, .c) { @import(name = \"llabs\", cc = .c) longest :: fn(x: i64) -> i64 }
+@export(\"plus\", .c) add :: fn(a: i32, b: i32) -> i32 = a + b
+@export(.c) { sub :: fn(a: i32, b: i32) -> i32 = a - b }
+main :: fn() -> i32 = add(abs(-40), sub(if wide(-5) == longest(-5) { 5 } else { 0 }, 3))
+",
+    )
+    .expect("lowers");
+    let text = built.text();
+    for name in ["abs", "labs", "llabs", "plus", "sub"] {
+        let line = text.lines().find(|l| l.contains(&format!("func.func @{name}("))).unwrap_or_else(|| panic!("no {name}: {text}"));
+        assert!(line.contains("cc = \"c\""), "{text}");
+    }
+}
+
+/// `naming = .snake` imports a function under its name in snake_case, unless it says its `name`.
+#[test]
+fn snake_naming_makes_the_symbol_from_the_name() {
+    let (built, _) = lowered(
+        "libc :: @library(\"c\")
+@import(libc, .c, naming = .snake) {
+    fdPwrite :: fn(x: i32) -> i32
+    getHTTPCode :: fn(x: i32) -> i32
+    bindInt64V :: fn(x: i32) -> i32
+    @import(name = \"__open\") open :: fn(x: i32) -> i32
+}
+@import(libc, .c, naming = .snake) schedYield :: fn(x: i32) -> i32
+main :: fn() -> i32 = unsafe { fdPwrite(1) + getHTTPCode(1) + bindInt64V(1) + open(1) + schedYield(1) }
+",
+    )
+    .expect("lowers");
+    let text = built.text();
+    for symbol in ["fd_pwrite", "get_http_code", "bind_int64_v", "__open", "sched_yield"] {
+        assert!(text.contains(&format!("symbol = \"{symbol}\"")), "no {symbol}: {text}");
+    }
+}
+
 #[test]
 fn two_functions_cant_export_one_symbol() {
     let got = run("@export(\"same\") f :: fn() -> i32 = 1\n@export(\"same\") main :: fn() -> i32 = f()\n", &[]);
@@ -339,7 +413,7 @@ main :: fn() -> i32 = f1() + f2()
     assert!(built.text().contains("func.func @naked_ret() attributes {cc = \"naked\"}"), "{}", built.text());
 }
 
-/// `@extern` calls a function of another library through the VM's loader: by the declaration's name, or the symbol it
+/// `@import` calls a function of another library through the VM's loader: by the declaration's name, or the symbol it
 /// names; the library by a name the platform expands or by its path.
 #[test]
 fn extern_functions_are_called_in_their_library() {
@@ -348,9 +422,9 @@ fn extern_functions_are_called_in_their_library() {
         &format!(
             "libc :: @library(\"c\")
 system :: @library(\"{path}\")
-@extern(libc, cc = .c)
+@import(libc, cc = .c)
 abs :: fn(x: i32) -> i32
-@extern(system, name = \"labs\", cc = .c)
+@import(system, name = \"labs\", cc = .c)
 absLong :: fn(x: i64) -> i64
 main :: fn() -> i64 {{
     a := abs(-40)
@@ -361,14 +435,14 @@ main :: fn() -> i64 {{
         &[],
     );
     assert_eq!(got, Ok(Value::Int(42)));
-    let (built, _) = lowered("libc :: @library(\"c\")\n@extern(libc, cc = .c)\nabs :: fn(x: i32) -> i32\nmain :: fn() -> i32 = abs(-1)\n")
+    let (built, _) = lowered("libc :: @library(\"c\")\n@import(libc, cc = .c)\nabs :: fn(x: i32) -> i32\nmain :: fn() -> i32 = abs(-1)\n")
         .expect("lowers");
     assert!(built.text().contains("func.func @abs(i32) -> i32 attributes {lib = \"c\", cc = \"c\", symbol = \"abs\"}"), "{}", built.text());
 
     // Calling `exit` or `abort` from Dark code is isolated to the VM call and never terminates the host process
     let (built, main_sym) = lowered(
         "libc :: @library(\"c\")
-@extern(libc, cc = .c) exit :: fn(code: i32)
+@import(libc, cc = .c) exit :: fn(code: i32)
 main :: fn() {
     exit(42)
 }
@@ -382,7 +456,7 @@ main :: fn() {
 
     let (built, main_sym) = lowered(
         "libc :: @library(\"c\")
-@extern(libc, cc = .c) abort :: fn()
+@import(libc, cc = .c) abort :: fn()
 main :: fn() {
     abort()
 }
@@ -394,11 +468,11 @@ main :: fn() {
     vm.add_built(&built).expect("loads");
     assert_eq!(vm.call_isolated(&main_sym, &[]), dark_lang_dil::vm::CallOutcome::Abort);
 
-    // `@noexit` marks `@extern` and regular functions in IR so Layer 3 avoids subprocesses; `@pure` forbids impure asm
+    // `@noexit` marks `@import` and regular functions in IR so Layer 3 avoids subprocesses; `@pure` forbids impure asm
     let (built, _) = lowered(
         "libc :: @library(\"c\")
 @noexit
-@extern(libc, cc = .c) abs :: fn(x: i32) -> i32
+@import(libc, cc = .c) abs :: fn(x: i32) -> i32
 @noexit
 @export(\"safe_fn\") safe :: fn(x: i32) -> i32 = abs(x)
 main :: fn() -> i32 = safe(-42)
@@ -447,14 +521,14 @@ main :: fn() = #ir {{
 /// No `cc` is the language's own convention (`dark`).
 #[test]
 fn an_extern_calls_by_the_languages_convention_by_default() {
-    let (built, _) = lowered("lib :: @library(\"mine\")\n@extern(lib)\nf :: fn(x: i32) -> i32\nmain :: fn() -> i32 = f(1)\n").expect("lowers");
+    let (built, _) = lowered("lib :: @library(\"mine\")\n@import(lib)\nf :: fn(x: i32) -> i32\nmain :: fn() -> i32 = f(1)\n").expect("lowers");
     assert!(built.text().contains("cc = \"dark\""), "{}", built.text());
 }
 
 /// A library's name is read where something is lowered through it: one that isn't a string says so.
 #[test]
 fn a_library_is_named_by_a_string() {
-    let got = run("bad :: @library(1)\n@extern(bad)\nf :: fn() -> i32\nmain :: fn() -> i32 = f()\n", &[]);
+    let got = run("bad :: @library(1)\n@import(bad)\nf :: fn() -> i32\nmain :: fn() -> i32 = f()\n", &[]);
     let error = got.expect_err("no name");
     assert!(error.contains("E304"), "{error}");
 }
@@ -500,7 +574,7 @@ fn attribute_arguments_are_computed_at_compile_time() {
 libName :: fn() -> str = \"c\"
 same :: fn(s: str) -> str = s
 libc :: @library(libName())
-@extern(libc, name = same(\"abs\"), cc = .c)
+@import(libc, name = same(\"abs\"), cc = .c)
 magnitude :: fn(x: i32) -> i32
 @export(same(\"plus\"))
 add :: fn(a: i32, b: i32) -> i32 = a + b
@@ -524,9 +598,9 @@ libName :: fn() -> str = \"c\"
 same :: fn(s: str) -> str = s
 one :: @library(libName())
 two :: @library(libName())
-@extern(one, name = same(\"abs\"), cc = .c)
+@import(one, name = same(\"abs\"), cc = .c)
 magnitude :: fn(x: i32) -> i32
-@extern(two, name = same(\"labs\"), cc = .c)
+@import(two, name = same(\"labs\"), cc = .c)
 wide :: fn(x: i64) -> i64
 main :: fn() -> i32 = magnitude(-40) + 2 + wide(0).to(i32)
 ";
@@ -541,7 +615,7 @@ main :: fn() -> i32 = magnitude(-40) + 2 + wide(0).to(i32)
 fn a_compile_time_call_that_reaches_a_library_runs_each_time() {
     let src = "use std.core.str
 libc :: @library(\"c\")
-@extern(libc, name = \"abs\", cc = .c)
+@import(libc, name = \"abs\", cc = .c)
 magnitude :: fn(x: i32) -> i32
 probe :: fn() -> i32 = magnitude(-1)
 pick :: fn() -> str {
@@ -550,9 +624,9 @@ pick :: fn() -> str {
 }
 one :: @library(pick())
 two :: @library(pick())
-@extern(one, name = \"abs\", cc = .c)
+@import(one, name = \"abs\", cc = .c)
 first :: fn(x: i32) -> i32
-@extern(two, name = \"labs\", cc = .c)
+@import(two, name = \"labs\", cc = .c)
 second :: fn(x: i64) -> i64
 main :: fn() -> i32 = first(-40) + 2 + second(0).to(i32)
 ";
@@ -568,7 +642,7 @@ fn a_compile_time_call_that_reaches_a_pure_library_function_runs_once() {
     let src = "use std.core.str
 libc :: @library(\"c\")
 @pure
-@extern(libc, name = \"abs\", cc = .c)
+@import(libc, name = \"abs\", cc = .c)
 magnitude :: fn(x: i32) -> i32
 probe :: fn() -> i32 = magnitude(-1)
 pick :: fn() -> str {
@@ -577,9 +651,9 @@ pick :: fn() -> str {
 }
 one :: @library(pick())
 two :: @library(pick())
-@extern(one, name = \"labs\", cc = .c)
+@import(one, name = \"labs\", cc = .c)
 first :: fn(x: i64) -> i64
-@extern(two, name = \"llabs\", cc = .c)
+@import(two, name = \"llabs\", cc = .c)
 second :: fn(x: i64) -> i64
 main :: fn() -> i32 = magnitude(-40) + 2 + first(0).to(i32) + second(0).to(i32)
 ";
@@ -596,9 +670,9 @@ main :: fn() -> i32 = magnitude(-40) + 2 + first(0).to(i32) + second(0).to(i32)
 fn a_symbol_declared_pure_and_not_is_an_error() {
     let src = "libc :: @library(\"c\")
 @pure
-@extern(libc, name = \"abs\", cc = .c)
+@import(libc, name = \"abs\", cc = .c)
 magnitude :: fn(x: i32) -> i32
-@extern(libc, name = \"abs\", cc = .c)
+@import(libc, name = \"abs\", cc = .c)
 size :: fn(x: i32) -> i32
 main :: fn() -> i32 = magnitude(-40) + size(2)
 ";
@@ -607,16 +681,16 @@ main :: fn() -> i32 = magnitude(-40) + size(2)
     let compile_time = "use std.core.str
 libc :: @library(\"c\")
 @pure
-@extern(libc, name = \"abs\", cc = .c)
+@import(libc, name = \"abs\", cc = .c)
 magnitude :: fn(x: i32) -> i32
-@extern(libc, name = \"abs\", cc = .c)
+@import(libc, name = \"abs\", cc = .c)
 size :: fn(x: i32) -> i32
 pick :: fn() -> str {
     n := magnitude(-1)
     return \"c\"
 }
 other :: @library(pick())
-@extern(other, name = \"labs\", cc = .c)
+@import(other, name = \"labs\", cc = .c)
 wide :: fn(x: i64) -> i64
 main :: fn() -> i32 = size(-40) + 2 + wide(0).to(i32)
 ";
@@ -1355,7 +1429,7 @@ use std.core.ptr.{ Ptr }
 use std.core.array.{ FixedArray }
 
 libc :: @library(\"c\")
-@extern(libc, cc = .c) malloc :: fn(size: usize) -> Ptr(u8)
+@import(libc, cc = .c) malloc :: fn(size: usize) -> Ptr(u8)
 
 Point :: struct { x: i64, y: i64 }
 Expr :: enum { empty, num(i64), pair(i64, i64) }
@@ -1455,7 +1529,7 @@ use std.core.str
 use std.core.ptr.{ Ptr }
 
 libc :: @library(\"c\")
-@extern(libc, cc = .c) malloc :: fn(size: usize) -> Ptr(u8)
+@import(libc, cc = .c) malloc :: fn(size: usize) -> Ptr(u8)
 
 Node :: struct {
     val: i64,
@@ -1572,8 +1646,8 @@ main :: fn() -> i64 {
 fn run_rejects_invalid_and_dangling_pointers() {
     let header = "use std.core.ptr.{ Ptr }
 libc :: @library(\"c\")
-@extern(libc, cc = .c) malloc :: fn(size: usize) -> Ptr(u8)
-@extern(libc, cc = .c) free :: fn(p: Ptr(u8))
+@import(libc, cc = .c) malloc :: fn(size: usize) -> Ptr(u8)
+@import(libc, cc = .c) free :: fn(p: Ptr(u8))
 ";
 
     let flat = |s: String| s.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1653,7 +1727,7 @@ use std.core.meta.{ Capability, Symbol, Output, Hint }
 use std.core.compiler.{ Args, Artifact }
 
 libc :: @library(\"c\")
-@extern(libc, cc = .c) malloc :: fn(size: usize) -> Ptr(u8)
+@import(libc, cc = .c) malloc :: fn(size: usize) -> Ptr(u8)
 
 alloc :: fn($T: type, bytes: usize) -> Ptr(T) {
     raw := malloc(bytes)
@@ -7982,6 +8056,34 @@ main :: fn() -> i64 {
 }
 "#;
     assert_eq!(run_with_std(src, &[]), Ok(Value::Int(42)));
+}
+
+/// An exported symbol is the name as written: no module path or suffix, whichever module it is in.
+#[test]
+fn an_export_in_another_module_keeps_its_bare_name() {
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let core = fe.add_package("std");
+    fe.set_workspace(Workspace::core(core));
+    fe.add_dir_under(core, "core", std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")))
+        .expect("the core library");
+    let app = fe.add_package("app");
+    fe.add_file(app, "other.dk", "use std.core.base\n@export(.c) { dark_add :: fn(a: i32, b: i32) -> i32 = a + b }\n".to_owned());
+    let src = "use std.core.base\nuse .other.{ dark_add }\nmain :: fn() -> i32 = dark_add(1, 2)\n";
+    let file = fe.add_file(app, "main.dk", src.to_owned());
+    fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]);
+    let main = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .find(|&e| {
+            let entity = fe.session.entities.get(e);
+            entity.file == file && entity.name.is_some_and(|n| fe.session.stores.identifiers().get(n) == "main")
+        })
+        .expect("main");
+    let built = lower(&mut fe, &[main]);
+    let report = consumer.take();
+    assert!(report.is_empty(), "{report}");
+    let text = built.expect("lowers").built.text();
+    assert!(text.contains("func.func @dark_add("), "{text}");
 }
 
 #[test]

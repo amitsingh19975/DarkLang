@@ -192,15 +192,17 @@ static inline void dark_sec_free(uint8_t *p) { if (p) free(p); }
 ",
     )
 } else #if target().os == .android {
-    // Android Keystore / StrongBox host bridge (implemented via JNI in Android app shell).
-    @extern("dark_android_keystore_set", lib = "env")
-    and_sec_set :: fn(svc: Ptr(u8), svcLen: u64, acct: Ptr(u8), acctLen: u64, val: Ptr(u8), valLen: u64) -> i32
-    @extern("dark_android_keystore_get", lib = "env")
-    and_sec_get :: fn(svc: Ptr(u8), svcLen: u64, acct: Ptr(u8), acctLen: u64, outBuf: Ptr(Ptr(u8)), outLen: Ptr(u64)) -> i32
-    @extern("dark_android_keystore_delete", lib = "env")
-    and_sec_delete :: fn(svc: Ptr(u8), svcLen: u64, acct: Ptr(u8), acctLen: u64) -> i32
-    @extern("dark_android_keystore_free", lib = "env")
-    and_sec_free :: fn(p: Ptr(u8))
+    @import(.c) {
+        // Android Keystore / StrongBox host bridge (implemented via JNI in Android app shell).
+        @import(name = "dark_android_keystore_set")
+        and_sec_set :: fn(svc: Ptr(u8), svcLen: u64, acct: Ptr(u8), acctLen: u64, val: Ptr(u8), valLen: u64) -> i32
+        @import(name = "dark_android_keystore_get")
+        and_sec_get :: fn(svc: Ptr(u8), svcLen: u64, acct: Ptr(u8), acctLen: u64, outBuf: Ptr(Ptr(u8)), outLen: Ptr(u64)) -> i32
+        @import(name = "dark_android_keystore_delete")
+        and_sec_delete :: fn(svc: Ptr(u8), svcLen: u64, acct: Ptr(u8), acctLen: u64) -> i32
+        @import(name = "dark_android_keystore_free")
+        and_sec_free :: fn(p: Ptr(u8))
+    }
 
     @private(file)
     os_sec :: struct {}
@@ -211,15 +213,17 @@ static inline void dark_sec_free(uint8_t *p) { if (p) free(p); }
         @inline dark_sec_free :: fn(p: Ptr(u8)) { unsafe { and_sec_free(p) } }
     }
 } else #if target().isWasm() {
-    // WebAssembly browser host bridge (implemented in JS via WebCrypto SubtleCrypto + IndexedDB).
-    @extern("dark_web_secure_set", lib = "env")
-    web_sec_set :: fn(svc: Ptr(u8), svcLen: u64, acct: Ptr(u8), acctLen: u64, val: Ptr(u8), valLen: u64) -> i32
-    @extern("dark_web_secure_get", lib = "env")
-    web_sec_get :: fn(svc: Ptr(u8), svcLen: u64, acct: Ptr(u8), acctLen: u64, outBuf: Ptr(Ptr(u8)), outLen: Ptr(u64)) -> i32
-    @extern("dark_web_secure_delete", lib = "env")
-    web_sec_delete :: fn(svc: Ptr(u8), svcLen: u64, acct: Ptr(u8), acctLen: u64) -> i32
-    @extern("dark_web_secure_free", lib = "env")
-    web_sec_free :: fn(p: Ptr(u8))
+    @import(.c) {
+        // WebAssembly browser host bridge (implemented in JS via WebCrypto SubtleCrypto + IndexedDB).
+        @import(name = "dark_web_secure_set")
+        web_sec_set :: fn(svc: Ptr(u8), svcLen: u64, acct: Ptr(u8), acctLen: u64, val: Ptr(u8), valLen: u64) -> i32
+        @import(name = "dark_web_secure_get")
+        web_sec_get :: fn(svc: Ptr(u8), svcLen: u64, acct: Ptr(u8), acctLen: u64, outBuf: Ptr(Ptr(u8)), outLen: Ptr(u64)) -> i32
+        @import(name = "dark_web_secure_delete")
+        web_sec_delete :: fn(svc: Ptr(u8), svcLen: u64, acct: Ptr(u8), acctLen: u64) -> i32
+        @import(name = "dark_web_secure_free")
+        web_sec_free :: fn(p: Ptr(u8))
+    }
 
     @private(file)
     os_sec :: struct {}

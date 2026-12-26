@@ -102,11 +102,11 @@ pub enum Problem {
     ExportName,
     /// `@export` with bad arguments or a `cc = .naked` function whose body isn't `#ir`: what it takes, and the help.
     ExportArguments(&'static str, String),
-    /// `@extern` on a function with a body (named).
+    /// `@import` on a function with a body (named).
     ExternBody(String),
-    /// `@extern(x)` where `x` names no `@library` (named).
+    /// `@import(x)` where `x` names no `@library` (named).
     ExternLibrary(String),
-    /// `@extern` with arguments that aren't a library, `name = "..."` and `cc = .c`: what it takes, and the help.
+    /// `@import` with arguments that aren't a library, `name = "..."` and `cc = .c`: what it takes, and the help.
     ExternArguments(&'static str, String),
     /// `@library(x)` where `x` is no string.
     LibraryName,

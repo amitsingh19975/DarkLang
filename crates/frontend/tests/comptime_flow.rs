@@ -943,7 +943,7 @@ fn vm_marshals_comptime_arena_pointer_across_vm_calls() {
 use std.core.ptr.{ Ptr }
 use std.core.reflection
 
-@extern(name = "malloc")
+@import(name = "malloc")
 @contextless
 malloc :: fn(bytes: usize) -> Ptr(u8)
 
@@ -1131,7 +1131,7 @@ fn fn_type_params_result_and_union_arena_snapshot() {
 use std.core.ptr.{ Ptr }
 use std.core.reflection
 
-@extern(name = "malloc")
+@import(name = "malloc")
 @contextless
 malloc :: fn(bytes: usize) -> Ptr(u8)
 

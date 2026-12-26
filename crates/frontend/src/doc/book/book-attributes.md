@@ -278,12 +278,12 @@ error[E338]: linear value t of type Ticket goes out of scope without being
 
 ## Calling C
 
-`@extern` declares a function implemented outside Dark, and `@export` makes a Dark function visible to C. See [FFI](book-ffi.html).
+`@import` declares a function implemented outside Dark, and `@export` makes a Dark function visible to C. Either one can stand before `{ }` to apply to every function inside, and `.c` is short for `cc = .c`. See [FFI](book-ffi.html).
 
 ```dark
 use std.io.{ println }
 
-@extern(name = "labs")
+@import(name = "labs")
 cAbs :: fn(x: i64) -> i64
 
 main :: fn() {

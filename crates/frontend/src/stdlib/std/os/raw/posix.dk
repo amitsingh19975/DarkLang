@@ -47,162 +47,150 @@ IoVec :: struct {
 
 // MARK: Core POSIX I/O Calls
 
-/// Reads up to [`count`] bytes from file descriptor [`fd`] into [`buf`].
-///
-/// Returns the number of bytes read (`0` on end-of-file), or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`buf`] must be valid for writes of at least [`count`] bytes for the duration of the call.
-@unsafe
-@noexit
-@extern(libc, name = "read", cc = .c)
-read :: fn(fd: i32, buf: Ptr(u8), count: usize) -> isize
+@import(libc, .c) {
+    /// Reads up to [`count`] bytes from file descriptor [`fd`] into [`buf`].
+    ///
+    /// Returns the number of bytes read (`0` on end-of-file), or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`buf`] must be valid for writes of at least [`count`] bytes for the duration of the call.
+    @unsafe
+    @noexit
+    read :: fn(fd: i32, buf: Ptr(u8), count: usize) -> isize
 
-/// Writes up to [`count`] bytes from [`buf`] to file descriptor [`fd`].
-///
-/// Returns the number of bytes written, or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`buf`] must be valid for reads of at least [`count`] bytes for the duration of the call.
-@unsafe
-@noexit
-@extern(libc, name = "write", cc = .c)
-write :: fn(fd: i32, buf: Ptr(u8), count: usize) -> isize
+    /// Writes up to [`count`] bytes from [`buf`] to file descriptor [`fd`].
+    ///
+    /// Returns the number of bytes written, or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`buf`] must be valid for reads of at least [`count`] bytes for the duration of the call.
+    @unsafe
+    @noexit
+    write :: fn(fd: i32, buf: Ptr(u8), count: usize) -> isize
 
-/// Scatter-reads from file descriptor [`fd`] into [`iovcnt`] buffers described by [`iov`].
-///
-/// Returns the total number of bytes read (`0` on end-of-file), or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`iov`] must point to at least [`iovcnt`] readable [`IoVec`] entries, and each entry's buffer
-/// > must be valid for writes of its declared `len`.
-@unsafe
-@noexit
-@extern(libc, name = "readv", cc = .c)
-readv :: fn(fd: i32, iov: Ptr(IoVec), iovcnt: i32) -> isize
+    /// Scatter-reads from file descriptor [`fd`] into [`iovcnt`] buffers described by [`iov`].
+    ///
+    /// Returns the total number of bytes read (`0` on end-of-file), or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`iov`] must point to at least [`iovcnt`] readable [`IoVec`] entries, and each entry's buffer
+    /// > must be valid for writes of its declared `len`.
+    @unsafe
+    @noexit
+    readv :: fn(fd: i32, iov: Ptr(IoVec), iovcnt: i32) -> isize
 
-/// Gather-writes [`iovcnt`] buffers described by [`iov`] to file descriptor [`fd`].
-///
-/// Returns the total number of bytes written, or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`iov`] must point to at least [`iovcnt`] readable [`IoVec`] entries, and each entry's buffer
-/// > must be valid for reads of its declared `len`.
-@unsafe
-@noexit
-@extern(libc, name = "writev", cc = .c)
-writev :: fn(fd: i32, iov: Ptr(IoVec), iovcnt: i32) -> isize
+    /// Gather-writes [`iovcnt`] buffers described by [`iov`] to file descriptor [`fd`].
+    ///
+    /// Returns the total number of bytes written, or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`iov`] must point to at least [`iovcnt`] readable [`IoVec`] entries, and each entry's buffer
+    /// > must be valid for reads of its declared `len`.
+    @unsafe
+    @noexit
+    writev :: fn(fd: i32, iov: Ptr(IoVec), iovcnt: i32) -> isize
 
-/// Reads up to [`count`] bytes from [`fd`] at byte [`offset`] without changing the file offset.
-///
-/// Returns the number of bytes read (`0` on end-of-file), or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`buf`] must be valid for writes of at least [`count`] bytes for the duration of the call.
-@unsafe
-@noexit
-@extern(libc, name = "pread", cc = .c)
-pread :: fn(fd: i32, buf: Ptr(u8), count: usize, offset: i64) -> isize
+    /// Reads up to [`count`] bytes from [`fd`] at byte [`offset`] without changing the file offset.
+    ///
+    /// Returns the number of bytes read (`0` on end-of-file), or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`buf`] must be valid for writes of at least [`count`] bytes for the duration of the call.
+    @unsafe
+    @noexit
+    pread :: fn(fd: i32, buf: Ptr(u8), count: usize, offset: i64) -> isize
 
-/// Writes up to [`count`] bytes from [`buf`] to [`fd`] at byte [`offset`] without changing the file offset.
-///
-/// Returns the number of bytes written, or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`buf`] must be valid for reads of at least [`count`] bytes for the duration of the call.
-@unsafe
-@noexit
-@extern(libc, name = "pwrite", cc = .c)
-pwrite :: fn(fd: i32, buf: Ptr(u8), count: usize, offset: i64) -> isize
+    /// Writes up to [`count`] bytes from [`buf`] to [`fd`] at byte [`offset`] without changing the file offset.
+    ///
+    /// Returns the number of bytes written, or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`buf`] must be valid for reads of at least [`count`] bytes for the duration of the call.
+    @unsafe
+    @noexit
+    pwrite :: fn(fd: i32, buf: Ptr(u8), count: usize, offset: i64) -> isize
 
-/// Closes file descriptor [`fd`].
-///
-/// Returns `0` on success, or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`fd`] must not be concurrently used or closed again by another owner after this call.
-@unsafe
-@noexit
-@resource(releases = 0)
-@extern(libc, name = "close", cc = .c)
-close :: fn(fd: i32) -> i32
+    /// Closes file descriptor [`fd`].
+    ///
+    /// Returns `0` on success, or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`fd`] must not be concurrently used or closed again by another owner after this call.
+    @unsafe
+    @noexit
+    @resource(releases = 0)
+    close :: fn(fd: i32) -> i32
 
-/// Repositions the read/write file offset of [`fd`] by [`offset`] relative to [`whence`].
-///
-/// Returns the resulting offset from the start of the file, or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`fd`] must refer to a valid open file descriptor.
-@unsafe
-@noexit
-@extern(libc, name = "lseek", cc = .c)
-lseek :: fn(fd: i32, offset: i64, whence: i32) -> i64
+    /// Repositions the read/write file offset of [`fd`] by [`offset`] relative to [`whence`].
+    ///
+    /// Returns the resulting offset from the start of the file, or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`fd`] must refer to a valid open file descriptor.
+    @unsafe
+    @noexit
+    lseek :: fn(fd: i32, offset: i64, whence: i32) -> i64
 
-/// Flushes modified data and metadata of [`fd`] to stable storage.
-///
-/// Returns `0` on success, or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`fd`] must refer to a valid open file descriptor.
-@unsafe
-@noexit
-@extern(libc, name = "fsync", cc = .c)
-fsync :: fn(fd: i32) -> i32
+    /// Flushes modified data and metadata of [`fd`] to stable storage.
+    ///
+    /// Returns `0` on success, or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`fd`] must refer to a valid open file descriptor.
+    @unsafe
+    @noexit
+    fsync :: fn(fd: i32) -> i32
 
-/// Truncates or extends the file referenced by [`fd`] to [`length`] bytes.
-///
-/// Returns `0` on success, or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`fd`] must refer to a valid open writable file descriptor.
-@unsafe
-@noexit
-@extern(libc, name = "ftruncate", cc = .c)
-ftruncate :: fn(fd: i32, length: i64) -> i32
+    /// Truncates or extends the file referenced by [`fd`] to [`length`] bytes.
+    ///
+    /// Returns `0` on success, or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`fd`] must refer to a valid open writable file descriptor.
+    @unsafe
+    @noexit
+    ftruncate :: fn(fd: i32, length: i64) -> i32
 
-/// Tests whether file descriptor [`fd`] refers to a terminal device.
-///
-/// Returns `1` if [`fd`] is a terminal, or `0` otherwise (with `errno` set).
-///
-/// > [!SAFETY]
-/// > [`fd`] must refer to an open file descriptor or a known invalid descriptor.
-@unsafe
-@noexit
-@extern(libc, name = "isatty", cc = .c)
-isatty :: fn(fd: i32) -> i32
+    /// Tests whether file descriptor [`fd`] refers to a terminal device.
+    ///
+    /// Returns `1` if [`fd`] is a terminal, or `0` otherwise (with `errno` set).
+    ///
+    /// > [!SAFETY]
+    /// > [`fd`] must refer to an open file descriptor or a known invalid descriptor.
+    @unsafe
+    @noexit
+    isatty :: fn(fd: i32) -> i32
 
-/// Looks up environment variable [`name`] (NUL-terminated), returning a pointer to its value or null.
-///
-/// > [!SAFETY]
-/// > [`name`] must point to a valid NUL-terminated byte string.
-@unsafe
-@noexit
-@extern(libc, name = "getenv", cc = .c)
-getenv :: fn(name: Ptr(u8)) -> Ptr(u8)
+    /// Looks up environment variable [`name`] (NUL-terminated), returning a pointer to its value or null.
+    ///
+    /// > [!SAFETY]
+    /// > [`name`] must point to a valid NUL-terminated byte string.
+    @unsafe
+    @noexit
+    getenv :: fn(name: Ptr(u8)) -> Ptr(u8)
 
-/// Sets environment variable [`name`] to [`value`] (replacing existing value when [`overwrite`] is non-zero).
-///
-/// Returns `0` on success, or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`name`] and [`value`] must be valid NUL-terminated byte strings, and no other thread may
-/// > concurrently read or mutate the process environment.
-@unsafe
-@noexit
-@extern(libc, name = "setenv", cc = .c)
-setenv :: fn(name: Ptr(u8), value: Ptr(u8), overwrite: i32) -> i32
+    /// Sets environment variable [`name`] to [`value`] (replacing existing value when [`overwrite`] is non-zero).
+    ///
+    /// Returns `0` on success, or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`name`] and [`value`] must be valid NUL-terminated byte strings, and no other thread may
+    /// > concurrently read or mutate the process environment.
+    @unsafe
+    @noexit
+    setenv :: fn(name: Ptr(u8), value: Ptr(u8), overwrite: i32) -> i32
 
-/// Removes environment variable [`name`] from the process environment (`unsetenv`).
-///
-/// Returns `0` on success, or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`name`] must be a valid NUL-terminated byte string, and no other thread may concurrently
-/// > read or mutate the process environment.
-@unsafe
-@noexit
-@extern(libc, name = "unsetenv", cc = .c)
-unsetenv :: fn(name: Ptr(u8)) -> i32
+    /// Removes environment variable [`name`] from the process environment (`unsetenv`).
+    ///
+    /// Returns `0` on success, or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`name`] must be a valid NUL-terminated byte string, and no other thread may concurrently
+    /// > read or mutate the process environment.
+    @unsafe
+    @noexit
+    unsetenv :: fn(name: Ptr(u8)) -> i32
+}
 
 /// POSIX terminal window size structure (`struct winsize`).
 Winsize :: struct {
@@ -218,7 +206,7 @@ Winsize :: struct {
 /// > [`arg`] must point to valid storage matching [`request`].
 @unsafe
 @noexit
-@extern(libc, name = "ioctl", cc = .c)
+@import(libc, .c)
 ioctl :: fn(fd: i32, request: usize, arg: Ptr(u8)) -> i32
 
 /// POSIX nanosecond-resolution timestamp (`struct timespec`).
@@ -227,62 +215,59 @@ Timespec :: struct {
     nsec: i64,
 }
 
-/// Reads clock [`clockId`] (`CLOCK_REALTIME` or `CLOCK_MONOTONIC`) into [`tp`].
-///
-/// Returns `0` on success, or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`tp`] must be valid for writing a [`Timespec`].
-@unsafe
-@noexit
-@extern(libc, name = "clock_gettime", cc = .c)
-clock_gettime :: fn(clockId: i32, tp: Ptr(Timespec)) -> i32
+@import(libc, .c) {
+    /// Reads clock [`clockId`] (`CLOCK_REALTIME` or `CLOCK_MONOTONIC`) into [`tp`].
+    ///
+    /// Returns `0` on success, or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`tp`] must be valid for writing a [`Timespec`].
+    @unsafe
+    @noexit
+    clock_gettime :: fn(clockId: i32, tp: Ptr(Timespec)) -> i32
 
-/// Suspends the calling thread for the interval [`req`], writing any remaining time to [`rem`] on `EINTR`.
-///
-/// Returns `0` on completion, or `-1` on interruption/error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`req`] must point to a valid [`Timespec`]; [`rem`] may be null or point to writable [`Timespec`] storage.
-@unsafe
-@noexit
-@extern(libc, name = "nanosleep", cc = .c)
-nanosleep :: fn(req: Ptr(Timespec), rem: Ptr(Timespec)) -> i32
+    /// Suspends the calling thread for the interval [`req`], writing any remaining time to [`rem`] on `EINTR`.
+    ///
+    /// Returns `0` on completion, or `-1` on interruption/error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`req`] must point to a valid [`Timespec`]; [`rem`] may be null or point to writable [`Timespec`] storage.
+    @unsafe
+    @noexit
+    nanosleep :: fn(req: Ptr(Timespec), rem: Ptr(Timespec)) -> i32
 
-/// Creates a unidirectional pipe, writing the read and write descriptors into `fds[0..2]`.
-///
-/// Returns `0` on success, or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`fds`] must be valid for writes of two contiguous `i32` values.
-@unsafe
-@noexit
-@extern(libc, name = "pipe", cc = .c)
-pipe :: fn(fds: Ptr(i32)) -> i32
+    /// Creates a unidirectional pipe, writing the read and write descriptors into `fds[0..2]`.
+    ///
+    /// Returns `0` on success, or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`fds`] must be valid for writes of two contiguous `i32` values.
+    @unsafe
+    @noexit
+    pipe :: fn(fds: Ptr(i32)) -> i32
 
-/// Duplicates file descriptor [`oldfd`] to the lowest-numbered unused descriptor.
-///
-/// Returns the new descriptor on success, or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`oldfd`] must refer to a valid open file descriptor.
-@unsafe
-@noexit
-@resource(release = "close")
-@extern(libc, name = "dup", cc = .c)
-dup :: fn(oldfd: i32) -> i32
+    /// Duplicates file descriptor [`oldfd`] to the lowest-numbered unused descriptor.
+    ///
+    /// Returns the new descriptor on success, or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`oldfd`] must refer to a valid open file descriptor.
+    @unsafe
+    @noexit
+    @resource(release = "close")
+    dup :: fn(oldfd: i32) -> i32
 
-/// Duplicates file descriptor [`oldfd`] onto descriptor number [`newfd`], atomically closing [`newfd`] if open.
-///
-/// Returns [`newfd`] on success, or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`newfd`] must not be owned by another live handle that expects it to remain open.
-@unsafe
-@noexit
-@resource(release = "close")
-@extern(libc, name = "dup2", cc = .c)
-dup2 :: fn(oldfd: i32, newfd: i32) -> i32
+    /// Duplicates file descriptor [`oldfd`] onto descriptor number [`newfd`], atomically closing [`newfd`] if open.
+    ///
+    /// Returns [`newfd`] on success, or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`newfd`] must not be owned by another live handle that expects it to remain open.
+    @unsafe
+    @noexit
+    @resource(release = "close")
+    dup2 :: fn(oldfd: i32, newfd: i32) -> i32
+}
 
 // MARK: Core POSIX Filesystem Calls
 
@@ -295,160 +280,148 @@ W_OK :: 2i32
 /// `access` mode flag: test for read permission.
 R_OK :: 4i32
 
-/// Checks real-user accessibility or existence of NUL-terminated [`path`] according to [`mode`] (`F_OK`/`R_OK`/`W_OK`/`X_OK`).
-///
-/// Returns `0` on success, or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`path`] must point to a valid NUL-terminated byte string.
-@unsafe
-@noexit
-@extern(libc, name = "access", cc = .c)
-access :: fn(path: Ptr(u8), mode: i32) -> i32
+@import(libc, .c) {
+    /// Checks real-user accessibility or existence of NUL-terminated [`path`] according to [`mode`] (`F_OK`/`R_OK`/`W_OK`/`X_OK`).
+    ///
+    /// Returns `0` on success, or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`path`] must point to a valid NUL-terminated byte string.
+    @unsafe
+    @noexit
+    access :: fn(path: Ptr(u8), mode: i32) -> i32
 
-/// Removes the directory entry at NUL-terminated [`path`].
-///
-/// Returns `0` on success, or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`path`] must point to a valid NUL-terminated byte string.
-@unsafe
-@noexit
-@extern(libc, name = "unlink", cc = .c)
-unlink :: fn(path: Ptr(u8)) -> i32
+    /// Removes the directory entry at NUL-terminated [`path`].
+    ///
+    /// Returns `0` on success, or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`path`] must point to a valid NUL-terminated byte string.
+    @unsafe
+    @noexit
+    unlink :: fn(path: Ptr(u8)) -> i32
 
-/// Renames or moves the directory entry from [`oldpath`] to [`newpath`].
-///
-/// Returns `0` on success, or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`oldpath`] and [`newpath`] must point to valid NUL-terminated byte strings.
-@unsafe
-@noexit
-@extern(libc, name = "rename", cc = .c)
-rename :: fn(oldpath: Ptr(u8), newpath: Ptr(u8)) -> i32
+    /// Renames or moves the directory entry from [`oldpath`] to [`newpath`].
+    ///
+    /// Returns `0` on success, or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`oldpath`] and [`newpath`] must point to valid NUL-terminated byte strings.
+    @unsafe
+    @noexit
+    rename :: fn(oldpath: Ptr(u8), newpath: Ptr(u8)) -> i32
 
-/// Creates a new directory at NUL-terminated [`path`] with permission bits [`mode`].
-///
-/// Returns `0` on success, or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`path`] must point to a valid NUL-terminated byte string.
-@unsafe
-@noexit
-@extern(libc, name = "mkdir", cc = .c)
-mkdir :: fn(path: Ptr(u8), mode: u32) -> i32
+    /// Creates a new directory at NUL-terminated [`path`] with permission bits [`mode`].
+    ///
+    /// Returns `0` on success, or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`path`] must point to a valid NUL-terminated byte string.
+    @unsafe
+    @noexit
+    mkdir :: fn(path: Ptr(u8), mode: u32) -> i32
 
-/// Removes the empty directory at NUL-terminated [`path`].
-///
-/// Returns `0` on success, or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`path`] must point to a valid NUL-terminated byte string.
-@unsafe
-@noexit
-@extern(libc, name = "rmdir", cc = .c)
-rmdir :: fn(path: Ptr(u8)) -> i32
+    /// Removes the empty directory at NUL-terminated [`path`].
+    ///
+    /// Returns `0` on success, or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`path`] must point to a valid NUL-terminated byte string.
+    @unsafe
+    @noexit
+    rmdir :: fn(path: Ptr(u8)) -> i32
 
-/// Writes the NUL-terminated current working directory path into [`buf`] of capacity [`size`].
-///
-/// Returns [`buf`] on success, or null on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`buf`] must be valid for writes of at least [`size`] bytes.
-@unsafe
-@noexit
-@extern(libc, name = "getcwd", cc = .c)
-getcwd :: fn(buf: Ptr(u8), size: usize) -> Ptr(u8)
+    /// Writes the NUL-terminated current working directory path into [`buf`] of capacity [`size`].
+    ///
+    /// Returns [`buf`] on success, or null on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`buf`] must be valid for writes of at least [`size`] bytes.
+    @unsafe
+    @noexit
+    getcwd :: fn(buf: Ptr(u8), size: usize) -> Ptr(u8)
 
-/// Changes the calling process's current working directory to NUL-terminated [`path`].
-///
-/// Returns `0` on success, or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`path`] must point to a valid NUL-terminated byte string.
-@unsafe
-@noexit
-@extern(libc, name = "chdir", cc = .c)
-chdir :: fn(path: Ptr(u8)) -> i32
+    /// Changes the calling process's current working directory to NUL-terminated [`path`].
+    ///
+    /// Returns `0` on success, or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`path`] must point to a valid NUL-terminated byte string.
+    @unsafe
+    @noexit
+    chdir :: fn(path: Ptr(u8)) -> i32
 
-/// Changes file permission bits of NUL-terminated [`path`] to [`mode`].
-///
-/// Returns `0` on success, or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`path`] must point to a valid NUL-terminated byte string.
-@unsafe
-@noexit
-@extern(libc, name = "chmod", cc = .c)
-chmod :: fn(path: Ptr(u8), mode: u32) -> i32
+    /// Changes file permission bits of NUL-terminated [`path`] to [`mode`].
+    ///
+    /// Returns `0` on success, or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`path`] must point to a valid NUL-terminated byte string.
+    @unsafe
+    @noexit
+    chmod :: fn(path: Ptr(u8), mode: u32) -> i32
 
-/// Changes file permission bits of open descriptor [`fd`] to [`mode`].
-///
-/// Returns `0` on success, or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`fd`] must be a valid open file descriptor.
-@unsafe
-@noexit
-@extern(libc, name = "fchmod", cc = .c)
-fchmod :: fn(fd: i32, mode: u32) -> i32
+    /// Changes file permission bits of open descriptor [`fd`] to [`mode`].
+    ///
+    /// Returns `0` on success, or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`fd`] must be a valid open file descriptor.
+    @unsafe
+    @noexit
+    fchmod :: fn(fd: i32, mode: u32) -> i32
 
-/// Creates a hard link at [`newpath`] pointing to [`oldpath`].
-///
-/// Returns `0` on success, or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`oldpath`] and [`newpath`] must point to valid NUL-terminated byte strings.
-@unsafe
-@noexit
-@extern(libc, name = "link", cc = .c)
-link :: fn(oldpath: Ptr(u8), newpath: Ptr(u8)) -> i32
+    /// Creates a hard link at [`newpath`] pointing to [`oldpath`].
+    ///
+    /// Returns `0` on success, or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`oldpath`] and [`newpath`] must point to valid NUL-terminated byte strings.
+    @unsafe
+    @noexit
+    link :: fn(oldpath: Ptr(u8), newpath: Ptr(u8)) -> i32
 
-/// Creates a symbolic link at [`linkpath`] containing [`target`].
-///
-/// Returns `0` on success, or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`target`] and [`linkpath`] must point to valid NUL-terminated byte strings.
-@unsafe
-@noexit
-@extern(libc, name = "symlink", cc = .c)
-symlink :: fn(target: Ptr(u8), linkpath: Ptr(u8)) -> i32
+    /// Creates a symbolic link at [`linkpath`] containing [`target`].
+    ///
+    /// Returns `0` on success, or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`target`] and [`linkpath`] must point to valid NUL-terminated byte strings.
+    @unsafe
+    @noexit
+    symlink :: fn(target: Ptr(u8), linkpath: Ptr(u8)) -> i32
 
-/// Reads the target of symbolic link [`path`] into [`buf`] (up to [`bufsiz`] bytes, NOT NUL-terminated).
-///
-/// Returns bytes written on success, or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`path`] must be NUL-terminated and [`buf`] must be valid for writes of [`bufsiz`] bytes.
-@unsafe
-@noexit
-@extern(libc, name = "readlink", cc = .c)
-readlink :: fn(path: Ptr(u8), buf: Ptr(u8), bufsiz: usize) -> isize
+    /// Reads the target of symbolic link [`path`] into [`buf`] (up to [`bufsiz`] bytes, NOT NUL-terminated).
+    ///
+    /// Returns bytes written on success, or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`path`] must be NUL-terminated and [`buf`] must be valid for writes of [`bufsiz`] bytes.
+    @unsafe
+    @noexit
+    readlink :: fn(path: Ptr(u8), buf: Ptr(u8), bufsiz: usize) -> isize
 
-/// Resolves all symbolic links and relative segments in [`path`], writing the canonical NUL-terminated path into [`resolved`].
-///
-/// Returns [`resolved`] on success, or null on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`path`] must be NUL-terminated and [`resolved`] must point to at least `PATH_MAX` writable bytes.
-@unsafe
-@noexit
-@extern(libc, name = "realpath", cc = .c)
-realpath :: fn(path: Ptr(u8), resolved: Ptr(u8)) -> Ptr(u8)
+    /// Resolves all symbolic links and relative segments in [`path`], writing the canonical NUL-terminated path into [`resolved`].
+    ///
+    /// Returns [`resolved`] on success, or null on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`path`] must be NUL-terminated and [`resolved`] must point to at least `PATH_MAX` writable bytes.
+    @unsafe
+    @noexit
+    realpath :: fn(path: Ptr(u8), resolved: Ptr(u8)) -> Ptr(u8)
 
-/// Closes a directory stream opened by `opendir`.
-///
-/// Returns `0` on success, or `-1` on error with `errno` set.
-///
-/// > [!SAFETY]
-/// > [`dirp`] must be a valid non-null `DIR*` handle not previously closed.
-@unsafe
-@noexit
-@resource(releases = 0)
-@extern(libc, name = "closedir", cc = .c)
-closedir :: fn(dirp: Ptr(u8)) -> i32
+    /// Closes a directory stream opened by `opendir`.
+    ///
+    /// Returns `0` on success, or `-1` on error with `errno` set.
+    ///
+    /// > [!SAFETY]
+    /// > [`dirp`] must be a valid non-null `DIR*` handle not previously closed.
+    @unsafe
+    @noexit
+    @resource(releases = 0)
+    closedir :: fn(dirp: Ptr(u8)) -> i32
+}
 
 /// File type bitmask in POSIX `st_mode` (`S_IFMT`).
 S_IFMT :: 0o170000u32
@@ -485,169 +458,169 @@ DT_LNK :: 10u8
 DT_SOCK :: 12u8
 
 using #if target().isApple() && target().arch == .x86_64 {
-    /// Queries metadata of [`path`] following symbolic links (`stat$INODE64` on Apple x86-64).
-    ///
-    /// > [!SAFETY]
-    /// > [`path`] must be NUL-terminated and [`buf`] must point to a valid 144-byte `struct stat`.
-    @unsafe
-    @noexit
-    @extern(libc, name = "stat$INODE64", cc = .c)
-    stat :: fn(path: Ptr(u8), buf: Ptr(u8)) -> i32
+    @import(libc, .c) {
+        /// Queries metadata of [`path`] following symbolic links (`stat$INODE64` on Apple x86-64).
+        ///
+        /// > [!SAFETY]
+        /// > [`path`] must be NUL-terminated and [`buf`] must point to a valid 144-byte `struct stat`.
+        @unsafe
+        @noexit
+        @import(name = "stat$INODE64")
+        stat :: fn(path: Ptr(u8), buf: Ptr(u8)) -> i32
 
-    /// Queries metadata of [`path`] without following a trailing symlink (`lstat$INODE64` on Apple x86-64).
-    ///
-    /// > [!SAFETY]
-    /// > [`path`] must be NUL-terminated and [`buf`] must point to a valid 144-byte `struct stat`.
-    @unsafe
-    @noexit
-    @extern(libc, name = "lstat$INODE64", cc = .c)
-    lstat :: fn(path: Ptr(u8), buf: Ptr(u8)) -> i32
+        /// Queries metadata of [`path`] without following a trailing symlink (`lstat$INODE64` on Apple x86-64).
+        ///
+        /// > [!SAFETY]
+        /// > [`path`] must be NUL-terminated and [`buf`] must point to a valid 144-byte `struct stat`.
+        @unsafe
+        @noexit
+        @import(name = "lstat$INODE64")
+        lstat :: fn(path: Ptr(u8), buf: Ptr(u8)) -> i32
 
-    /// Queries metadata of open descriptor [`fd`] (`fstat$INODE64` on Apple x86-64).
-    ///
-    /// > [!SAFETY]
-    /// > [`buf`] must point to a valid 144-byte `struct stat`.
-    @unsafe
-    @noexit
-    @extern(libc, name = "fstat$INODE64", cc = .c)
-    fstat :: fn(fd: i32, buf: Ptr(u8)) -> i32
+        /// Queries metadata of open descriptor [`fd`] (`fstat$INODE64` on Apple x86-64).
+        ///
+        /// > [!SAFETY]
+        /// > [`buf`] must point to a valid 144-byte `struct stat`.
+        @unsafe
+        @noexit
+        @import(name = "fstat$INODE64")
+        fstat :: fn(fd: i32, buf: Ptr(u8)) -> i32
 
-    /// Opens a directory stream for [`path`] (`opendir$INODE64` on Apple x86-64).
-    ///
-    /// > [!SAFETY]
-    /// > [`path`] must be NUL-terminated.
-    @unsafe
-    @noexit
-    @extern(libc, name = "opendir$INODE64", cc = .c)
-    opendir :: fn(path: Ptr(u8)) -> Ptr(u8)
+        /// Opens a directory stream for [`path`] (`opendir$INODE64` on Apple x86-64).
+        ///
+        /// > [!SAFETY]
+        /// > [`path`] must be NUL-terminated.
+        @unsafe
+        @noexit
+        @import(name = "opendir$INODE64")
+        opendir :: fn(path: Ptr(u8)) -> Ptr(u8)
 
-    /// Reads the next directory entry from [`dirp`] (`readdir$INODE64` on Apple x86-64).
-    ///
-    /// > [!SAFETY]
-    /// > [`dirp`] must be a valid open `DIR*` stream.
-    @unsafe
-    @noexit
-    @extern(libc, name = "readdir$INODE64", cc = .c)
-    readdir :: fn(dirp: Ptr(u8)) -> Ptr(u8)
+        /// Reads the next directory entry from [`dirp`] (`readdir$INODE64` on Apple x86-64).
+        ///
+        /// > [!SAFETY]
+        /// > [`dirp`] must be a valid open `DIR*` stream.
+        @unsafe
+        @noexit
+        @import(name = "readdir$INODE64")
+        readdir :: fn(dirp: Ptr(u8)) -> Ptr(u8)
+    }
 } else {
-    /// Queries metadata of [`path`] following symbolic links (`stat`).
-    ///
-    /// > [!SAFETY]
-    /// > [`path`] must be NUL-terminated and [`buf`] must point to a valid target `struct stat`.
-    @unsafe
-    @noexit
-    @extern(libc, name = "stat", cc = .c)
-    stat :: fn(path: Ptr(u8), buf: Ptr(u8)) -> i32
+    @import(libc, .c) {
+        /// Queries metadata of [`path`] following symbolic links (`stat`).
+        ///
+        /// > [!SAFETY]
+        /// > [`path`] must be NUL-terminated and [`buf`] must point to a valid target `struct stat`.
+        @unsafe
+        @noexit
+        stat :: fn(path: Ptr(u8), buf: Ptr(u8)) -> i32
 
-    /// Queries metadata of [`path`] without following a trailing symlink (`lstat`).
-    ///
-    /// > [!SAFETY]
-    /// > [`path`] must be NUL-terminated and [`buf`] must point to a valid target `struct stat`.
-    @unsafe
-    @noexit
-    @extern(libc, name = "lstat", cc = .c)
-    lstat :: fn(path: Ptr(u8), buf: Ptr(u8)) -> i32
+        /// Queries metadata of [`path`] without following a trailing symlink (`lstat`).
+        ///
+        /// > [!SAFETY]
+        /// > [`path`] must be NUL-terminated and [`buf`] must point to a valid target `struct stat`.
+        @unsafe
+        @noexit
+        lstat :: fn(path: Ptr(u8), buf: Ptr(u8)) -> i32
 
-    /// Queries metadata of open descriptor [`fd`] (`fstat`).
-    ///
-    /// > [!SAFETY]
-    /// > [`buf`] must point to a valid target `struct stat`.
-    @unsafe
-    @noexit
-    @extern(libc, name = "fstat", cc = .c)
-    fstat :: fn(fd: i32, buf: Ptr(u8)) -> i32
+        /// Queries metadata of open descriptor [`fd`] (`fstat`).
+        ///
+        /// > [!SAFETY]
+        /// > [`buf`] must point to a valid target `struct stat`.
+        @unsafe
+        @noexit
+        fstat :: fn(fd: i32, buf: Ptr(u8)) -> i32
 
-    /// Opens a directory stream for [`path`] (`opendir`).
-    ///
-    /// > [!SAFETY]
-    /// > [`path`] must be NUL-terminated.
-    @unsafe
-    @noexit
-    @resource(release = "closedir")
-    @extern(libc, name = "opendir", cc = .c)
-    opendir :: fn(path: Ptr(u8)) -> Ptr(u8)
+        /// Opens a directory stream for [`path`] (`opendir`).
+        ///
+        /// > [!SAFETY]
+        /// > [`path`] must be NUL-terminated.
+        @unsafe
+        @noexit
+        @resource(release = "closedir")
+        opendir :: fn(path: Ptr(u8)) -> Ptr(u8)
 
-    /// Reads the next directory entry from [`dirp`] (`readdir`).
-    ///
-    /// > [!SAFETY]
-    /// > [`dirp`] must be a valid open `DIR*` stream.
-    @unsafe
-    @noexit
-    @extern(libc, name = "readdir", cc = .c)
-    readdir :: fn(dirp: Ptr(u8)) -> Ptr(u8)
+        /// Reads the next directory entry from [`dirp`] (`readdir`).
+        ///
+        /// > [!SAFETY]
+        /// > [`dirp`] must be a valid open `DIR*` stream.
+        @unsafe
+        @noexit
+        readdir :: fn(dirp: Ptr(u8)) -> Ptr(u8)
+    }
 }
 
-/// Terminates the calling process immediately with exit [`status`] without running `atexit` handlers.
-///
-/// > [!SAFETY]
-/// > Skips destructors and stdio buffer flushes; callers must flush pending output first.
-@unsafe
-@extern(libc, name = "_exit", cc = .c)
-exitImmediate :: fn(status: i32)
+@import(libc, .c) {
+    /// Terminates the calling process immediately with exit [`status`] without running `atexit` handlers.
+    ///
+    /// > [!SAFETY]
+    /// > Skips destructors and stdio buffer flushes; callers must flush pending output first.
+    @unsafe
+    @import(name = "_exit")
+    exitImmediate :: fn(status: i32)
 
-// MARK: POSIX Threads & Scheduler
+    // MARK: POSIX Threads & Scheduler
 
-/// Spawns a new OS thread running [`start`] with argument [`arg`], writing its handle to [`thread`].
-///
-/// Returns `0` on success, or an error code on failure.
-///
-/// > [!SAFETY]
-/// > [`thread`] must point to writable storage for a `pthread_t`, and [`arg`] must remain valid for
-/// > as long as [`start`] accesses it.
-@unsafe
-@noexit
-@extern(libc, name = "pthread_create", cc = .c)
-pthreadCreate :: fn(
-    thread: Ptr(usize),
-    attr: ?*u8,
-    start: @contextless fn.thin(Ptr(u8)) -> ?*u8,
-    arg: Ptr(u8),
-) -> i32
+    /// Spawns a new OS thread running [`start`] with argument [`arg`], writing its handle to [`thread`].
+    ///
+    /// Returns `0` on success, or an error code on failure.
+    ///
+    /// > [!SAFETY]
+    /// > [`thread`] must point to writable storage for a `pthread_t`, and [`arg`] must remain valid for
+    /// > as long as [`start`] accesses it.
+    @unsafe
+    @noexit
+    @import(name = "pthread_create")
+    pthreadCreate :: fn(
+        thread: Ptr(usize),
+        attr: ?*u8,
+        start: @contextless fn.thin(Ptr(u8)) -> ?*u8,
+        arg: Ptr(u8),
+    ) -> i32
 
-/// Waits for [`thread`] to terminate and optionally writes its return value to [`retval`].
-///
-/// > [!SAFETY]
-/// > [`thread`] must be a valid joinable `pthread_t` that has not already been joined or detached.
-@unsafe
-@noexit
-@extern(libc, name = "pthread_join", cc = .c)
-pthreadJoin :: fn(thread: usize, retval: ?*Ptr(u8)) -> i32
+    /// Waits for [`thread`] to terminate and optionally writes its return value to [`retval`].
+    ///
+    /// > [!SAFETY]
+    /// > [`thread`] must be a valid joinable `pthread_t` that has not already been joined or detached.
+    @unsafe
+    @noexit
+    @import(name = "pthread_join")
+    pthreadJoin :: fn(thread: usize, retval: ?*Ptr(u8)) -> i32
 
-/// Detaches [`thread`] so its resources are reclaimed automatically upon exit.
-///
-/// > [!SAFETY]
-/// > [`thread`] must be a valid joinable `pthread_t` that has not already been joined or detached.
-@unsafe
-@noexit
-@extern(libc, name = "pthread_detach", cc = .c)
-pthreadDetach :: fn(thread: usize) -> i32
+    /// Detaches [`thread`] so its resources are reclaimed automatically upon exit.
+    ///
+    /// > [!SAFETY]
+    /// > [`thread`] must be a valid joinable `pthread_t` that has not already been joined or detached.
+    @unsafe
+    @noexit
+    @import(name = "pthread_detach")
+    pthreadDetach :: fn(thread: usize) -> i32
 
-/// Returns the calling thread's opaque `pthread_t` identifier.
-///
-/// > [!SAFETY]
-/// > Always safe to invoke on POSIX targets.
-@unsafe
-@noexit
-@extern(libc, name = "pthread_self", cc = .c)
-pthreadSelf :: fn() -> usize
+    /// Returns the calling thread's opaque `pthread_t` identifier.
+    ///
+    /// > [!SAFETY]
+    /// > Always safe to invoke on POSIX targets.
+    @unsafe
+    @noexit
+    @import(name = "pthread_self")
+    pthreadSelf :: fn() -> usize
 
-/// Yields the calling thread's remaining timeslice to the OS scheduler.
-///
-/// > [!SAFETY]
-/// > Always safe to invoke on POSIX targets.
-@unsafe
-@noexit
-@extern(libc, name = "sched_yield", cc = .c)
-schedYield :: fn() -> i32
+    /// Yields the calling thread's remaining timeslice to the OS scheduler.
+    ///
+    /// > [!SAFETY]
+    /// > Always safe to invoke on POSIX targets.
+    @unsafe
+    @noexit
+    @import(name = "sched_yield")
+    schedYield :: fn() -> i32
 
-/// Queries a POSIX runtime configuration value (such as online CPU count).
-///
-/// > [!SAFETY]
-/// > Always safe to invoke on POSIX targets; invalid selectors return `-1`.
-@unsafe
-@noexit
-@extern(libc, name = "sysconf", cc = .c)
-sysconf :: fn(name: i32) -> isize
+    /// Queries a POSIX runtime configuration value (such as online CPU count).
+    ///
+    /// > [!SAFETY]
+    /// > Always safe to invoke on POSIX targets; invalid selectors return `-1`.
+    @unsafe
+    @noexit
+    sysconf :: fn(name: i32) -> isize
+}
 
 // MARK: POSIX Processes, Spawn & Poll
 
@@ -674,176 +647,179 @@ PollFd :: struct {
     revents: i16,
 }
 
-/// Returns the calling process ID (`getpid`).
-///
-/// > [!SAFETY]
-/// > Always safe to invoke on POSIX targets.
-@unsafe
-@noexit
-@extern(libc, name = "getpid", cc = .c)
-getpid :: fn() -> i32
+@import(libc, .c) {
+    /// Returns the calling process ID (`getpid`).
+    ///
+    /// > [!SAFETY]
+    /// > Always safe to invoke on POSIX targets.
+    @unsafe
+    @noexit
+    getpid :: fn() -> i32
 
-/// Returns the parent process ID (`getppid`).
-///
-/// > [!SAFETY]
-/// > Always safe to invoke on POSIX targets.
-@unsafe
-@noexit
-@extern(libc, name = "getppid", cc = .c)
-getppid :: fn() -> i32
+    /// Returns the parent process ID (`getppid`).
+    ///
+    /// > [!SAFETY]
+    /// > Always safe to invoke on POSIX targets.
+    @unsafe
+    @noexit
+    getppid :: fn() -> i32
 
-/// Terminates the process cleanly after flushing stdio buffers (`exit`).
-///
-/// > [!SAFETY]
-/// > Never returns; skips Dark stack destructors.
-@unsafe
-@extern(libc, name = "exit", cc = .c)
-exit :: fn(status: i32) -> never
+    /// Terminates the process cleanly after flushing stdio buffers (`exit`).
+    ///
+    /// > [!SAFETY]
+    /// > Never returns; skips Dark stack destructors.
+    @unsafe
+    exit :: fn(status: i32) -> never
 
-/// Aborts the calling process immediately (`abort`).
-///
-/// > [!SAFETY]
-/// > Terminates the process abnormally with `SIGABRT`.
-@unsafe
-@extern(libc, name = "abort", cc = .c)
-abort :: fn() -> never
+    /// Aborts the calling process immediately (`abort`).
+    ///
+    /// > [!SAFETY]
+    /// > Terminates the process abnormally with `SIGABRT`.
+    @unsafe
+    abort :: fn() -> never
 
-/// Sends signal [`sig`] to process [`pid`] (`kill`).
-///
-/// > [!SAFETY]
-/// > Caller must ensure [`pid`] is a valid target process ID.
-@unsafe
-@extern(libc, name = "kill", cc = .c)
-kill :: fn(pid: i32, sig: i32) -> i32
+    /// Sends signal [`sig`] to process [`pid`] (`kill`).
+    ///
+    /// > [!SAFETY]
+    /// > Caller must ensure [`pid`] is a valid target process ID.
+    @unsafe
+    kill :: fn(pid: i32, sig: i32) -> i32
 
-/// Waits for state change in child process [`pid`], storing wait status in [`status`] (`waitpid`).
-///
-/// > [!SAFETY]
-/// > [`status`] must point to writable `i32` storage (or null).
-@unsafe
-@noexit
-@extern(libc, name = "waitpid", cc = .c)
-waitpid :: fn(pid: i32, status: Ptr(i32), options: i32) -> i32
+    /// Waits for state change in child process [`pid`], storing wait status in [`status`] (`waitpid`).
+    ///
+    /// > [!SAFETY]
+    /// > [`status`] must point to writable `i32` storage (or null).
+    @unsafe
+    @noexit
+    waitpid :: fn(pid: i32, status: Ptr(i32), options: i32) -> i32
 
-/// Monitors [`nfds`] descriptors in [`fds`] for I/O readiness up to [`timeoutMs`] milliseconds (`poll`).
-///
-/// > [!SAFETY]
-/// > [`fds`] must point to at least [`nfds`] valid [`PollFd`] entries.
-@unsafe
-@noexit
-@extern(libc, name = "poll", cc = .c)
-poll :: fn(fds: Ptr(PollFd), nfds: u32, timeoutMs: i32) -> i32
+    /// Monitors [`nfds`] descriptors in [`fds`] for I/O readiness up to [`timeoutMs`] milliseconds (`poll`).
+    ///
+    /// > [!SAFETY]
+    /// > [`fds`] must point to at least [`nfds`] valid [`PollFd`] entries.
+    @unsafe
+    @noexit
+    poll :: fn(fds: Ptr(PollFd), nfds: u32, timeoutMs: i32) -> i32
 
-/// Initializes a `posix_spawn_file_actions_t` object at [`actions`].
-///
-/// > [!SAFETY]
-/// > [`actions`] must point to writable storage large enough for `posix_spawn_file_actions_t`.
-@unsafe
-@noexit
-@extern(libc, name = "posix_spawn_file_actions_init", cc = .c)
-posixSpawnFileActionsInit :: fn(actions: Ptr(u8)) -> i32
+    /// Initializes a `posix_spawn_file_actions_t` object at [`actions`].
+    ///
+    /// > [!SAFETY]
+    /// > [`actions`] must point to writable storage large enough for `posix_spawn_file_actions_t`.
+    @unsafe
+    @noexit
+    @import(name = "posix_spawn_file_actions_init")
+    posixSpawnFileActionsInit :: fn(actions: Ptr(u8)) -> i32
 
-/// Destroys a previously initialized `posix_spawn_file_actions_t` object at [`actions`].
-///
-/// > [!SAFETY]
-/// > [`actions`] must have been initialized by [`posixSpawnFileActionsInit`].
-@unsafe
-@noexit
-@extern(libc, name = "posix_spawn_file_actions_destroy", cc = .c)
-posixSpawnFileActionsDestroy :: fn(actions: Ptr(u8)) -> i32
+    /// Destroys a previously initialized `posix_spawn_file_actions_t` object at [`actions`].
+    ///
+    /// > [!SAFETY]
+    /// > [`actions`] must have been initialized by [`posixSpawnFileActionsInit`].
+    @unsafe
+    @noexit
+    @import(name = "posix_spawn_file_actions_destroy")
+    posixSpawnFileActionsDestroy :: fn(actions: Ptr(u8)) -> i32
 
-/// Records a `dup2(fd, newfd)` action in [`actions`].
-///
-/// > [!SAFETY]
-/// > [`actions`] must be initialized.
-@unsafe
-@noexit
-@extern(libc, name = "posix_spawn_file_actions_adddup2", cc = .c)
-posixSpawnFileActionsAddDup2 :: fn(actions: Ptr(u8), fd: i32, newfd: i32) -> i32
+    /// Records a `dup2(fd, newfd)` action in [`actions`].
+    ///
+    /// > [!SAFETY]
+    /// > [`actions`] must be initialized.
+    @unsafe
+    @noexit
+    @import(name = "posix_spawn_file_actions_adddup2")
+    posixSpawnFileActionsAddDup2 :: fn(actions: Ptr(u8), fd: i32, newfd: i32) -> i32
 
-/// Records a `close(fd)` action in [`actions`].
-///
-/// > [!SAFETY]
-/// > [`actions`] must be initialized.
-@unsafe
-@noexit
-@extern(libc, name = "posix_spawn_file_actions_addclose", cc = .c)
-posixSpawnFileActionsAddClose :: fn(actions: Ptr(u8), fd: i32) -> i32
+    /// Records a `close(fd)` action in [`actions`].
+    ///
+    /// > [!SAFETY]
+    /// > [`actions`] must be initialized.
+    @unsafe
+    @noexit
+    @import(name = "posix_spawn_file_actions_addclose")
+    posixSpawnFileActionsAddClose :: fn(actions: Ptr(u8), fd: i32) -> i32
 
-/// Records an `open(path, oflag, mode)` onto [`fd`] in [`actions`].
-///
-/// > [!SAFETY]
-/// > [`actions`] must be initialized and [`path`] must be NUL-terminated.
-@unsafe
-@noexit
-@extern(libc, name = "posix_spawn_file_actions_addopen", cc = .c)
-posixSpawnFileActionsAddOpen :: fn(actions: Ptr(u8), fd: i32, path: Ptr(u8), oflag: i32, mode: u32) -> i32
+    /// Records an `open(path, oflag, mode)` onto [`fd`] in [`actions`].
+    ///
+    /// > [!SAFETY]
+    /// > [`actions`] must be initialized and [`path`] must be NUL-terminated.
+    @unsafe
+    @noexit
+    @import(name = "posix_spawn_file_actions_addopen")
+    posixSpawnFileActionsAddOpen :: fn(
+        actions: Ptr(u8),
+        fd: i32,
+        path: Ptr(u8),
+        oflag: i32,
+        mode: u32,
+    ) -> i32
 
-/// Records a `chdir(path)` action in [`actions`] (macOS 10.15+ / glibc 2.29+).
-///
-/// > [!SAFETY]
-/// > [`actions`] must be initialized and [`path`] must be NUL-terminated.
-@unsafe
-@noexit
-@extern(libc, name = "posix_spawn_file_actions_addchdir_np", cc = .c)
-posixSpawnFileActionsAddChdir :: fn(actions: Ptr(u8), path: Ptr(u8)) -> i32
+    /// Records a `chdir(path)` action in [`actions`] (macOS 10.15+ / glibc 2.29+).
+    ///
+    /// > [!SAFETY]
+    /// > [`actions`] must be initialized and [`path`] must be NUL-terminated.
+    @unsafe
+    @noexit
+    @import(name = "posix_spawn_file_actions_addchdir_np")
+    posixSpawnFileActionsAddChdir :: fn(actions: Ptr(u8), path: Ptr(u8)) -> i32
 
-/// Initializes a `posix_spawnattr_t` object at [`attr`].
-///
-/// > [!SAFETY]
-/// > [`attr`] must point to writable storage large enough for `posix_spawnattr_t`.
-@unsafe
-@noexit
-@extern(libc, name = "posix_spawnattr_init", cc = .c)
-posixSpawnAttrInit :: fn(attr: Ptr(u8)) -> i32
+    /// Initializes a `posix_spawnattr_t` object at [`attr`].
+    ///
+    /// > [!SAFETY]
+    /// > [`attr`] must point to writable storage large enough for `posix_spawnattr_t`.
+    @unsafe
+    @noexit
+    @import(name = "posix_spawnattr_init")
+    posixSpawnAttrInit :: fn(attr: Ptr(u8)) -> i32
 
-/// Destroys a previously initialized `posix_spawnattr_t` object at [`attr`].
-///
-/// > [!SAFETY]
-/// > [`attr`] must have been initialized by [`posixSpawnAttrInit`].
-@unsafe
-@noexit
-@extern(libc, name = "posix_spawnattr_destroy", cc = .c)
-posixSpawnAttrDestroy :: fn(attr: Ptr(u8)) -> i32
+    /// Destroys a previously initialized `posix_spawnattr_t` object at [`attr`].
+    ///
+    /// > [!SAFETY]
+    /// > [`attr`] must have been initialized by [`posixSpawnAttrInit`].
+    @unsafe
+    @noexit
+    @import(name = "posix_spawnattr_destroy")
+    posixSpawnAttrDestroy :: fn(attr: Ptr(u8)) -> i32
 
-/// Spawns a child process searching `PATH` for [`file`] (`posix_spawnp`).
-///
-/// Returns `0` on success (writing the child PID into [`pid`]), or a positive POSIX error code.
-///
-/// > [!SAFETY]
-/// > [`pid`], [`file`], [`argv`], and [`envp`] must satisfy POSIX `posix_spawnp` preconditions.
-@unsafe
-@noexit
-@extern(libc, name = "posix_spawnp", cc = .c)
-posixSpawnp :: fn(
-    pid: Ptr(i32),
-    file: Ptr(u8),
-    fileActions: Ptr(u8),
-    attrp: Ptr(u8),
-    argv: Ptr(Ptr(u8)),
-    envp: Ptr(Ptr(u8)),
-) -> i32
+    /// Spawns a child process searching `PATH` for [`file`] (`posix_spawnp`).
+    ///
+    /// Returns `0` on success (writing the child PID into [`pid`]), or a positive POSIX error code.
+    ///
+    /// > [!SAFETY]
+    /// > [`pid`], [`file`], [`argv`], and [`envp`] must satisfy POSIX `posix_spawnp` preconditions.
+    @unsafe
+    @noexit
+    @import(name = "posix_spawnp")
+    posixSpawnp :: fn(
+        pid: Ptr(i32),
+        file: Ptr(u8),
+        fileActions: Ptr(u8),
+        attrp: Ptr(u8),
+        argv: Ptr(Ptr(u8)),
+        envp: Ptr(Ptr(u8)),
+    ) -> i32
+}
 
 using #if target().isApple() {
-    /// Returns a pointer to the current process's `char** environ` pointer on Apple Darwin (`_NSGetEnviron`).
-    ///
-    /// > [!SAFETY]
-    /// > Must not be mutated concurrently with other threads reading the environment.
-    @unsafe
-    @noexit
-    @extern(libc, name = "_NSGetEnviron", cc = .c)
-    nsGetEnviron :: fn() -> Ptr(Ptr(Ptr(u8)))
+    @import(libc, .c) {
+        /// Returns a pointer to the current process's `char** environ` pointer on Apple Darwin (`_NSGetEnviron`).
+        ///
+        /// > [!SAFETY]
+        /// > Must not be mutated concurrently with other threads reading the environment.
+        @unsafe
+        @noexit
+        @import(name = "_NSGetEnviron")
+        nsGetEnviron :: fn() -> Ptr(Ptr(Ptr(u8)))
 
-    /// Writes the path of the main executable into [`buf`], updating [`bufsize`] (`_NSGetExecutablePath`).
-    ///
-    /// Returns `0` on success, or `-1` if [`buf`] is too small (with the required size written to [`bufsize`]).
-    ///
-    /// > [!SAFETY]
-    /// > [`buf`] must be writable for `*bufsize` bytes and [`bufsize`] must point to a valid `u32`.
-    @unsafe
-    @noexit
-    @extern(libc, name = "_NSGetExecutablePath", cc = .c)
-    nsGetExecutablePath :: fn(buf: Ptr(u8), bufsize: Ptr(u32)) -> i32
+        /// Writes the path of the main executable into [`buf`], updating [`bufsize`] (`_NSGetExecutablePath`).
+        ///
+        /// Returns `0` on success, or `-1` if [`buf`] is too small (with the required size written to [`bufsize`]).
+        ///
+        /// > [!SAFETY]
+        /// > [`buf`] must be writable for `*bufsize` bytes and [`bufsize`] must point to a valid `u32`.
+        @unsafe
+        @noexit
+        @import(name = "_NSGetExecutablePath")
+        nsGetExecutablePath :: fn(buf: Ptr(u8), bufsize: Ptr(u32)) -> i32
+    }
 }
 
 // MARK: POSIX Sockets (TCP / UDP)
@@ -893,166 +869,173 @@ using #if target().isApple() || target().isBsd() {
     MSG_NOSIGNAL :: 0x4000i32
 }
 
-/// Creates an unbound socket in [`domain`] of [`sockType`] and [`protocol`] (`socket`).
-///
-/// > [!SAFETY]
-/// > Always safe to invoke; returns `-1` on error with `errno` set.
-@unsafe
-@noexit
-@resource(release = "close")
-@extern(libc, name = "socket", cc = .c)
-socket :: fn(domain: i32, sockType: i32, protocol: i32) -> i32
+@import(libc, .c) {
+    /// Creates an unbound socket in [`domain`] of [`sockType`] and [`protocol`] (`socket`).
+    ///
+    /// > [!SAFETY]
+    /// > Always safe to invoke; returns `-1` on error with `errno` set.
+    @unsafe
+    @noexit
+    @resource(release = "close")
+    socket :: fn(domain: i32, sockType: i32, protocol: i32) -> i32
 
-/// Assigns local address [`addr`] of length [`addrlen`] to [`sockfd`] (`bind`).
-///
-/// > [!SAFETY]
-/// > [`addr`] must point to at least [`addrlen`] readable bytes of a valid `sockaddr`.
-@unsafe
-@noexit
-@extern(libc, name = "bind", cc = .c)
-bind :: fn(sockfd: i32, addr: Ptr(u8), addrlen: u32) -> i32
+    /// Assigns local address [`addr`] of length [`addrlen`] to [`sockfd`] (`bind`).
+    ///
+    /// > [!SAFETY]
+    /// > [`addr`] must point to at least [`addrlen`] readable bytes of a valid `sockaddr`.
+    @unsafe
+    @noexit
+    bind :: fn(sockfd: i32, addr: Ptr(u8), addrlen: u32) -> i32
 
-/// Marks [`sockfd`] as a passive listening socket with queue [`backlog`] (`listen`).
-///
-/// > [!SAFETY]
-/// > [`sockfd`] must be a valid bound stream socket descriptor.
-@unsafe
-@noexit
-@extern(libc, name = "listen", cc = .c)
-listen :: fn(sockfd: i32, backlog: i32) -> i32
+    /// Marks [`sockfd`] as a passive listening socket with queue [`backlog`] (`listen`).
+    ///
+    /// > [!SAFETY]
+    /// > [`sockfd`] must be a valid bound stream socket descriptor.
+    @unsafe
+    @noexit
+    listen :: fn(sockfd: i32, backlog: i32) -> i32
 
-/// Accepts an incoming connection on [`sockfd`], writing peer address into [`addr`] (`accept`).
-///
-/// > [!SAFETY]
-/// > [`addr`] and [`addrlen`] must be valid writable buffers (or both null).
-@unsafe
-@noexit
-@resource(release = "close")
-@extern(libc, name = "accept", cc = .c)
-accept :: fn(sockfd: i32, addr: Ptr(u8), addrlen: Ptr(u32)) -> i32
+    /// Accepts an incoming connection on [`sockfd`], writing peer address into [`addr`] (`accept`).
+    ///
+    /// > [!SAFETY]
+    /// > [`addr`] and [`addrlen`] must be valid writable buffers (or both null).
+    @unsafe
+    @noexit
+    @resource(release = "close")
+    accept :: fn(sockfd: i32, addr: Ptr(u8), addrlen: Ptr(u32)) -> i32
 
-/// Connects [`sockfd`] to remote address [`addr`] of length [`addrlen`] (`connect`).
-///
-/// > [!SAFETY]
-/// > [`addr`] must point to at least [`addrlen`] readable bytes of a valid `sockaddr`.
-@unsafe
-@noexit
-@extern(libc, name = "connect", cc = .c)
-connect :: fn(sockfd: i32, addr: Ptr(u8), addrlen: u32) -> i32
+    /// Connects [`sockfd`] to remote address [`addr`] of length [`addrlen`] (`connect`).
+    ///
+    /// > [!SAFETY]
+    /// > [`addr`] must point to at least [`addrlen`] readable bytes of a valid `sockaddr`.
+    @unsafe
+    @noexit
+    connect :: fn(sockfd: i32, addr: Ptr(u8), addrlen: u32) -> i32
 
-/// Shuts down part or all of a full-duplex connection on [`sockfd`] (`shutdown`).
-///
-/// > [!SAFETY]
-/// > [`sockfd`] must be a valid connected socket descriptor.
-@unsafe
-@noexit
-@extern(libc, name = "shutdown", cc = .c)
-shutdown :: fn(sockfd: i32, how: i32) -> i32
+    /// Shuts down part or all of a full-duplex connection on [`sockfd`] (`shutdown`).
+    ///
+    /// > [!SAFETY]
+    /// > [`sockfd`] must be a valid connected socket descriptor.
+    @unsafe
+    @noexit
+    shutdown :: fn(sockfd: i32, how: i32) -> i32
 
-/// Sets socket option [`optname`] at [`level`] on [`sockfd`] (`setsockopt`).
-///
-/// > [!SAFETY]
-/// > [`optval`] must point to at least [`optlen`] readable bytes.
-@unsafe
-@noexit
-@extern(libc, name = "setsockopt", cc = .c)
-setsockopt :: fn(sockfd: i32, level: i32, optname: i32, optval: Ptr(u8), optlen: u32) -> i32
+    /// Sets socket option [`optname`] at [`level`] on [`sockfd`] (`setsockopt`).
+    ///
+    /// > [!SAFETY]
+    /// > [`optval`] must point to at least [`optlen`] readable bytes.
+    @unsafe
+    @noexit
+    setsockopt :: fn(sockfd: i32, level: i32, optname: i32, optval: Ptr(u8), optlen: u32) -> i32
 
-/// Reads socket option [`optname`] at [`level`] on [`sockfd`] (`getsockopt`).
-///
-/// > [!SAFETY]
-/// > [`optval`] must be writable for `*optlen` bytes and [`optlen`] must be valid for read/write.
-@unsafe
-@noexit
-@extern(libc, name = "getsockopt", cc = .c)
-getsockopt :: fn(sockfd: i32, level: i32, optname: i32, optval: Ptr(u8), optlen: Ptr(u32)) -> i32
+    /// Reads socket option [`optname`] at [`level`] on [`sockfd`] (`getsockopt`).
+    ///
+    /// > [!SAFETY]
+    /// > [`optval`] must be writable for `*optlen` bytes and [`optlen`] must be valid for read/write.
+    @unsafe
+    @noexit
+    getsockopt :: fn(
+        sockfd: i32,
+        level: i32,
+        optname: i32,
+        optval: Ptr(u8),
+        optlen: Ptr(u32),
+    ) -> i32
 
-/// Queries the local address bound to [`sockfd`] (`getsockname`).
-///
-/// > [!SAFETY]
-/// > [`addr`] must be writable for `*addrlen` bytes.
-@unsafe
-@noexit
-@extern(libc, name = "getsockname", cc = .c)
-getsockname :: fn(sockfd: i32, addr: Ptr(u8), addrlen: Ptr(u32)) -> i32
+    /// Queries the local address bound to [`sockfd`] (`getsockname`).
+    ///
+    /// > [!SAFETY]
+    /// > [`addr`] must be writable for `*addrlen` bytes.
+    @unsafe
+    @noexit
+    getsockname :: fn(sockfd: i32, addr: Ptr(u8), addrlen: Ptr(u32)) -> i32
 
-/// Queries the remote peer address of connected [`sockfd`] (`getpeername`).
-///
-/// > [!SAFETY]
-/// > [`addr`] must be writable for `*addrlen` bytes.
-@unsafe
-@noexit
-@extern(libc, name = "getpeername", cc = .c)
-getpeername :: fn(sockfd: i32, addr: Ptr(u8), addrlen: Ptr(u32)) -> i32
+    /// Queries the remote peer address of connected [`sockfd`] (`getpeername`).
+    ///
+    /// > [!SAFETY]
+    /// > [`addr`] must be writable for `*addrlen` bytes.
+    @unsafe
+    @noexit
+    getpeername :: fn(sockfd: i32, addr: Ptr(u8), addrlen: Ptr(u32)) -> i32
 
-/// Sends [`len`] bytes from [`buf`] on [`sockfd`] with [`flags`] (`send`).
-///
-/// > [!SAFETY]
-/// > [`buf`] must be readable for at least [`len`] bytes.
-@unsafe
-@noexit
-@extern(libc, name = "send", cc = .c)
-send :: fn(sockfd: i32, buf: Ptr(u8), len: usize, flags: i32) -> isize
+    /// Sends [`len`] bytes from [`buf`] on [`sockfd`] with [`flags`] (`send`).
+    ///
+    /// > [!SAFETY]
+    /// > [`buf`] must be readable for at least [`len`] bytes.
+    @unsafe
+    @noexit
+    send :: fn(sockfd: i32, buf: Ptr(u8), len: usize, flags: i32) -> isize
 
-/// Receives up to [`len`] bytes from [`sockfd`] into [`buf`] with [`flags`] (`recv`).
-///
-/// > [!SAFETY]
-/// > [`buf`] must be writable for at least [`len`] bytes.
-@unsafe
-@noexit
-@extern(libc, name = "recv", cc = .c)
-recv :: fn(sockfd: i32, buf: Ptr(u8), len: usize, flags: i32) -> isize
+    /// Receives up to [`len`] bytes from [`sockfd`] into [`buf`] with [`flags`] (`recv`).
+    ///
+    /// > [!SAFETY]
+    /// > [`buf`] must be writable for at least [`len`] bytes.
+    @unsafe
+    @noexit
+    recv :: fn(sockfd: i32, buf: Ptr(u8), len: usize, flags: i32) -> isize
 
-/// Sends [`len`] bytes from [`buf`] to [`destAddr`] on [`sockfd`] (`sendto`).
-///
-/// > [!SAFETY]
-/// > [`buf`] must be readable for [`len`] bytes and [`destAddr`] for [`addrlen`] bytes.
-@unsafe
-@noexit
-@extern(libc, name = "sendto", cc = .c)
-sendto :: fn(sockfd: i32, buf: Ptr(u8), len: usize, flags: i32, destAddr: Ptr(u8), addrlen: u32) -> isize
+    /// Sends [`len`] bytes from [`buf`] to [`destAddr`] on [`sockfd`] (`sendto`).
+    ///
+    /// > [!SAFETY]
+    /// > [`buf`] must be readable for [`len`] bytes and [`destAddr`] for [`addrlen`] bytes.
+    @unsafe
+    @noexit
+    sendto :: fn(
+        sockfd: i32,
+        buf: Ptr(u8),
+        len: usize,
+        flags: i32,
+        destAddr: Ptr(u8),
+        addrlen: u32,
+    ) -> isize
 
-/// Receives up to [`len`] bytes from [`sockfd`] into [`buf`], writing sender address to [`srcAddr`] (`recvfrom`).
-///
-/// > [!SAFETY]
-/// > [`buf`] must be writable for [`len`] bytes and [`srcAddr`] for `*addrlen` bytes.
-@unsafe
-@noexit
-@extern(libc, name = "recvfrom", cc = .c)
-recvfrom :: fn(sockfd: i32, buf: Ptr(u8), len: usize, flags: i32, srcAddr: Ptr(u8), addrlen: Ptr(u32)) -> isize
+    /// Receives up to [`len`] bytes from [`sockfd`] into [`buf`], writing sender address to [`srcAddr`] (`recvfrom`).
+    ///
+    /// > [!SAFETY]
+    /// > [`buf`] must be writable for [`len`] bytes and [`srcAddr`] for `*addrlen` bytes.
+    @unsafe
+    @noexit
+    recvfrom :: fn(
+        sockfd: i32,
+        buf: Ptr(u8),
+        len: usize,
+        flags: i32,
+        srcAddr: Ptr(u8),
+        addrlen: Ptr(u32),
+    ) -> isize
+}
 
 // MARK: POSIX Terminal Control (`termios`)
 
 /// Apply terminal attribute changes immediately (`TCSANOW`).
 TCSANOW :: 0i32
 
-/// Reads the terminal attributes of [`fd`] into [`termios`] (`tcgetattr`).
-///
-/// > [!SAFETY]
-/// > [`termios`] must point to a writable buffer large enough and properly aligned for the
-/// > platform's `struct termios` (128 bytes aligned to 8 bytes is sufficient on all POSIX platforms).
-@unsafe
-@noexit
-@extern(libc, name = "tcgetattr", cc = .c)
-tcgetattr :: fn(fd: i32, termios: Ptr(u8)) -> i32
+@import(libc, .c) {
+    /// Reads the terminal attributes of [`fd`] into [`termios`] (`tcgetattr`).
+    ///
+    /// > [!SAFETY]
+    /// > [`termios`] must point to a writable buffer large enough and properly aligned for the
+    /// > platform's `struct termios` (128 bytes aligned to 8 bytes is sufficient on all POSIX platforms).
+    @unsafe
+    @noexit
+    tcgetattr :: fn(fd: i32, termios: Ptr(u8)) -> i32
 
-/// Applies terminal attributes from [`termios`] to [`fd`] using [`optionalActions`] (`tcsetattr`).
-///
-/// > [!SAFETY]
-/// > [`termios`] must point to a valid initialized `struct termios` buffer.
-@unsafe
-@noexit
-@extern(libc, name = "tcsetattr", cc = .c)
-tcsetattr :: fn(fd: i32, optionalActions: i32, termios: Ptr(u8)) -> i32
+    /// Applies terminal attributes from [`termios`] to [`fd`] using [`optionalActions`] (`tcsetattr`).
+    ///
+    /// > [!SAFETY]
+    /// > [`termios`] must point to a valid initialized `struct termios` buffer.
+    @unsafe
+    @noexit
+    tcsetattr :: fn(fd: i32, optionalActions: i32, termios: Ptr(u8)) -> i32
 
-/// Configures [`termios`] for raw unbuffered terminal input/output (`cfmakeraw`).
-///
-/// > [!SAFETY]
-/// > [`termios`] must point to a valid initialized `struct termios` buffer.
-@unsafe
-@noexit
-@extern(libc, name = "cfmakeraw", cc = .c)
-cfmakeraw :: fn(termios: Ptr(u8))
+    /// Configures [`termios`] for raw unbuffered terminal input/output (`cfmakeraw`).
+    ///
+    /// > [!SAFETY]
+    /// > [`termios`] must point to a valid initialized `struct termios` buffer.
+    @unsafe
+    @noexit
+    cfmakeraw :: fn(termios: Ptr(u8))
+}
 
 /// `mmap` / `mprotect` page protection: no access (`PROT_NONE`).
 PROT_NONE :: 0i32
@@ -1066,31 +1049,30 @@ PROT_WRITE :: 2i32
 /// `mmap` flag: private copy-on-write mapping (`MAP_PRIVATE`).
 MAP_PRIVATE :: 2i32
 
-/// Maps virtual memory pages from the OS (`mmap`), returning `usize.MAX` (`MAP_FAILED`) on error.
-///
-/// > [!SAFETY]
-/// > Caller must respect the requested protection flags and release the mapping with [`munmap`].
-@unsafe
-@noexit
-@resource(release = "munmap", args = [.ret, 1], invalid = -1)
-@extern(libc, name = "mmap", cc = .c)
-mmap :: fn(addr: usize, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> usize
+@import(libc, .c) {
+    /// Maps virtual memory pages from the OS (`mmap`), returning `usize.MAX` (`MAP_FAILED`) on error.
+    ///
+    /// > [!SAFETY]
+    /// > Caller must respect the requested protection flags and release the mapping with [`munmap`].
+    @unsafe
+    @noexit
+    @resource(release = "munmap", args = [.ret, 1], invalid = -1)
+    mmap :: fn(addr: usize, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> usize
 
-/// Changes page protection flags on [`len`] bytes starting at [`addr`] (`mprotect`).
-///
-/// > [!SAFETY]
-/// > [`addr`] must be page-aligned and point into a valid OS mapping of at least [`len`] bytes.
-@unsafe
-@noexit
-@extern(libc, name = "mprotect", cc = .c)
-mprotect :: fn(addr: usize, len: usize, prot: i32) -> i32
+    /// Changes page protection flags on [`len`] bytes starting at [`addr`] (`mprotect`).
+    ///
+    /// > [!SAFETY]
+    /// > [`addr`] must be page-aligned and point into a valid OS mapping of at least [`len`] bytes.
+    @unsafe
+    @noexit
+    mprotect :: fn(addr: usize, len: usize, prot: i32) -> i32
 
-/// Releases [`len`] bytes of mapped virtual memory starting at [`addr`] (`munmap`).
-///
-/// > [!SAFETY]
-/// > [`addr`] must be a valid mapping returned by [`mmap`] and no live references may remain.
-@unsafe
-@noexit
-@resource(releases = 0)
-@extern(libc, name = "munmap", cc = .c)
-munmap :: fn(addr: usize, len: usize) -> i32
+    /// Releases [`len`] bytes of mapped virtual memory starting at [`addr`] (`munmap`).
+    ///
+    /// > [!SAFETY]
+    /// > [`addr`] must be a valid mapping returned by [`mmap`] and no live references may remain.
+    @unsafe
+    @noexit
+    @resource(releases = 0)
+    munmap :: fn(addr: usize, len: usize) -> i32
+}

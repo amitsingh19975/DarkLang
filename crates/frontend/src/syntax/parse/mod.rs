@@ -92,6 +92,7 @@ pub struct Words {
     pub(super) ir: IdentifierId,
     pub(super) syntax: IdentifierId,
     pub(super) export: IdentifierId,
+    pub(super) import: IdentifierId,
     pub(super) test: IdentifierId,
     pub(super) ident: IdentifierId,
     pub(super) wildcard: IdentifierId,
@@ -161,6 +162,7 @@ impl Words {
             ir: w("ir"),
             syntax: w("syntax"),
             export: w("export"),
+            import: w("import"),
             test: w("test"),
             ident: w("ident"),
             wildcard: w("_"),
@@ -198,6 +200,7 @@ struct ParsedTemplate {
     ir: Vec<(NodeId, dark_lang_dil::parser::cst::Cst)>,
     ir_op_names: Vec<Vec<Arc<str>>>,
     has_run: bool,
+    block_members: Vec<(NodeId, NodeId)>,
 }
 
 struct ParseCountConsumer {
@@ -243,6 +246,7 @@ fn instantiate_parsed(tpl: &ParsedTemplate, tokens: &Tokens, forms: Arc<Forms>) 
         prev_in_scope: Arc::clone(&tpl.prev_in_scope),
         ir,
         has_run: tpl.has_run,
+        block_members: tpl.block_members.clone(),
     }
 }
 
@@ -299,7 +303,8 @@ pub fn parse(tokens: &Tokens, cx: ParseCx<'_>) -> (Tree, bool) {
     p.file();
     debug_assert!(p.open_scopes.is_empty(), "every scope opened closes");
     let had_errors = p.consumer.seen_error();
-    let tree = Tree {
+    let link_blocks = std::mem::take(&mut p.link_blocks);
+    let mut tree = Tree {
         cst: Arc::new(p.b.finish_tree()),
         forms,
         scopes: p.scopes,
@@ -307,7 +312,9 @@ pub fn parse(tokens: &Tokens, cx: ParseCx<'_>) -> (Tree, bool) {
         prev_in_scope: Arc::from(p.prev_in_scope),
         ir: p.ir,
         has_run: p.has_run,
+        block_members: Default::default(),
     };
+    tree.record_block_members(&link_blocks);
     if let (Some((cache, key)), Some(c)) = (cache_key, counter)
         && !had_errors
         && c.count.load(std::sync::atomic::Ordering::Relaxed) == 0
@@ -350,6 +357,7 @@ pub fn parse(tokens: &Tokens, cx: ParseCx<'_>) -> (Tree, bool) {
                 ir: tree.ir.clone(),
                 ir_op_names,
                 has_run: tree.has_run,
+                block_members: tree.block_members.clone(),
             })),
         );
     }
@@ -425,6 +433,8 @@ pub(super) struct Parser<'t> {
     pub(super) ir_alloc: Option<dark_lang_adt::sync_bump::SyncBump>,
     /// True if any non-quoted `#run` node was emitted.
     pub(super) has_run: bool,
+    /// Each `@import` / `@export` block's `Attributed` node.
+    pub(super) link_blocks: Vec<NodeId>,
 }
 
 /// Precedence levels on the shared driver (`dark_lang_common::pratt`): the groups' levels (section 22), then prefix
@@ -496,6 +506,7 @@ impl<'t> Parser<'t> {
             ir: Vec::new(),
             ir_alloc: None,
             has_run: false,
+            link_blocks: Vec::new(),
         }
     }
 

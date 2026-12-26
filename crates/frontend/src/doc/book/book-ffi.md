@@ -126,7 +126,7 @@ main :: fn() {
 
 Every imported module also has `null(T)`, `cstr(s)` to pass a `str` to C, and `fromCStr(p)` to come back. `cstr` is `unsafe` like the rest.
 
-**Not imported:** variadic functions such as `printf`, global variables, and the separate bit fields of a `struct`. Declare the first by hand with `@extern` if you need it.
+**Not imported:** variadic functions such as `printf`, global variables, and the separate bit fields of a `struct`. Declare the first by hand with `@import` if you need it.
 
 ## C++
 
@@ -231,14 +231,14 @@ The header declares the struct and the functions, and `main.c` in the same folde
 
 ## Declaring one function by hand
 
-`@extern` declares a single foreign function without a header, after naming its library:
+`@import` declares a single foreign function without a header, after naming its library:
 
 ```dark
 use std.io.{ println }
 
 libc :: @library("c")
 
-@extern(libc, name = "abs", cc = .c)
+@import(libc, name = "abs", cc = .c)
 cabs :: fn(n: i32) -> i32
 
 main :: fn() {
@@ -250,3 +250,38 @@ main :: fn() {
 ```output
 5
 ```
+
+## Several declarations at once
+
+An `@import` or `@export` before `{ }` applies to every function in the block, so a library and a calling convention are written once. `.c` on its own is short for `cc = .c`, inside a block or out of it.
+
+```dark
+use std.io.{ println }
+
+libc :: @library("c")
+
+@import(libc, .c) {
+    abs :: fn(n: i32) -> i32
+
+    @import(name = "labs")
+    wideAbs :: fn(n: i64) -> i64
+}
+
+@export(.c) {
+    @export("dark_twice")
+    twice :: fn(a: i32) -> i32 = a * 2
+}
+
+main :: fn() {
+    println(f"{twice(unsafe { abs(-5) })}")
+}
+```
+
+```output
+10
+```
+
+- A function can add to the block: its own symbol name, or its own library.
+- A symbol is the name you write. Add `naming = .snake` to import `fdRead` as `fd_read`; a `name` on a function still wins.
+- It can't name a different calling convention from the block's. Move it out of the block instead.
+- The block holds only functions, and other attributes such as `@private` go on each function.

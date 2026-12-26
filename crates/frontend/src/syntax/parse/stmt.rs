@@ -218,6 +218,14 @@ impl Parser<'_> {
             self.finish(m, K::Attributed);
             return;
         }
+        // `@import(lib) { ... }` / `@export(cc = .c) { ... }`: the attribute is every declaration's in the block
+        let links = |i| self.kind_at(i) == Tok::At && [Some(self.w.import), Some(self.w.export)].contains(&self.word_at(i + 1));
+        if self.items && self.at(Tok::LBrace) && (first..self.pos).any(links) {
+            self.block_of(true);
+            let block = self.finish(m, K::Attributed);
+            self.link_blocks.push(block);
+            return;
+        }
         if self.starts_declaration() {
             return self.declaration(m);
         }

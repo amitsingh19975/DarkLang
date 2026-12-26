@@ -84,35 +84,39 @@ using #if target().isApple() {
     @private(file)
     metal :: @library("framework:Metal")
 
-    @private(file)
-    @unsafe
-    @extern(libc, name = "dispatch_data_create", cc = .c)
-    dispatchDataCreate :: fn(buf: Ptr(u8), size: usize, queue: Ptr(u8), destructor: Ptr(u8)) -> Ptr(u8)
+    @import(libc, .c) {
+        @private(file)
+        @unsafe
+        @import(name = "dispatch_data_create")
+        dispatchDataCreate :: fn(buf: Ptr(u8), size: usize, queue: Ptr(u8), destructor: Ptr(u8)) -> Ptr(u8)
+
+        @private(file)
+        @unsafe
+        @import(name = "dispatch_release")
+        dispatchRelease :: fn(obj: Ptr(u8))
+    }
 
     @private(file)
     @unsafe
-    @extern(libc, name = "dispatch_release", cc = .c)
-    dispatchRelease :: fn(obj: Ptr(u8))
-
-    @private(file)
-    @unsafe
-    @extern(metal, name = "MTLCreateSystemDefaultDevice", cc = .c)
+    @import(metal, .c, name = "MTLCreateSystemDefaultDevice")
     mtlCreateSystemDefaultDevice :: fn() -> Ptr(u8)
 
-    @private(file)
-    @unsafe
-    @extern(objc, name = "objc_getClass", cc = .c)
-    objcGetClass :: fn(name: Ptr(u8)) -> Ptr(u8)
+    @import(objc, .c) {
+        @private(file)
+        @unsafe
+        @import(name = "objc_getClass")
+        objcGetClass :: fn(name: Ptr(u8)) -> Ptr(u8)
 
-    @private(file)
-    @unsafe
-    @extern(objc, name = "sel_registerName", cc = .c)
-    selRegisterName :: fn(name: Ptr(u8)) -> Ptr(u8)
+        @private(file)
+        @unsafe
+        @import(name = "sel_registerName")
+        selRegisterName :: fn(name: Ptr(u8)) -> Ptr(u8)
 
-    @private(file)
-    @unsafe
-    @extern(objc, name = "objc_msgSend", cc = .c)
-    objcMsgSend :: fn(obj: Ptr(u8), sel: Ptr(u8)) -> Ptr(u8)
+        @private(file)
+        @unsafe
+        @import(name = "objc_msgSend")
+        objcMsgSend :: fn(obj: Ptr(u8), sel: Ptr(u8)) -> Ptr(u8)
+    }
 
     @private(file)
     MTLSize :: struct {
@@ -713,15 +717,15 @@ using #if target().os == .linux || target().isWindows() {
         @private(file)
         libc :: @library("c")
 
-        @private(file)
-        @unsafe
-        @extern(libc, name = "dlopen", cc = .c)
-        dlopen :: fn(path: Ptr(u8), mode: i32) -> Ptr(u8)
+        @import(libc, .c) {
+            @private(file)
+            @unsafe
+            dlopen :: fn(path: Ptr(u8), mode: i32) -> Ptr(u8)
 
-        @private(file)
-        @unsafe
-        @extern(libc, name = "dlsym", cc = .c)
-        dlsym :: fn(handle: Ptr(u8), sym: Ptr(u8)) -> Ptr(u8)
+            @private(file)
+            @unsafe
+            dlsym :: fn(handle: Ptr(u8), sym: Ptr(u8)) -> Ptr(u8)
+        }
 
         @private(file)
         @contextless
@@ -738,15 +742,17 @@ using #if target().os == .linux || target().isWindows() {
         @private(file)
         kernel32 :: @library("kernel32")
 
-        @private(file)
-        @unsafe
-        @extern(kernel32, name = "LoadLibraryA", cc = .c)
-        loadLibraryA :: fn(path: Ptr(u8)) -> Ptr(u8)
+        @import(kernel32, .c) {
+            @private(file)
+            @unsafe
+            @import(name = "LoadLibraryA")
+            loadLibraryA :: fn(path: Ptr(u8)) -> Ptr(u8)
 
-        @private(file)
-        @unsafe
-        @extern(kernel32, name = "GetProcAddress", cc = .c)
-        getProcAddress :: fn(handle: Ptr(u8), sym: Ptr(u8)) -> Ptr(u8)
+            @private(file)
+            @unsafe
+            @import(name = "GetProcAddress")
+            getProcAddress :: fn(handle: Ptr(u8), sym: Ptr(u8)) -> Ptr(u8)
+        }
 
         @private(file)
         @contextless

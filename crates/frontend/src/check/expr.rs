@@ -4322,7 +4322,7 @@ impl<'a> Checker<'a> {
             EntityKind::Library => (
                 diag_msg!(found(&name) " is a foreign " code("@library") ", not a value"),
                 diag_msg!("library " code(&name) " is declared here"),
-                diag_msg!("pass " code(&name) " to " code(format!("@extern({name}, ...)"))),
+                diag_msg!("pass " code(&name) " to " code(format!("@import({name}, ...)"))),
             ),
             EntityKind::Struct => (
                 diag_msg!(found(&name) " is a struct type, not a value"),

@@ -163,7 +163,7 @@ S :: struct { a: i3, b: i5 }
   function: a literal, a constant, or `findLib("ssl")` that searches paths, reads the environment and picks by target. What the
   folder can compute it computes (literals, constants, one-expression type functions); the rest runs on the compile-time VM,
   lowered as any code is, and its result is read back as a compile-time value of the type the argument wants (`str` for
-  `@library`, `@export`'s and `@extern`'s `name`, `@deprecated`). A call that doesn't finish within its budget, or that recurses
+  `@library`, `@export`'s and `@import`'s `name`, `@deprecated`). A call that doesn't finish within its budget, or that recurses
   into what is being computed, is an error at the argument. A pure call (its value depends on its arguments alone: it reaches
   no library function unless that is `@pure`, and no mutable global) runs once for its arguments. What runs only at compile
   time isn't in the program.
@@ -286,33 +286,59 @@ compile-time-only types    no IR type: an error in any IR signature (below)
   is `@add`, and `@export("my_add") add :: ...` is `@my_add`. A generic function has a symbol per instance, so it can't be
   exported (E299: export a function with the types written that calls it); the argument is a string (E300); two functions
   exported as one symbol are an error. It works for `fn.ir` the same way (`@export add :: fn.ir(%a: i32, %b: i32) -> i32 { ... }`).
-- **`@library` and `@extern`**: a function of another library is declared with no body and its library named once:
+- **`@library` and `@import`**: a function of another library is declared with no body and its library named once:
   ```text
   libc :: @library("c")                         // a name the platform expands (`c` is libc / libSystem, `foo` libfoo.so / .dylib)
   ssl  :: @library("/opt/ssl/lib/libssl.so.3")  // or a path: anything with `/` or `.` is used as written (`.a`, `.o` are linked by the JIT)
 
-  @extern(libc, cc = .c)
+  @import(libc, cc = .c)
   malloc :: fn(size: usize) -> Option(Ptr(u8))
 
-  @extern(libc, name = "free", cc = .c)         // `name`: its symbol there, when it differs from the declaration's
+  @import(libc, name = "free", cc = .c)         // `name`: its symbol there, when it differs from the declaration's
   release :: fn(p: Ptr(u8))
   ```
   `cc` is the calling convention, the language's own (`.dark`) when none is written; `.c` and a platform's named ones (`.sysv`,
   `.win64`, `.aapcs64`, `.stdcall`, ...) are the others. It lowers to a bodiless `func.func @malloc(...) attributes {lib = "c",
   cc = "c", symbol = "malloc"}`, which the VM resolves through `dlopen` and a native build links. Errors: a body (E301), a first
-  argument that names no `@library` (E302), other arguments than `name = "..."` and `cc = .x` (E303), a library that isn't a
+  argument that names no `@library` (E302), other arguments than `name = "..."` and `cc = .x` (or `.x` alone, E303), a library that isn't a
   string (E304), a generic function (E299). Two declarations of one symbol from one library are one function; from two
   libraries, or one `@pure` and one without `@pure`, an error naming both (in the program or in what runs at compile time). A relative path is relative to the working directory.
-- **`@pure`** marks a function, operator (`fn.op`, `fn.op.prefix`, `fn.op.postfix`, `fn.op.subscript`), or `@extern` declaration as giving what its arguments alone decide (no observable external state read or written, no traps):
+- **`@import` and `@export` blocks**: an attribute before `{ }` among a module's declarations is every function's in it, so
+  what they share is written once:
+  ```text
+  @import(libc, cc = .c) {
+      strlen :: fn(s: Ptr(u8)) -> usize
+
+      @import(name = "free")                    // adds to the block's library and `cc`
+      release :: fn(p: Ptr(u8))
+  }
+
+  @export(cc = .c) {
+      add :: fn(a: i32, b: i32) -> i32 = a + b
+
+      @export("dk_sub")                         // its own symbol, the block's `cc`
+      sub :: fn(a: i32, b: i32) -> i32 = a - b
+  }
+  ```
+  The block is not a scope: its names are declared as if written outside it, and `#if` may be used inside. An `@import`
+  block takes a library, `cc`, or both; an `@export` block takes `cc` or nothing. A symbol's name is written on its function.
+  A convention may be written alone: `.c` is `cc = .c`, as in `@import(libc, .c)`, `@import(.c)` and `@export(.c)`.
+  `naming = .snake`, on an `@import` or its block, makes a function with no `name` import its name in snake_case
+  (`fdPwrite` is `fd_pwrite`, `getHTTPCode` is `get_http_code`; a digit stays with the word before it). Without it the
+  symbol is the name as written.
+  A function may give its own library, and may repeat the block's `cc` or set one the block leaves out, but not name a
+  different one (E303, E315). The block takes that one attribute (`@private`, `@pure`, ... go on the functions), holds only
+  functions, not both imports and exports, and is not written inside `extend` (E387).
+- **`@pure`** marks a function, operator (`fn.op`, `fn.op.prefix`, `fn.op.postfix`, `fn.op.subscript`), or `@import` declaration as giving what its arguments alone decide (no observable external state read or written, no traps):
   ```text
   @pure
-  @extern(libm, cc = .c)
+  @import(libm, cc = .c)
   sqrt :: fn(x: f64) -> f64
   ```
   A compile-time call is pure when everything it reaches is (section 3): no other library's function that isn't `@pure` and no
   mutable global; constants may be read. A pure call is run once for its arguments and the value is reused. Simple, provably
   terminating defined functions (no side effects, no traps, no mutable globals, acyclic CFG / bounded loops, non-recursive) are
-  automatically inferred pure by DIL without needing `@pure`; use `@pure` on `@extern` declarations, complex functions (loops,
+  automatically inferred pure by DIL without needing `@pure`; use `@pure` on `@import` declarations, complex functions (loops,
   recursion), or whenever you want `verify-purity` to enforce purity as a contract (implies `@noexit`). The declaration lowers with
   `pure` in its attributes (`{lib = "m", cc = "c", symbol = "sqrt", pure}`).
 
@@ -2788,7 +2814,7 @@ extend Context {
 
 - **Every `fn` has the context**, as a hidden last argument, whatever its body does, so the ABI never depends on a body; it is removed
   from a private function that does not use it. A function type includes it: `fn(Event)` takes the context.
-- **Contextless** are C functions (`@extern`, and `@export` with `cc = .c`), an `fn.ir` without a context parameter, and a `fn` marked
+- **Contextless** are C functions (`@import`, and `@export` with `cc = .c`), an `fn.ir` without a context parameter, and a `fn` marked
   `@contextless` (a signal handler, a callback, an allocator's own functions, which would otherwise call themselves through
   `context.allocator`). A `@contextless fn(Event)` is its own type: a `@contextless` function named where a
   `fn(Event)` is expected is wrapped in an adapter. A value already of that type is not converted, nor is the other way.
@@ -2878,7 +2904,7 @@ Status: the block and function forms are decided; the rest is *proposed*.
   chains left to right (`p.*.field`, `p.add(1).*`); pointer arithmetic is
   `fn.op` overloads on `Ptr`. `&x` is only the call-site marker for mutable arguments (section 26), never a reference or an address, and it stays the bitwise operator elsewhere.
 - **What needs `unsafe`**: dereference (also `p.x` through a pointer, `p[i]`, `load`, `store`), arithmetic that can leave the
-  object (`p + n`, `fromAddr`; the wrapping forms and `addr()` are safe), calling an `@unsafe` function or an `extern`
+  object (`p + n`, `fromAddr`; the wrapping forms and `addr()` are safe), calling an `@unsafe` function or an `@import`
   function, reinterpretation to a type with invalid values or reading a variant the tag doesn't name, unchecked operations
   (`uncheckedAdd`, `assume`, `unreachable`), moving a pinned type and forging a view's source. Creating a pointer,
   comparing, `isNull` and casts between pointer types are safe.

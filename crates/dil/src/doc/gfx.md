@@ -39,7 +39,7 @@ std/gfx/
     engine.dk             TextEngine trait, FontError
     cache.dk              LayoutCache (LRU)
     atlas.dk              GlyphAtlas (skyline packer)
-    coretext.dk           macOS / iOS engine (the only file with `@extern`)
+    coretext.dk           macOS / iOS engine (the only file with `@import`)
     basic.dk              pure-Dark engine + embedded font
     (later) directwrite.dk, harfbuzz.dk, canvas.dk (wasm)
 ```

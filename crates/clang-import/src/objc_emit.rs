@@ -852,11 +852,11 @@ static void __dark_objc_set_err(id __e, const char *__label) {
     );
     let _ = writeln!(
         extern_decls,
-        "@unsafe\n@extern(__objc_wrap_lib, name = \"{retain_sym}\", cc = .c)\n__dark_objc_retain :: fn(p: Ptr(u8)) -> Ptr(u8)"
+        "@unsafe\n@import(__objc_wrap_lib, name = \"{retain_sym}\", cc = .c)\n__dark_objc_retain :: fn(p: Ptr(u8)) -> Ptr(u8)"
     );
     let _ = writeln!(
         extern_decls,
-        "@unsafe\n@extern(__objc_wrap_lib, name = \"{release_sym}\", cc = .c)\n__dark_objc_release :: fn(p: Ptr(u8))"
+        "@unsafe\n@import(__objc_wrap_lib, name = \"{release_sym}\", cc = .c)\n__dark_objc_release :: fn(p: Ptr(u8))"
     );
 
     let err_sym = format!("{sym_pfx}_last_error");
@@ -866,7 +866,7 @@ static void __dark_objc_set_err(id __e, const char *__label) {
     );
     let _ = writeln!(
         extern_decls,
-        "@unsafe\n@extern(__objc_wrap_lib, name = \"{err_sym}\", cc = .c)\n__dark_objc_last_error :: fn() -> Ptr(i8)"
+        "@unsafe\n@import(__objc_wrap_lib, name = \"{err_sym}\", cc = .c)\n__dark_objc_last_error :: fn() -> Ptr(i8)"
     );
 
     // `ObjCId` ARC `@drop` + `retain()` + `rawPtr()`
@@ -941,11 +941,11 @@ static void __dark_objc_set_err(id __e, const char *__label) {
             );
             let _ = writeln!(
                 extern_decls,
-                "@unsafe\n@extern(__objc_wrap_lib, name = \"{from_sym}\", cc = .c)\n{from_sym} :: fn(p: Ptr(u8), n: usize) -> Ptr(u8)"
+                "@unsafe\n@import(__objc_wrap_lib, name = \"{from_sym}\", cc = .c)\n{from_sym} :: fn(p: Ptr(u8), n: usize) -> Ptr(u8)"
             );
             let _ = writeln!(
                 extern_decls,
-                "@unsafe\n@extern(__objc_wrap_lib, name = \"{to_sym}\", cc = .c)\n{to_sym} :: fn(self_ptr: Ptr(u8), out_len: Ptr(usize)) -> Ptr(i8)"
+                "@unsafe\n@import(__objc_wrap_lib, name = \"{to_sym}\", cc = .c)\n{to_sym} :: fn(self_ptr: Ptr(u8), out_len: Ptr(usize)) -> Ptr(i8)"
             );
             let from_safe = is_safe_item(spec, &["fromStr", "NSString.fromStr"]);
             if !from_safe {
@@ -986,7 +986,7 @@ static void __dark_objc_set_err(id __e, const char *__label) {
             );
             let _ = writeln!(
                 extern_decls,
-                "@unsafe\n@extern(__objc_wrap_lib, name = \"{count_sym}\", cc = .c)\n{count_sym} :: fn(self_ptr: Ptr(u8)) -> usize"
+                "@unsafe\n@import(__objc_wrap_lib, name = \"{count_sym}\", cc = .c)\n{count_sym} :: fn(self_ptr: Ptr(u8)) -> usize"
             );
             let _ = writeln!(
                 ext_body,
@@ -1221,7 +1221,7 @@ fn emit_objc_trampoline_pair(
             );
             let _ = writeln!(
                 extern_decls,
-                "@unsafe\n@extern(__objc_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({})",
+                "@unsafe\n@import(__objc_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({})",
                 ext_params.join(", ")
             );
             let _ = writeln!(
@@ -1246,7 +1246,7 @@ fn emit_objc_trampoline_pair(
             );
             let _ = writeln!(
                 extern_decls,
-                "@unsafe\n@extern(__objc_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> bool",
+                "@unsafe\n@import(__objc_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> bool",
                 ext_params.join(", ")
             );
             let _ = writeln!(
@@ -1278,7 +1278,7 @@ fn emit_objc_trampoline_pair(
             );
             let _ = writeln!(
                 extern_decls,
-                "@unsafe\n@extern(__objc_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> {extern_ret_ty}",
+                "@unsafe\n@import(__objc_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> {extern_ret_ty}",
                 ext_params.join(", ")
             );
             let _ = writeln!(
@@ -1311,7 +1311,7 @@ fn emit_objc_trampoline_pair(
                 );
                 let _ = writeln!(
                     extern_decls,
-                    "@unsafe\n@extern(__objc_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> bool",
+                    "@unsafe\n@import(__objc_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> bool",
                     ext_params.join(", ")
                 );
                 let _ = writeln!(
@@ -1341,7 +1341,7 @@ fn emit_objc_trampoline_pair(
                 call_args.push("Ptr.of(ret_val)".to_owned());
                 let _ = writeln!(
                     extern_decls,
-                    "@unsafe\n@extern(__objc_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> bool",
+                    "@unsafe\n@import(__objc_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> bool",
                     ext_params.join(", ")
                 );
                 let _ = writeln!(
@@ -1355,7 +1355,7 @@ fn emit_objc_trampoline_pair(
                 call_args.push("Ptr.of(ret_val)".to_owned());
                 let _ = writeln!(
                     extern_decls,
-                    "@unsafe\n@extern(__objc_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> bool",
+                    "@unsafe\n@import(__objc_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> bool",
                     ext_params.join(", ")
                 );
                 let _ = writeln!(
@@ -1382,7 +1382,7 @@ fn emit_objc_trampoline_pair(
             );
             let _ = writeln!(
                 extern_decls,
-                "@unsafe\n@extern(__objc_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({})",
+                "@unsafe\n@import(__objc_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({})",
                 ext_params.join(", ")
             );
             let _ = writeln!(
@@ -1411,7 +1411,7 @@ fn emit_objc_trampoline_pair(
             );
             let _ = writeln!(
                 extern_decls,
-                "@unsafe\n@extern(__objc_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> bool",
+                "@unsafe\n@import(__objc_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> bool",
                 ext_params.join(", ")
             );
             let _ = writeln!(
@@ -1437,7 +1437,7 @@ fn emit_objc_trampoline_pair(
                 );
                 let _ = writeln!(
                     extern_decls,
-                    "@unsafe\n@extern(__objc_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> Ptr(u8)",
+                    "@unsafe\n@import(__objc_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> Ptr(u8)",
                     ext_params.join(", ")
                 );
                 let _ = writeln!(
@@ -1458,7 +1458,7 @@ fn emit_objc_trampoline_pair(
                 );
                 let _ = writeln!(
                     extern_decls,
-                    "@unsafe\n@extern(__objc_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> Option(Ptr(u8))",
+                    "@unsafe\n@import(__objc_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> Option(Ptr(u8))",
                     ext_params.join(", ")
                 );
                 let _ = writeln!(
@@ -1488,7 +1488,7 @@ fn emit_objc_trampoline_pair(
             );
             let _ = writeln!(
                 extern_decls,
-                "@unsafe\n@extern(__objc_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> bool",
+                "@unsafe\n@import(__objc_wrap_lib, name = \"{sym}\", cc = .c)\n{sym} :: fn({}) -> bool",
                 ext_params.join(", ")
             );
             // Under Cocoa's `NSError **` convention, `nil` IS the error case, so `.ok` always carries `T`.

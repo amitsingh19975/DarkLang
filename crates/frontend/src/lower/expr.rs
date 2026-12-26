@@ -7264,7 +7264,7 @@ impl<'a> FnCx<'a> {
     }
 
     /// Lowers a captureless closure or plain function argument to a thin 8-byte C (`cc = "c"`) function pointer
-    /// (`!llvm.ptr` with no `%env` argument) for `@extern(..., cc = .c)` / `@export(..., cc = .c)` parameters.
+    /// (`!llvm.ptr` with no `%env` argument) for `@import(..., cc = .c)` / `@export(..., cc = .c)` parameters.
     pub(super) fn lower_thin_c_callback(
         &mut self,
         lw: &mut Lowerer,

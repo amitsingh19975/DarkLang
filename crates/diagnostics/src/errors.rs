@@ -575,7 +575,7 @@ pub mod diganostic_error {
         NoAllocBroken("E365", func: &str, op: &str) {
             msg: ["the " code("no_alloc") " function " code(func) " may allocate: " code(op)]
             , help: ["a " code("no_alloc") " function allocates nothing itself and calls only functions that are " code("no_alloc") " too"
-                     "\nan " code("@extern") " function with no body counts as allocating unless it is tagged " code("no_alloc")]
+                     "\nan " code("@import") " function with no body counts as allocating unless it is tagged " code("no_alloc")]
             , class: User
         };
         ContextNotThreadSafe("E366", field: &str, why: &str) {
@@ -1314,15 +1314,19 @@ pub mod diganostic_error {
             , class: User
         };
         ExternBody("E301", name: &str) {
-            msg: [code(name) " is " code("@extern") ", so it has no body here: its body is in the library"]
+            msg: [code(name) " is " code("@import") ", so it has no body here: its body is in the library"]
             , class: User
         };
         ExternLibrary("E302", name: &str) {
             msg: [code(name) " is not a library"]
             , class: User
         };
+        LinkBlock("E387", why: &str) {
+            msg: [val(why)]
+            , class: User
+        };
         ExternArguments("E303", what: &str) {
-            msg: [code("@extern") " takes " val(what)]
+            msg: [code("@import") " takes " val(what)]
             , class: User
         };
         LibraryName("E304") {

@@ -525,7 +525,7 @@ __attribute__((visibility("default"))) void {sym_pfx}_buf_release(void *view_ptr
                     c_src,
                     "__attribute__((visibility(\"default\"))) int64_t {fn_sym}({c_pl}) {{\n{common_call}    long long __v = PyLong_AsLongLong(__res); Py_DECREF(__res);\n    if (__v == -1 && PyErr_Occurred()) __dark_py_abort(\"{c_fname}\");\n    return (int64_t)__v;\n}}"
                 );
-                let _ = writeln!(typed_externs, "@unsafe\n@extern(__py_wrap_lib, name = \"{fn_sym}\", cc = .c)\n{fn_sym} :: fn({}) -> i64", ext_params.join(", "));
+                let _ = writeln!(typed_externs, "@unsafe\n@import(__py_wrap_lib, name = \"{fn_sym}\", cc = .c)\n{fn_sym} :: fn({}) -> i64", ext_params.join(", "));
                 let _ = writeln!(typed_dark_fns, "{unsafe_attr}@inline\n{dname} :: fn({}) -> i64 = unsafe {{ {fn_sym}({}) }}", dark_params.join(", "), call_args.join(", "));
             }
             (true, "int") => {
@@ -537,7 +537,7 @@ __attribute__((visibility("default"))) void {sym_pfx}_buf_release(void *view_ptr
                     "__attribute__((visibility(\"default\"))) bool {fn_sym}({}) {{\n{common_call}    long long __v = PyLong_AsLongLong(__res); Py_DECREF(__res);\n    if (__v == -1 && PyErr_Occurred()) {{ __dark_py_capture_err(\"{c_fname}\"); return false; }}\n    *__out = (int64_t)__v; return true;\n}}",
                     c_params.join(", ")
                 );
-                let _ = writeln!(typed_externs, "@unsafe\n@extern(__py_wrap_lib, name = \"{fn_sym}\", cc = .c)\n{fn_sym} :: fn({}) -> bool", ext_params.join(", "));
+                let _ = writeln!(typed_externs, "@unsafe\n@import(__py_wrap_lib, name = \"{fn_sym}\", cc = .c)\n{fn_sym} :: fn({}) -> bool", ext_params.join(", "));
                 let _ = writeln!(typed_dark_fns, "{unsafe_attr}@inline\n{dname} :: fn({}) -> Result(i64, str) {{\n    ret_val := 0i64\n    if unsafe {{ {fn_sym}({}) }} {{ return .ok(ret_val) }}\n    return .err(unsafe {{ fromCStr(__dark_py_last_error()) }})\n}}", dark_params.join(", "), call_args.join(", "));
             }
             (false, "float") => {
@@ -545,7 +545,7 @@ __attribute__((visibility("default"))) void {sym_pfx}_buf_release(void *view_ptr
                     c_src,
                     "__attribute__((visibility(\"default\"))) double {fn_sym}({c_pl}) {{\n{common_call}    double __v = PyFloat_AsDouble(__res); Py_DECREF(__res);\n    if (__v == -1.0 && PyErr_Occurred()) __dark_py_abort(\"{c_fname}\");\n    return __v;\n}}"
                 );
-                let _ = writeln!(typed_externs, "@unsafe\n@extern(__py_wrap_lib, name = \"{fn_sym}\", cc = .c)\n{fn_sym} :: fn({}) -> f64", ext_params.join(", "));
+                let _ = writeln!(typed_externs, "@unsafe\n@import(__py_wrap_lib, name = \"{fn_sym}\", cc = .c)\n{fn_sym} :: fn({}) -> f64", ext_params.join(", "));
                 let _ = writeln!(typed_dark_fns, "{unsafe_attr}@inline\n{dname} :: fn({}) -> f64 = unsafe {{ {fn_sym}({}) }}", dark_params.join(", "), call_args.join(", "));
             }
             (true, "float") => {
@@ -557,7 +557,7 @@ __attribute__((visibility("default"))) void {sym_pfx}_buf_release(void *view_ptr
                     "__attribute__((visibility(\"default\"))) bool {fn_sym}({}) {{\n{common_call}    double __v = PyFloat_AsDouble(__res); Py_DECREF(__res);\n    if (__v == -1.0 && PyErr_Occurred()) {{ __dark_py_capture_err(\"{c_fname}\"); return false; }}\n    *__out = __v; return true;\n}}",
                     c_params.join(", ")
                 );
-                let _ = writeln!(typed_externs, "@unsafe\n@extern(__py_wrap_lib, name = \"{fn_sym}\", cc = .c)\n{fn_sym} :: fn({}) -> bool", ext_params.join(", "));
+                let _ = writeln!(typed_externs, "@unsafe\n@import(__py_wrap_lib, name = \"{fn_sym}\", cc = .c)\n{fn_sym} :: fn({}) -> bool", ext_params.join(", "));
                 let _ = writeln!(typed_dark_fns, "{unsafe_attr}@inline\n{dname} :: fn({}) -> Result(f64, str) {{\n    ret_val := 0.0\n    if unsafe {{ {fn_sym}({}) }} {{ return .ok(ret_val) }}\n    return .err(unsafe {{ fromCStr(__dark_py_last_error()) }})\n}}", dark_params.join(", "), call_args.join(", "));
             }
             (false, "bool") => {
@@ -565,7 +565,7 @@ __attribute__((visibility("default"))) void {sym_pfx}_buf_release(void *view_ptr
                     c_src,
                     "__attribute__((visibility(\"default\"))) bool {fn_sym}({c_pl}) {{\n{common_call}    int __v = PyObject_IsTrue(__res); Py_DECREF(__res);\n    if (__v < 0) __dark_py_abort(\"{c_fname}\");\n    return __v != 0;\n}}"
                 );
-                let _ = writeln!(typed_externs, "@unsafe\n@extern(__py_wrap_lib, name = \"{fn_sym}\", cc = .c)\n{fn_sym} :: fn({}) -> bool", ext_params.join(", "));
+                let _ = writeln!(typed_externs, "@unsafe\n@import(__py_wrap_lib, name = \"{fn_sym}\", cc = .c)\n{fn_sym} :: fn({}) -> bool", ext_params.join(", "));
                 let _ = writeln!(typed_dark_fns, "{unsafe_attr}@inline\n{dname} :: fn({}) -> bool = unsafe {{ {fn_sym}({}) }}", dark_params.join(", "), call_args.join(", "));
             }
             (true, "bool") => {
@@ -577,7 +577,7 @@ __attribute__((visibility("default"))) void {sym_pfx}_buf_release(void *view_ptr
                     "__attribute__((visibility(\"default\"))) bool {fn_sym}({}) {{\n{common_call}    int __v = PyObject_IsTrue(__res); Py_DECREF(__res);\n    if (__v < 0) {{ __dark_py_capture_err(\"{c_fname}\"); return false; }}\n    *__out = __v != 0; return true;\n}}",
                     c_params.join(", ")
                 );
-                let _ = writeln!(typed_externs, "@unsafe\n@extern(__py_wrap_lib, name = \"{fn_sym}\", cc = .c)\n{fn_sym} :: fn({}) -> bool", ext_params.join(", "));
+                let _ = writeln!(typed_externs, "@unsafe\n@import(__py_wrap_lib, name = \"{fn_sym}\", cc = .c)\n{fn_sym} :: fn({}) -> bool", ext_params.join(", "));
                 let _ = writeln!(typed_dark_fns, "{unsafe_attr}@inline\n{dname} :: fn({}) -> Result(bool, str) {{\n    ret_val := false\n    if unsafe {{ {fn_sym}({}) }} {{ return .ok(ret_val) }}\n    return .err(unsafe {{ fromCStr(__dark_py_last_error()) }})\n}}", dark_params.join(", "), call_args.join(", "));
             }
             (false, "None") => {
@@ -585,7 +585,7 @@ __attribute__((visibility("default"))) void {sym_pfx}_buf_release(void *view_ptr
                     c_src,
                     "__attribute__((visibility(\"default\"))) void {fn_sym}({c_pl}) {{\n{common_call}    Py_DECREF(__res);\n}}"
                 );
-                let _ = writeln!(typed_externs, "@unsafe\n@extern(__py_wrap_lib, name = \"{fn_sym}\", cc = .c)\n{fn_sym} :: fn({})", ext_params.join(", "));
+                let _ = writeln!(typed_externs, "@unsafe\n@import(__py_wrap_lib, name = \"{fn_sym}\", cc = .c)\n{fn_sym} :: fn({})", ext_params.join(", "));
                 let _ = writeln!(typed_dark_fns, "{unsafe_attr}@inline\n{dname} :: fn({}) {{ unsafe {{ {fn_sym}({}) }} }}", dark_params.join(", "), call_args.join(", "));
             }
             (true, "None") => {
@@ -593,7 +593,7 @@ __attribute__((visibility("default"))) void {sym_pfx}_buf_release(void *view_ptr
                     c_src,
                     "__attribute__((visibility(\"default\"))) bool {fn_sym}({c_pl}) {{\n{common_call}    Py_DECREF(__res); return true;\n}}"
                 );
-                let _ = writeln!(typed_externs, "@unsafe\n@extern(__py_wrap_lib, name = \"{fn_sym}\", cc = .c)\n{fn_sym} :: fn({}) -> bool", ext_params.join(", "));
+                let _ = writeln!(typed_externs, "@unsafe\n@import(__py_wrap_lib, name = \"{fn_sym}\", cc = .c)\n{fn_sym} :: fn({}) -> bool", ext_params.join(", "));
                 let _ = writeln!(typed_dark_fns, "{unsafe_attr}@inline\n{dname} :: fn({}) -> Result((), str) {{\n    if unsafe {{ {fn_sym}({}) }} {{ return .ok(()) }}\n    return .err(unsafe {{ fromCStr(__dark_py_last_error()) }})\n}}", dark_params.join(", "), call_args.join(", "));
             }
             (false, _) => {
@@ -602,7 +602,7 @@ __attribute__((visibility("default"))) void {sym_pfx}_buf_release(void *view_ptr
                     c_src,
                     "__attribute__((visibility(\"default\"))) void *{fn_sym}({c_pl}) {{\n{common_call}    return (void *)__res;\n}}"
                 );
-                let _ = writeln!(typed_externs, "@unsafe\n@extern(__py_wrap_lib, name = \"{fn_sym}\", cc = .c)\n{fn_sym} :: fn({}) -> Ptr(u8)", ext_params.join(", "));
+                let _ = writeln!(typed_externs, "@unsafe\n@import(__py_wrap_lib, name = \"{fn_sym}\", cc = .c)\n{fn_sym} :: fn({}) -> Ptr(u8)", ext_params.join(", "));
                 let _ = writeln!(typed_dark_fns, "{unsafe_attr}@inline\n{dname} :: fn({}) -> PyObj = PyObj.{{ ptr = unsafe {{ {fn_sym}({}) }} }}", dark_params.join(", "), call_args.join(", "));
             }
             (true, _) => {
@@ -614,7 +614,7 @@ __attribute__((visibility("default"))) void {sym_pfx}_buf_release(void *view_ptr
                     "__attribute__((visibility(\"default\"))) bool {fn_sym}({}) {{\n{common_call}    *__out = (void *)__res; return true;\n}}",
                     c_params.join(", ")
                 );
-                let _ = writeln!(typed_externs, "@unsafe\n@extern(__py_wrap_lib, name = \"{fn_sym}\", cc = .c)\n{fn_sym} :: fn({}) -> bool", ext_params.join(", "));
+                let _ = writeln!(typed_externs, "@unsafe\n@import(__py_wrap_lib, name = \"{fn_sym}\", cc = .c)\n{fn_sym} :: fn({}) -> bool", ext_params.join(", "));
                 let _ = writeln!(typed_dark_fns, "{unsafe_attr}@inline\n{dname} :: fn({}) -> Result(PyObj, str) {{\n    ret_val: Option(Ptr(u8)) = .none\n    if unsafe {{ {fn_sym}({}) }} {{\n        if ret_val is .some(p) {{ return .ok(PyObj.{{ ptr = p }}) }}\n    }}\n    return .err(unsafe {{ fromCStr(__dark_py_last_error()) }})\n}}", dark_params.join(", "), call_args.join(", "));
             }
         }
@@ -636,73 +636,73 @@ __attribute__((visibility("default"))) void {sym_pfx}_buf_release(void *view_ptr
     let _ = writeln!(
         out,
         r#"@unsafe
-@extern(__py_wrap_lib, name = "{sym_pfx}_last_error", cc = .c)
+@import(__py_wrap_lib, name = "{sym_pfx}_last_error", cc = .c)
 __dark_py_last_error :: fn() -> Ptr(i8)
 @unsafe
-@extern(__py_wrap_lib, name = "{sym_pfx}_incref", cc = .c)
+@import(__py_wrap_lib, name = "{sym_pfx}_incref", cc = .c)
 __dark_py_incref :: fn(p: Ptr(u8)) -> Ptr(u8)
 @unsafe
-@extern(__py_wrap_lib, name = "{sym_pfx}_decref", cc = .c)
+@import(__py_wrap_lib, name = "{sym_pfx}_decref", cc = .c)
 __dark_py_decref :: fn(p: Ptr(u8))
 @unsafe
-@extern(__py_wrap_lib, name = "{sym_pfx}_get_module", cc = .c)
+@import(__py_wrap_lib, name = "{sym_pfx}_get_module", cc = .c)
 __dark_py_get_module :: fn() -> Option(Ptr(u8))
 @unsafe
-@extern(__py_wrap_lib, name = "{sym_pfx}_from_i64", cc = .c)
+@import(__py_wrap_lib, name = "{sym_pfx}_from_i64", cc = .c)
 __dark_py_from_i64 :: fn(v: i64) -> Ptr(u8)
 @unsafe
-@extern(__py_wrap_lib, name = "{sym_pfx}_from_f64", cc = .c)
+@import(__py_wrap_lib, name = "{sym_pfx}_from_f64", cc = .c)
 __dark_py_from_f64 :: fn(v: f64) -> Ptr(u8)
 @unsafe
-@extern(__py_wrap_lib, name = "{sym_pfx}_from_bool", cc = .c)
+@import(__py_wrap_lib, name = "{sym_pfx}_from_bool", cc = .c)
 __dark_py_from_bool :: fn(v: bool) -> Ptr(u8)
 @unsafe
-@extern(__py_wrap_lib, name = "{sym_pfx}_from_str", cc = .c)
+@import(__py_wrap_lib, name = "{sym_pfx}_from_str", cc = .c)
 __dark_py_from_str :: fn(p: Ptr(u8), n: usize) -> Ptr(u8)
 @unsafe
-@extern(__py_wrap_lib, name = "{sym_pfx}_to_i64", cc = .c)
+@import(__py_wrap_lib, name = "{sym_pfx}_to_i64", cc = .c)
 __dark_py_to_i64 :: fn(obj: Ptr(u8), out: Ptr(i64)) -> bool
 @unsafe
-@extern(__py_wrap_lib, name = "{sym_pfx}_to_f64", cc = .c)
+@import(__py_wrap_lib, name = "{sym_pfx}_to_f64", cc = .c)
 __dark_py_to_f64 :: fn(obj: Ptr(u8), out: Ptr(f64)) -> bool
 @unsafe
-@extern(__py_wrap_lib, name = "{sym_pfx}_to_bool", cc = .c)
+@import(__py_wrap_lib, name = "{sym_pfx}_to_bool", cc = .c)
 __dark_py_to_bool :: fn(obj: Ptr(u8)) -> bool
 @unsafe
-@extern(__py_wrap_lib, name = "{sym_pfx}_as_utf8", cc = .c)
+@import(__py_wrap_lib, name = "{sym_pfx}_as_utf8", cc = .c)
 __dark_py_as_utf8 :: fn(obj: Ptr(u8), out_len: Ptr(usize)) -> Option(Ptr(i8))
 @unsafe
-@extern(__py_wrap_lib, name = "{sym_pfx}_getattr", cc = .c)
+@import(__py_wrap_lib, name = "{sym_pfx}_getattr", cc = .c)
 __dark_py_getattr :: fn(obj: Ptr(u8), p: Ptr(u8), n: usize) -> Option(Ptr(u8))
 @unsafe
-@extern(__py_wrap_lib, name = "{sym_pfx}_len", cc = .c)
+@import(__py_wrap_lib, name = "{sym_pfx}_len", cc = .c)
 __dark_py_len :: fn(obj: Ptr(u8), out: Ptr(usize)) -> bool
 @unsafe
-@extern(__py_wrap_lib, name = "{sym_pfx}_getitem_i64", cc = .c)
+@import(__py_wrap_lib, name = "{sym_pfx}_getitem_i64", cc = .c)
 __dark_py_getitem_i64 :: fn(obj: Ptr(u8), idx: i64) -> Option(Ptr(u8))
 @unsafe
-@extern(__py_wrap_lib, name = "{sym_pfx}_call0", cc = .c)
+@import(__py_wrap_lib, name = "{sym_pfx}_call0", cc = .c)
 __dark_py_call0 :: fn(f: Ptr(u8)) -> Option(Ptr(u8))
 @unsafe
-@extern(__py_wrap_lib, name = "{sym_pfx}_call1", cc = .c)
+@import(__py_wrap_lib, name = "{sym_pfx}_call1", cc = .c)
 __dark_py_call1 :: fn(f: Ptr(u8), a0: Ptr(u8)) -> Option(Ptr(u8))
 @unsafe
-@extern(__py_wrap_lib, name = "{sym_pfx}_call2", cc = .c)
+@import(__py_wrap_lib, name = "{sym_pfx}_call2", cc = .c)
 __dark_py_call2 :: fn(f: Ptr(u8), a0: Ptr(u8), a1: Ptr(u8)) -> Option(Ptr(u8))
 @unsafe
-@extern(__py_wrap_lib, name = "{sym_pfx}_call3", cc = .c)
+@import(__py_wrap_lib, name = "{sym_pfx}_call3", cc = .c)
 __dark_py_call3 :: fn(f: Ptr(u8), a0: Ptr(u8), a1: Ptr(u8), a2: Ptr(u8)) -> Option(Ptr(u8))
 @unsafe
-@extern(__py_wrap_lib, name = "{sym_pfx}_eval", cc = .c)
+@import(__py_wrap_lib, name = "{sym_pfx}_eval", cc = .c)
 __dark_py_eval :: fn(p: Ptr(u8), n: usize) -> Option(Ptr(u8))
 @unsafe
-@extern(__py_wrap_lib, name = "{sym_pfx}_exec", cc = .c)
+@import(__py_wrap_lib, name = "{sym_pfx}_exec", cc = .c)
 __dark_py_exec :: fn(p: Ptr(u8), n: usize) -> bool
 @unsafe
-@extern(__py_wrap_lib, name = "{sym_pfx}_buf_acquire", cc = .c)
+@import(__py_wrap_lib, name = "{sym_pfx}_buf_acquire", cc = .c)
 __dark_py_buf_acquire :: fn(obj: Ptr(u8), out_data: Ptr(Option(Ptr(u8))), out_len: Ptr(usize)) -> Option(Ptr(u8))
 @unsafe
-@extern(__py_wrap_lib, name = "{sym_pfx}_buf_release", cc = .c)
+@import(__py_wrap_lib, name = "{sym_pfx}_buf_release", cc = .c)
 __dark_py_buf_release :: fn(view: Ptr(u8))
 "#
     );
