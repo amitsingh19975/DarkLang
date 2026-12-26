@@ -3582,6 +3582,22 @@ impl<'a> Checker<'a> {
             });
         if newly_moved {
             let mut iter2 = iter1.clone();
+            // what the loop declares (a local, a pattern's name) is new on every iteration
+            let span = self.tree.span(loop_node);
+            let inside = |decl: NodeId| {
+                let at = self.tree.span(decl).start_index();
+                at >= span.start_index() && at <= span.end_index()
+            };
+            let fresh: SmallVec<[NodeId; 8]> = iter1
+                .vars
+                .iter()
+                .map(|(&d, _)| d)
+                .chain(iter1.moved_fields.iter().map(|(&(d, _), _)| d))
+                .filter(|&d| inside(d))
+                .collect();
+            for decl in fresh {
+                iter2.clear_decl(decl);
+            }
             self.mode_node(loop_inner, &mut iter2, closures, linear);
         }
         linear.exits.pop();

@@ -3051,3 +3051,51 @@ main :: fn() -> i64 {
     );
     assert!(report.contains("error"), "{report}");
 }
+
+#[test]
+fn what_a_loop_declares_is_new_on_every_iteration() {
+    let ok = "\
+use std.core.base
+use std.core.ops
+use std.core.option.{ Option }
+Handle :: struct: ~Copy { fd: isize }
+consume :: fn(h: move Handle) -> isize = h.fd
+get :: fn(i: isize) -> Option(Handle) = .some(Handle.{ fd = i })
+matched :: fn() {
+    for i in 0..3 {
+        h := match get(i) {
+            .some(found) => found,
+            .none => break,
+        }
+        _ = consume(move h)
+    }
+}
+tested :: fn() {
+    i := 0
+    while get(i) is .some(found) && i < 3 {
+        _ = consume(move found)
+        i = i + 1
+    }
+}
+";
+    let rep = check_only(ok);
+    assert!(!rep.contains("use of moved value"), "{rep}");
+
+    // a local of the outer loop is one value for every run of the inner one
+    let bad = "\
+use std.core.base
+use std.core.ops
+Handle :: struct: ~Copy { fd: isize }
+consume :: fn(h: move Handle) -> isize = h.fd
+nested :: fn() {
+    for i in 0..3 {
+        h := Handle.{ fd = i }
+        for j in 0..3 {
+            _ = consume(move h)
+        }
+    }
+}
+";
+    let rep = check_only(bad);
+    assert!(rep.contains("use of moved value `h`"), "{rep}");
+}
