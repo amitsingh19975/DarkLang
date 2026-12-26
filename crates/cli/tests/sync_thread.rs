@@ -456,3 +456,60 @@ fn multithreaded_sync_and_thread_work() {
         assert!(out.contains("sync_thread_ok"), "{mode}: {out}");
     }
 }
+
+const IDENTITY_SRC: &str = r#"
+thread :: use std.thread
+
+main :: fn() -> i32 {
+    assert(thread.isMain())
+    thread.setName("main loop")
+    assert(thread.name().view() == "main loop")
+    mine := thread.currentId()
+
+    // another thread is not the main one, has its own id and name, and a long name is cut between characters
+    h := thread.spawn {
+        assert(!thread.isMain())
+        thread.setName("ééééééééééééééééééééééééééééééééééééééééé")
+        n := thread.name()
+        assert(n.len() > 0usize && n.len() <= 63usize && n.len() % 2usize == 0usize)
+        thread.currentId()
+    }
+    assert(h.join() != mine)
+    assert(thread.name().view() == "main loop")
+    return 0i32
+}
+"#;
+
+#[test]
+fn main_thread_and_thread_names() {
+    for mode in ["--no-jit", "--jit-eager"] {
+        run_dark("thread_identity", IDENTITY_SRC, mode);
+    }
+}
+
+/// The platform branches are only checked in full when their bodies are built, so each is compiled to assembly.
+#[test]
+fn thread_identity_compiles_for_every_platform() {
+    let dir = std::env::temp_dir().join(format!("dark-thread-targets-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("main.dk");
+    std::fs::write(&file, IDENTITY_SRC).unwrap();
+    let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
+    for target in [
+        "aarch64-apple-darwin",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-linux-android",
+        "x86_64-unknown-freebsd",
+        "x86_64-unknown-netbsd",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dark"))
+            .arg(&file)
+            .args(["--lib-dir", lib, "--target", target, "--emit-asm"])
+            .arg(dir.join(format!("{target}.s")))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{target}:\n{}", String::from_utf8_lossy(&out.stderr));
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -1607,7 +1607,8 @@ impl<'a> Desugarer<'a> {
                     }
                 }
             }
-            super::drops::insert_last_use_drops(self.s, &mut child_body, &child_owned, &child_facts);
+            let (owned, facts) = super::temporaries::own_temporaries(self.s, self.stages, &mut child_body, &child_owned, &child_facts);
+            super::drops::insert_last_use_drops(self.s, &mut child_body, &owned, &facts);
         }
         let mut params_vec: Vec<TypeId> = tpl.key.params.iter().map(|&(t, _)| t).collect();
         let mut modes_vec: Vec<Mode> = tpl

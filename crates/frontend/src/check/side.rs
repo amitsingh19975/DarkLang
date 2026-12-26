@@ -300,7 +300,29 @@ pub enum SpliceValue {
 
 /// A checked `#code { ... }` expansion, storing only the tiny `Side` slice for the quote's subtree
 /// plus its rendered text and offset map for the single generated expansion file.
+/// What a quote does with a caller's expression it inserts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpliceUse {
+    Read,
+    Move,
+    /// Assigned, or passed `out`: it need not have a value before.
+    Write,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SpliceEffect {
+    /// The caller's node.
+    pub node: NodeId,
+    pub usage: SpliceUse,
+    /// Inserted in a loop of the quote, so done more than once.
+    pub looped: bool,
+}
+
 pub struct CheckedQuote {
+    /// What is done with the inserted caller expressions, in order; the move checker replays it at the macro call.
+    pub effects: Box<[SpliceEffect]>,
+    /// The caller's node whose value the quote gives, if it gives an inserted one.
+    pub value: Option<NodeId>,
     pub file: FileId,
     pub body: NodeId,
     pub side: Side,

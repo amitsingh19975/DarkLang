@@ -6,6 +6,7 @@ use dark_lang_common::value_store::IdentifierId;
 use dark_lang_diagnostics::basic::{Applicability, Confidence, DiagnosticBuilder};
 use dark_lang_diagnostics::diag_msg;
 use dark_lang_diagnostics::errors::diganostic_error::NotAssignable;
+use super::side::SpliceValue;
 use smallvec::SmallVec;
 
 use super::report::CheckLoc;
@@ -1794,6 +1795,16 @@ impl<'a> Checker<'a> {
                     Lookup::Wait(f) => Err(Visit::Wait(self.declared_key(f))),
                     _ => self.not_assignable_module_item(n, None, ctx),
                 }
+            }
+            // `inout #insert(a)`: whether `a` can be written is asked of the caller, once the quote is checked
+            K::Insert
+                if let Some(splices) = self.quote_splices
+                    && let Ok(at) = splices.binary_search_by_key(&n, |&(k, _)| k)
+                    && let SpliceValue::CallerNode { node, ty } = splices[at].1 =>
+            {
+                self.walk.written_inserts.push(node);
+                self.side.set(n, NodeState::Done, Some(ty));
+                Ok(ty)
             }
             // `&x.#insert(m.ident())`: the spliced name is read as it is elsewhere, and the base must be writable
             K::Member if t.kind(t.child(n, 1)) == K::Insert => {

@@ -13,6 +13,7 @@ mod control;
 pub mod core;
 mod drops;
 pub(crate) mod outline;
+mod moves;
 mod temporaries;
 mod expr;
 mod pattern;
@@ -111,8 +112,6 @@ fn run(
         splices: None,
         quote_frames: SmallVec::new(),
         errors: SmallVec::new(),
-        temporaries: SmallVec::new(),
-        reading: None,
         inline_frames: SmallVec::new(),
         spliced_olds: SmallVec::new(),
         active_inline_params: SmallVec::new(),
@@ -205,7 +204,8 @@ fn run(
         root,
     };
     mark_closure_escapes(s, &mut body);
-    drops::insert_last_use_drops(s, &mut body, &owned_targets, &drop_facts);
+    let (owned, facts) = temporaries::own_temporaries(s, stages, &mut body, &owned_targets, &drop_facts);
+    drops::insert_last_use_drops(s, &mut body, &owned, &facts);
     Ok(body)
 }
 
@@ -1170,10 +1170,6 @@ pub(super) struct Desugarer<'a> {
     pub(super) quote_frames: SmallVec<[QuoteFrame<'a>; 2]>,
     /// The local each enclosing `??` holds its error in, for `$err`.
     pub(super) errors: SmallVec<[LocalId; 2]>,
-    /// Temporaries not yet made, and the local each is kept in.
-    pub(super) temporaries: SmallVec<[(NodeId, LocalId); 2]>,
-    /// The expression whose temporaries are being kept, so that it is lowered as itself.
-    pub(super) reading: Option<NodeId>,
     /// Stack of saved caller frames pushed while desugar-inlining `@caller` functions.
     pub(super) inline_frames: SmallVec<[InlineFrame<'a>; 2]>,
     /// The `old` values of the `post`s of callees being spliced, until each is bound where its callee is entered.
@@ -1668,43 +1664,59 @@ impl<'a> Desugarer<'a> {
                 self.desugar_checked_quote(at, inner)
             }
             SpliceValue::CallerNode { node, .. } => {
-                // the node is written in one of the frames' trees: the innermost one that has it (a macro expanded from another macro's
-                // output is called from that output, not from the file). The frames from it up are set aside while the node is
-                // desugared in that context, so a splice inside it finds the caller of the caller.
-                let at = self.quote_frames.iter().rposition(|fr| fr.side.contains(*node)).unwrap_or(0);
-                let aside: SmallVec<[QuoteFrame<'a>; 2]> = self.quote_frames.drain(at..).collect();
-                let caller = aside[0];
-                let saved = QuoteFrame {
-                    file: self.file,
-                    tree: self.tree,
-                    tokens: self.tokens,
-                    side: self.side,
-                    scope: self.current_scope,
-                    expansion_at: self.expansion_at,
-                    active_exp: self.active_exp,
-                    splices: self.splices,
-                };
-                self.file = caller.file;
-                self.tree = caller.tree;
-                self.tokens = caller.tokens;
-                self.side = caller.side;
-                self.current_scope = caller.scope;
-                self.expansion_at = caller.expansion_at;
-                self.active_exp = caller.active_exp;
-                self.splices = caller.splices;
-                let res = self.expr(*node);
-                self.quote_frames.extend(aside);
-                self.file = saved.file;
-                self.tree = saved.tree;
-                self.tokens = saved.tokens;
-                self.side = saved.side;
-                self.current_scope = saved.scope;
-                self.expansion_at = saved.expansion_at;
-                self.active_exp = saved.active_exp;
-                self.splices = saved.splices;
-                res
+                let node = *node;
+                self.in_caller(node, |this| this.expr(node))
             }
         }
+    }
+
+    /// The caller's node the `#insert` at `n` splices, if that is what it splices.
+    fn spliced_node(&self, n: NodeId) -> Option<NodeId> {
+        let splices = self.splices?;
+        let at = splices.binary_search_by_key(&n, |&(k, _)| k).ok()?;
+        match splices[at].1 {
+            SpliceValue::CallerNode { node, .. } => Some(node),
+            _ => None,
+        }
+    }
+
+    /// Runs `f` where the caller's `node`, spliced by `#insert`, is written.
+    fn in_caller<R>(&mut self, node: NodeId, f: impl FnOnce(&mut Self) -> R) -> R {
+        // the node is written in one of the frames' trees: the innermost one that has it (a macro expanded from another
+        // macro's output is called from that output, not from the file). The frames from it up are set aside while `f`
+        // runs in that context, so a splice inside it finds the caller of the caller.
+        let at = self.quote_frames.iter().rposition(|fr| fr.side.contains(node)).unwrap_or(0);
+        let aside: SmallVec<[QuoteFrame<'a>; 2]> = self.quote_frames.drain(at..).collect();
+        let caller = aside[0];
+        let saved = QuoteFrame {
+            file: self.file,
+            tree: self.tree,
+            tokens: self.tokens,
+            side: self.side,
+            scope: self.current_scope,
+            expansion_at: self.expansion_at,
+            active_exp: self.active_exp,
+            splices: self.splices,
+        };
+        self.file = caller.file;
+        self.tree = caller.tree;
+        self.tokens = caller.tokens;
+        self.side = caller.side;
+        self.current_scope = caller.scope;
+        self.expansion_at = caller.expansion_at;
+        self.active_exp = caller.active_exp;
+        self.splices = caller.splices;
+        let res = f(self);
+        self.quote_frames.extend(aside);
+        self.file = saved.file;
+        self.tree = saved.tree;
+        self.tokens = saved.tokens;
+        self.side = saved.side;
+        self.current_scope = saved.scope;
+        self.expansion_at = saved.expansion_at;
+        self.active_exp = saved.active_exp;
+        self.splices = saved.splices;
+        res
     }
 
     #[inline(always)]
@@ -1912,6 +1924,20 @@ impl<'a> Desugarer<'a> {
     /// `Local` / `Param`) of a potentially droppable type, reads it into a hidden temporary and emits
     /// `Kind::MarkMoved(target)` so it will not be dropped twice.
     pub(super) fn consume_moved(&mut self, val: CoreId, at: NodeId) -> CoreId {
+        // taking a block's or a branch's value takes what it forwards
+        match self.nodes[val.0 as usize].kind {
+            Kind::Block { stmts, value: Some(v) } => {
+                let v = self.consume_moved(v, at);
+                self.nodes[val.0 as usize].kind = Kind::Block { stmts, value: Some(v) };
+                return val;
+            }
+            Kind::If { cond, then, otherwise: Some(e) } => {
+                let (then, e) = (self.consume_moved(then, at), self.consume_moved(e, at));
+                self.nodes[val.0 as usize].kind = Kind::If { cond, then, otherwise: Some(e) };
+                return val;
+            }
+            _ => {}
+        }
         let mut cur = val;
         let mut projected = false;
         let target = loop {
@@ -1940,6 +1966,17 @@ impl<'a> Desugarer<'a> {
         let stmts = self.push_items(&[s1, s2]);
         let out = self.node(Kind::Local(tmp), ty, at);
         self.node(Kind::Block { stmts, value: Some(out) }, ty, at)
+    }
+
+    /// Whether `value` is a place in a local made since there were `from` of them.
+    fn declared_since(&self, mut value: CoreId, from: usize) -> bool {
+        loop {
+            match self.nodes[value.0 as usize].kind {
+                Kind::Local(l) => return l.0 as usize >= from,
+                Kind::Field { base, .. } | Kind::Element { base, .. } => value = base,
+                _ => return false,
+            }
+        }
     }
 
     /// Binds an unused/discarded expression value to an owned hidden local so `drops::insert_last_use_drops`
@@ -2050,6 +2087,7 @@ impl<'a> Desugarer<'a> {
         }
         let mut out = Vec::with_capacity(stmts.len());
         let mut value = None;
+        let first_local = self.locals.len();
         self.block_depth += 1;
         let depth = self.block_depth;
         let result = (|| {
@@ -2119,7 +2157,11 @@ impl<'a> Desugarer<'a> {
         }
         self.block_depth -= 1;
         result?;
-        let need_move_value = !(depth == 1 && !self.returns_by_value());
+        // a block's value is moved out of it only where it cannot stay: the function returns it, a `defer` runs before it
+        // is read, or it is the block's own. Anything else is forwarded, and moved by what takes the block's value.
+        let returned = depth == 1 && self.returns_by_value();
+        let need_move_value = !(depth == 1 && !self.returns_by_value())
+            && (returned || !deferred.is_empty() || value.is_some_and(|v| self.declared_since(v, first_local)));
         if !deferred.is_empty() {
             // Evaluate the trailing value first (moving out of any local before running defers).
             if let Some(v) = value.take() {
@@ -2886,6 +2928,17 @@ impl<'a> Desugarer<'a> {
         loop {
             match self.tree.kind(cur) {
                 K::Paren | K::WithMode => cur = self.tree.child(cur, 0),
+                K::Insert if let Some(node) = self.spliced_node(cur) => {
+                    // the caller's place, with the fields taken of it here
+                    let mut place = self.in_caller(node, |this| this.place(node))?;
+                    if !fields.is_empty() {
+                        fields.reverse();
+                        let mut all = SmallVec::<[IdentifierId; 8]>::from_slice(&self.fields[place.fields.as_usize_range()]);
+                        all.extend(self.expand_place_fields(place.ty, &fields));
+                        place.fields = self.push_fields(&all);
+                    }
+                    return Ok(place);
+                }
                 K::Call
                     if self
                         .closure_state
@@ -3105,6 +3158,16 @@ impl<'a> Desugarer<'a> {
         loop {
             match self.tree.kind(cur) {
                 K::Paren | K::WithMode => cur = self.tree.child(cur, 0),
+                K::Insert if let Some(node) = self.spliced_node(cur) => {
+                    let mut place = self.in_caller(node, |this| this.place_for_view(node))?;
+                    if !fields.is_empty() {
+                        fields.reverse();
+                        let mut all = SmallVec::<[IdentifierId; 8]>::from_slice(&self.fields[place.fields.as_usize_range()]);
+                        all.extend(self.expand_place_fields(place.ty, &fields));
+                        place.fields = self.push_fields(&all);
+                    }
+                    return Some(place);
+                }
                 K::Call
                     if self
                         .closure_state

@@ -342,3 +342,33 @@ using #if target().arch == .x86_64 {
 
 /// `mmap` flag: anonymous memory not backed by a file (`MAP_ANONYMOUS` on Linux/Android).
 MAP_ANON :: 0x0020i32
+
+// MARK: Threads
+
+@import(libc, .c) {
+    /// The calling thread's kernel id; the process id on the main thread.
+    ///
+    /// > [!SAFETY]
+    /// > Always safe to call.
+    @unsafe
+    @noexit
+    gettid :: fn() -> i32
+
+    /// Names [`thread`] (at most 15 bytes).
+    ///
+    /// > [!SAFETY]
+    /// > [`name`] must be NUL-terminated. [`thread`] must be a live `pthread_t`.
+    @unsafe
+    @noexit
+    @import(name = "pthread_setname_np")
+    pthreadSetName :: fn(thread: usize, name: Ptr(u8)) -> i32
+
+    /// Writes [`thread`]'s name, NUL-terminated.
+    ///
+    /// > [!SAFETY]
+    /// > [`name`] must hold [`len`] writable bytes, and [`thread`] be a live `pthread_t`.
+    @unsafe
+    @noexit
+    @import(name = "pthread_getname_np")
+    pthreadGetName :: fn(thread: usize, name: Ptr(u8), len: usize) -> i32
+}

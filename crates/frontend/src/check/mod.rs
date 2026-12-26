@@ -536,6 +536,8 @@ pub(super) enum PosOwner {
 /// The walk of one body: where the cursor is, what waits, what was found.
 pub struct Walk {
     pub file: FileId,
+    /// The caller's nodes a `#code { ... }` quote writes through `#insert`, which have to be assignable there.
+    pub(super) written_inserts: Vec<NodeId>,
     /// The body's first node.
     pub(super) start: usize,
     pub(super) cursor: usize,
@@ -703,6 +705,7 @@ impl Walk {
             deferred: SmallVec::new(),
             problems: Vec::new(),
             foreign: Vec::new(),
+            written_inserts: Vec::new(),
             reported_unchecked: false,
             subjects: FastMap::default(),
             error_names: FastMap::default(),
@@ -786,6 +789,7 @@ impl Walk {
         self.deferred.clear();
         self.problems.clear();
         self.foreign.clear();
+        self.written_inserts.clear();
         self.reported_unchecked = false;
         self.finished.clear();
         self.closure_ret.clear();
@@ -904,6 +908,7 @@ impl Walk {
         self.deferred.clear();
         self.problems.clear();
         self.foreign.clear();
+        self.written_inserts.clear();
         self.reported_unchecked = false;
         self.subjects.clear();
         self.error_names.clear();

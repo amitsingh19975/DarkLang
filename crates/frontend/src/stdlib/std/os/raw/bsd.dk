@@ -294,3 +294,47 @@ Kevent :: struct {
 
 /// `mmap` flag: anonymous memory not backed by a file (`MAP_ANON` on BSD).
 MAP_ANON :: 0x1000i32
+
+// MARK: Threads
+
+using #if target().os == .netbsd {
+    @import(libc, .c) {
+        /// The calling thread's light-weight process id; `1` on the main thread.
+        ///
+        /// > [!SAFETY]
+        /// > Always safe to call.
+        @unsafe
+        @noexit
+        @import(name = "_lwp_self")
+        lwpSelf :: fn() -> i32
+    }
+} else {
+    @import(libc, .c) {
+        /// Non-zero on the process's main thread.
+        ///
+        /// > [!SAFETY]
+        /// > Always safe to call.
+        @unsafe
+        @noexit
+        @import(name = "pthread_main_np")
+        pthreadMainNp :: fn() -> i32
+
+        /// Names [`thread`].
+        ///
+        /// > [!SAFETY]
+        /// > [`name`] must be NUL-terminated. [`thread`] must be a live `pthread_t`.
+        @unsafe
+        @noexit
+        @import(name = "pthread_set_name_np")
+        pthreadSetName :: fn(thread: usize, name: Ptr(u8))
+
+        /// Writes [`thread`]'s name, NUL-terminated.
+        ///
+        /// > [!SAFETY]
+        /// > [`name`] must hold [`len`] writable bytes, and [`thread`] be a live `pthread_t`.
+        @unsafe
+        @noexit
+        @import(name = "pthread_get_name_np")
+        pthreadGetName :: fn(thread: usize, name: Ptr(u8), len: usize)
+    }
+}

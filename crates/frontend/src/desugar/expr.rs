@@ -153,19 +153,6 @@ impl<'a> Desugarer<'a> {
     }
 
     pub(super) fn expr(&mut self, n: NodeId) -> Result<CoreId, String> {
-        // (a viewed one is kept where its view is made, `desugar_view_coerce_val`)
-        if let Some(at) = self.temporaries.iter().position(|&(temp, _)| temp == n)
-            && self.side.view_coerce(n).is_none()
-        {
-            let (_, local) = self.temporaries.remove(at);
-            return self.keep_temporary(n, local);
-        }
-        if self.reading != Some(n) {
-            let temps = self.temporaries_of(n);
-            if !temps.is_empty() {
-                return self.with_temporaries(n, &temps);
-            }
-        }
         if self.expanding_curried != Some(n) && self.side.curried_body(n).is_some() {
             return self.desugar_closure(n);
         }
@@ -407,20 +394,12 @@ impl<'a> Desugarer<'a> {
             return Ok(self.apply_view_steps(at, src_place, &vc.view_steps, vc.mutable, prelude));
         }
         debug_assert!(!vc.view_steps.is_empty(), "view coerce without deref steps has view steps");
-        // a new value its reader drops afterwards is made into the reader's local, and viewed there
-        let kept = self.temporaries.iter().position(|&(temp, _)| temp == src).map(|at| self.temporaries.remove(at).1);
-        let src_place = if let Some(place) = if kept.is_some() { None } else { self.place_for_view(src) } {
+        let src_place = if let Some(place) = self.place_for_view(src) {
             place
         } else {
             let val = if use_expr_raw { self.expr_raw(src)? } else { self.expr(src)? };
             let src_ty = self.ty(src)?;
-            let tmp = match kept {
-                Some(local) => {
-                    self.locals[local.0 as usize].assigned = true;
-                    local
-                }
-                None => self.hidden(at, src_ty, true),
-            };
+            let tmp = self.hidden(at, src_ty, true);
             prelude.push(self.node(Kind::Let { local: tmp, value: val }, self.unit(), at));
             Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: src_ty }
         };
@@ -4735,8 +4714,6 @@ impl<'a> Desugarer<'a> {
             quote_frames: self.quote_frames.clone(),
             // (a closure is a function of its own: no `$err` reaches into it)
             errors: SmallVec::new(),
-            temporaries: SmallVec::new(),
-            reading: None,
             inline_frames: SmallVec::new(),
             spliced_olds: SmallVec::new(),
             active_inline_params: SmallVec::new(),
@@ -5093,7 +5070,8 @@ impl<'a> Desugarer<'a> {
             root,
         };
         super::mark_closure_escapes(self.s, &mut child_body);
-        super::drops::insert_last_use_drops(self.s, &mut child_body, &child_owned, &child_facts);
+        let (kept, facts) = super::temporaries::own_temporaries(self.s, self.stages, &mut child_body, &child_owned, &child_facts);
+        super::drops::insert_last_use_drops(self.s, &mut child_body, &kept, &facts);
         let closure_idx = self.closures.len() as u32;
         self.closures.push(super::core::ClosureBody {
             at: n,
@@ -5514,8 +5492,6 @@ impl<'a> Desugarer<'a> {
             quote_frames: self.quote_frames.clone(),
             // (a closure is a function of its own: no `$err` reaches into it)
             errors: SmallVec::new(),
-            temporaries: SmallVec::new(),
-            reading: None,
             inline_frames: SmallVec::new(),
             spliced_olds: SmallVec::new(),
             active_inline_params: SmallVec::new(),
@@ -5635,26 +5611,13 @@ impl<'a> Desugarer<'a> {
                         parent_args.push(Arg::Value(val_core));
                         (cap_local, false)
                     } else {
-                        let kept = self.temporaries.iter().position(|&(temp, _)| temp == expr_node);
-                        let place = if let Some(at) = kept {
-                            // dropped by whoever reads the string, after it has
-                            let (_, local) = self.temporaries.remove(at);
-                            let value = self.expr(expr_node)?;
-                            outer_stmts.push(self.node(Kind::Let { local, value }, unit, expr_node));
-                            Place { root: Root::Local(local), fields: CoreRange::EMPTY, ty: expr_ty }
-                        } else {
-                            match self.place(expr_node) {
-                                Ok(p) => p,
-                                Err(_) => {
-                                    let val_core = self.expr(expr_node)?;
-                                    let tmp = self.hidden(expr_node, expr_ty, false);
-                                    // a copy of what has an owner (a borrowed parameter, a field of one) is not freed
-                                    if !self.reads_a_place(expr_node) {
-                                        self.owned_targets.push((super::core::DropTarget::Local(tmp), expr_ty));
-                                    }
-                                    outer_stmts.push(self.node(Kind::Let { local: tmp, value: val_core }, unit, expr_node));
-                                    Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: expr_ty }
-                                }
+                        let place = match self.place(expr_node) {
+                            Ok(p) => p,
+                            Err(_) => {
+                                let val_core = self.expr(expr_node)?;
+                                let tmp = self.hidden(expr_node, expr_ty, false);
+                                outer_stmts.push(self.node(Kind::Let { local: tmp, value: val_core }, unit, expr_node));
+                                Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: expr_ty }
                             }
                         };
                         let ptr_ty = self.s.types.intern(Type::Ptr { pointee: expr_ty });
@@ -5830,7 +5793,8 @@ impl<'a> Desugarer<'a> {
             call_tailcalls: child.call_tailcalls.into_boxed_slice(),
             root,
         };
-        super::drops::insert_last_use_drops(self.s, &mut child_body, &child_owned, &child_facts);
+        let (kept, facts) = super::temporaries::own_temporaries(self.s, self.stages, &mut child_body, &child_owned, &child_facts);
+        super::drops::insert_last_use_drops(self.s, &mut child_body, &kept, &facts);
 
         let closure_idx = self.closures.len() as u32;
         self.closures.push(super::core::ClosureBody {

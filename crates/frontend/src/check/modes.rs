@@ -23,7 +23,7 @@ use smallvec::SmallVec;
 
 use super::SubjectKind;
 use super::report::CheckLoc;
-use super::side::{CLOSURE_ESCAPE_COPY, NodeState, Resolution, Side};
+use super::side::{CLOSURE_ESCAPE_COPY, ExpandedCode, NodeState, Resolution, Side, SpliceUse};
 use super::{Checker, Problem, first};
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, FileId, TypeId};
@@ -1387,6 +1387,17 @@ impl<'a> Checker<'a> {
                 _ => break,
             }
         }
+        // a macro call that gives one of its arguments gives it up as the argument itself would
+        if t.kind(inner) == K::Call {
+            let given = match self.side.expansion(inner) {
+                Some(ExpandedCode::Quote(q)) => q.value,
+                Some(&ExpandedCode::CallerNode(a)) => Some(a),
+                _ => None,
+            };
+            if let Some(given) = given {
+                return self.mark_expr_moved(given, at_node, state, linear);
+            }
+        }
         if self.side.view_coerce(expr).is_some()
             || self.side.view_coerce(inner).is_some()
             || matches!(
@@ -1514,6 +1525,10 @@ impl<'a> Checker<'a> {
                 K::Member | K::Index => {
                     is_whole = false;
                     n = t.child(n, 0);
+                }
+                // a macro call that gives one of its arguments is that argument
+                K::Call if let Some(ExpandedCode::Quote(q)) = self.side.expansion(n) && let Some(given) = q.value => {
+                    n = given;
                 }
                 _ => break,
             }
@@ -2795,6 +2810,62 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A macro call does to its arguments what its expansion does to them, where it inserts them. `false` if `n` is
+    /// no macro call.
+    fn mode_expansion(
+        &mut self,
+        n: NodeId,
+        state: &mut ModeState,
+        closures: &mut ClosureTracker,
+        linear: &mut LinearTracker,
+    ) -> bool {
+        let t = self.tree;
+        let (effects, given) = match self.side.expansion(n) {
+            Some(ExpandedCode::Quote(q)) => (q.effects.to_vec(), None),
+            Some(&ExpandedCode::CallerNode(a)) => (Vec::new(), Some(a)),
+            _ => return false,
+        };
+        let args: SmallVec<[NodeId; 4]> = t.nodes(n).skip(1).collect();
+        let written = |a: NodeId| if t.kind(a) == K::NamedArg { t.child(a, 1) } else { a };
+        // (an argument the expansion inserts nothing of is read as any other)
+        for &a in &args {
+            let arg = written(a);
+            let lo = first(t, arg).index();
+            let inserted = effects.iter().any(|e| lo <= e.node.index() && e.node.index() <= arg.index());
+            if !inserted && given.is_none() {
+                self.mode_node(arg, state, closures, linear);
+            }
+        }
+        if let Some(a) = given {
+            self.mode_node(a, state, closures, linear);
+        }
+        for e in effects {
+            for _ in 0..1 + usize::from(e.looped && e.usage == SpliceUse::Move) {
+                match (e.usage, self.root_decl(e.node)) {
+                    (SpliceUse::Write, Some((decl, true, _))) => state.clear_decl(decl),
+                    (SpliceUse::Move, _) => {
+                        self.mode_node(e.node, state, closures, linear);
+                        self.mark_expr_moved(e.node, e.node, state, linear);
+                    }
+                    _ => self.mode_node(e.node, state, closures, linear),
+                }
+            }
+        }
+        // `m(move x)` moves `x` even where the expansion only reads it
+        for a in args {
+            let arg = written(a);
+            let marked = t.kind(arg) == K::WithMode
+                && t.token(arg).is_some_and(|tok| self.tokens.get_identifier(tok) == self.s.common.move_);
+            if marked {
+                let value = t.child(arg, 0);
+                if self.root_decl(value).is_some_and(|(decl, _, _)| state.vars.get(&decl).is_none()) {
+                    self.mark_expr_moved(value, a, state, linear);
+                }
+            }
+        }
+        true
+    }
+
     fn mode_call(
         &mut self,
         n: NodeId,
@@ -2803,6 +2874,9 @@ impl<'a> Checker<'a> {
         linear: &mut LinearTracker,
     ) {
         let t = self.tree;
+        if self.mode_expansion(n, state, closures, linear) {
+            return;
+        }
         let callee = t.child(n, 0);
         // Check `builtin.panic(...)` divergence.
         let res = match self.side.res(n) {

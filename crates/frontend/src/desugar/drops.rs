@@ -127,7 +127,7 @@ impl TargetSet {
 }
 
 /// What desugaring knows about ownership that the IR does not say.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct DropFacts {
     /// `(local, from)`: `local` took the value of `from` (or a part of it), which is marked moved with it.
     pub(crate) moved: SmallVec<[(LocalId, DropTarget); 4]>,

@@ -7,14 +7,15 @@ use dark_lang_common::index::Index;
 use dark_lang_common::value_store::IdentifierId;
 use smallvec::SmallVec;
 
-use super::side::{CheckedQuote, ExpandedCode, NodeState, Side, SpliceValue, UnrolledArm};
+use super::side::{CheckedQuote, ExpandedCode, NodeState, Resolution, Side, SpliceEffect, SpliceUse, SpliceValue, UnrolledArm};
 use super::{Checker, DefaultType, Problem, Val, Visit, Walk, first};
 use crate::comptime::expansion::render_quote_expansion;
 use crate::comptime::fold::{Folder, Stop};
 use crate::comptime::value::{CtCode, CtValue};
 use crate::ids::{EntityId, FileId, TypeId};
-use crate::syntax::{NodeId, NodeKind as K};
-use crate::types::header::FnHeader;
+use crate::syntax::forms::BuiltinForm;
+use crate::syntax::{NodeId, NodeKind as K, Tokens, Tree};
+use crate::types::header::{FnHeader, Header, Mode};
 use crate::types::ty::Type;
 
 impl<'a> Checker<'a> {
@@ -59,6 +60,7 @@ impl<'a> Checker<'a> {
                 .or_else(|| named.iter().find(|&&(name, _)| name == p.name).map(|&(_, v)| v));
             if let Some(a) = arg_node {
                 saw_code_arg = true;
+                let a = self.forwarded_node(a);
                 match self.value(a) {
                     Ok(Val::Typed(ty)) if self.is_code_ty(ty) => {}
                     Ok(_) => {
@@ -364,7 +366,8 @@ impl<'a> Checker<'a> {
             if let CtValue::Code(code) = ct_val
                 && let CtCode::Node { file, node } = code.as_ref()
                 && *file == self.walk.file
-                && let Ok(Val::Typed(t)) = self.value(*node)
+                && let node = self.forwarded_node(*node)
+                && let Ok(Val::Typed(t)) = self.value(node)
                 && !sibling_tys.contains(&t)
             {
                 sibling_tys.push(t);
@@ -458,12 +461,16 @@ impl<'a> Checker<'a> {
         };
         let foreign = std::mem::take(&mut quote_walk.foreign);
         let problems = std::mem::take(&mut quote_walk.problems);
+        let written = std::mem::take(&mut quote_walk.written_inserts);
         self.caches.quote_walk = Some(quote_walk);
         if !keys.is_empty() {
             return Err(Visit::Wait(keys[0]));
         }
         if !foreign.is_empty() {
             self.walk.foreign.extend(foreign);
+        }
+        for node in written {
+            self.place(node)?;
         }
         if !problems.is_empty() {
             let at = self.tree.span(call_node).start_index();
@@ -497,7 +504,10 @@ impl<'a> Checker<'a> {
         };
         quote_side.set(quote_body, NodeState::Done, Some(result_ty));
 
+        let (effects, value) = self.splice_effects(quote_tree, quote_tokens, &quote_side, quote_body, &checked_splices);
         Ok(CheckedQuote {
+            effects,
+            value,
             file: quote_file,
             body: quote_body,
             side: quote_side,
@@ -509,6 +519,146 @@ impl<'a> Checker<'a> {
             span_map,
             exp_loc: None,
         })
+    }
+
+    /// What the checked quote at `body` does with the caller's expressions it inserts, and which of them it gives.
+    fn splice_effects(
+        &self,
+        tree: &Tree,
+        tokens: &Tokens,
+        side: &Side,
+        body: NodeId,
+        splices: &[(NodeId, SpliceValue)],
+    ) -> (Box<[SpliceEffect]>, Option<NodeId>) {
+        let at = |n: NodeId| splices.binary_search_by_key(&n, |&(k, _)| k).ok().map(|i| &splices[i].1);
+        // the `#insert` at `n`, seen through brackets and markers
+        let insert = |mut n: NodeId| {
+            while matches!(tree.kind(n), K::Paren | K::WithMode) {
+                n = tree.child(n, 0);
+            }
+            (tree.kind(n) == K::Insert).then_some(n)
+        };
+        let start = first(tree, body).index();
+        let mut moved = SmallVec::<[NodeId; 4]>::new();
+        let mut written = SmallVec::<[NodeId; 2]>::new();
+        // inserts that a macro call inside the quote takes: what it does with them is what its own quote does
+        let mut forwarded = SmallVec::<[NodeId; 2]>::new();
+        let mut loops = SmallVec::<[(usize, usize); 2]>::new();
+        let nodes = || (start..=body.index()).map(|i| NodeId::new(i as i32)).filter(|&n| side.contains(n));
+        for n in nodes() {
+            let mut moves = |e: NodeId| moved.extend(insert(e));
+            match tree.kind(n) {
+                K::Var => moves(tree.child(n, 3)),
+                K::Return => moves(tree.return_parts(n).1),
+                K::Yield => moves(tree.yield_value(n)),
+                K::Break => moves(tree.child(n, 1)),
+                K::Tuple | K::Array => tree.nodes(n).for_each(moves),
+                K::FieldInit => moves(tree.child(n, 1)),
+                K::WithMode if tree.token(n).is_some_and(|t| tokens.get_identifier(t) == self.s.common.move_) => {
+                    moves(tree.child(n, 0))
+                }
+                K::WithMode if tree.token(n).is_some_and(|t| tokens.get_identifier(t) == self.s.common.out) => {
+                    written.extend(insert(tree.child(n, 0)))
+                }
+                K::Assign => {
+                    moves(tree.child(n, 1));
+                    written.extend(insert(tree.child(n, 0)));
+                }
+                K::Form
+                    if matches!(tree.builtin_form(n), Some(BuiltinForm::For | BuiltinForm::While | BuiltinForm::Loop)) =>
+                {
+                    loops.push((first(tree, n).index(), n.index()));
+                }
+                K::Call => {
+                    if let Some(ExpandedCode::Quote(_)) = side.expansion(n) {
+                        forwarded.extend(tree.nodes(n).skip(1).filter_map(insert));
+                        continue;
+                    }
+                    let callee = tree.child(n, 0);
+                    let res = match side.res(n) {
+                        Resolution::None if side.contains(callee) => side.res(callee),
+                        r => r,
+                    };
+                    let header = match res {
+                        Resolution::Entity(f) => self.s.entities.header(f),
+                        _ => None,
+                    };
+                    let Some(Header::Function(h)) = header else {
+                        // a variant or a constructor takes what it is given
+                        if tree.kind(callee) == K::ImplicitMember || matches!(res, Resolution::Entity(_)) {
+                            tree.nodes(n).skip(1).for_each(moves);
+                        }
+                        continue;
+                    };
+                    let mut next = 0;
+                    if tree.kind(callee) == K::Member && h.params.first().is_some_and(|p| p.name == self.s.common.self_) {
+                        if h.params[0].mode == Mode::Move {
+                            moves(tree.child(callee, 0));
+                        }
+                        next = 1;
+                    }
+                    for a in tree.nodes(n).skip(1) {
+                        let (param, value) = if tree.kind(a) == K::NamedArg {
+                            let name = tree.token(tree.child(a, 0)).map(|t| tokens.get_identifier(t));
+                            (h.params.iter().find(|p| Some(p.name) == name), tree.child(a, 1))
+                        } else {
+                            next += 1;
+                            (h.params.get(next - 1), a)
+                        };
+                        if param.is_some_and(|p| p.mode == Mode::Move) {
+                            moves(value);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut effects = Vec::new();
+        for n in nodes() {
+            let looped = loops.iter().any(|&(lo, hi)| lo <= n.index() && n.index() <= hi);
+            match tree.kind(n) {
+                K::Insert if !forwarded.contains(&n) => match at(n) {
+                    Some(&SpliceValue::CallerNode { node, .. }) => {
+                        let usage = if moved.contains(&n) {
+                            SpliceUse::Move
+                        } else if written.contains(&n) {
+                            SpliceUse::Write
+                        } else {
+                            SpliceUse::Read
+                        };
+                        effects.push(SpliceEffect { node, usage, looped });
+                    }
+                    Some(SpliceValue::Nested(q)) => {
+                        effects.extend(q.effects.iter().map(|e| SpliceEffect { looped: e.looped || looped, ..*e }));
+                    }
+                    _ => {}
+                },
+                K::Call => {
+                    let Some(ExpandedCode::Quote(q)) = side.expansion(n) else { continue };
+                    for e in q.effects.iter() {
+                        // the inner macro's caller is this quote: what it names here is an insert of ours, or our own
+                        let Some(SpliceValue::CallerNode { node, .. }) = insert(e.node).and_then(at) else { continue };
+                        effects.push(SpliceEffect { node: *node, usage: e.usage, looped: e.looped || looped });
+                    }
+                }
+                _ => {}
+            }
+        }
+        let value = if tree.kind(body) == K::Block { tree.nodes(body).last() } else { Some(body) };
+        let value = value.and_then(|v| match insert(v).and_then(at) {
+            Some(SpliceValue::CallerNode { node, .. }) => Some(*node),
+            Some(SpliceValue::Nested(q)) => q.value,
+            _ => match side.contains(v).then(|| side.expansion(v)).flatten() {
+                Some(ExpandedCode::Quote(q)) => {
+                    q.value.and_then(|inner| match insert(inner).and_then(at) {
+                        Some(SpliceValue::CallerNode { node, .. }) => Some(*node),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            },
+        });
+        (effects.into_boxed_slice(), value)
     }
 
     /// Evaluates `#match scrutinee { arms... }` at compile time, checking only the first matching arm
@@ -1318,6 +1468,20 @@ impl<'a> Checker<'a> {
         ))
     }
 
+    /// The expression of the macro argument `n`: `move`/`inout` before it says how it is passed where it is inserted.
+    fn forwarded_node(&self, n: NodeId) -> NodeId {
+        match self.tree.kind(n) {
+            K::WithMode
+                if self.arg_mode_marker(n).is_some_and(|(m, _)| {
+                    matches!(m, super::expr::CallArgMarker::Move | super::expr::CallArgMarker::Inout)
+                }) =>
+            {
+                self.tree.child(n, 0)
+            }
+            _ => n,
+        }
+    }
+
     fn resolve_splice(
         &mut self,
         call_node: NodeId,
@@ -1330,6 +1494,7 @@ impl<'a> Checker<'a> {
             CtValue::Code(code) => match code.as_ref() {
                 CtCode::Empty => Ok(SpliceValue::Empty),
                 CtCode::Node { file, node } if *file == self.walk.file => {
+                    let node = &self.forwarded_node(*node);
                     let is_soft_lit = matches!(
                         self.tree.kind(*node),
                         K::Int | K::Real | K::ImplicitMember | K::ImplicitStruct

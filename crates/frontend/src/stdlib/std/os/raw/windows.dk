@@ -372,3 +372,47 @@ PAGE_READWRITE :: 0x04u32
     @noexit
     VirtualFree :: fn(addr: usize, size: usize, freeType: u32) -> i32
 }
+
+// MARK: Thread identity
+
+@import(kernel32, .c) {
+    /// The calling thread's id.
+    ///
+    /// > [!SAFETY]
+    /// > Always safe to call.
+    @unsafe
+    @noexit
+    GetCurrentThreadId :: fn() -> u32
+
+    /// A handle that means the calling thread, which needs no closing.
+    ///
+    /// > [!SAFETY]
+    /// > Always safe to call.
+    @unsafe
+    @noexit
+    GetCurrentThread :: fn() -> Ptr(u8)
+
+    /// Names [`hThread`] (Windows 10 1607 and later).
+    ///
+    /// > [!SAFETY]
+    /// > [`description`] must be a NUL-terminated UTF-16 string.
+    @unsafe
+    @noexit
+    SetThreadDescription :: fn(hThread: Ptr(u8), description: Ptr(u16)) -> i32
+
+    /// Writes where [`hThread`]'s name is, to be freed with [`LocalFree`].
+    ///
+    /// > [!SAFETY]
+    /// > [`description`] must be writable.
+    @unsafe
+    @noexit
+    GetThreadDescription :: fn(hThread: Ptr(u8), description: Ptr(Ptr(u16))) -> i32
+
+    /// Frees memory the system allocated.
+    ///
+    /// > [!SAFETY]
+    /// > [`memory`] must have come from such a call.
+    @unsafe
+    @noexit
+    LocalFree :: fn(memory: Ptr(u16)) -> ?*u8
+}

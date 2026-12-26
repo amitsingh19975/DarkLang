@@ -367,6 +367,32 @@ impl<'a> Desugarer<'a> {
         (!self.is_primitive_no_drop(ty)).then_some(target)
     }
 
+    /// Whether the value a `match`'s subject is bound to is owned by nothing yet.
+    fn is_new_subject(&self, subject: CoreId) -> bool {
+        let Kind::Local(local) = self.nodes[subject.0 as usize].kind else { return false };
+        let value = self.nodes.iter().rev().find_map(|node| match node.kind {
+            Kind::Let { local: l, value } if l == local => Some(value),
+            _ => None,
+        });
+        value.is_some_and(|v| {
+            let owned = &self.owned_targets;
+            let core = super::temporaries::Values {
+                s: self.s,
+                nodes: &self.nodes,
+                items: &self.items,
+                closures: &self.closures,
+                owned: &|l| owned.iter().any(|&(t, _)| t == DropTarget::Local(l)),
+                moved_into: &|l| {
+                self.drop_facts.moved.iter().any(|&(into, from)| {
+                    into == l
+                        && matches!(from, super::DropTarget::Local(f) if self.locals[f.0 as usize].name.is_none())
+                })
+            },
+            };
+            core.is_new(self.stages, v)
+        })
+    }
+
     /// A value made only to be matched has no other owner: it is dropped here, or, where a name takes a part of it
     /// that needs dropping, that name owns it. Gives what to add where the pattern matched.
     fn own_temporary(
@@ -377,7 +403,7 @@ impl<'a> Desugarer<'a> {
         binds: &[(super::LocalId, CoreId)],
         at: NodeId,
     ) -> Option<CoreId> {
-        if !self.is_new_value(written) || self.is_primitive_no_drop(ty) || self.is_lent(written, ty) {
+        if !self.is_new_subject(subject) || self.is_primitive_no_drop(ty) || self.is_lent(written, ty) {
             return None;
         }
         let Kind::Local(l) = self.nodes[subject.0 as usize].kind else { return None };

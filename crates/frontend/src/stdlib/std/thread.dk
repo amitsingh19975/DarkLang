@@ -1,4 +1,5 @@
-//! Native OS threads ([`spawn`], [`spawnWith`], [`scope`], [`Scope`], [`JoinHandle`], [`sleep`], [`yieldNow`], [`availableParallelism`]).
+//! Native OS threads ([`spawn`], [`spawnWith`], [`scope`], [`Scope`], [`JoinHandle`], [`sleep`], [`yieldNow`], [`availableParallelism`], [`isMain`],
+//! [`setName`], [`name`], [`currentId`]).
 //!
 //! Backed by `pthread` on POSIX platforms (macOS, Linux, Android, BSD) and `CreateThread` on Windows.
 //!
@@ -21,12 +22,15 @@ use std.core.compiler.{ target, info }
 use std.core.dyn.{ Dyn }
 use std.core.loc.{ Loc }
 use std.core.marker.{ Copy, Move, Send, Sync }
-use std.core.mem.{ Uninit, sizeOf, forget, dropFn }
+use std.core.mem.{ Uninit, sizeOf, forget, dropFn, zeroed }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
 use std.core.slice.{ Slice }
 use std.core.time.{ Duration }
 use std.core.atomic.{ Atomic }
+use std.core.cstr.{ cstrToStr, writeCStr }
+use std.core.str.{ str }
+use std.string.{ String }
 raw :: use std.os.raw
 time :: use std.time
 
@@ -353,14 +357,159 @@ availableParallelism :: fn() -> usize {
     }
 }
 
-/// Returns an opaque identifier for the calling OS thread.
+/// Returns an opaque identifier for the calling OS thread; `0` where there are no OS threads.
 @inline
 currentId :: fn() -> usize {
     #if target().isUnix() && info().linkLibc {
         return unsafe { raw.pthreadSelf() }
+    } else #if target().isWindows() {
+        return unsafe { raw.GetCurrentThreadId() }.to(usize)
     } else {
         return 0usize
     }
+}
+
+/// The Windows id of the thread the program started on; `0` until [`recordMainThread`] has run. Other systems are asked.
+@(private(file), static)
+windowsMainThread: Atomic(u32) = Atomic(u32).new(0u32)
+
+/// Remembers the calling thread as the main one. `std.start` calls it before `main`.
+@doc(hidden)
+recordMainThread :: fn() {
+    #if target().isWindows() {
+        windowsMainThread.store(unsafe { raw.GetCurrentThreadId() })
+    }
+}
+
+/// Whether the calling thread is the one the process started on: the only one many system libraries (windows, menus, UI
+/// toolkits) may be used from.
+///
+/// On Windows the system cannot be asked, so this is true only on the thread `std.start` ran `main` on; in a shared
+/// library another program loads, it is false everywhere. A target without threads has only the main one.
+///
+/// ```dark check
+/// thread :: use std.thread
+///
+/// assert(thread.isMain())
+/// assert(!thread.spawn { thread.isMain() }.join())
+/// ```
+@inline
+isMain :: fn() -> bool {
+    #if (target().isApple() || (target().isBsd() && target().os != .netbsd)) && info().linkLibc {
+        return unsafe { raw.pthreadMainNp() } != 0i32
+    } else #if target().os == .netbsd && info().linkLibc {
+        return unsafe { raw.lwpSelf() } == 1i32
+    } else #if (target().os == .linux || target().os == .android) && info().linkLibc {
+        return unsafe { raw.gettid() == raw.getpid() }
+    } else #if target().isWindows() {
+        return windowsMainThread.load() == unsafe { raw.GetCurrentThreadId() }
+    } else {
+        return true
+    }
+}
+
+/// The most bytes of a name the system keeps.
+@private(file)
+nameLimit :: fn() -> usize {
+    #if target().os == .linux || target().os == .android {
+        return 15usize
+    } else #if target().isBsd() {
+        return 19usize
+    } else {
+        return 63usize
+    }
+}
+
+/// Names the calling thread, as debuggers, profilers and crash reports show it.
+///
+/// A longer name than the system keeps (15 bytes on Linux and Android, 19 on the BSDs, 63 elsewhere) is cut at a
+/// character boundary. Only a thread can name itself: call it at the top of the function it runs. Where there are no OS
+/// threads it does nothing.
+///
+/// ```dark check
+/// thread :: use std.thread
+///
+/// thread.spawn { thread.setName("worker") }.join()
+/// ```
+setName :: fn(name: str) {
+    n := name.len().min(nameLimit())
+    while n > 0usize && !name.isCharBoundary(n) {
+        n -= 1usize
+    }
+    kept := unsafe { name.sliceUnchecked(0usize, n) }
+    #if target().isWindows() {
+        wide: [128]u16 = unsafe { zeroed([128]u16) }
+        at := 0usize
+        for c in kept.chars() {
+            units: [2]u16 = [0u16, 0u16]
+            count := c.encodeUtf16(inout units)
+            for i in 0..count {
+                wide[at] = units[i]
+                at += 1usize
+            }
+        }
+        wide[at] = 0u16
+        _ = unsafe { raw.SetThreadDescription(raw.GetCurrentThread(), wide.asPtr()) }
+    } else #if target().isUnix() && info().linkLibc {
+        buf: [64]u8 = _
+        // (a name with a zero byte in it has no C form, and is not set)
+        c := writeCStr(kept, out buf) ?? { return }
+        #if target().isApple() {
+            _ = unsafe { raw.pthreadSetName(c.asPtr()) }
+        } else #if target().os == .linux || target().os == .android {
+            _ = unsafe { raw.pthreadSetName(raw.pthreadSelf(), c.asPtr()) }
+        } else #if target().isBsd() && target().os != .netbsd {
+            unsafe { raw.pthreadSetName(raw.pthreadSelf(), c.asPtr()) }
+        }
+    }
+}
+
+/// The calling thread's name; empty if it has none, or the system keeps none.
+///
+/// ```dark check
+/// thread :: use std.thread
+///
+/// thread.setName("main loop")
+/// named := thread.name()
+/// assert(named.view() == "main loop")
+/// ```
+name :: fn() -> String {
+    out_: String = .new()
+    #if target().isWindows() {
+        wide := Ptr(u16).dangling()
+        if unsafe { raw.GetThreadDescription(raw.GetCurrentThread(), Ptr.of(wide)) } < 0i32 {
+            return out_
+        }
+        i := 0usize
+        for {
+            unit := unsafe { wide.add(i).read() }.to(u32)
+            if unit == 0u32 {
+                break
+            }
+            i += 1usize
+            code := if unit >= 0xD800u32 && unit < 0xDC00u32 {
+                low := unsafe { wide.add(i).read() }.to(u32)
+                i += 1usize
+                0x10000u32 + ((unit - 0xD800u32) << 10) + (low - 0xDC00u32)
+            } else {
+                unit
+            }
+            if char.fromU32(code) is .some(c) {
+                out_.pushChar(c)
+            }
+        }
+        _ = unsafe { raw.LocalFree(wide) }
+    } else #if target().isApple() || target().os == .linux || target().os == .android || (target().isBsd() && target().os != .netbsd) {
+        #if info().linkLibc {
+            buf: [64]u8 = _
+            buf[0usize] = 0u8
+            _ = unsafe { raw.pthreadGetName(raw.pthreadSelf(), buf.asPtr(), 64usize) }
+            if unsafe { cstrToStr(buf.asPtr()) } is .ok(text) {
+                out_.pushStr(text)
+            }
+        }
+    }
+    return out_
 }
 
 // =================================================================================================

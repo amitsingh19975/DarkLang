@@ -2144,6 +2144,15 @@ fn assume_range_bounds(ctx: &Context, module: &Module, op: OpId) -> Option<(i64,
     (lo <= hi).then_some((lo, hi))
 }
 
+/// Whether `op` calls a destructor.
+fn is_drop_call(ctx: &Context, m: &Module, op: OpId) -> bool {
+    m.get_string(m.op(op).name) == "func.call"
+        && callee_name(m, ctx, op).is_some_and(|callee| {
+            let name = m.get_ident(callee);
+            name.starts_with("drop$") || name.starts_with("drop_glue$")
+        })
+}
+
 fn optimize_block(
     ed: &mut Editor<'_>,
     ctx: &Context,
@@ -2255,6 +2264,33 @@ fn optimize_block(
         }
     }
     g.rebuild();
+
+    // A slot is looked through only while everything reading it is in the graph: where something else reads it, the
+    // store is a use of the value like any other. A drop reads it too, but goes with the value if the value goes.
+    let mut fed_slots: Vec<ValueId> = Vec::new();
+    {
+        let m = ed.module();
+        let uses = ed.uses();
+        for (&slot, &(_, store_op)) in &slot_to_val {
+            let mut opaque = false;
+            let mut fed = false;
+            for u in uses.uses_of(slot) {
+                if u.op == store_op || is_drop_call(ctx, m, u.op) {
+                    continue;
+                }
+                if op_in_graph.contains(&u.op) {
+                    fed = true;
+                } else {
+                    opaque = true;
+                }
+            }
+            if opaque {
+                store_ops.remove(&store_op);
+            } else if fed {
+                fed_slots.push(slot);
+            }
+        }
+    }
 
     // Identify root operands (uses of e-graph values by non-graph ops in this block or outside this block)
     // and count external uses for `Unique(x)` soundness!
@@ -2629,9 +2665,18 @@ fn optimize_block(
             }
             if store_ops.contains(&op) {
                 let slot = ed.module().op(op).operands[1].value;
-                // Erase spill store if no non-store use of `slot` remains.
-                let only_this_store = ed.uses().uses_of(slot).iter().all(|u| u.op == op);
-                if only_this_store {
+                let stored = ed.module().op(op).operands[0].value;
+                let others: SmallVec<[OpId; 2]> =
+                    ed.uses().uses_of(slot).iter().map(|u| u.op).filter(|&u| u != op).collect();
+                // Erase spill store if no non-store use of `slot` remains. Where all that remains drops a value whose
+                // consumers were rewritten away, the value is never made, so its drop goes too.
+                let gone = fed_slots.contains(&slot)
+                    && ed.uses().uses_of(stored).iter().all(|u| u.op == op)
+                    && others.iter().all(|&u| is_drop_call(ctx, ed.module(), u));
+                if others.is_empty() || gone {
+                    for drop in others {
+                        ed.erase_op(drop);
+                    }
                     ed.erase_op(op);
                 }
                 continue;

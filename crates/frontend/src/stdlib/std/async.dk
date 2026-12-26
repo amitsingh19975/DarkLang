@@ -655,14 +655,14 @@ extend AsyncRuntime {
             if self.ensureReactor() {
                 mask: u32 = (if writable { raw.EPOLLOUT } else { raw.EPOLLIN }) | raw.EPOLLONESHOT
                 tag := task.addr()
-                #if target().arch == .x86_64 {
-                    ev := raw.EpollEvent.{
+                ev := #if target().arch == .x86_64 {
+                    raw.EpollEvent.{
                         events = mask,
                         dataLo = (tag & 0xFFFF_FFFFu64).to(u32, .wrap),
                         dataHi = (tag >> 32u64).to(u32, .wrap),
                     }
                 } else {
-                    ev := raw.EpollEvent.{
+                    raw.EpollEvent.{
                         events = mask,
                         pad = 0u32,
                         data = tag,

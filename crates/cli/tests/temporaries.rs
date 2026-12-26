@@ -4,6 +4,8 @@ use std::process::Command;
 
 const PROGRAM: &str = r#"use std.io.{ println }
 json :: use std.json
+use.syntax std.core.syntax
+use std.core.syntax.{ Code }
 
 P :: struct { x: i64 }
 
@@ -14,6 +16,10 @@ make :: fn() -> String {
 }
 
 take :: fn(s: str) {}
+check :: fn(a: Code) -> Code { return #code { take(#insert(a)) } }
+double :: fn(a: Code) -> Code { return #code { take(#insert(a)); take(#insert(a)) } }
+ignore :: fn(a: Code) -> Code { return #code {} }
+outer :: fn(a: Code) -> Code { return #code { check(#insert(a)) } }
 keep :: fn(s: str) -> str = s
 N :: struct { name: str }
 show :: fn(n: N) { println(n.name) }
@@ -31,6 +37,20 @@ main :: fn() {
     println(f"{json.stringify(p)}")
     println(keep(make()))
     show(N.{ name = make() })
+    one := make().view() == "made"
+    two := "made" != make().view()
+    same := make() == make()
+    assert(one && !two && same)
+    // a macro's arguments are spliced into its own code, and are still the caller's to free
+    assert(make().view() == "made")
+    assert(make() == make(), "both made")
+    assert("made" != make().view() || true)
+    assert(make().len() > 1usize)
+    check(make())
+    outer(make())
+    // a macro that reads an argument twice makes it twice, and one that drops it makes nothing
+    double(make())
+    ignore(make())
 }
 "#;
 
