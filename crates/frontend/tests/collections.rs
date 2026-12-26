@@ -549,3 +549,112 @@ main :: fn() -> i64 {
     let report = vm.leak_report();
     assert!(report.is_clean(), "{} leaks, {} bad frees", report.leaks.len(), report.bad.len());
 }
+
+#[test]
+fn the_items_of_an_iterator_borrow_what_it_reads_and_not_the_iterator() {
+    let src = r#"
+main :: fn() -> i64 {
+    text := "a bb c"
+    words := Vec(str).new()
+    for p in text.split(" ") { words.push(p) }
+    words.push("d")
+    it := text.split(" ")
+    while it.next() is .some(p) { words.push(p) }
+    for (_, p) in text.split(" ").enumerate() { words.push(p) }
+    return words.len().to(i64) * 10i64 + words[1usize].len().to(i64)
+}
+"#;
+    assert_eq!(run_main(src), Ok(Value::Int(102)));
+}
+
+#[test]
+fn an_item_of_an_iterator_still_borrows_what_it_points_into() {
+    let grown = r#"
+main :: fn() -> i64 {
+    owned := String.fromStr("a b c")
+    words := Vec(str).new()
+    for p in owned.view().split(" ") { words.push(p) }
+    owned.push('x')
+    return words[0usize].len().to(i64)
+}
+"#;
+    let report = run_main(grown).expect_err("the string is borrowed by the words");
+    assert!(report.contains("E176"), "{report}");
+
+    // the items of one that keeps what they point into are its own
+    let own = r#"
+Grows :: struct { s: String }
+extend Grows {
+    next :: fn(inout self) -> str {
+        self.s.push('x')
+        return self.s.view()
+    }
+}
+main :: fn() -> i64 {
+    it := Grows.{ s = String.fromStr("a") }
+    a := it.next()
+    b := it.next()
+    return (a.len() + b.len()).to(i64)
+}
+"#;
+    let report = run_main(own).expect_err("`a` points into `it`");
+    assert!(report.contains("E324") || report.contains("E176"), "{report}");
+
+    let inline = r#"
+Fills :: struct { a: FixedArray(u8, 4) }
+extend Fills {
+    next :: fn(inout self) -> Slice(u8) {
+        self.a[0usize] += 1u8
+        return self.a.asSlice()
+    }
+}
+main :: fn() -> i64 {
+    bytes: FixedArray(u8, 4) = [1u8, 2u8, 3u8, 4u8]
+    it := Fills.{ a = bytes }
+    a := it.next()
+    b := it.next()
+    return (a[0usize] + b[0usize]).to(i64)
+}
+"#;
+    let report = run_main(inline).expect_err("`a` points into `it`");
+    assert!(report.contains("E324") || report.contains("E176"), "{report}");
+}
+
+#[test]
+fn the_items_of_an_iterator_passed_in_borrow_what_it_reads() {
+    let taken = r#"
+Split :: use std.core.str.Split
+
+take :: fn(it: inout Split, words: inout Vec(str)) {
+    while it.next() is .some(p) { words.push(p) }
+    for p in it { words.push(p) }
+}
+main :: fn() -> i64 {
+    text := "a bb c"
+    words := Vec(str).new()
+    it := text.split(" ")
+    take(&it, &words)
+    return words.len().to(i64)
+}
+"#;
+    assert_eq!(run_main(taken), Ok(Value::Int(3)));
+
+    // the caller still learns what the words point into
+    let grown = r#"
+Split :: use std.core.str.Split
+
+take :: fn(it: inout Split, words: inout Vec(str)) {
+    while it.next() is .some(p) { words.push(p) }
+}
+main :: fn() -> i64 {
+    owned := String.fromStr("a b c")
+    words := Vec(str).new()
+    it := owned.view().split(" ")
+    take(&it, &words)
+    owned.push('x')
+    return words[0usize].len().to(i64)
+}
+"#;
+    let report = run_main(grown).expect_err("the string is borrowed by the words");
+    assert!(report.contains("E176"), "{report}");
+}

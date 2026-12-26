@@ -56,6 +56,11 @@ the result and the `inout` parameters, and callers use that summary. A result ma
 `fn` types, and a recursion the fixpoint can't settle. Absent there, a result borrows from `self`, else from every borrowed
 parameter. Written on a function with a body, it is a limit: borrowing more than it names is an error.
 
+Where nothing a view could point into is kept in `self` (it is `Copy`, so it owns nothing and holds no mutable view, and it
+has no inline array), a view an `inout self` method returns by value borrows what `self` holds and not `self`. So the items of
+`split` can be kept while `next` is called again. Where the argument is itself a parameter, what it holds is the caller's: the
+result is of the parameter with a loan that does not object to reads and writes, and only to the parameter ending.
+
 ### Passing arguments
 
 - A named value whose last use is an argument to a `move` parameter is moved; `move x` may still be written. A later use is an

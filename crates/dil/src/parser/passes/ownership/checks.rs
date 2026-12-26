@@ -292,10 +292,15 @@ impl Checks<'_> {
                 held => {
                     found.extend(held.into_iter().flatten().map(|(_, l)| l.clone()));
                     let (root, mut path) = flow.place(module, self.ctx, u.value);
-                    // a local's copy of a value, its address passed for its size: the result takes only what it holds
-                    if sig.is_some_and(|s| s.copied.get(j) == Some(&true)) && self.is_local_slot(root) {
+                    // nothing the result can point into is at this address (a copied value passed by it for its size, or
+                    // a `self` that keeps only views): the result takes what that holds
+                    let holds_only = sig.is_some_and(|s| s.copied.get(j) == Some(&true));
+                    if holds_only && self.is_local_slot(root) {
                         continue;
                     }
+                    // what a parameter holds is the caller's and is not known here: the result is of the parameter,
+                    // which can still be read and written
+                    let ends_only = holds_only && matches!(flow.origin.get(&root), Some((_, rep::Origin::Param { .. })));
                     if path.is_empty()
                         && let Some((base, off)) = static_gep_offset(module, self.ctx, u.value)
                         && base == root
@@ -307,7 +312,7 @@ impl Checks<'_> {
                         root,
                         path,
                         exclusive,
-                        ends_only: false,
+                        ends_only,
                     });
                 }
             }

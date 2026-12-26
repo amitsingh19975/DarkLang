@@ -735,8 +735,15 @@ impl<'a> FnCx<'a> {
                     mode_attr(eff_mode)
                 };
                 let mut attrs: Vec<(&str, Attr)> = vec![(attr_name, Attr::Unit)];
-                // a copied value passed by address only for its size: a result can't be a view of that address
-                if attr_name == "borrow"
+                // a result can't be a view of this address: nothing a view could point into is kept there. So of a
+                // copied value passed by address for its size, and of a `self` that a method changes and returns a
+                // view from by value (an iterator's `next`, whose items point where `self` does and not into it)
+                let changed_receiver = attr_name == "mut"
+                    && i == 0
+                    && p.name == self.s.common.self_
+                    && !matches!(self.h.result_mode, Mode::In | Mode::Inout)
+                    && !self.h.has_explicit_result_from;
+                if (attr_name == "borrow" || changed_receiver)
                     && !self.returns_ptr()
                     && !(i == 0 && self.s.is_view_receiver_by_ptr(self.inst.f))
                     && pty_opt.is_some_and(|pty| {
