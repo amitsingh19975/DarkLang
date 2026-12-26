@@ -173,13 +173,13 @@ using #if target().isUnix() && info().linkLibc {
 
     /// Terminates the current process with exit status [`code`] (`exit`).
     @inline
-    exit :: fn(code: i32) {
+    exit :: fn(code: i32) -> never {
         unsafe { raw.exit(code) }
     }
 
     /// Aborts the current process abnormally (`abort`).
     @inline
-    abort :: fn() {
+    abort :: fn() -> never {
         unsafe { raw.abort() }
     }
 
@@ -851,13 +851,13 @@ using #if target().isUnix() && info().linkLibc {
 
     /// Terminates the WASI instance with exit code [`code`] (`proc_exit`).
     @inline
-    exit :: fn(code: i32) {
+    exit :: fn(code: i32) -> never {
         unsafe { raw.procExit(code.to(u32, .wrap)) }
     }
 
     /// Aborts the WASI instance with exit code `134`.
     @inline
-    abort :: fn() {
+    abort :: fn() -> never {
         unsafe { raw.procExit(134u32) }
     }
 } else #if target().isWindows() {
@@ -867,13 +867,13 @@ using #if target().isUnix() && info().linkLibc {
 
     /// Terminates the calling process with exit code [`code`] (`ExitProcess`).
     @inline
-    exit :: fn(code: i32) {
+    exit :: fn(code: i32) -> never {
         unsafe { raw.ExitProcess(code.to(u32, .wrap)) }
     }
 
     /// Aborts the calling process with exit code `3`.
     @inline
-    abort :: fn() {
+    abort :: fn() -> never {
         unsafe { raw.ExitProcess(3u32) }
     }
 }

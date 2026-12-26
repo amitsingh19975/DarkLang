@@ -347,6 +347,7 @@ impl Module {
                 shard_hints: None,
                 ownership_checked: self.ownership_checked,
                 check_elim: self.check_elim,
+                unproven: self.unproven,
             };
             shard.init_root();
             let shard_block = shard.module_block();

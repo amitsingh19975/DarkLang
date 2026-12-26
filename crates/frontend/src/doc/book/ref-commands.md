@@ -29,9 +29,10 @@ A `build.dk` may add commands of its own, which `dark --help` lists.
 | `--release`, `--mode debug\|release\|profile\|test` | build profile |
 | `--opt none\|size\|speed` | what to optimise for |
 | `--safety auto\|on\|off` | run-time safety checks |
-| `--verify marked\|all\|off` | which functions are proved (`@verified` ones by default) |
+| `--verify contracts\|all\|off` | which functions are proved (those with a contract by default) |
 | `--verify-unused` | prove the functions nothing calls too |
 | `--verify-report` | print what the proofs rely on without proving it |
+| `--unproven ignore\|warn\|error` | what to do about an `assert` that cannot be shown to always hold (`ignore` by default) |
 | `--check-elim[=trap]` | delete the checks that cannot fail; `trap` keeps them and panics naming the prover if one does (experimental) |
 | `--fast-math fast\|none\|nnan,nsz,...` | floating point freedoms |
 | `--target TRIPLE` | cross compile, such as `aarch64-macos` or `x86_64-linux-musl` |

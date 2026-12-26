@@ -57,6 +57,9 @@ pub struct Module {
     pub ownership_checked: bool,
     /// Whoever built the module wants the checks that cannot fail deleted (`check-elim`), or with `true` marked instead.
     pub check_elim: Option<bool>,
+    /// `check-elim` reports each [`USER_ASSERT`](crate::parser::passes::USER_ASSERT) it cannot show: a warning, or with
+    /// `true` an error.
+    pub unproven: Option<bool>,
 }
 
 impl Module {
@@ -87,6 +90,7 @@ impl Module {
             shard_hints: None,
             ownership_checked: false,
             check_elim: None,
+            unproven: None,
         };
 
         m.init_root();

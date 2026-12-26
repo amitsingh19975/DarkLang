@@ -295,6 +295,7 @@ pub(crate) struct JobConfig {
     pub safety: i64,
     pub verify: i64,
     pub verify_unused: bool,
+    pub unproven: i64,
     pub fast_math_mask: u8,
     pub libs: i64,
     pub check_only: bool,
@@ -347,6 +348,7 @@ impl JobConfig {
             safety: job.safety,
             verify: job.verify,
             verify_unused: job.verify_unused,
+            unproven: job.unproven,
             fast_math_mask: job.fast_math_mask,
             libs: job.libs,
             check_only: job.check_only,
@@ -421,9 +423,14 @@ impl JobConfig {
         build.verify = match self.verify {
             1 => dark_lang_frontend::workspace::Verify::All,
             2 => dark_lang_frontend::workspace::Verify::Off,
-            _ => dark_lang_frontend::workspace::Verify::Marked,
+            _ => dark_lang_frontend::workspace::Verify::Contracts,
         };
         build.verify_unused = self.verify_unused;
+        build.unproven = match self.unproven {
+            1 => dark_lang_frontend::workspace::Unproven::Warn,
+            2 => dark_lang_frontend::workspace::Unproven::Error,
+            _ => dark_lang_frontend::workspace::Unproven::Ignore,
+        };
         if crate::cache::is_disabled() {
             build.proof_cache = None;
         }

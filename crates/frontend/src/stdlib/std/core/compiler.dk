@@ -576,7 +576,7 @@ info :: fn() -> BuildInfo
 
 /// Whether this build takes out the check the running macro is marked as: `@semantics(check(safety))` is left out when
 /// safety checks are off. A macro asks it to skip the work of a rich message; what it still writes should be an `assert`,
-/// which a `@verified` function proves and `strip-checks` then removes. Asking anywhere else is an error.
+/// which a proof covers and `strip-checks` then removes. Asking anywhere else is an error.
 ///
 /// ```dark check
 /// use std.core.assert.{ assert }
@@ -682,14 +682,25 @@ SafetyMode :: enum: u8 {
     off,
 }
 
-/// Which functions are proved while compiling (`@verified`).
+/// Which functions are proved while compiling.
 VerifyMode :: enum: u8 {
-    /// The `@verified` functions.
-    marked,
+    /// Those with a `pre`, `post`, `invariant`, `decreases` or `increases`.
+    contracts,
     /// Every function of the program, to find what would not prove.
     all,
     /// None.
     off,
+}
+
+/// What is done about an `assert` of the program's that the compiler cannot show always holds. It stays checked as the
+/// program runs either way.
+UnprovenMode :: enum: u8 {
+    /// Nothing.
+    ignore,
+    /// A warning.
+    warn,
+    /// The build fails.
+    error,
 }
 
 /// Link-time optimization mode for the LLVM backend.
@@ -1140,8 +1151,9 @@ extend Job {
         fastMath: FastMathSpec = .{},
         libs: Libs = .std,
         checkOnly: bool = false,
-        verify: VerifyMode = .marked,
+        verify: VerifyMode = .contracts,
         verifyUnused: bool = false,
+        unproven: UnprovenMode = .ignore,
     )
 
     /// Configures the LLVM code-generation backend directly from a typed [`LlvmConfig`].

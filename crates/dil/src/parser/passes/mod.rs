@@ -124,7 +124,7 @@ pub use flatten::FlattenAggregatesPass;
 pub use gvn::GvnPass;
 pub use inline::InlinePass;
 mod check_elim;
-pub use check_elim::{CheckElimPass, TRAPPED};
+pub use check_elim::{CheckElimPass, TRAPPED, USER_ASSERT};
 pub use ipa::IpaPass;
 pub use licm::LicmPass;
 pub use linalg_to_gpu::LinalgToGpuPass;
@@ -177,6 +177,14 @@ pub const SPECIALIZE: &str = "specialize, simplify-instances, ownership-instance
 
 /// The second pipeline of the native path: MLIR specializes what it can hold generically (`gen-specialize`), so this makes instances
 /// only of the rest (`specialize-for-mlir`).
+/// The attribute of an `llvm.unreachable` that follows a call of a function returning `never`: the types say it is not
+/// reached, so it is no claim for `verify-contracts` to prove.
+pub const AFTER_NEVER: &str = "after_never";
+/// The attribute of a function whose call claims that it is not reached, to be proved by `verify-contracts`.
+pub const CLAIMS_UNREACHABLE: &str = "claims_unreachable";
+/// The attribute of a `cf.panic` that stands for an `assert` still to be proved.
+pub const ASSERT_SINK: &str = "assert_sink";
+
 pub const SPECIALIZE_FOR_MLIR: &str = "specialize-for-mlir, simplify-instances, ownership-instances, verify-dialects, check-elim-asked";
 
 /// Both, one after the other: the pass names the standard pipeline is written with.

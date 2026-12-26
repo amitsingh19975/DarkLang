@@ -13,7 +13,8 @@ fn dark(source: &str, extra: &[&str]) -> String {
     let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
     let out = Command::new(env!("CARGO_BIN_EXE_dark"))
         .arg(&file)
-        .args(["--lib-dir", lib, "--run", "main", "--no-jit"])
+        // (about the checks as the program runs: these clauses are not all provable)
+        .args(["--lib-dir", lib, "--run", "main", "--no-jit", "--verify=off"])
         .args(extra)
         .current_dir(&dir)
         .output()

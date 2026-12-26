@@ -8,12 +8,17 @@
 //! The checks sit in the library's inlined functions, so those are inlined first. That is not the code as written any more,
 //! so a pipeline runs this after `ownership`.
 //!
+//! Where the module asks ([`Module::unproven`]), an `assert` of the program's own ([`USER_ASSERT`]) that is left unshown is
+//! reported. It is judged where it ends up: the copy inlined into a caller knows what the caller knows, a helper on its own
+//! does not.
+//!
 //! With `trap`, nothing is deleted: a check that would have been says so if it ever fails, which would be a bug in this pass.
 
 mod terms;
 
 use ahash::{AHashMap, AHashSet};
 use dark_lang_common::index::Index as _;
+use dark_lang_diagnostics::errors::diganostic_error::UnprovenAssert;
 use rayon::prelude::*;
 
 use self::terms::Terms;
@@ -31,7 +36,7 @@ use crate::parser::{
         types::Type,
         walk::ops_under,
     },
-    pass::{Pass, PassCx, PassResult},
+    pass::{Pass, PassCx, PassFailure, PassResult},
     passes::{
         inline::inline_call,
         simplify_cfg::simplify_region,
@@ -42,6 +47,9 @@ use crate::parser::{
 
 /// What a check that was to be deleted starts its message with, under `trap`.
 pub const TRAPPED: &str = "the prover was wrong here: ";
+
+/// The attribute of a `cf.assert` or `cf.panic` that stands for an `assert` the program wrote itself.
+pub const USER_ASSERT: &str = "user_assert";
 
 #[derive(Clone, Default)]
 pub struct CheckElimPass {
@@ -71,13 +79,13 @@ impl Pass for CheckElimPass {
                 .collect()
         };
         // a check is where the helper that holds it is used. Only the functions that reach one are touched
-        let with_checks = {
+        let (with_checks, helpers) = {
             let module = cx.module();
-            let mut reach = Reach { module, ctx: &ctx, symbols: &symbols, seen: AHashMap::new(), order: Vec::new() };
+            let mut reach = Reach { module, ctx: &ctx, symbols: &symbols, seen: AHashMap::new(), order: Vec::new(), helpers: AHashSet::new() };
             for function in functions(module) {
                 reach.check(function, 0);
             }
-            reach.order
+            (reach.order, reach.helpers)
         };
         {
             let mut editor = cx.edit()?;
@@ -98,17 +106,21 @@ impl Pass for CheckElimPass {
         let module = cx.module();
         let (mut checks, mut solved, mut shown) = (0u64, 0u64, Vec::new());
         // a walk only reads, so each function has its own on whatever core is free; in their order again after
-        let walked: Vec<(OpId, u64, u64, Vec<OpId>)> = with_checks
+        let walked: Vec<(OpId, u64, u64, Vec<OpId>, Vec<OpId>)> = with_checks
             .par_iter()
             .map(|&function| {
                 let mut walk = Walk::new(module, &ctx, function);
                 if let Some(&region) = module.op(function).regions.first() {
                     walk.region(region, Vec::new(), State::default());
                 }
-                (function, walk.checks, walk.solved, walk.shown)
+                (function, walk.checks, walk.solved, walk.shown, walk.unshown)
             })
             .collect();
-        for (function, of, by_solver, ops) in walked {
+        let mut unshown = Vec::new();
+        for (function, of, by_solver, ops, left) in walked {
+            if !helpers.contains(&function) {
+                unshown.extend(left);
+            }
             checks += of;
             solved += by_solver;
             shown.extend(ops.into_iter().map(|op| (function, op)));
@@ -116,6 +128,7 @@ impl Pass for CheckElimPass {
         cx.stat("checks", checks);
         cx.stat("shown", shown.len() as u64);
         cx.stat("solved", solved);
+        let failed = module.unproven.is_some_and(|error| report(cx, &unshown, error));
         if shown.is_empty() {
             return Ok(());
         }
@@ -130,7 +143,7 @@ impl Pass for CheckElimPass {
                 let message = ctx.intern_attr(AttrValue::Str(message, TokenSpanIndex::INVALID));
                 editor.set_attr(&ctx, check, "msg", message);
             }
-            return Ok(());
+            return if failed { Err(PassFailure) } else { Ok(()) };
         }
         let mut bodies = AHashSet::new();
         for (function, check) in shown {
@@ -140,8 +153,25 @@ impl Pass for CheckElimPass {
         for region in bodies {
             simplify_region(&mut editor, &ctx, region);
         }
-        Ok(())
+        if failed { Err(PassFailure) } else { Ok(()) }
     }
+}
+
+/// Says which `assert`s of the program were not shown, once per place; whether that fails the build.
+fn report(cx: &PassCx<'_>, unshown: &[OpId], error: bool) -> bool {
+    let module = cx.module();
+    let mut places = AHashSet::new();
+    for &op in unshown {
+        if !places.insert(module.op(op).loc) {
+            continue;
+        }
+        if error {
+            cx.diagnostics().error_at(op, UnprovenAssert::diag());
+        } else {
+            cx.diagnostics().warning_at(op, UnprovenAssert::diag());
+        }
+    }
+    error && !places.is_empty()
 }
 
 /// Which functions have a check, in them or in what would be inlined into them.
@@ -152,6 +182,8 @@ struct Reach<'a> {
     seen: AHashMap<OpId, bool>,
     /// The ones that do, each after those it calls.
     order: Vec<OpId>,
+    /// Those inlined somewhere, which are judged there and not on their own.
+    helpers: AHashSet<OpId>,
 }
 
 impl Reach<'_> {
@@ -163,11 +195,12 @@ impl Reach<'_> {
         self.seen.insert(function, false);
         let mut has = false;
         for op in ops_under(self.module, function) {
-            if self.module.get_string(self.module.op(op).name) == "cf.assert" {
+            if self.module.get_string(self.module.op(op).name) == "cf.assert" || (self.module.unproven.is_some() && attr(self.module, self.ctx, op, USER_ASSERT).is_some()) {
                 has = true;
             } else if depth < CALL_DEPTH
                 && let Some(callee) = followed(self.module, self.ctx, self.symbols, op)
             {
+                self.helpers.insert(callee);
                 has |= self.check(callee, depth + 1);
             }
         }
@@ -243,6 +276,8 @@ struct Walk<'a> {
     memories: u32,
     checks: u64,
     shown: Vec<OpId>,
+    /// The [`USER_ASSERT`]s left unshown, where the module asks for them.
+    unshown: Vec<OpId>,
     /// How many of those the ranges left to the solver.
     solved: u64,
 }
@@ -285,8 +320,13 @@ impl<'a> Walk<'a> {
             memories: 0,
             checks: 0,
             shown: Vec::new(),
+            unshown: Vec::new(),
             solved: 0,
         }
+    }
+
+    fn reported(&self, op: OpId) -> bool {
+        self.module.unproven.is_some() && attr(self.module, self.ctx, op, USER_ASSERT).is_some()
     }
 
     fn name(&self, op: OpId) -> &'a str {
@@ -468,6 +508,13 @@ impl<'a> Walk<'a> {
                         let values = data.operands.iter().map(|u| self.of(u.value)).collect();
                         exits.push(Edge { state: state.clone(), values });
                     }
+                    // an `assert` whose message is put together on the way out is reached only if it fails
+                    "cf.panic" if self.reported(op) => {
+                        let never = self.values.constant(1, 0);
+                        if !self.values.holds(&state.facts, never, true) && !self.terms.holds(&self.values, state.reach, never) {
+                            self.unshown.push(op);
+                        }
+                    }
                     _ => self.op(op, &mut state),
                 }
             }
@@ -549,6 +596,8 @@ impl<'a> Walk<'a> {
                     } else if self.terms.holds(&self.values, state.reach, condition) {
                         self.solved += 1;
                         self.shown.push(op);
+                    } else if self.reported(op) {
+                        self.unshown.push(op);
                     }
                     // it is so afterwards either way
                     self.values.assume(&mut state.facts, condition, true);

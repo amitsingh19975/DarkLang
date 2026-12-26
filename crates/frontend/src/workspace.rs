@@ -98,9 +98,9 @@ impl BuildPermissions {
 /// Which functions are proved (`verify` in `workspace.dk`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Verify {
-    /// The `@verified` functions.
+    /// The functions that say something to prove: a `pre`, `post`, `invariant`, `decreases` or `increases`.
     #[default]
-    Marked,
+    Contracts,
     /// Every function outside `std` and `core`.
     All,
     Off,
@@ -114,6 +114,30 @@ pub enum CheckElim {
     On,
     /// Keep them, and panic naming the prover if one it would have deleted ever fails.
     Trap,
+}
+
+/// What is done about an `assert` of the program's that `check-elim` cannot show (`unproven` in `workspace.dk`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Unproven {
+    #[default]
+    Ignore,
+    Warn,
+    Error,
+}
+
+static UNPROVEN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Sets what every build of this process does about one (`--unproven`).
+pub fn set_unproven(mode: Unproven) {
+    UNPROVEN.store(mode as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn unproven() -> Unproven {
+    match UNPROVEN.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => Unproven::Warn,
+        2 => Unproven::Error,
+        _ => Unproven::Ignore,
+    }
 }
 
 static CHECK_ELIM: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -133,6 +157,21 @@ pub fn check_elim() -> CheckElim {
             Ok("trap") => CheckElim::Trap,
             _ => CheckElim::Off,
         },
+    }
+}
+
+static VERIFY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Has every build of this process prove what `mode` says (`--verify`).
+pub fn set_verify(mode: Verify) {
+    VERIFY.store(mode as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn verify() -> Verify {
+    match VERIFY.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => Verify::All,
+        2 => Verify::Off,
+        _ => Verify::Contracts,
     }
 }
 
@@ -173,6 +212,8 @@ pub struct BuildConfig {
     /// Whether the proofs say what they took on trust (`--verify-report`).
     pub verify_report: bool,
     pub check_elim: CheckElim,
+    /// Reporting one runs `check-elim`, whatever [`check_elim`](Self::check_elim) says.
+    pub unproven: Unproven,
     /// Where proofs are remembered; `None` proves afresh.
     pub proof_cache: Option<std::path::PathBuf>,
     /// The fast-math flags the build allows float code to use (`core.build.info().fastMath`); none by default.
@@ -204,10 +245,11 @@ impl BuildConfig {
             hot_reload: false,
             link_libc,
             safety_checks: Self::default_safety_checks(BuildMode::Debug),
-            verify: Verify::Marked,
+            verify: verify(),
             verify_unused: false,
             verify_report: VERIFY_REPORT.load(std::sync::atomic::Ordering::Relaxed),
             check_elim: check_elim(),
+            unproven: unproven(),
             proof_cache: dark_lang_dil::parser::passes::proof_cache_dir(),
             fast_math: Default::default(),
             permissions: BuildPermissions::all(),

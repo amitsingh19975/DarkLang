@@ -1,6 +1,7 @@
 # Contracts
 
-A function states what it needs and what it gives back. Each clause is checked while the program runs, in release builds too.
+A function states what it needs and what it gives back. Each clause is checked while the program runs, in release builds too, and a
+function that has one is also proved while compiling.
 
 ## pre and post
 
@@ -12,6 +13,7 @@ use std.io.{ println }
 half :: fn(n: i64) -> i64 pre n > 0 = n / 2
 
 absolute :: fn(n: i64) -> i64
+pre n > -1000
 post result >= 0
 {
     if n < 0 { return -n }
@@ -58,6 +60,7 @@ use std.io.{ println }
 use std.core.assert.{ forall }
 
 bump :: fn(n: inout i64)
+pre n < 100
 post n == old(n) + 1
 {
     n += 1
@@ -103,13 +106,13 @@ panic: struct invariant violated: self.level >= 0
 
 ## Proving a function
 
-`@verified` proves a function's checks and its `post` while compiling, instead of waiting for a run to reach them. The solver is part
+A function that states a contract, with `pre`, `post`, `invariant`, `decreases` or `increases`, is proved while compiling: its checks
+and its `post`, instead of waiting for a run to reach them. One with nothing else to say can ask with `pre true`. The solver is part
 of the compiler: there is nothing else to install.
 
 ```dark
 use std.io.{ println }
 
-@verified
 clampIndex :: fn(i: usize, n: usize) -> usize
 pre n > 0
 post result < n
@@ -129,16 +132,15 @@ conversions, bounds and `assert` are proved the same way, in release builds too.
 arrays and the lengths of slices; floats, strings and enums can be passed on, not looked into.
 
 A check that was proved is deleted, in debug builds too: overflow and bounds checks, `assert`s and `post`s cost nothing in a
-verified function. Three things stay. Its `pre` is still checked, as callers may have proved nothing. So are its leading
+proved function. Three things stay. Its `pre` is still checked, as callers may have proved nothing. So are its leading
 asserts, described below. And where a build leaves leading asserts out, every other check of that function stays.
 
 ### Leading asserts
 
 An `assert` before any other statement, whose condition uses only integer and `bool` parameters, literals and operators,
-counts as a `pre`: the body is proved with it, and a verified caller has to prove it.
+counts as a `pre`: the body is proved with it, and a proved caller has to prove it.
 
 ```dark ignore
-@verified
 f :: fn(a: u32, b: u32) -> u32 {
     assert(a < b)
     return b - a
@@ -148,10 +150,41 @@ f :: fn(a: u32, b: u32) -> u32 {
 Unlike a `pre`, it is still an `assert`: a release build without safety checks leaves it out. A `#[test]` function is never
 proved; its asserts are checked as it runs.
 
+### Paths that end
+
+A proved function need not prove anything of a path that never returns: a `panic`, `exit`, `abort`, a call of any function
+whose type is `never`, or a loop with no way out. Reaching one is not an error.
+
+```dark
+use std.io.{ println }
+
+small :: fn(n: u32) -> u32
+pre n < 10
+= n
+
+f :: fn(n: u32) -> u32
+pre true
+{
+    if n >= 10 { panic("too big") }
+    return small(n)
+}
+
+main :: fn() {
+    println(f"{f(3)}")
+}
+```
+
+```output
+3
+```
+
+An `assert` and `unreachable()` are different: some builds leave them out, and then the program runs on. So neither ends a
+path, and each has to be proved, in every build.
+
 ### Calls
 
 A caller sees a function's contract and nothing of its body. It has to prove the `pre`, and knows of the result only what
-the `post` says, whether or not the function is itself `@verified`: a `post` is checked as the program runs. Without one the
+the `post` says, whether or not the callee is itself proved: a `post` is checked as the program runs. Without one the
 result can be anything.
 
 ```dark
@@ -161,7 +194,6 @@ half :: fn(n: u32) -> u32
 post result <= n
 = n / 2
 
-@verified
 rest :: fn(a: u32) -> u32 = a - half(a)
 
 main :: fn() {
@@ -186,7 +218,6 @@ post n == old(n) + 1
     n = n + 1
 }
 
-@verified
 twice :: fn(a: u32) -> u32
 pre a < 50
 post result == a + 2
@@ -218,15 +249,15 @@ use std.io.{ println }
 
 Box :: struct { width: u32, height: u32 }
 
-@verified
 widen :: fn(inout b: Box)
 post b.height == old(b.height)
 {
     b.width = 10
 }
 
-@verified
-last :: fn(xs: []u32) -> u32 {
+last :: fn(xs: []u32) -> u32
+pre true
+{
     if xs.len() == 0 { return 0 }
     return xs[xs.len() - 1]
 }
@@ -255,7 +286,6 @@ something behind says it with `invariant`, which has to hold on the way in and a
 ```dark
 use std.io.{ println }
 
-@verified
 count :: fn(n: u32) -> u32
 pre n < 100
 post result == n
@@ -269,7 +299,6 @@ post result == n
     return s
 }
 
-@verified
 clearBits :: fn(n: u32) -> u32
 post result == 0
 {
@@ -296,7 +325,6 @@ In `while i < n` the proof reads that `i` goes up, and that it stays within `n`.
 ```dark
 use std.io.{ println }
 
-@verified
 sumDown :: fn(n: u32) -> u32
 pre n <= 100
 post result <= n * 100
@@ -306,7 +334,6 @@ decreases n
     return sumDown(n - 1) + 100
 }
 
-@verified
 firstFrom :: fn(n: u32) -> u32
 pre n <= 100
 {
@@ -330,7 +357,13 @@ main :: fn() {
 ```
 
 The measure is an unsigned integer. `to n` adds that it never passes `n`. An `invariant`, and the `to`, are checks as a `pre`
-is: an unverified function checks them as it runs.
+is: a function that is not proved checks them as it runs.
+
+### Asserts nothing has to prove
+
+Outside proved functions an `assert` is simply checked as it runs. `--unproven warn`, or `w.setUnproven(.warn)` in
+`workspace.dk`, also says which of the program's own asserts the compiler could not show to always hold; `error` fails the
+build. It looks at the program as it is built, so an assert that the build leaves out is not reported.
 
 Only functions the program reaches are proved. `w.setVerifyUnused(true)` in `workspace.dk`, or `--verify-unused`, proves the
 rest; `w.setVerify(.all)` tries every function, and `.off` none.
@@ -340,7 +373,7 @@ The solver's answers are kept in `~/.dark/cache/proofs` for every project, so on
 ## Your own assert macros
 
 Mark a macro `@semantics(check(safety))`, and `std.core.compiler.isStripped()` inside it says whether this build takes such a check
-out. Skip the costly part then, and still write the bare `assert`, so a `@verified` function
+out. Skip the costly part then, and still write the bare `assert`, so a proved function
 proves it:
 
 ```dark

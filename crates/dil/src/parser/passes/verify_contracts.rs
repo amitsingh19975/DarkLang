@@ -1,4 +1,4 @@
-//! `verify-contracts`: proves that a function marked `verified` cannot fail a check and meets its `post`, given its `pre`
+//! `verify-contracts`: proves that a function cannot fail a check and meets its `post`, given its `pre`
 //! (`doc/verification.md`).
 //!
 //! A function is run on symbolic values. Its blocks are taken in an order where each follows what leads to it, every block under
@@ -34,6 +34,8 @@ use std::sync::LazyLock;
 use ahash::{AHashMap, AHashSet};
 use rayon::iter::{IntoParallelRefIterator as _, ParallelIterator as _};
 
+use super::{AFTER_NEVER, ASSERT_SINK, CLAIMS_UNREACHABLE};
+
 use dark_lang_diagnostics::errors::diganostic_error::{CannotVerify, ContradictoryPre, SolverFailed, Unproved};
 use dark_lang_diagnostics::errors::Diag;
 
@@ -61,7 +63,7 @@ pub(crate) const CALL_DEPTH: u32 = 32;
 
 #[derive(Clone, Default)]
 pub struct VerifyContractsPass {
-    /// The symbols of the functions to prove; `None`: the ones with a `verified` attribute.
+    /// The symbols of the functions to prove; `None`: every function with a body.
     pub functions: Option<Vec<String>>,
     /// Where proved queries are remembered ([`proof_cache_dir`]); `None` asks the solver every time.
     pub cache: Option<PathBuf>,
@@ -166,11 +168,9 @@ impl Pass for VerifyContractsPass {
         let (module, ctx) = (cx.module(), cx.ctx());
         let chosen: Vec<OpId> = ops_under(module, target)
             .into_iter()
-            .filter(|&op| module.get_string(module.op(op).name) == "func.func")
-            .filter(|&op| match &self.functions {
-                Some(names) => names.iter().any(|n| *n == module.get_ident(module.op(op).sym_name)),
-                None => attr(module, ctx, op, "verified").is_some(),
-            })
+            // (a declaration with no body has nothing to prove: its clauses are trusted, and reported as such)
+            .filter(|&op| module.get_string(module.op(op).name) == "func.func" && !module.op(op).regions.is_empty())
+            .filter(|&op| self.functions.as_ref().is_none_or(|names| names.iter().any(|n| *n == module.get_ident(module.op(op).sym_name))))
             .collect();
         // the functions whose checks are all proved
         let mut proved = Vec::new();
@@ -796,6 +796,13 @@ impl<'a> Run<'a> {
         ran.map(|_| found)
     }
 
+    /// Whether nothing leaves the loop of the blocks `members`: no branch out of it, and no return from inside it.
+    fn endless(&self, members: &AHashSet<BlockId>) -> bool {
+        members.iter().flat_map(|&block| self.module.block_ops(block)).all(|op| {
+            !matches!(self.op_name(op), "func.return" | "scf.yield") && self.module.op(op).successors.iter().all(|s| members.contains(&s.block))
+        })
+    }
+
     /// Runs `region` from `reach` with `args`, and returns the ways out of it. `outer`: it is the verified function's own body, so its
     /// ops are where a failure is reported.
     fn region(
@@ -835,7 +842,9 @@ impl<'a> Run<'a> {
                     let value = self.arbitrary(param);
                     self.env.insert(param, value);
                 }
-                let ends = self.loop_checks(block, &reach, &memory, Checking::Assume)?;
+                let mut ends = self.loop_checks(block, &reach, &memory, Checking::Assume)?;
+                // (a loop with no way out never returns, on purpose: nothing comes after it that would need it to end)
+                ends.bounded |= self.endless(&members);
                 heads.insert(block, ends);
                 heads_memory.insert(block, memory.clone());
             }
@@ -1247,6 +1256,21 @@ impl<'a> Run<'a> {
                 self.require(reach, &c)?;
                 None
             }
+            // what follows a call that never returns
+            ("llvm.unreachable", _) if attr(self.module, self.ctx, op, AFTER_NEVER).is_some() => None,
+            // what a message is put together from
+            ("llvm.mlir.addressof" | "llvm.inttoptr", _) => None,
+            // an `assert` can be left out of a build, so it is never a way for a path to end: one whose message is put together on the way out: as for `cf.assert`, it is not to be reached
+            ("cf.panic", _) if attr(self.module, self.ctx, op, ASSERT_SINK).is_some() => {
+                if self.lifting {
+                    self.require(reach, "false")?;
+                } else {
+                    self.prove(reach, "false", "this assertion")?;
+                }
+                None
+            }
+            // the program ends here: nothing after it has anything to prove
+            ("cf.panic", _) => None,
             ("llvm.unreachable", _) if self.lifting => {
                 self.require(reach, "false")?;
                 None
@@ -1273,6 +1297,15 @@ impl<'a> Run<'a> {
                 let followed = callee.filter(|&f| {
                     ["alwaysinline", "inlinehint"].iter().any(|k| attr(self.module, self.ctx, f, k).is_some()) && self.depth < CALL_DEPTH
                 });
+                // `unreachable()` panics only with safety checks on, so it is a claim to prove whatever the build does
+                if callee.is_some_and(|f| attr(self.module, self.ctx, f, CLAIMS_UNREACHABLE).is_some()) {
+                    if self.lifting {
+                        self.require(reach, "false")?;
+                    } else {
+                        self.prove(reach, "false", "that this is never reached")?;
+                    }
+                    return Ok(());
+                }
                 let Some(&region) = followed.and_then(|f| self.module.op(f).regions.first()) else {
                     let Some(callee) = callee else { return Err(self.unsupported("a call to what is not a function")) };
                     return self.call(callee, operands, &results, reach, memory);

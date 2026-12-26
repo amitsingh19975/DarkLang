@@ -419,7 +419,7 @@ impl PassLocConverter<'_> {
             }
             match self.module.location(id) {
                 Loc::Source { .. } => return true,
-                Loc::Callsite { callee, .. } => work.push(*callee),
+                Loc::Callsite { callee, caller } => work.extend([*callee, *caller]),
                 Loc::Fused { locs, .. } => work.extend(locs.iter().copied()),
                 Loc::Tagged { base, .. } => work.push(*base),
                 Loc::File { .. } | Loc::FileRange { .. } | Loc::Name(_) | Loc::Unknown => {}
@@ -469,7 +469,7 @@ impl PassLocConverter<'_> {
         self.resolve(id, context)
     }
 
-    /// A location as a span: the front end's tokens, the callee of a call site, the first of a fusion.
+    /// A location as a span: the front end's tokens, the callee of a call site (else its caller), the first of a fusion.
     fn resolve(
         &self,
         id: crate::parser::ir::loc::LocId,
@@ -487,7 +487,8 @@ impl PassLocConverter<'_> {
                     .extension::<crate::parser::ir::source::SourceRegistry>();
                 sources.get(*source)?.span(*first, *last, context)
             }
-            Loc::Callsite { callee, .. } => self.resolve(*callee, context),
+            // (what was expanded from a macro may have no tokens of its own: the place that used it then)
+            Loc::Callsite { callee, caller } => self.resolve(*callee, context).or_else(|| self.resolve(*caller, context)),
             Loc::Fused { locs, .. } => locs
                 .iter()
                 .filter(|l| l.is_valid())

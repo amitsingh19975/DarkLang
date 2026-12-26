@@ -8,12 +8,12 @@ needed to build a program: not Z3, not Lean.
 
 - A user installs the compiler and nothing else.
 - A fact is found once and used twice: it proves a contract and removes a check.
-- Ordinary, unverified programs get faster.
+- Ordinary programs, with nothing to prove, get faster.
 - Every integer width the language has (`iN`) is proved, not only the machine's.
 - A wrong "proved" is treated as a miscompilation: it can delete a check that guards memory.
 
 Not goals: hand-written proofs, tactics, or a language for stating arbitrary mathematics. A condition the engine cannot decide stays a
-run-time check, or in a `@verified` function is an error the user answers with an `invariant`, a lemma or a narrower type.
+run-time check, or in a proved function is an error the user answers with an `invariant`, a lemma or a narrower type.
 
 ## 2. What exists
 
@@ -123,7 +123,7 @@ The optimizer's track is separate and can start at once, as it never used Z3:
 | Step | Work | Done when |
 |---|---|---|
 | O1. Ranges | layer 1 and `check-elim`, with trap mode | the suite passes in trap mode; checks removed and run time are measured |
-| O2. Differences | layer 2 | the bounds check in `for i in 0..xs.len() { xs[i] }` goes without `@verified` |
+| O2. Differences | layer 2 | the bounds check in `for i in 0..xs.len() { xs[i] }` goes without a contract |
 | O3. Shared | the verifier asks layers 1 and 2 before the solver | the share of goals they decide is measured |
 
 ### O1 as built
@@ -200,8 +200,8 @@ last ids of the module. Ids that lie far apart are now looked up (`SlotMap` in `
 ### M0 as built
 
 `passes/verify_contracts/corpus.smt2` holds 352 queries of the `verify` tests with Z3 4.16.0's answers (251 `unsat`, 100 `sat`,
-1 `unknown`), and `corpus.rs` replays it. `DARK_QUERY_LOG=<folder>` records a new one. The stdlib has no `@verified` function
-yet, so none come from it.
+1 `unknown`), and `corpus.rs` replays it. `DARK_QUERY_LOG=<folder>` records a new one. The stdlib has no function with a contract
+to prove yet, so none come from it.
 
 The queries are bit-vectors of 8 to 64 bits and Bools, with no arrays or quantifiers. Beyond the plain operations they use the
 overflow predicates (`bvusubo`, `bvuaddo`, `bvsaddo`, `bvumulo`, `bvsmulo`, `bvsdivo`), which our solver lacks (M2).
@@ -293,5 +293,5 @@ The same seeds then gave 22 gaps and no wrong answer, before the last two identi
 | Bundle Z3 until M3 ([verification.md](verification.md) decided to)? | no: the goal is to drop it, so do not build the packaging |
 | May `check-elim` delete checks in debug builds? | yes, a proved check cannot fail; trap mode is for testing the engine |
 | May trusted facts ever delete a check? | no (rule 4) |
-| Run layer 2 on unverified code? | release builds only, if O2 shows its compile time is small |
-| A goal the engine cannot decide in `@verified` code | an error, as now; an explicit run-time-check escape can be discussed once M3 shows how often it happens |
+| Run layer 2 on code nothing proves? | release builds only, if O2 shows its compile time is small |
+| A goal the engine cannot decide in proved code | an error, as now; an explicit run-time-check escape can be discussed once M3 shows how often it happens |

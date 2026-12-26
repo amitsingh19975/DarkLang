@@ -733,7 +733,6 @@ fn known_attr_doc(key: &str) -> &'static str {
         "notail" => "disable DIL TCO and LLVM tail-call marking",
         "tail" => "eligible tail call marked by `tco` / `@tailcall`",
         "cold" => "cold function hint (LLVM passthrough)",
-        "verified" => "checks and `post` proved by `verify-contracts`",
         "liftBegin" => "the leading asserts after this count as the function's `pre` (`verify-contracts`)",
         "liftEnd" => "the leading asserts that count as a `pre` end here",
         "contract_pre" => "the function that holds this one's `pre`, for verified callers",

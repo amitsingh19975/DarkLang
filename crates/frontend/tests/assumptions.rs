@@ -6,7 +6,7 @@ use dark_lang_frontend::sched::Outcome;
 use dark_lang_frontend::session::Frontend;
 use dark_lang_frontend::units::entity::EntityKind;
 use dark_lang_frontend::units::{FileStage, UnitId};
-use dark_lang_frontend::workspace::{BuildConfig, Workspace};
+use dark_lang_frontend::workspace::{BuildConfig, Verify, Workspace};
 use dark_lang_frontend::ids::EntityId;
 use dark_lang_dil::vm::{Value, Vm};
 use dark_lang_dil::builder::Built;
@@ -34,6 +34,8 @@ fn compile(src: &str, safety_checks: bool) -> Result<(Built, String), String> {
     let core = fe.add_package("std");
     let mut config = BuildConfig::default();
     config.safety_checks = safety_checks;
+    // about what is trusted and what is checked as it runs, not what is proved
+    config.verify = Verify::Off;
     fe.set_build_config(config);
     fe.set_workspace(Workspace::core(core));
     fe.add_dir_under(core, "core", std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")))

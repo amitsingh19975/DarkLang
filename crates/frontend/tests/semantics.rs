@@ -14,7 +14,7 @@ use dark_lang_frontend::sched::Outcome;
 use dark_lang_frontend::session::Frontend;
 use dark_lang_frontend::units::entity::EntityKind;
 use dark_lang_frontend::units::{FileStage, UnitId};
-use dark_lang_frontend::workspace::{BuildConfig, BuildMode, Workspace};
+use dark_lang_frontend::workspace::{BuildConfig, BuildMode, Verify, Workspace};
 
 fn compile_with_config(
     src: &str,
@@ -26,6 +26,8 @@ fn compile_with_config(
     let mut cfg = BuildConfig::default();
     cfg.mode = mode;
     cfg.safety_checks = safety_checks;
+    // about what is checked as it runs and told to the optimizer, not what is proved
+    cfg.verify = Verify::Off;
     fe.set_build_config(cfg);
     let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));

@@ -1,12 +1,11 @@
-//! `@verified`: what is proved, what is refused, and that neither changes what a program does.
+//! Contracts: what is proved, what is refused, and that neither changes what a program does.
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
 const HEAD: &str = "use std.io.{ println }\n";
 
-const CLAMP: &str = "@verified
-clampIndex :: fn(i: usize, n: usize) -> usize
+const CLAMP: &str = "clampIndex :: fn(i: usize, n: usize) -> usize
 pre n > 0
 post result < n
 = if i < n { i } else { n - 1 }
@@ -71,8 +70,7 @@ fn a_proof_and_its_broken_twin() {
 #[test]
 fn what_is_accepted_does_not_panic() {
     let p = Program::new("edges");
-    let source = "@verified
-mix :: fn(a: i32, f: bool) -> i32
+    let source = "mix :: fn(a: i32, f: bool) -> i32
 pre a >= 0 && a < 100
 post result >= 0
 {
@@ -82,11 +80,8 @@ post result >= 0
     z := y / 2
     return z.to(i64).to(i32)
 }
-@verified
 mean :: fn(a: u32, b: u32) -> u32 pre a <= b post result >= a && result <= b = a + (b - a) / 2
-@verified
 quotient :: fn(a: i32, b: i32) -> i32 pre b > 0 = a / b
-@verified
 shifted :: fn(a: u8, by: u8) -> u8 pre by < 8 = a >> by
 main :: fn() {
     println(f\"{mix(0, true)} {mix(99, true)} {mix(99, false)}\")
@@ -101,15 +96,15 @@ main :: fn() {
 fn what_cannot_be_proved_is_refused() {
     let p = Program::new("refused");
     let cases: [(&str, &[&str]); 7] = [
-        ("@verified\nf :: fn(a: u32, b: u32) -> u32 = (a + b) / 2", &["E379", "integer overflow"]),
-        ("@verified\nf :: fn(a: u32, b: u32) -> u32 = a / b", &["E379", "division by zero"]),
-        ("use std.core.assert.{ assume }\n@verified\nf :: fn(a: u32, b: u32) -> u32 { unsafe { assume(a < b) }\n return a }", &["E379", "assertion"]),
-        ("@verified\nf :: fn(a: u32, b: u32) -> u32 pre a > 5 pre a < 5 post result == 7 = a", &["E381"]),
-        ("@verified\nf :: fn(a: u32, b: u32) -> u32 { i: u32 = 0\n for { if i >= a { break }\n i += 1 }\n return i }", &["E380", "neither"]),
-        ("@verified\nf :: fn(a: u32, b: u32) -> u32 { x: f32 = 1.0\n y := x + x\n return a }", &["E380"]),
+        ("f :: fn(a: u32, b: u32) -> u32 pre true = (a + b) / 2", &["E379", "integer overflow"]),
+        ("f :: fn(a: u32, b: u32) -> u32 pre true = a / b", &["E379", "division by zero"]),
+        ("use std.core.assert.{ assume }\nf :: fn(a: u32, b: u32) -> u32 pre true { unsafe { assume(a < b) }\n return a }", &["E379", "assertion"]),
+        ("f :: fn(a: u32, b: u32) -> u32 pre a > 5 pre a < 5 post result == 7 = a", &["E381"]),
+        ("f :: fn(a: u32, b: u32) -> u32 pre true { i: u32 = 0\n for { if i >= a { break }\n i += 1 }\n return i }", &["E380", "neither"]),
+        ("f :: fn(a: u32, b: u32) -> u32 pre true { x: f32 = 1.0\n y := x + x\n return a }", &["E380"]),
         // an inlined callee's `pre` is the caller's to prove
         (
-            "@inline(.always)\ng :: fn(a: u32) -> u32 pre a > 0 = a - 1\n@verified\nf :: fn(a: u32, b: u32) -> u32 = g(a)",
+            "@inline(.always)\ng :: fn(a: u32) -> u32 pre a > 0 = a - 1\nf :: fn(a: u32, b: u32) -> u32 pre true = g(a)",
             &["E379", "pre"],
         ),
     ];
@@ -124,13 +119,12 @@ fn a_release_build_proves_as_much_and_does_the_same() {
     let p = Program::new("release");
     let main = "main :: fn() { println(f\"{f(1, 2)}\") }";
     for function in [
-        "@verified\nf :: fn(a: u32, b: u32) -> u32 = (a + b) / 2",
-        "@verified\nf :: fn(a: u32, b: u32) -> u32 { c := a\n assert(c < b)\n return a }",
+        "f :: fn(a: u32, b: u32) -> u32 pre true = (a + b) / 2",
+        "f :: fn(a: u32, b: u32) -> u32 pre true { c := a\n assert(c < b)\n return a }",
     ] {
         p.refuses(&format!("{function}\n{main}"), &["main.dk", "--release", "-o", "out"], &["E379"]);
     }
-    let unproved = "@verified
-half :: fn(a: u32) -> u32 = a / 2
+    let unproved = "half :: fn(a: u32) -> u32 pre true = a / 2
 main :: fn() {
     x: u32 = 4294967295
     y := x + 2
@@ -147,7 +141,7 @@ main :: fn() {
 fn a_function_nothing_calls_is_proved_only_when_asked() {
     let p = Program::new("unused");
     std::fs::create_dir_all(p.dir.join("src")).unwrap();
-    let source = "use std.io.{ println }\n@verified\nunused :: fn(a: u32) -> u32 = a + 1\nmain :: fn() { println(\"ran\") }\n";
+    let source = "use std.io.{ println }\nunused :: fn(a: u32) -> u32 pre true = a + 1\nmain :: fn() { println(\"ran\") }\n";
     std::fs::write(p.dir.join("src/main.dk"), source).unwrap();
     let dark = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_dark")).current_dir(&p.dir).env("DARK_CACHE_DIR", p.dir.join("cache")).args(args).output().unwrap()
@@ -209,11 +203,8 @@ fn a_proof_is_shared_between_projects() {
 #[test]
 fn library_bounds_are_followed() {
     let p = Program::new("bounds");
-    let source = "@verified
-low :: fn(a: u32, b: u32) -> u32 post result <= a && result <= b = a.min(b)
-@verified
+    let source = "low :: fn(a: u32, b: u32) -> u32 post result <= a && result <= b = a.min(b)
 high :: fn(a: i32, b: i32) -> i32 post result >= a && result >= b = a.max(b)
-@verified
 within :: fn(a: i32) -> i32 post result >= -5 && result <= 5 = a.clamp(-5, 5)
 main :: fn() { println(f\"{low(7, 3)} {high(-7, 3)} {within(-9)}\") }";
     let out = p.accepts(source, &["main.dk", "--run", "main"]);
@@ -226,19 +217,18 @@ main :: fn() { println(f\"{low(7, 3)} {high(-7, 3)} {within(-9)}\") }";
 #[test]
 fn a_proved_post_costs_nothing() {
     let p = Program::new("free");
-    let source = "@export @verified
-pick :: fn(i: usize, n: usize) -> usize
+    let source = "@export pick :: fn(i: usize, n: usize) -> usize
 post n == 0 || result < n
 = if i < n { i } else if n == 0 { 0 } else { n - 1 }
 main :: fn() { println(f\"{pick(7, 3)}\") }";
-    let checked = |source: &str| {
-        p.accepts(source, &["main.dk", "--release", "--emit-llvm", "out.ll", "-o", "out"]);
+    let checked = |source: &str, verify: &str| {
+        p.accepts(source, &["main.dk", verify, "--release", "--emit-llvm", "out.ll", "-o", "out"]);
         let ir = std::fs::read_to_string(p.dir.join("out.ll")).unwrap();
         let body = ir.split("@pick(").nth(1).and_then(|rest| rest.split("\n}").next()).expect("`pick` is exported");
         body.contains("dark_panic")
     };
-    assert!(!checked(source));
-    assert!(checked(&source.replace("@export @verified", "@export")));
+    assert!(!checked(source, "--verify=contracts"));
+    assert!(checked(source, "--verify=off"));
 }
 
 /// A check the build leaves out is written and then taken out whole: its condition, which may do anything, never runs.
@@ -286,25 +276,25 @@ main :: fn() {
 fn a_leading_assert_is_taken_as_given() {
     let p = Program::new("lifted");
     let main = "main :: fn() { println(f\"{f(1, 2)}\") }";
-    let given = "@verified\nf :: fn(a: u32, b: u32) -> u32 {\n    assert(a < b)\n    assert(a > 0, \"no zero\")\n    return b - a\n}";
+    let given = "f :: fn(a: u32, b: u32) -> u32 pre true {\n    assert(a < b)\n    assert(a > 0, \"no zero\")\n    return b - a\n}";
     for args in [&["main.dk", "--run", "main"][..], &["main.dk", "--release", "--run", "main"]] {
         assert!(p.accepts(&format!("{given}\n{main}"), args).starts_with('1'), "{args:?}");
     }
     // after another statement it is a check like any other, to be proved
-    let late = "@verified\nf :: fn(a: u32, b: u32) -> u32 {\n    c := a\n    assert(c < b)\n    return b - a\n}";
+    let late = "f :: fn(a: u32, b: u32) -> u32 pre true {\n    c := a\n    assert(c < b)\n    return b - a\n}";
     p.refuses(&format!("{late}\n{main}"), &["main.dk"], &["E379", "this assertion"]);
     // and what its condition computes is still proved
-    let overflows = "@verified\nf :: fn(a: u32, b: u32) -> u32 {\n    assert(a + 1 < b)\n    return b\n}";
+    let overflows = "f :: fn(a: u32, b: u32) -> u32 pre true {\n    assert(a + 1 < b)\n    return b\n}";
     p.refuses(&format!("{overflows}\n{main}"), &["main.dk"], &["E379", "overflow"]);
 }
 
-/// A verified caller has a leading `assert` to prove, as it has a `pre`; where a build leaves the assert out, a `post`
+/// A proved caller has a leading `assert` to prove, as it has a `pre`; where a build leaves the assert out, a `post`
 /// that rests on it is still checked.
 #[test]
 fn a_leading_assert_is_the_callers_to_prove() {
     let p = Program::new("lifted-caller");
-    let callee = "@inline\n@verified\nf :: fn(a: u32, b: u32) -> u32\npost result <= b\n{\n    assert(a < b)\n    return b - a\n}";
-    let caller = "@verified\ng :: fn() -> u32 = f(3, 1)\nmain :: fn() { println(f\"{g()}\") }";
+    let callee = "@inline\nf :: fn(a: u32, b: u32) -> u32\npost result <= b\n{\n    assert(a < b)\n    return b - a\n}";
+    let caller = "g :: fn() -> u32 pre true = f(3, 1)\nmain :: fn() { println(f\"{g()}\") }";
     p.refuses(&format!("{callee}\n{caller}"), &["main.dk"], &["E379", "leading `assert`"]);
     // nothing proves this caller: the release build has no assert, so the `post` has to catch it
     let unproved = format!("{callee}\nmain :: fn() {{ println(f\"{{f(3, 1)}}\") }}");
@@ -316,7 +306,7 @@ fn a_leading_assert_is_the_callers_to_prove() {
 #[test]
 fn a_test_is_not_proved() {
     let p = Program::new("tests-skipped");
-    let source = "#[test]\n@verified\nwraps :: fn() {\n    x: u32 = 4294967295\n    assert(x + 1 == 0)\n}\nmain :: fn() { println(\"ran\") }";
+    let source = "#[test]\nwraps :: fn() pre true {\n    x: u32 = 4294967295\n    assert(x + 1 == 0)\n}\nmain :: fn() { println(\"ran\") }";
     for args in [&["main.dk", "--run", "main"][..], &["main.dk", "--verify", "all", "--run", "main"]] {
         let out = p.dark(source, args);
         let err = String::from_utf8_lossy(&out.stderr);
@@ -329,22 +319,21 @@ fn a_test_is_not_proved() {
 #[test]
 fn a_proved_check_is_deleted() {
     let p = Program::new("deleted");
-    let source = "@export @verified
-f :: fn(a: u8, b: u8) -> u8 {
+    let source = "@export f :: fn(a: u8, b: u8) -> u8 pre true {
     assert(a < b)
     x := (b - a) % 7
     assert((x * x) % 7 != 3, \"not a square\")
     return x
 }
 main :: fn() { println(f\"{f(1, 9)}\") }";
-    let panics = |source: &str| {
-        p.accepts(source, &["main.dk", "--emit-llvm", "out.ll"]);
+    let panics = |verify: &str| {
+        p.accepts(source, &["main.dk", verify, "--emit-llvm", "out.ll"]);
         let ir = std::fs::read_to_string(p.dir.join("out.ll")).unwrap();
         let body = ir.split("@f(").nth(1).and_then(|rest| rest.split("\n}").next()).expect("`f` is exported");
         body.matches("call void @__internal_dark_panic").count()
     };
-    assert_eq!(panics(source), 1);
-    assert!(panics(&source.replace("@export @verified", "@export")) > 1);
+    assert_eq!(panics("--verify=contracts"), 1);
+    assert!(panics("--verify=off") > 1);
 }
 
 /// Functions are proved side by side and reported in their order, and a question the solver gave up on is not asked again:
@@ -352,17 +341,14 @@ main :: fn() { println(f\"{f(1, 9)}\") }";
 #[test]
 fn a_give_up_is_remembered() {
     let p = Program::new("gave-up");
-    let source = "@verified
-hard :: fn(a: u32, b: u32) -> u32 {
+    let source = "hard :: fn(a: u32, b: u32) -> u32 pre true {
     assert(a < b)
     x := b - a
     assert((((a *% b) *% x) ^ a) == ((a *% (b *% x)) ^ a), \"in either order\")
     return x
 }
-@verified
-first :: fn(a: u32) -> u32 = a + 1
-@verified
-second :: fn(a: u32) -> u32 = a - 1
+first :: fn(a: u32) -> u32 pre true = a + 1
+second :: fn(a: u32) -> u32 pre true = a - 1
 main :: fn() { println(f\"{hard(1, 9)} {first(1)} {second(1)}\") }";
     let refused = || {
         let out = p.dark(source, &["main.dk", "--emit-llvm", "out.ll"]);
@@ -387,8 +373,7 @@ fn a_spliced_callee_keeps_its_clauses() {
 g :: fn(a: u32, @caller ret: Return($R)) -> u32
 pre a > 0
 = a - 1
-@verified
-f :: fn(a: u32) -> u32 = g(a)
+f :: fn(a: u32) -> u32 pre true = g(a)
 main :: fn() { println(f\"{f(8)}\") }";
     p.refuses(owed, &["main.dk", "--run", "main"], &["the callee's `pre`"]);
     let own = "@inline
@@ -405,7 +390,7 @@ main :: fn() { println(f\"{f(3)}\") }";
 }
 
 /// A call of anything but an operator or an `@inline` function is known by its contract: the `pre` and the leading
-/// asserts are the caller's to prove, what comes back is anything, and the `post` holds, the callee verified or not.
+/// asserts are the caller's to prove, what comes back is anything, and the `post` holds, the callee proved or not.
 #[test]
 fn a_call_is_proved_from_the_contract() {
     let p = Program::new("calls");
@@ -413,20 +398,19 @@ fn a_call_is_proved_from_the_contract() {
     let good = "small :: fn(n: u32) -> bool
 post result == (n < 10)
 = n < 10
+show :: fn(n: u32) = println(f\"{n}\")
 say :: fn(n: u32)
 pre n < 10
-= println(f\"{n}\")
+= show(n)
 dbl :: fn(n: u32) -> u32
 pre n < 100
 post result == n * 2
 = n * 2
-@verified
 pos :: fn(n: u32) -> u32
 pre n > 0
 post result == old(n) - 1
 = n - 1
-@verified
-f :: fn(a: u32) -> u32 {
+f :: fn(a: u32) -> u32 pre true {
     if small(a) && a > 1 {
         say(a)
         return dbl(dbl(pos(pos(a))))
@@ -439,15 +423,15 @@ f :: fn(a: u32) -> u32 {
     assert!(p.accepts(&format!("{good}\n{main}"), &["main.dk", "--run", "main"]).starts_with("8\n24\n"));
     let refused = |source: &str, wanted: &[&str]| p.refuses(&format!("{source}\n{main}"), &["main.dk"], wanted);
     // the body is not looked at: without a `post`, anything comes back
-    refused("half :: fn(n: u32) -> u32 = n / 2\n@verified\nf :: fn(a: u32) -> u32 = a - half(a)", &["E379", "overflow"]);
+    refused("half :: fn(n: u32) -> u32 = n / 2\nf :: fn(a: u32) -> u32 pre true = a - half(a)", &["E379", "overflow"]);
     refused(&good.replace("small(a) && a > 1", "a > 1"), &["E379", "the callee's `pre`"]);
-    refused("@verified\nh :: fn(n: u32) -> u32 {\n    assert(n < 10)\n    return n\n}\n@verified\nf :: fn(a: u32) -> u32 = h(a)", &[
+    refused("h :: fn(n: u32) -> u32 pre true {\n    assert(n < 10)\n    return n\n}\nf :: fn(a: u32) -> u32 pre true = h(a)", &[
         "E379",
         "leading `assert`",
     ]);
-    refused("@verified\nf :: fn(a: u32) -> u32 = if a == 0 { 0 } else { f(a - 1) }", &["E380", "recursion"]);
+    refused("f :: fn(a: u32) -> u32 pre true = if a == 0 { 0 } else { f(a - 1) }", &["E380", "recursion"]);
     refused(
-        "g :: fn(a: u32) -> u32 = f(a)\n@verified\nf :: fn(a: u32) -> u32 = if a == 0 { 0 } else { g(0) }",
+        "g :: fn(a: u32) -> u32 = f(a)\nf :: fn(a: u32) -> u32 pre true = if a == 0 { 0 } else { g(0) }",
         &["E380", "recursion"],
     );
 }
@@ -458,10 +442,10 @@ fn a_lent_variable_is_known_by_the_post() {
     let p = Program::new("lent");
     let bump = "bump :: fn(inout n: u32)\npre n < 100\npost n == old(n) + 1\n{ n = n + 1 }\n";
     let main = "main :: fn() { println(f\"{f(1)}\") }";
-    let twice = format!("{bump}@verified\nf :: fn(a: u32) -> u32\npre a < 50\npost result == a + 2\n{{ x := a\n bump(&x)\n bump(&x)\n return x }}\n{main}");
+    let twice = format!("{bump}f :: fn(a: u32) -> u32\npre a < 50\npost result == a + 2\n{{ x := a\n bump(&x)\n bump(&x)\n return x }}\n{main}");
     assert!(p.accepts(&twice, &["main.dk", "--run", "main"]).starts_with("3\n"));
     p.refuses(&twice.replace("pre a < 50\n", ""), &["main.dk"], &["E379", "the callee's `pre`"]);
-    let silent = format!("set :: fn(inout n: u32) {{ n = 7 }}\n@verified\nf :: fn(a: u32) -> u32\npost result == a\n{{ x := a\n set(&x)\n return x }}\n{main}");
+    let silent = format!("set :: fn(inout n: u32) {{ n = 7 }}\nf :: fn(a: u32) -> u32\npost result == a\n{{ x := a\n set(&x)\n return x }}\n{main}");
     p.refuses(&silent, &["main.dk"], &["E379", "the `post`"]);
 }
 
@@ -469,7 +453,7 @@ fn a_lent_variable_is_known_by_the_post() {
 #[test]
 fn a_declaration_with_no_body_is_trusted_and_reported() {
     let p = Program::new("trusted");
-    let source = "libc :: @library(\"c\")\n@extern(libc)\nabs :: fn(x: i32) -> i32\npre x > -1000 && x < 1000\npost result >= 0 && result < 1000\n\n@verified\nf :: fn() -> i32\npost result >= 0\n= unsafe { abs(-3) }\nmain :: fn() { println(f\"{f()}\") }";
+    let source = "libc :: @library(\"c\")\n@extern(libc)\nabs :: fn(x: i32) -> i32\npre x > -1000 && x < 1000\npost result >= 0 && result < 1000\n\nf :: fn() -> i32\npost result >= 0\n= unsafe { abs(-3) }\nmain :: fn() { println(f\"{f()}\") }";
     assert!(p.accepts(source, &["main.dk", "--run", "main"]).starts_with("3\n"));
     let report = p.dark(source, &["main.dk", "--verify-report"]);
     let report = String::from_utf8_lossy(&report.stderr);
@@ -482,13 +466,13 @@ fn a_declaration_with_no_body_is_trusted_and_reported() {
 fn recursion_ends_by_its_measure() {
     let p = Program::new("recursion");
     let main = "main :: fn() { println(f\"{f(5)}\") }";
-    let down = "@verified\nf :: fn(a: u32) -> u32\npre a < 1000\ndecreases a\n= if a == 0 { 0 } else { g(a - 1) }\n@verified\ng :: fn(n: u32) -> u32\npre n < 1000\ndecreases n\n= if n == 0 { 1 } else { f(n - 1) }";
+    let down = "f :: fn(a: u32) -> u32\npre a < 1000\ndecreases a\n= if a == 0 { 0 } else { g(a - 1) }\ng :: fn(n: u32) -> u32\npre n < 1000\ndecreases n\n= if n == 0 { 1 } else { f(n - 1) }";
     p.accepts(&format!("{down}\n{main}"), &["main.dk", "--run", "main"]);
     p.refuses(&format!("{}\n{main}", down.replace("f(n - 1)", "f(n)")), &["main.dk"], &["E379", "brings `decreases` down"]);
-    let up = "@verified\nup :: fn(i: u32) -> u32\npre i <= 5\nincreases i\n= if i == 5 { i } else { up(i + 1) }\n@verified\nf :: fn(a: u32) -> u32 = up(0)";
+    let up = "up :: fn(i: u32) -> u32\npre i <= 5\nincreases i\n= if i == 5 { i } else { up(i + 1) }\nf :: fn(a: u32) -> u32 pre true = up(0)";
     assert!(p.accepts(&format!("{up}\n{main}"), &["main.dk", "--run", "main"]).starts_with("5\n"));
     p.refuses(&format!("{}\n{main}", up.replace("up(i + 1)", "up(i)")), &["main.dk"], &["E379", "takes `increases` up"]);
-    p.refuses(&format!("@verified\nf :: fn(a: i32) -> i32\ndecreases a\n= a\n{main}"), &["main.dk"], &["E384"]);
+    p.refuses(&format!("f :: fn(a: i32) -> i32\ndecreases a\n= a\n{main}"), &["main.dk"], &["E384"]);
 }
 
 /// Loops that are proved as written, each then run; and the same loops with one thing wrong.
@@ -496,7 +480,7 @@ fn recursion_ends_by_its_measure() {
 fn a_loop_is_proved_from_its_header() {
     let p = Program::new("loops");
     let main = "main :: fn() { println(f\"{f(9)}\") }";
-    let f = |post: &str, body: &str| format!("@verified\nf :: fn(n: u32) -> u32\npre n < 100\n{post}\n{{\n{body}\n}}\n{main}");
+    let f = |post: &str, body: &str| format!("f :: fn(n: u32) -> u32\npre n < 100\n{post}\n{{\n{body}\n}}\n{main}");
     // nothing written but the condition: the counter's limit and way are read off it
     for (post, body, said) in [
         ("post result == n", "i: u32 = 0\n while i < n { i += 1 }\n return i", "9"),
@@ -520,8 +504,8 @@ fn a_loop_is_proved_from_its_header() {
     refused("", "i: u32 = 0\n while i < n\n invariant i < n\n { i += 1 }\n return i", &["E379", "holds on entry", "holds again"]);
     refused("", "i: u32 = 0\n for { if i >= n { break }\n i += 1 }\n return i", &["E380", "neither"]);
     // unproved, a loop's clauses are checks like any other
-    let unproved = f("", "i: u32 = 0\n while i < n\n invariant i < 4\n { i += 1 }\n return i").replace("@verified\n", "");
-    let out = p.dark(&unproved, &["main.dk", "--run", "main"]);
+    let unproved = f("", "i: u32 = 0\n while i < n\n invariant i < 4\n { i += 1 }\n return i");
+    let out = p.dark(&unproved, &["main.dk", "--verify=off", "--run", "main"]);
     assert!(!out.status.success(), "the invariant was not checked");
 }
 
@@ -529,7 +513,7 @@ fn a_loop_is_proved_from_its_header() {
 fn a_contract_is_read_across_modules() {
     let p = Program::new("modules");
     std::fs::create_dir_all(p.dir.join("src/util")).unwrap();
-    let main = "use std.io.{ println }\nuse .util.math.{ half }\n@verified\nf :: fn(a: u32) -> u32 = a - half(a)\nmain :: fn() { println(f\"{f(9)}\") }\n";
+    let main = "use std.io.{ println }\nuse .util.math.{ half }\nf :: fn(a: u32) -> u32 pre true = a - half(a)\nmain :: fn() { println(f\"{f(9)}\") }\n";
     std::fs::write(p.dir.join("src/main.dk"), main).unwrap();
     let run = |clauses: &str| {
         std::fs::write(p.dir.join("src/util/math.dk"), format!("half :: fn(n: u32) -> u32\n{clauses}= n / 2\n")).unwrap();
@@ -545,8 +529,7 @@ fn a_contract_is_read_across_modules() {
 #[test]
 fn a_binary_search_is_proved_and_its_two_classic_bugs_are_not() {
     let p = Program::new("search");
-    let source = "@verified
-lowerBound :: fn(n: u32, target: u32) -> u32
+    let source = "lowerBound :: fn(n: u32, target: u32) -> u32
 post result <= n
 {
     lo: u32 = 0
@@ -584,33 +567,82 @@ fn structs_arrays_and_slices() {
         (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
     };
     let proved = [
-        "@verified\nf :: fn(a: u32) -> u32 post result == a { p := Point.{ x = a, y = 2 }\n p.y = 3\n return p.x }",
-        "@verified\nf :: fn(inout b: Box) post b.p.x == 1 post b.n == old(b.n) { b.p.x = 1 }",
-        "@verified\nf :: fn(x: Box) -> u32 post result == x.p.y = x.p.y",
-        "@verified\nf :: fn() -> u32 post result == 2 { a: [3]u32 = [1, 2, 3]\n return a[1] }",
-        "@verified\nf :: fn(inout a: [4]u32, i: usize) { if i < 4 { a[i] = 1 } }",
-        "@verified\nf :: fn(xs: []u32, i: usize) -> u32 = if i < xs.len() { xs[i] } else { 0 }",
-        "@verified\nf :: fn(inout xs: []u32) { for i in 0..xs.len() { xs[i] = 0 } }",
-        "@verified\nf :: fn(xs: []u32) -> usize post result <= xs.len() { if xs.len() < 3 { return 0 }\n t := xs[1..3]\n return t.len() }",
+        "f :: fn(a: u32) -> u32 post result == a { p := Point.{ x = a, y = 2 }\n p.y = 3\n return p.x }",
+        "f :: fn(inout b: Box) post b.p.x == 1 post b.n == old(b.n) { b.p.x = 1 }",
+        "f :: fn(x: Box) -> u32 post result == x.p.y = x.p.y",
+        "f :: fn() -> u32 post result == 2 { a: [3]u32 = [1, 2, 3]\n return a[1] }",
+        "f :: fn(inout a: [4]u32, i: usize) pre true { if i < 4 { a[i] = 1 } }",
+        "f :: fn(xs: []u32, i: usize) -> u32 pre true = if i < xs.len() { xs[i] } else { 0 }",
+        "f :: fn(inout xs: []u32) pre true { for i in 0..xs.len() { xs[i] = 0 } }",
+        "f :: fn(xs: []u32) -> usize post result <= xs.len() { if xs.len() < 3 { return 0 }\n t := xs[1..3]\n return t.len() }",
     ];
     // (all at once: each is proved on its own)
     let all: Vec<String> = proved.iter().enumerate().map(|(i, f)| f.replacen("f ::", &format!("f{i} ::"), 1)).collect();
     let (ok, err) = check(&all.join("\n"));
     assert!(ok, "{err}");
     let refused: [&str; 8] = [
-        "@verified\nf :: fn(a: u32) -> u32 post result == a { p := Point.{ x = a, y = 2 }\n p.x = 3\n return p.x }",
-        "@verified\nf :: fn(inout b: Box) post b.n == old(b.n) { b.n = 1 }",
-        "@verified\nf :: fn(xs: []u32, i: usize) -> u32 = xs[i]",
-        "@verified\nf :: fn(inout a: [4]u32, i: usize) { a[i] = 1 }",
-        "@verified\nf :: fn(inout a: [4]u32, i: usize) post a[0] == old(a[0]) { if i < 4 { a[i] = 1 } }",
+        "f :: fn(a: u32) -> u32 post result == a { p := Point.{ x = a, y = 2 }\n p.x = 3\n return p.x }",
+        "f :: fn(inout b: Box) post b.n == old(b.n) { b.n = 1 }",
+        "f :: fn(xs: []u32, i: usize) -> u32 pre true = xs[i]",
+        "f :: fn(inout a: [4]u32, i: usize) pre true { a[i] = 1 }",
+        "f :: fn(inout a: [4]u32, i: usize) post a[0] == old(a[0]) { if i < 4 { a[i] = 1 } }",
         // an element can be anything, whatever was last written
-        "@verified\nf :: fn(inout xs: []u32) -> u32 post result == 1 { if xs.len() == 0 { return 1 }\n xs[0] = 1\n return xs[0] }",
+        "f :: fn(inout xs: []u32) -> u32 post result == 1 { if xs.len() == 0 { return 1 }\n xs[0] = 1\n return xs[0] }",
         // a loop that writes a field leaves nothing known of it
-        "@verified\nf :: fn(a: u32) -> u32 post result == 0 { p := Point.{ x = 0, y = 0 }\n for i in 0..a { p.x = i }\n return p.x }",
-        "g :: fn(inout p: Point) { p.x = 9 }\n@verified\nf :: fn() -> u32 post result == 0 { p := Point.{ x = 0, y = 0 }\n g(&p)\n return p.x }",
+        "f :: fn(a: u32) -> u32 post result == 0 { p := Point.{ x = 0, y = 0 }\n for i in 0..a { p.x = i }\n return p.x }",
+        "g :: fn(inout p: Point) { p.x = 9 }\nf :: fn() -> u32 post result == 0 { p := Point.{ x = 0, y = 0 }\n g(&p)\n return p.x }",
     ];
     for function in refused {
         let (ok, err) = check(function);
         assert!(!ok && err.contains("E379"), "{function}\n{err}");
     }
+}
+
+/// A path that ends the program has nothing left to prove: `panic`, `exit`, `abort`, anything of type `never`, a loop with
+/// no way out. An `assert` or `unreachable()` is left out of some builds, so it never ends one.
+#[test]
+fn a_path_that_never_returns_has_nothing_to_prove() {
+    let p = Program::new("never");
+    let source = |body: &str| {
+        format!(
+            "use std.process.{{ exit, abort }}\nuse std.core.assert.{{ unreachable }}\nsmall :: fn(i: u32) pre i < 10 {{}}\n\
+             forever :: fn() -> never {{ for {{}} }}\nf :: fn(i: u32, k: bool)\npre true\n{{\n{body}\n}}\nmain :: fn() {{ f(1, true) }}\n"
+        )
+    };
+    for end in ["panic(\"no\")", "exit(1)", "abort()", "forever()", "for {}"] {
+        let body = source(&format!("if i >= 10 {{ {end} }}\n small(i)"));
+        p.accepts(&body, &["main.dk"]);
+        p.accepts(&body, &["main.dk", "--release", "-o", "out"]);
+    }
+    p.accepts(&source("if i >= 10 || !k { panic(\"no\") }\n small(i)"), &["main.dk"]);
+    p.refuses(&source("if i >= 10 && !k { panic(\"no\") }\n small(i)"), &["main.dk"], &["E379", "the callee's `pre`"]);
+    for (end, said) in [("assert(false, \"no\")", "this assertion"), ("assert(false)", "this assertion"), ("unreachable()", "never reached")] {
+        let body = source(&format!("if i >= 10 {{ {end} }}\n small(i)"));
+        p.refuses(&body, &["main.dk"], &["E379", said]);
+        p.refuses(&body, &["main.dk", "--release", "-o", "out"], &["E379", said]);
+        p.accepts(&source(&format!("if i < 10 {{ small(i) }} else if i < 10 {{ {end} }}")), &["main.dk"]);
+    }
+}
+
+/// `--unproven` reports the program's own `assert`s that nothing shows, as warnings or errors.
+#[test]
+fn an_unproven_assert_is_reported_when_asked() {
+    let p = Program::new("unproven");
+    // (the middle one can fail, though the condition of one of its ways is more than the solver takes on)
+    let source = "f :: fn(a: u32, b: u32) {
+    assert(a < b)
+    assert(a % 2 == 0 || a > 1, \"odd\")
+    if a < 5 { assert(a < 6) }
+}
+main :: fn() { f(1, 9) }";
+    for args in [&["main.dk", "-o", "out"][..], &["main.dk", "--run", "main"]] {
+        let warned = p.dark(source, &[args, &["--unproven", "warn"]].concat());
+        let err = String::from_utf8_lossy(&warned.stderr);
+        assert_eq!(err.matches("warning[E386]").count(), 2, "{args:?}\n{err}");
+        let silent = p.dark(source, args);
+        assert!(!String::from_utf8_lossy(&silent.stderr).contains("E386"));
+    }
+    p.refuses(source, &["main.dk", "--unproven", "error", "-o", "out"], &["E386"]);
+    let ran = p.dark(source, &["main.dk", "--unproven", "warn", "--run", "main"]);
+    assert!(!ran.status.success(), "an assert that fails was deleted");
 }

@@ -607,6 +607,12 @@ pub mod diganostic_error {
             , help: ["write " code("move { .. }") " or " code("{ [move x] .. }") " so the closure takes what it uses"]
             , class: User
         };
+        UnprovenAssert("E386") {
+            msg: ["cannot show that this " code("assert") " always holds"]
+            , help: ["it is still checked as the program runs"
+                     "\nstate what it rests on, with a " code("pre") " or an earlier check, or set " code("unproven") " to " code("ignore")]
+            , class: User
+        };
         KernelRejected("E373", why: &str) {
             msg: ["Metal cannot take this kernel, so it will not run on the GPU: " val(why)]
             , help: ["it runs on the CPU instead, many times slower, and a " code("device(\"apple\")") " launch fails"
@@ -637,7 +643,7 @@ pub mod diganostic_error {
             , class: User
         };
         CannotVerify("E380", what: &str) {
-            msg: ["a " code("@verified") " function cannot hold " val(what) " yet"]
+            msg: ["a proof cannot follow " val(what) " yet"]
             , help: ["straight-line code and branches over integers and " code("bool") " are what is proved so far"]
             , class: User
         };

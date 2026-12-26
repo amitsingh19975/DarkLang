@@ -31,13 +31,14 @@ use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_dil::builder::prelude::*;
 use dark_lang_dil::builder::Built;
 use dark_lang_dil::parser::ir::source::SourceRegistry;
+use dark_lang_dil::parser::passes::CLAIMS_UNREACHABLE;
 use dark_lang_dil::parser::pass::PassManager;
 use dark_lang_diagnostics::consumer::Consumer;
 
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, FileId, TypeId};
 use crate::sched::Outcome;
-use crate::workspace::{CheckElim, Verify};
+use crate::workspace::{CheckElim, Unproven, Verify};
 use crate::session::{Frontend, Session};
 use crate::syntax::{NodeId, NodeKind as K, Tokens, Tree};
 use crate::types::header::{FnHeader, Header};
@@ -127,7 +128,7 @@ pub fn proof_roots(fe: &Frontend, files: &[FileId]) -> Vec<EntityId> {
     functions_of(fe, files)
         .filter(|&e| {
             unused && matches!(fe.session.entities.header(e), Some(Header::Function(h)) if match verify {
-                Verify::Marked => h.verified,
+                Verify::Contracts => h.has_contract,
                 Verify::All => h.is_plain && !h.is_test,
                 Verify::Off => false,
             })
@@ -145,7 +146,7 @@ fn functions_of<'a>(fe: &'a Frontend, files: &'a [FileId]) -> impl Iterator<Item
 /// The proofs of a check, which builds nothing: what `main` and the exported functions of `program` reach is lowered and proved,
 /// where there is anything to prove.
 pub fn prove(fe: &mut Frontend, program: FileId, files: &[FileId]) -> Result<(), String> {
-    if fe.session.build.verify == Verify::Off || !fe.has_proofs() {
+    if fe.session.build.verify == Verify::Off || (fe.session.build.verify == Verify::Contracts && !fe.has_proofs()) {
         return Ok(());
     }
     let mut roots = proof_roots(fe, files);
@@ -724,28 +725,30 @@ impl LowerSession {
         }
         // on the lowered code as written: before anything is added to it or optimized
         if s.build.verify != Verify::Off {
-            let all = (s.build.verify == Verify::All).then(|| {
+            let all = s.build.verify == Verify::All;
+            let functions = {
                 lw.names
                     .iter()
                     .filter(|(inst, _)| {
                         let package = s.sources.get(s.entities.get(inst.f).file).package;
                         Some(package) != s.workspace.std
                             && Some(package) != s.workspace.core
-                            && !matches!(s.entities.header(inst.f), Some(Header::Function(h)) if h.is_test)
+                            && matches!(s.entities.header(inst.f), Some(Header::Function(h)) if if all { !h.is_test } else { h.has_contract })
                     })
                     .map(|(_, symbol)| symbol.clone())
                     .collect()
-            });
-            verify_contracts(&mut built, all, s.build.proof_cache.clone(), s.build.verify_report, &s.consumer).map_err(LowerStop::Fail)?;
+            };
+            verify_contracts(&mut built, functions, s.build.proof_cache.clone(), s.build.verify_report, &s.consumer).map_err(LowerStop::Fail)?;
         }
         // every check is written into the IR; the ones this build leaves out go now, after any proofs of them
         if !s.build.safety_checks || !s.build.keeps_debug_checks() {
             strip_checks(&mut built, !s.build.safety_checks, &s.consumer).map_err(LowerStop::Fail)?;
         }
         // of the checks that stay, the ones that cannot fail (after stripping: a check left out says nothing)
-        if s.build.check_elim != CheckElim::Off {
+        if s.build.check_elim != CheckElim::Off || s.build.unproven != Unproven::Ignore {
             // (the backend does it, after it has checked ownership: the code is not as written any more)
             built.module.check_elim = Some(s.build.check_elim == CheckElim::Trap);
+            built.module.unproven = (s.build.unproven != Unproven::Ignore).then_some(s.build.unproven == Unproven::Error);
         }
         coro_split(&mut built, &s.consumer).map_err(LowerStop::Fail)?;
         if let Some(default) = context {
@@ -924,11 +927,11 @@ fn check_before_split(built: &Built, pass: dil_context::ThreadContextPass, consu
         .map_err(|_| "a thread or task is started with a context it may not be given".to_owned())
 }
 
-/// Proves the functions marked `verified`, or the ones named.
-fn verify_contracts(built: &mut Built, functions: Option<Vec<String>>, cache: Option<std::path::PathBuf>, report: bool, consumer: &Arc<dyn Consumer>) -> Result<(), String> {
+/// Proves the functions named.
+fn verify_contracts(built: &mut Built, functions: Vec<String>, cache: Option<std::path::PathBuf>, report: bool, consumer: &Arc<dyn Consumer>) -> Result<(), String> {
     let codes = dark_lang_diagnostics::code_registry();
     let mut manager = PassManager::new();
-    manager.add(dark_lang_dil::parser::passes::VerifyContractsPass { functions, cache, report });
+    manager.add(dark_lang_dil::parser::passes::VerifyContractsPass { functions: Some(functions), cache, report });
     manager
         .run(&built.ctx, &mut built.module, consumer, &codes)
         .map(|_| ())
@@ -2169,9 +2172,6 @@ impl Lowerer {
         } else if h.noexit {
             f.attr("noexit", Attr::unit());
         }
-        if h.verified {
-            f.attr("verified", Attr::unit());
-        }
         if let Some(cost) = &h.cost
             && let Some(cattr) = rewrite::cost_attr(cost)
         {
@@ -2192,6 +2192,9 @@ impl Lowerer {
         }
         if let Some(facts) = fx.semantic_facts(&h.post, true) {
             f.attr("ensures", Attr::str(&facts));
+        }
+        if s.well_known.unreachable == Some(inst.f) {
+            f.attr(CLAIMS_UNREACHABLE, Attr::unit());
         }
         if let Some(blocks) = fx.no_resize_blocks(body, source) {
             f.attr("no_resize_in", Attr::str(&blocks));

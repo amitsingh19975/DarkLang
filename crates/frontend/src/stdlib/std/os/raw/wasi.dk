@@ -457,7 +457,7 @@ environGet :: fn(environ: Ptr(Ptr(u8)), environBuf: Ptr(u8)) -> u16
 /// > Never returns; skips destructors.
 @unsafe
 @extern(wasi, name = "proc_exit", cc = .c)
-procExit :: fn(rval: u32)
+procExit :: fn(rval: u32) -> never
 
 /// Fills [`buf`] with [`bufLen`] cryptographically secure random bytes.
 ///

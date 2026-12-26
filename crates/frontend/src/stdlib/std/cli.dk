@@ -38,7 +38,7 @@ use std.core.str.{ str }
 use std.core.fmt.{ Display, Writer, Format }
 use std.core.compiler.{
     BuildMode, OptLevel, Libs,
-    SafetyMode, VerifyMode, LtoMode, CodeModel, RelocModel, FramePointerMode, DebugInfoLevel,
+    SafetyMode, VerifyMode, UnprovenMode, LtoMode, CodeModel, RelocModel, FramePointerMode, DebugInfoLevel,
     Linker, FastMathSpec, DocFormat,
 }
 use std.core.dyn.{ Dyn }
@@ -361,13 +361,26 @@ extend SafetyMode: Field {
 }
 
 extend VerifyMode: Field {
-    empty :: fn() -> Self = .marked
+    empty :: fn() -> Self = .contracts
     @borrows(text)
     accept :: fn(inout self, text: str) -> () ! str {
-        if text == "marked" { self = .marked; return .ok(()) }
+        if text == "contracts" { self = .contracts; return .ok(()) }
         if text == "all" { self = .all; return .ok(()) }
         if text == "off" { self = .off; return .ok(()) }
-        return .err("expected marked, all, or off")
+        return .err("expected contracts, all, or off")
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend UnprovenMode: Field {
+    empty :: fn() -> Self = .ignore
+    @borrows(text)
+    accept :: fn(inout self, text: str) -> () ! str {
+        if text == "ignore" { self = .ignore; return .ok(()) }
+        if text == "warn" { self = .warn; return .ok(()) }
+        if text == "error" { self = .error; return .ok(()) }
+        return .err("expected ignore, warn, or error")
     }
     flag :: fn() -> bool = false
     required :: fn() -> bool = true

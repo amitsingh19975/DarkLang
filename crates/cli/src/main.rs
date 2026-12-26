@@ -391,7 +391,16 @@ struct Args {
     #[arg(long, default_value_t = false, conflicts_with = "safety_checks")]
     no_safety_checks: bool,
 
-    /// Print what the proofs of `@verified` functions took on trust.
+    /// For a `.dk` program: which functions are proved unable to fail a check or break their `post`; `contracts` (the
+    /// default) takes those with a `pre`, `post`, `invariant`, `decreases` or `increases`.
+    #[arg(long, value_name = "MODE", num_args = 0..=1, default_missing_value = "all", value_parser = ["contracts", "all", "off"])]
+    verify: Option<String>,
+
+    /// For a `.dk` program: what to do about an `assert` that cannot be shown to always hold (`ignore` by default).
+    #[arg(long, value_name = "MODE", num_args = 0..=1, default_missing_value = "warn", value_parser = ["ignore", "warn", "error"])]
+    unproven: Option<String>,
+
+    /// Print what the proofs took on trust.
     #[arg(long, default_value_t = false)]
     verify_report: bool,
 
@@ -1100,6 +1109,22 @@ fn run_frontend(args: &Args) {
     let t_start = std::time::Instant::now();
     let consumer = Arc::new(ErrorTrackingConsumer::new(StreamConsumer::stderr(ColorChoice::Auto)));
     let mut fe = Frontend::new(consumer.clone());
+    if let Some(mode) = &args.verify {
+        use dark_lang_frontend::workspace::{set_verify, Verify};
+        set_verify(match mode.as_str() {
+            "all" => Verify::All,
+            "off" => Verify::Off,
+            _ => Verify::Contracts,
+        });
+    }
+    if let Some(mode) = &args.unproven {
+        use dark_lang_frontend::workspace::{set_unproven, Unproven};
+        set_unproven(match mode.as_str() {
+            "warn" => Unproven::Warn,
+            "error" => Unproven::Error,
+            _ => Unproven::Ignore,
+        });
+    }
     if args.verify_report {
         dark_lang_frontend::workspace::enable_verify_report();
     }

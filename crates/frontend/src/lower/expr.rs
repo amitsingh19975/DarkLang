@@ -7,6 +7,7 @@ use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_common::value_store::IdentifierId;
 use dark_lang_dil::builder::prelude::*;
 use dark_lang_dil::parser::convert::Section;
+use dark_lang_dil::parser::passes::{AFTER_NEVER, ASSERT_SINK, USER_ASSERT};
 use smallvec::SmallVec;
 
 use super::control::Counted;
@@ -2343,6 +2344,11 @@ impl<'a> FnCx<'a> {
             AssertLabel::Text { .. } => false,
         });
         let wants_sink = has_runtime_msg || has_expensive_labels;
+        // one the program wrote itself (the library's `assertLt` and the like carry the place they were called from)
+        let user = clause.is_none() && !self.h.is_test && {
+            let package = self.s.sources.get(loc.map_or(self.file, |l| l.file)).package;
+            Some(package) != self.s.workspace.std && Some(package) != self.s.workspace.core
+        };
         let sink_via_region = self.single_block && wants_sink;
         let sink_trap = !self.single_block && wants_sink;
         let mut emit_assert_body = |this: &mut Self, b: &mut Builder, trap_only: bool| -> Result<(), String> {
@@ -2439,9 +2445,12 @@ impl<'a> FnCx<'a> {
                     b.set_loc(Some(tagged_loc));
                     if let Some(ok_blk) = ok_block {
                         b.panic(&tmpl, &vals, &label_refs);
+                        mark(b, user, USER_ASSERT);
+                        mark(b, true, ASSERT_SINK);
                         b.at(ok_blk);
                     } else {
                         b.trap_unless(clause.unwrap_or("cf.assert"), cond_v, &tmpl, &vals, &label_refs);
+                        mark(b, user, USER_ASSERT);
                     }
                     return Ok(());
                 }
@@ -2466,9 +2475,12 @@ impl<'a> FnCx<'a> {
             b.set_loc(Some(tagged_loc));
             if let Some(ok_blk) = ok_block {
                 b.panic(&tmpl, &vals, &[("cond", &cond_label, &[])]);
+                mark(b, user, USER_ASSERT);
+                mark(b, true, ASSERT_SINK);
                 b.at(ok_blk);
             } else {
                 b.trap_unless(clause.unwrap_or("cf.assert"), cond_v, &tmpl, &vals, &[("cond", &cond_label, &[])]);
+                mark(b, user, USER_ASSERT);
             }
             Ok(())
         };
@@ -4128,6 +4140,7 @@ impl<'a> FnCx<'a> {
         }
         if matches!(self.s.types.get(res_ty), Type::Never) && !self.single_block && !b.is_terminated() {
             b.op("llvm.unreachable").build();
+            b.set_last_op_attr(AFTER_NEVER, Attr::unit());
         }
         Ok((ret, returns_ptr))
     }
@@ -7909,4 +7922,11 @@ pub(super) fn closure_on_heap(closure: &crate::desugar::core::ClosureBody) -> bo
         && !closure.contextless
         && !closure.captures.is_empty()
         && closure.captures.iter().all(|c| !c.by_ref)
+}
+
+/// Gives the trap just built the attribute `key`, `if` it is so.
+fn mark(b: &mut Builder, is: bool, key: &str) {
+    if is {
+        b.set_last_op_attr(key, Attr::unit());
+    }
 }

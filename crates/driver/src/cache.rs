@@ -204,6 +204,7 @@ impl Fingerprint {
         self.update_i64(cfg.safety);
         self.update_i64(cfg.verify);
         self.update_bool(cfg.verify_unused);
+        self.update_i64(cfg.unproven);
         self.update_bytes(&[dark_lang_frontend::workspace::check_elim() as u8]);
         self.update_bytes(&[cfg.fast_math_mask]);
         self.update_i64(cfg.libs);

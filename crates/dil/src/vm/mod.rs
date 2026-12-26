@@ -3598,6 +3598,8 @@ fn run_passes(ctx: &Arc<Context>, module: &mut Module, pipeline: &str) -> Result
     if manager.run(ctx, module, &consumer, &codes).is_err() {
         return Err(capture.take());
     }
+    // warnings of a run that succeeded
+    eprint!("{}", capture.take());
     Ok(())
 }
 

@@ -698,7 +698,7 @@ getppid :: fn() -> i32
 /// > Never returns; skips Dark stack destructors.
 @unsafe
 @extern(libc, name = "exit", cc = .c)
-exit :: fn(status: i32)
+exit :: fn(status: i32) -> never
 
 /// Aborts the calling process immediately (`abort`).
 ///
@@ -706,7 +706,7 @@ exit :: fn(status: i32)
 /// > Terminates the process abnormally with `SIGABRT`.
 @unsafe
 @extern(libc, name = "abort", cc = .c)
-abort :: fn()
+abort :: fn() -> never
 
 /// Sends signal [`sig`] to process [`pid`] (`kill`).
 ///

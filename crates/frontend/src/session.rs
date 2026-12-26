@@ -240,6 +240,7 @@ pub struct WellKnownBindings {
     pub context_set: Option<EntityId>,
     /// `@compiler(panic)`: the library's `panic`.
     pub panic: Option<EntityId>,
+    pub unreachable: Option<EntityId>,
     /// `@compiler(Context.onPanic)`: what `panic` runs the context's handler with.
     pub context_on_panic: Option<EntityId>,
     /// `@compiler(Context.variable)`: the declaration of `context`.
@@ -1075,6 +1076,7 @@ impl Session {
             "Context.default" => self.well_known.context_default = Some(id),
             "Context.set" => self.well_known.context_set = Some(id),
             "panic" => self.well_known.panic = Some(id),
+            "unreachable" => self.well_known.unreachable = Some(id),
             "Context.onPanic" => self.well_known.context_on_panic = Some(id),
             "Context.variable" => self.well_known.context_variable = Some(id),
             "Context.fork" => self.well_known.context_fork = Some(id),
@@ -1878,18 +1880,13 @@ impl Frontend {
     }
 
     /// Replaces the full [`BuildConfig`] (updating layout rules from `build.target`).
-    /// Whether an imported function is to be proved.
+    /// Whether an imported function says something to prove.
     pub fn has_proofs(&self) -> bool {
-        self.session.build.verify == crate::workspace::Verify::All
-            || (0..self.session.entities.len()).map(|i| EntityId::new(i as i32)).any(|e| {
-                let entity = *self.session.entities.get(e);
-                if !matches!(entity.kind, crate::units::entity::EntityKind::Function(_)) {
-                    return false;
-                }
-                let tree = self.session.sources.tree(entity.file);
-                let attrs = tree.child(entity.node, 0);
-                tree.attr(self.session.sources.lexed(entity.file), attrs, self.session.common.verified).is_some()
-            })
+        (0..self.session.entities.len()).map(|i| EntityId::new(i as i32)).any(|e| {
+            let entity = *self.session.entities.get(e);
+            matches!(entity.kind, crate::units::entity::EntityKind::Function(_))
+                && crate::types::header::has_contract(self.session.sources.tree(entity.file), self.session.sources.lexed(entity.file), entity.node)
+        })
     }
 
     pub fn set_build_config(&mut self, build: BuildConfig) {

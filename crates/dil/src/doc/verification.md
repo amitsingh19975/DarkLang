@@ -1,14 +1,14 @@
 # Verification (design; phases 0 to 2 built, phase 3 started)
 
-The compiler proves that a marked function meets its contract and cannot fail a run-time check. If it cannot prove it, the program does not
+The compiler proves that a function with a contract meets its contract and cannot fail a run-time check. If it cannot prove it, the program does not
 compile. The model is Floyd-Hoare logic with weakest preconditions, one function at a time, discharged by an SMT solver (as in Dafny, Verus and
 SPARK). It is not a proof assistant: there are no tactics and no proof terms.
 
 ## 1. The guarantee
 
-For a `@verified` function called with arguments that satisfy its `pre`, in a program whose trusted parts (section 7) keep their contracts:
+For a proved function (section 3) called with arguments that satisfy its `pre`, in a program whose trusted parts (section 7) keep their contracts:
 
-- no run-time check in it fails (`assert`, overflow, division, shift, bounds, conversion, range), and it reaches no `panic` or `unreachable`;
+- no run-time check in it fails (`assert`, overflow, division, shift, bounds, conversion, range), and it reaches no `unreachable`. It may end in a `panic` or anything else of type `never`;
 - every `post` holds when it returns, and every `invariant` holds where section 6 says it does;
 - it has no undefined behaviour from an assumption the compiler made;
 - it returns, unless it is marked as one that may not (section 5, "Termination").
@@ -37,25 +37,25 @@ read still told the compiler `val <= 10`. Section 6 says what holds now.
 ### Turning it on
 
 ```text
-@verified
 clampIndex :: fn(i: usize, n: usize) -> usize
 pre n > 0
 post result < n
 = if i < n { i } else { n - 1 }
 ```
 
-`@verified` goes on a function. (On a module, to cover every function in it, is not built: a file has no attribute syntax.) Proofs
+A function that states a contract (`pre`, `post`, `invariant`, `decreases` or `increases`) is proved; `pre true` asks for one with
+nothing else to say. A `#[test]` function never is. Proofs
 run on every build, debug and release. The solver's answers are remembered for every project in `~/.dark/cache/proofs`
 (`$DARK_CACHE_DIR/proofs`), so only a changed query asks the solver again; `--no-cache` proves afresh. The build program
 (`workspace.dk`, `std.build`) says what is proved:
 
-- `verify`: `marked` (default) proves the `@verified` functions; `all` every function of the program, for finding what would not
+- `verify`: `contracts` (default) proves the functions with a contract; `all` every function of the program, for finding what would not
   prove; `off` nothing, no check is removed, and the build says the proofs were skipped. `--verify <v>` on `dark build`.
 - `verifyUnused` (default off): only what the program reaches is proved, so that a function nothing calls costs no build time and is
   dropped as dead code. On, those are proved too (`--verify-unused`). A generic function is proved per instance, so one that is
   never instantiated is not. A library with no `@export` reaches nothing: turn it on.
 
-`dark file.dk`, without a build program, proves the `@verified` functions that are reached.
+`dark file.dk`, without a build program, proves the functions with a contract that are reached.
 
 ### Clauses
 
@@ -77,7 +77,6 @@ run on every build, debug and release. The solver's answers are remembered for e
 (`for k in a..b`), `while` and `for { }`; of the example below, `xs` and `forall` in an `invariant` are phase 3.
 
 ```text
-@verified
 find :: fn(xs: Slice(i64), x: i64) -> Option(usize)
 post result is .some(i) && i < xs.len() && xs[i] == x
   || result is .none && forall(0..xs.len()) { |j| xs[j] != x }
@@ -147,16 +146,16 @@ Walking a function's body, the verifier keeps a path condition and proves each o
 
 A caller sees only the callee's contract, never its body, with or without a `post`; `@inline` is how a function lets callers
 see the body (decided 2026-12-25). So a library function that can panic needs a `pre`: `Slice.index` asserts
-`i < self.len()` inside its body today, and needs `pre i < self.len()` for a verified caller to discharge it.
+`i < self.len()` inside its body today, and needs `pre i < self.len()` for a proved caller to discharge it.
 
 ### Termination
 
-Every loop and every recursive cycle in verified code moves one way through the values of an unsigned integer: `decreases e`, or
+Every loop and every recursive cycle in proved code moves one way through the values of an unsigned integer: `decreases e`, or
 `increases e`. An integer has finitely many values, so either ends without a bound. `to n` is not for termination: it says `e <= n`,
-checked in the header of a loop (an `invariant`) or at each recursive call. Every function of a cycle is verified and measures the
+checked in the header of a loop (an `invariant`) or at each recursive call. Every function of a cycle is proved and measures the
 same way. Tuples compared in order are not built. A `for` over a range needs nothing. A function or loop that is meant to run
-forever is to be marked (`@noexit`, a `for { }` with no `break`; not built); its guarantee drops the last point of section 1. A
-function called from a clause may not be marked so, since a function that never returns can be given any `post`.
+forever is a loop with no way out (`for { }` with no `break` or `return`): it needs no measure, and nothing comes after it. A
+function called from a clause may not be one, since a function that never returns can be given any `post`.
 
 **Inferred from the condition** (built). A loop that says neither has its condition read, when it compares a variable the loop
 writes with something it does not: in `while i < n`, the measure is that `i` goes up each time round, and `i <= n` is tried as an
@@ -170,12 +169,12 @@ inferred is a run-time check.
 - A generic function is proved **per instance** at first. Proving it once from its bounds comes later.
 - A trait method's contract belongs to the trait. An implementation may require less and promise more, never the other way; the compiler
   proves `trait.pre => impl.pre` and `impl.post => trait.post`.
-- A call through a function value, `dyn` or a closure is rejected in verified code unless the callee is known after specialization. Contracts
+- A call through a function value, `dyn` or a closure is rejected in proved code unless the callee is known after specialization. Contracts
   on function types come later.
 
 ### Concurrency
 
-Verified code may not share mutable state with another thread. Values read from `Atomic`, `Mutex` or a channel are arbitrary. Spawning is
+Proved code may not share mutable state with another thread. Values read from `Atomic`, `Mutex` or a channel are arbitrary. Spawning is
 rejected at first.
 
 ## 6. Type invariants
@@ -194,8 +193,8 @@ rejected at first.
   more of them than its buffer is long.
 - With safety checks off nothing is asserted, so **no invariant is assumed**: construction is unchecked too.
 
-Once there is a verifier, "asserted" becomes "proved" in verified code, and an invariant may be assumed with safety checks off where every
-writer is verified.
+Once there is a verifier, "asserted" becomes "proved" in proved code, and an invariant may be assumed with safety checks off where every
+writer is proved.
 
 Not covered, and so trusted: writes through raw pointers (`@unsafe`), and structs held in an array that a key path reaches by index. Writes
 through a key path or a `#insert`ed member name are asserted but not refused from another package.
@@ -205,12 +204,12 @@ through a key path or a `#insert`ed member name are asserted but not refused fro
 Each of these is taken without proof. The build lists them (`--verify-report`), with places, so the size of the trusted base can be seen:
 
 `assume`, `@trusted`, `@unsafe` blocks and functions, `extern`, `@compiler` declarations, `fn.ir` bodies and raw `#ir`, `@contract(...)`,
-`@semantics(...)`, clauses on bodiless declarations, `newUnchecked`, and every unverified function a verified one calls.
+`@semantics(...)`, clauses on bodiless declarations, `newUnchecked`, and every function not proved that a proved one calls.
 
-Verified code may call an unverified function that has no contract. Its result and everything it may write are arbitrary values, and it is
+Proved code may call a function that has no contract. Its result and everything it may write are arbitrary values, and it is
 listed as trusted not to panic.
 
-An unverified function's `post` is assumed by its verified callers (decided 2026-12-25): it is checked in every build, so a wrong
+The `post` of a function that is not proved is assumed by its proved callers (decided 2026-12-25): it is checked in every build, so a wrong
 one stops the program before the result is used. The function is still listed as trusted not to panic. A declaration with no
 body is different, as native code does not check its clauses: its `post` is taken on trust and reported.
 
@@ -237,14 +236,21 @@ What the compiler takes as true without proof, and whether code with no `unsafe`
 
 ### The rule for assumptions
 
-**Every assumption in a verified function is an obligation**, unless it is in the list above. That covers ranges, invariants and anything
+**Every assumption in a proved function is an obligation**, unless it is in the list above. That covers ranges, invariants and anything
 added later. The verifier runs before any pass that uses an assumption.
 
-### Calls from unverified code
+### Calls from code that is not proved
 
-A verified function's `pre` is a promise from its caller. An unverified caller has proved nothing, so that call keeps a run-time check of
-`pre`, in every build, including `--safety off`. A verified caller has proved it and skips the check. Today every call is checked, inside the
-callee; skipping it needs two entries to the function, or the check placed at each unverified call.
+A proved function's `pre` is a promise from its caller. A caller that is not proved has proved nothing, so that call keeps a run-time check of
+`pre`, in every build, including `--safety off`. A proved caller has proved it and skips the check. Today every call is checked, inside the
+callee; skipping it needs two entries to the function, or the check placed at each call that is not proved.
+
+### Paths that end
+
+A path that cannot come back has nothing after it to prove: a `panic`, `exit`, `abort`, any call of type `never` (its
+`llvm.unreachable` is marked `after_never`), and a loop with no way out. An `assert` is never one, whatever its condition, as a
+build may leave it out and run on; `unreachable()` (`@compiler(unreachable)`) is a claim for the same reason, and is proved
+never reached.
 
 ### Contradictions
 
@@ -256,7 +262,7 @@ is still satisfiable after it; if not, it is an error.
 1. Built: the front end lowers `pre` to `contract.requires` at the top of the function and `post` to `contract.ensures` before each return,
    each with its condition as an `i1` operand, computed by the ordinary ops before it. A loop's `invariant`s are
    `contract.requires` in an `scf.execute_region` marked `loopChecks`, first in the loop's header, so they are checks at run time
-   too; `decreases` and `increases` are a marked `arith.cmpi` there, and `f$measure(params)` for a function. A verified
+   too; `decreases` and `increases` are a marked `arith.cmpi` there, and `f$measure(params)` for a function. A proved
    function's loops are all lowered to jumps, so that each has a header.
 2. Built for calls within a build, of integers and `bool`s: a function with a contract has it lowered again as functions of its
    own, `f$pre(params)` (the clauses, then the leading asserts) and `f$post(params, result)`, which `f` names (`contract_pre`,
@@ -334,7 +340,7 @@ Each phase ships only when what it does not support is rejected.
 | Phase | Adds | Done when |
 |---|---|---|
 | 0. Close trust holes | section 6 for `@invariant`; a list of every place an assumption is made | built: the invariant part, the list (section 7) and the two holes it listed |
-| 1. Straight-line proofs | `@verified`, `--verify`, `pre`/`post`, integers and `bool`, branches, checks; no loops | `clampIndex` proves; with `n - 1` changed to `n` it fails with a counterexample |
+| 1. Straight-line proofs | `--verify`, `pre`/`post`, integers and `bool`, branches, checks; no loops | `clampIndex` proves; with `n - 1` changed to `n` it fails with a counterexample |
 | 2. Calls and loops | contracts across calls and units, `invariant`, `decreases`, recursion | built but for contracts in a `.dilm`: a binary search on two indices proves overflow-free and terminating |
 | 3. Data | structs, enums, `Slice`, `old`, `forall`, `exists`, type invariants as facts | `find` above proves. Built: structs, short arrays, slice lengths and bounds |
 | 4. Abstraction | trait contracts, generic proofs from bounds, `@open` and proof-only functions, check removal | a small collection verifies against its contract |
@@ -355,10 +361,10 @@ interface in `crates/dil`.
 | Question | Decision |
 |---|---|
 | Who may write the fields of an `@invariant`? | only the declaring package (section 6) |
-| What is assumed about such a type with safety checks off? | the invariant, only if every writer is verified or keeps the check; with no verifier yet that is nothing (section 6) |
-| May `@verified` code call unverified functions with no contract? | yes: results and writes are arbitrary, and the call is reported as trusted (section 7) |
-| What does a caller know about a verified function? | its contract only; `@inline` opts into the body (2026-12-25) |
-| Is the `post` of an unverified function assumed? | yes, it is checked at run time; a bodiless declaration's is trusted and reported (2026-12-25) |
+| What is assumed about such a type with safety checks off? | the invariant, only if every writer is proved or keeps the check; with no verifier yet that is nothing (section 6) |
+| May proved code call functions with no contract? | yes: results and writes are arbitrary, and the call is reported as trusted (section 7) |
+| What does a caller know about a proved function? | its contract only; `@inline` opts into the body (2026-12-25) |
+| Is the `post` of a function that is not proved assumed? | yes, it is checked at run time; a bodiless declaration's is trusted and reported (2026-12-25) |
 | Overflow inside a clause | a proof error; clauses use machine arithmetic (section 4) |
 | When do proofs run? | every build, cached (section 3) |
 | How do users get the solver? | it is part of the compiler (2026-12-25); Z3 only checks it in the tests |

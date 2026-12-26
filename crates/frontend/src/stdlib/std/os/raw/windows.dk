@@ -267,7 +267,7 @@ GetCurrentProcessId :: fn() -> u32
 /// > Never returns; skips Dark stack destructors.
 @unsafe
 @extern(kernel32, name = "ExitProcess", cc = .c)
-ExitProcess :: fn(uExitCode: u32)
+ExitProcess :: fn(uExitCode: u32) -> never
 
 /// Sets or removes (when [`lpValue`] is null) environment variable [`lpName`] (`SetEnvironmentVariableA`).
 ///

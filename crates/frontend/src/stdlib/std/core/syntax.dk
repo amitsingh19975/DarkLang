@@ -966,7 +966,7 @@ _ :: fn.syntax(for, body: .block) -> expr {
     builtin.node.loop(body)
 }
 
-/// Infinite loop that says what it keeps true and what brings it to an end, for a `@verified` function.
+/// Infinite loop that says what it keeps true and what brings it to an end, for a proved function.
 _ :: fn.syntax(for, checks: .some(.oneOf(loopInvariant, loopDecreases, loopIncreases)), body: .block) -> expr {
     builtin.node.loop(checks, body)
 }

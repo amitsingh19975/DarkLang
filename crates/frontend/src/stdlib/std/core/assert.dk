@@ -222,7 +222,7 @@ assert :: fn(
             )
         }
     } else {
-        // written all the same, so a `@verified` function proves it; `strip-checks` then takes it out, `cond` and all
+        // written all the same, so a proof covers it; `strip-checks` then takes it out, `cond` and all
         return #code { builtin.assert(#insert(cond), "assertion failed", stripped = true) }
     }
 }
@@ -327,6 +327,7 @@ assumeFact :: fn(c: bool) {
 /// }
 /// ```
 @inline(.always)
+@compiler(unreachable)
 unreachable :: fn(
     /// Optional message reported when trapped under safety checks.
     msg: str = "entered unreachable code",

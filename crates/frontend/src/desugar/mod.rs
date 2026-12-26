@@ -1979,7 +1979,7 @@ impl<'a> Desugarer<'a> {
     pub(super) fn proved(&self) -> bool {
         use crate::workspace::Verify;
         match self.s.build.verify {
-            Verify::Marked => self.h.verified,
+            Verify::Contracts => self.h.has_contract,
             Verify::All => !self.h.is_test && self.h.is_plain,
             Verify::Off => false,
         }

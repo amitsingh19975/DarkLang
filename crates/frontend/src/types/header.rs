@@ -324,8 +324,8 @@ pub struct FnHeader {
     pub pure: bool,
     /// `@noexit` (or `@pure`, which implies `@noexit`): promises not to terminate the host process (`exit`/`abort`).
     pub noexit: bool,
-    /// `@verified`: its checks and `post` are proved while compiling (`verify-contracts`).
-    pub verified: bool,
+    /// It says something to prove ([`has_contract`]), and is no test.
+    pub has_contract: bool,
     /// `#[test]`: never proved, and its asserts are only checked as it runs.
     pub is_test: bool,
     /// `@resource(release = "...", invalid = -1, args = [...])` or `@resource(releases = 0)` on `@extern` declarations.
@@ -1159,7 +1159,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             extern_: None,
             pure: false,
             noexit: false,
-            verified: false,
+            has_contract: false,
             is_test: false,
             resource: None,
             is_unsafe: false,
@@ -1810,7 +1810,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let noexit = pure
         || (has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.noexit).is_some());
     let is_test = has_attrs && crate::names::declare::marked_test(tree, f.tokens(env.file), attrs);
-    let verified = !is_test && has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.verified).is_some();
+    let has_contract = !is_test && has_contract(tree, f.tokens(env.file), f.s.entities.get(e).node);
     let resource = if has_attrs { parse_fn_resource(f, env.file, attrs) } else { None };
     let is_unsafe = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.unsafe_).is_some();
     let inline = if has_attrs { parse_inline_mode(f, env.file, attrs) } else { InlineMode::Default };
@@ -1924,7 +1924,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         extern_,
         pure,
         noexit,
-        verified,
+        has_contract,
         is_test,
         resource,
         is_unsafe,
@@ -2374,6 +2374,21 @@ fn quoted_list(words: &[&str]) -> String {
         words.iter().map(|w| format!("`{w}`")),
         dark_lang_dil::parser::utils::ListKind::Disjunction,
     )
+}
+
+/// Whether the declaration at `root` says something to prove: a `pre` or `post`, or a `decreases` or `increases`, of the
+/// function or of a loop in it, or a loop's `invariant`.
+pub fn has_contract(tree: &crate::syntax::Tree, tokens: &crate::syntax::Tokens, root: NodeId) -> bool {
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        match tree.kind(n) {
+            K::Pre | K::Post | K::Decreases | K::Increases => return true,
+            // (a loop's clauses are forms that start with their word)
+            K::Form if tree.token(n).is_some_and(|t| matches!(tokens.get_token_text(t).as_ref(), "invariant" | "decreases" | "increases")) => return true,
+            _ => stack.extend(tree.nodes(n)),
+        }
+    }
+    false
 }
 
 const CHECK_KINDS: [&str; 5] = ["in_bounds", "non_empty", "no_overflow", "non_null", "safety"];
@@ -7120,7 +7135,7 @@ fn instance_inner(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         extern_: None,
         pure: g.pure,
         noexit: g.noexit,
-        verified: g.verified,
+        has_contract: g.has_contract,
         is_test: g.is_test,
         resource: g.resource.clone(),
         is_unsafe: g.is_unsafe,
