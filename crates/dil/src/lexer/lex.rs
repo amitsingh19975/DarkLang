@@ -80,6 +80,8 @@ impl Language for Ir {
         let next = bytes.get(pos + 1).copied();
         let (kind, len) = match bytes[pos] {
             b',' => (Comma, 1),
+            // a name may start with `_` (`%_ev`, `_pad: i8`)
+            b'_' => return lx.identifier(pos),
             b'%' => (Percentage, 1),
             b'@' => (At, 1),
             b'^' => (Caret, 1),
@@ -176,6 +178,18 @@ mod tests {
             dark_lang_diagnostics::code_registry(),
         );
         (buf, consumer.take())
+    }
+
+    #[test]
+    fn a_name_may_start_with_an_underscore() {
+        let (buf, report) = lexed("%_ev: !llvm.struct<(_pad: i8, _: i8)>");
+        assert!(report.is_empty(), "{report}");
+        let names: Vec<_> = (0..buf.token_infos.len())
+            .map(|i| TokenIndex::new(i as i32))
+            .filter(|&t| buf.get_kind(t) == Tok::Identifier)
+            .map(|t| buf.get_token_text(t).into_owned())
+            .collect();
+        assert!(["_ev", "_pad", "_"].iter().all(|want| names.iter().any(|n| n == want)), "{names:?}");
     }
 
     #[test]
