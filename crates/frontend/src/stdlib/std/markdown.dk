@@ -1,0 +1,1912 @@
+//! Markdown to a tree of [`Node`]s, and the tree to HTML.
+//!
+//! Parsing never fails: what is not recognized is a paragraph or plain text. Every node keeps the byte
+//! range of the source it came from.
+//!
+//! # What is read
+//!
+//! A strict subset of CommonMark with the common GitHub additions:
+//!
+//! - `#` headings, paragraphs, block quotes, thematic breaks
+//! - ordered and unordered lists, nested by indenting to where the item's text starts
+//! - code blocks fenced with three or more backticks or tildes
+//! - tables with column alignment, and callouts (`> [!NOTE] title`, any word as the kind)
+//! - code spans, `*emphasis*`, `**strong**`, `~~strikethrough~~`, links, images, `<http://...>`,
+//!   character references and backslash escapes
+//! - references to items, ``[`name`]`` and ``[label][`name`]``, left for the caller to resolve
+//!
+//! Not read: raw HTML (it is shown as text), indented code blocks, headings underlined with `===`,
+//! reference link definitions and bare addresses.
+//!
+//! # Safety
+//!
+//! Nothing in the source becomes markup, and a link to anything but `http`, `https`, `mailto` or a
+//! relative address is written as its text only. So the HTML of untrusted Markdown is safe to serve.
+//!
+//! # Changing the tree
+//!
+//! The tree is plain data. To resolve references or highlight code, walk it and change the nodes:
+//! a [`Kind.reference`] can become a [`Kind.link`], and any node can become [`Kind.html`], which is
+//! written as it is and is never made by the parser.
+//!
+//! # Examples
+//!
+//! ```dark check
+//! use std.markdown.{ toHtml }
+//!
+//! assert(toHtml("# Hi *there*").view() == "<h1>Hi <em>there</em></h1>\n")
+//! ```
+
+use std.core.base
+use std.core.char.{ char }
+use std.core.option.{ Option }
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
+use std.core.test.{ test }
+use std.io.{ println }
+use std.collections.{ Vec }
+use std.string.{ String }
+use std.xml.{ XmlText }
+
+/// Deepest nesting of quotes and lists, and of emphasis and links. What is deeper stays text.
+MAX_DEPTH :: 32usize
+
+// =================================================================================================
+// MARK: Tree
+// =================================================================================================
+
+/// How a table column is aligned.
+Align :: enum: u8 {
+    none,
+    left,
+    center,
+    right,
+}
+
+ListInfo :: struct {
+    ordered: bool,
+    /// The number of the first item of an ordered list.
+    first: u32,
+    /// No blank line separates the items, so their paragraphs are written without `<p>`.
+    tight: bool,
+}
+
+/// What a [`Node`] is, and which of its fields mean something.
+Kind :: enum {
+    document,
+    paragraph,
+    /// Level 1 to 6.
+    heading(u8),
+    /// `text` is the code and `info` what follows the opening fence.
+    codeBlock,
+    quote,
+    /// `info` is the word in `[!...]` and `text` the title after it.
+    callout,
+    list(ListInfo),
+    item,
+    /// The first row is the header.
+    table,
+    row,
+    cell(Align),
+    /// A thematic break.
+    rule,
+    /// `text`.
+    text,
+    /// A code span: `text`.
+    code,
+    emphasis,
+    strong,
+    strikethrough,
+    /// `info` is the destination and `text` the title.
+    link,
+    /// As [`Kind.link`]; the children are the description.
+    image,
+    /// ``[`name`]``: `info` is the name. Written as its children, the label, until it is resolved.
+    reference,
+    softBreak,
+    hardBreak,
+    /// `text` is written as it is. The parser never makes one.
+    html,
+}
+
+/// One block or inline element.
+Node :: struct: ~Copy {
+    kind: Kind,
+    text: String,
+    info: String,
+    children: Vec(Node),
+    /// The byte range in the source.
+    start: usize,
+    end: usize,
+}
+
+extend Node {
+    /// A node with no text and no children, for building or changing a tree.
+    new :: fn(kind: Kind) -> Node = Node.at(kind, 0usize, 0usize)
+
+    @private(file)
+    at :: fn(kind: Kind, start: usize, end: usize) -> Node = .{
+        kind = kind,
+        text = String.new(),
+        info = String.new(),
+        children = Vec(Node).new(),
+        start = start,
+        end = end,
+    }
+
+    /// Parses a whole document.
+    parse :: fn(src: str) -> Node {
+        lines := splitLines(src)
+        document := Node.at(.document, 0usize, src.len())
+        parseBlocks(src, lines.asSlice(), 0usize, inout document.children)
+        return document
+    }
+
+    /// Appends the HTML of the node to `out`.
+    writeHtml :: fn(in self, out: inout String) {
+        writeNode(self, inout out, false)
+    }
+
+    /// The HTML of the node.
+    toHtml :: fn(in self) -> String {
+        out := String.new()
+        self.writeHtml(inout out)
+        return out
+    }
+
+    /// The text without any markup, blocks and lines separated by spaces: for a summary or an index.
+    plainText :: fn(in self) -> String {
+        out := String.new()
+        writePlain(self, inout out)
+        return out
+    }
+}
+
+/// The HTML of a Markdown document.
+toHtml :: fn(src: str) -> String = Node.parse(src).toHtml()
+
+// =================================================================================================
+// MARK: Lines
+// =================================================================================================
+
+/// The rest of a source line, without its line ending and the markers of the blocks around it.
+@private(file)
+Line :: struct {
+    start: usize,
+    end: usize,
+}
+
+@private(file)
+splitLines :: fn(src: str) -> Vec(Line) {
+    bytes := src.asBytes()
+    n := bytes.len()
+    lines := Vec(Line).new()
+    start := 0usize
+    while start < n {
+        newline := start
+        while newline < n && bytes[newline] != b'\n' {
+            newline += 1usize
+        }
+        end := if newline > start && bytes[newline - 1usize] == b'\r' {
+            newline - 1usize
+        } else { newline }
+        lines.push(.{ start = start, end = end })
+        start = newline + 1usize
+    }
+    return lines
+}
+
+@private(file)
+@inline
+isBlankByte :: fn(b: u8) -> bool = b == b' ' || b == b'\t'
+
+/// The offset of the first byte of the line that is not a space or a tab.
+@private(file)
+skipSpaces :: fn(src: str, at: usize, end: usize) -> usize {
+    bytes := src.asBytes()
+    i := at
+    while i < end && isBlankByte(bytes[i]) {
+        i += 1usize
+    }
+    return i
+}
+
+@private(file)
+isBlank :: fn(src: str, line: Line) -> bool = skipSpaces(src, line.start, line.end) == line.end
+
+/// The columns of white space before the text, a tab reaching the next multiple of four.
+@private(file)
+indentOf :: fn(src: str, line: Line) -> usize {
+    bytes := src.asBytes()
+    columns := 0usize
+    for i in line.start..line.end {
+        b := bytes[i]
+        if b == b' ' {
+            columns += 1usize
+        } else if b == b'\t' {
+            columns += 4usize - columns % 4usize
+        } else {
+            break
+        }
+    }
+    return columns
+}
+
+/// The line with up to `columns` of white space removed.
+@private(file)
+dedent :: fn(src: str, line: Line, columns: usize) -> Line {
+    bytes := src.asBytes()
+    i := line.start
+    done := 0usize
+    while i < line.end && done < columns && isBlankByte(bytes[i]) {
+        done += if bytes[i] == b' ' { 1usize } else { 4usize - done % 4usize }
+        i += 1usize
+    }
+    return .{ start = i, end = line.end }
+}
+
+/// The number of bytes equal to `b` from `at` on.
+@private(file)
+runLength :: fn(src: str, at: usize, end: usize, b: u8) -> usize {
+    bytes := src.asBytes()
+    i := at
+    while i < end && bytes[i] == b {
+        i += 1usize
+    }
+    return i - at
+}
+
+/// The text of the range without the white space at its ends.
+@private(file)
+trimmed :: fn(src: str, start: usize, end: usize) -> Line {
+    bytes := src.asBytes()
+    from := skipSpaces(src, start, end)
+    to := end
+    while to > from && isBlankByte(bytes[to - 1usize]) {
+        to -= 1usize
+    }
+    return .{ start = from, end = to }
+}
+
+// =================================================================================================
+// MARK: Block starts
+// =================================================================================================
+
+@private(file)
+Fence :: struct {
+    mark: u8,
+    length: usize,
+    indent: usize,
+    info: Line,
+}
+
+@private(file)
+fenceOpen :: fn(src: str, line: Line) -> Option(Fence) {
+    indent := indentOf(src, line)
+    at := skipSpaces(src, line.start, line.end)
+    if indent > 3usize || at == line.end {
+        return .none
+    }
+    mark := src.asBytes()[at]
+    if mark != b'`' && mark != b'~' {
+        return .none
+    }
+    length := runLength(src, at, line.end, mark)
+    if length < 3usize {
+        return .none
+    }
+    info := trimmed(src, at + length, line.end)
+    // a backtick there makes it a code span
+    if mark == b'`' && src.slice(info.start, info.end).findByte(b'`') is .some(_) {
+        return .none
+    }
+    return .some(.{ mark = mark, length = length, indent = indent, info = info })
+}
+
+@private(file)
+closesFence :: fn(src: str, line: Line, fence: Fence) -> bool {
+    at := skipSpaces(src, line.start, line.end)
+    if indentOf(src, line) > 3usize {
+        return false
+    }
+    length := runLength(src, at, line.end, fence.mark)
+    return length >= fence.length && skipSpaces(src, at + length, line.end) == line.end
+}
+
+/// The level of a `#` heading and where its text is.
+@private(file)
+headingStart :: fn(src: str, line: Line) -> Option((u8, Line)) {
+    at := skipSpaces(src, line.start, line.end)
+    if indentOf(src, line) > 3usize {
+        return .none
+    }
+    level := runLength(src, at, line.end, b'#')
+    after := at + level
+    bytes := src.asBytes()
+    if level == 0usize || level > 6usize || (after < line.end && !isBlankByte(bytes[after])) {
+        return .none
+    }
+    text := trimmed(src, after, line.end)
+    // closing `#`s, when a space stands before them
+    end := text.end
+    while end > text.start && bytes[end - 1usize] == b'#' {
+        end -= 1usize
+    }
+    if end == text.start || isBlankByte(bytes[end - 1usize]) {
+        text = trimmed(src, text.start, end)
+    }
+    return .some((level.to(u8), text))
+}
+
+@private(file)
+isRule :: fn(src: str, line: Line) -> bool {
+    at := skipSpaces(src, line.start, line.end)
+    if indentOf(src, line) > 3usize || at == line.end {
+        return false
+    }
+    bytes := src.asBytes()
+    mark := bytes[at]
+    if mark != b'-' && mark != b'*' && mark != b'_' {
+        return false
+    }
+    count := 0usize
+    for i in at..line.end {
+        if bytes[i] == mark {
+            count += 1usize
+        } else if !isBlankByte(bytes[i]) {
+            return false
+        }
+    }
+    return count >= 3usize
+}
+
+/// The line without its `>` and one space after it.
+@private(file)
+quoteStrip :: fn(src: str, line: Line) -> Option(Line) {
+    at := skipSpaces(src, line.start, line.end)
+    if indentOf(src, line) > 3usize || at == line.end || src.asBytes()[at] != b'>' {
+        return .none
+    }
+    from := at + 1usize
+    if from < line.end && src.asBytes()[from] == b' ' {
+        from += 1usize
+    }
+    return .some(.{ start = from, end = line.end })
+}
+
+/// The first line of a list item.
+@private(file)
+Marker :: struct {
+    ordered: bool,
+    /// The bullet, or the `.` or `)` after the number: a list keeps to one.
+    mark: u8,
+    number: u32,
+    /// The column the text of the item starts at, which further lines of it are indented to.
+    column: usize,
+    content: Line,
+}
+
+@private(file)
+listMarker :: fn(src: str, line: Line) -> Option(Marker) {
+    indent := indentOf(src, line)
+    at := skipSpaces(src, line.start, line.end)
+    if indent > 3usize || at == line.end || isRule(src, line) {
+        return .none
+    }
+    bytes := src.asBytes()
+    i := at
+    number := 0u32
+    while i < line.end && i - at < 9usize && bytes[i].isAsciiDigit() {
+        number = number * 10u32 + (bytes[i] - b'0').to(u32)
+        i += 1usize
+    }
+    ordered := i > at
+    if i == line.end {
+        return .none
+    }
+    mark := bytes[i]
+    if ordered {
+        if mark != b'.' && mark != b')' {
+            return .none
+        }
+    } else if mark != b'-' && mark != b'*' && mark != b'+' {
+        return .none
+    }
+    i += 1usize
+    if i < line.end && !isBlankByte(bytes[i]) {
+        return .none
+    }
+    width := i - at
+    text := skipSpaces(src, i, line.end)
+    spaces := text - i
+    if spaces > 4usize || text == line.end {
+        spaces = 1usize
+        text = if i < line.end { i + 1usize } else { i }
+    }
+    return .some(.{
+        ordered = ordered,
+        mark = mark,
+        number = number,
+        column = indent + width + spaces,
+        content = .{ start = text, end = line.end },
+    })
+}
+
+/// Where the cells of a table row are. A `|` written `\|`, or inside backticks, is part of its cell.
+@private(file)
+tableCells :: fn(src: str, line: Line) -> Vec(Line) {
+    bytes := src.asBytes()
+    row := trimmed(src, line.start, line.end)
+    cells := Vec(Line).new()
+    from := if row.start < row.end && bytes[row.start] == b'|' {
+        row.start + 1usize
+    } else { row.start }
+    i := from
+    inCode := false
+    while i < row.end {
+        b := bytes[i]
+        if b == b'\\' && i + 1usize < row.end {
+            i += 2usize
+            continue
+        }
+        if b == b'`' {
+            inCode = !inCode
+        } else if b == b'|' && !inCode {
+            cells.push(trimmed(src, from, i))
+            from = i + 1usize
+        }
+        i += 1usize
+    }
+    if from < row.end {
+        cells.push(trimmed(src, from, row.end))
+    }
+    return cells
+}
+
+/// The alignments of a table's columns, from the row of dashes under its header.
+@private(file)
+alignments :: fn(src: str, line: Line) -> Option(Vec(Align)) {
+    row := trimmed(src, line.start, line.end)
+    text := src.slice(row.start, row.end)
+    if text.findByte(b'|') is .none || text.findByte(b'-') is .none {
+        return .none
+    }
+    bytes := src.asBytes()
+    cells := tableCells(src, line)
+    result := Vec(Align).new()
+    for k in 0usize..cells.len() {
+        cell := cells[k]
+        left := cell.start < cell.end && bytes[cell.start] == b':'
+        right := cell.end > cell.start && bytes[cell.end - 1usize] == b':'
+        from := cell.start + if left { 1usize } else { 0usize }
+        to := cell.end - if right { 1usize } else { 0usize }
+        if from >= to || runLength(src, from, to, b'-') != to - from {
+            return .none
+        }
+        align := if left && right {
+            Align.center
+        } else if left { Align.left } else if right { Align.right } else { Align.none }
+        result.push(align)
+    }
+    return .some(result)
+}
+
+/// Whether a table starts at line `i`: a header and a row of dashes with as many cells.
+@private(file)
+startsTable :: fn(src: str, lines: []Line, i: usize) -> bool {
+    if i + 1usize >= lines.len() || src.slice(
+        lines[i].start,
+        lines[i].end,
+    ).findByte(b'|') is .none {
+        return false
+    }
+    return match alignments(src, lines[i + 1usize]) {
+        .some(columns) => columns.len() == tableCells(src, lines[i]).len(),
+        .none => false,
+    }
+}
+
+/// Whether the line ends a paragraph before it.
+@private(file)
+interrupts :: fn(src: str, line: Line) -> bool {
+    if fenceOpen(src, line) is .some(_) || headingStart(src, line) is .some(_) || isRule(src, line)
+        || quoteStrip(src, line) is .some(_) {
+        return true
+    }
+    // a number in the middle of a sentence may start a line, so only `1.` interrupts
+    return match listMarker(src, line) {
+        .some(m) => m.content.start < m.content.end && (!m.ordered || m.number == 1u32),
+        .none => false,
+    }
+}
+
+// =================================================================================================
+// MARK: Blocks
+// =================================================================================================
+
+/// The lines of a quote or list item, as they are gathered.
+@private(file)
+Inner :: struct: ~Copy {
+    lines: Vec(Line),
+    fence: Option(Fence),
+    /// Whether the last line can go on to a line without the block's marker.
+    open: bool,
+}
+
+extend Inner {
+    new :: fn() -> Inner = .{ lines = Vec(Line).new(), fence = .none, open = false }
+
+    add :: fn(inout self, src: str, line: Line) {
+        self.lines.push(line)
+        if self.fence is .some(fence) {
+            if closesFence(src, line, fence) {
+                self.fence = .none
+            }
+            self.open = false
+        } else if fenceOpen(src, line) is .some(fence) {
+            self.fence = .some(fence)
+            self.open = false
+        } else {
+            self.open = !isBlank(
+                src,
+                line,
+            ) && headingStart(src, line) is .none && !isRule(src, line)
+        }
+    }
+}
+
+/// Appends the blocks of `lines` to `out`, and tells whether a blank line separated two of them.
+@private(file)
+parseBlocks :: fn(src: str, lines: []Line, depth: usize, out: inout Vec(Node)) -> bool {
+    separated := false
+    blank := false
+    i := 0usize
+    count := lines.len()
+    while i < count {
+        line := lines[i]
+        if isBlank(src, line) {
+            blank = true
+            i += 1usize
+            continue
+        }
+        if blank && !out.isEmpty() {
+            separated = true
+        }
+        blank = false
+        // every branch below takes at least this line
+        if fenceOpen(src, line) is .some(fence) {
+            i = codeBlock(src, lines, i, fence, inout out)
+            continue
+        }
+        if headingStart(src, line) is .some(found) {
+            node := Node.at(.heading(found.0), line.start, line.end)
+            parts := Vec(Line).new()
+            parts.push(found.1)
+            parseInline(src, parts.asSlice(), inout node.children)
+            out.push(node)
+            i += 1usize
+            continue
+        }
+        if isRule(src, line) {
+            out.push(Node.at(.rule, line.start, line.end))
+            i += 1usize
+            continue
+        }
+        if depth < MAX_DEPTH {
+            if quoteStrip(src, line) is .some(_) {
+                i = quote(src, lines, i, depth, inout out)
+                continue
+            }
+            if listMarker(src, line) is .some(marker) {
+                i = list(src, lines, i, depth, marker, inout out)
+                continue
+            }
+        }
+        if startsTable(src, lines, i) {
+            i = table(src, lines, i, inout out)
+            continue
+        }
+        i = paragraph(src, lines, i, depth, inout out)
+    }
+    return separated
+}
+
+@private(file)
+paragraph :: fn(
+    src: str,
+    lines: []Line,
+    first: usize,
+    depth: usize,
+    out: inout Vec(Node),
+) -> usize {
+    parts := Vec(Line).new()
+    i := first
+    while i < lines.len() {
+        line := lines[i]
+        if i > first && (isBlank(src, line) || startsTable(src, lines, i)
+                || (depth < MAX_DEPTH && interrupts(src, line))) {
+            break
+        }
+        parts.push(.{ start = skipSpaces(src, line.start, line.end), end = line.end })
+        i += 1usize
+    }
+    last := parts.len() - 1usize
+    parts[last] = trimmed(src, parts[last].start, parts[last].end)
+    node := Node.at(.paragraph, parts[0usize].start, parts[last].end)
+    parseInline(src, parts.asSlice(), inout node.children)
+    out.push(node)
+    return i
+}
+
+@private(file)
+codeBlock :: fn(
+    src: str,
+    lines: []Line,
+    first: usize,
+    fence: Fence,
+    out: inout Vec(Node),
+) -> usize {
+    node := Node.at(.codeBlock, lines[first].start, lines[first].end)
+    node.info.pushStr(src.slice(fence.info.start, fence.info.end))
+    i := first + 1usize
+    while i < lines.len() {
+        line := lines[i]
+        node.end = line.end
+        i += 1usize
+        if closesFence(src, line, fence) {
+            break
+        }
+        kept := dedent(src, line, fence.indent)
+        node.text.pushStr(src.slice(kept.start, kept.end))
+        node.text.pushChar('\n')
+    }
+    out.push(node)
+    return i
+}
+
+@private(file)
+quote :: fn(src: str, lines: []Line, first: usize, depth: usize, out: inout Vec(Node)) -> usize {
+    inner := Inner.new()
+    i := first
+    while i < lines.len() {
+        line := lines[i]
+        if quoteStrip(src, line) is .some(rest) {
+            inner.add(src, rest)
+        } else if inner.open && !isBlank(src, line) && !interrupts(src, line) {
+            inner.add(src, line)
+        } else {
+            break
+        }
+        i += 1usize
+    }
+    node := Node.at(.quote, lines[first].start, lines[i - 1usize].end)
+    skip := 0usize
+    head := inner.lines[0usize]
+    bytes := src.asBytes()
+    at := skipSpaces(src, head.start, head.end)
+    if at + 2usize < head.end && bytes[at] == b'[' && bytes[at + 1usize] == b'!' {
+        close := at + 2usize
+        while close < head.end && bytes[close].isAsciiAlphabetic() {
+            close += 1usize
+        }
+        if close > at + 2usize && close < head.end && bytes[close] == b']' {
+            node.kind = .callout
+            node.info.pushStr(src.slice(at + 2usize, close))
+            title := trimmed(src, close + 1usize, head.end)
+            node.text.pushStr(src.slice(title.start, title.end))
+            skip = 1usize
+        }
+    }
+    rest := Vec(Line).new()
+    for k in skip..inner.lines.len() {
+        rest.push(inner.lines[k])
+    }
+    parseBlocks(src, rest.asSlice(), depth + 1usize, inout node.children)
+    out.push(node)
+    return i
+}
+
+@private(file)
+list :: fn(
+    src: str,
+    lines: []Line,
+    first: usize,
+    depth: usize,
+    head: Marker,
+    out: inout Vec(Node),
+) -> usize {
+    items := Vec(Node).new()
+    tight := true
+    marker := head
+    i := first
+    for {
+        inner := Inner.new()
+        inner.add(src, marker.content)
+        start := lines[i].start
+        i += 1usize
+        while i < lines.len() {
+            line := lines[i]
+            if isBlank(src, line) {
+                // the item goes on after blank lines only with an indented line
+                k := i + 1usize
+                while k < lines.len() && isBlank(src, lines[k]) {
+                    k += 1usize
+                }
+                if k == lines.len() || indentOf(src, lines[k]) < marker.column {
+                    break
+                }
+                while i < k {
+                    inner.add(src, dedent(src, lines[i], marker.column))
+                    i += 1usize
+                }
+                continue
+            }
+            if indentOf(src, line) >= marker.column {
+                inner.add(src, dedent(src, line, marker.column))
+            } else if inner.open && !interrupts(src, line) && listMarker(src, line) is .none {
+                inner.add(src, line)
+            } else {
+                break
+            }
+            i += 1usize
+        }
+        item := Node.at(.item, start, lines[i - 1usize].end)
+        if parseBlocks(src, inner.lines.asSlice(), depth + 1usize, inout item.children) {
+            tight = false
+        }
+        items.push(item)
+        // the next item of the same list, possibly after blank lines
+        k := i
+        while k < lines.len() && isBlank(src, lines[k]) {
+            k += 1usize
+        }
+        if k == lines.len() {
+            break
+        }
+        next := match listMarker(src, lines[k]) {
+            .some(m) => m,
+            .none => break,
+        }
+        if next.ordered != head.ordered || next.mark != head.mark {
+            break
+        }
+        if k > i {
+            tight = false
+        }
+        marker = next
+        i = k
+    }
+    info := ListInfo.{ ordered = head.ordered, first = head.number, tight = tight }
+    node := Node.at(.list(info), lines[first].start, lines[i - 1usize].end)
+    node.children = items
+    out.push(node)
+    return i
+}
+
+@private(file)
+table :: fn(src: str, lines: []Line, first: usize, out: inout Vec(Node)) -> usize {
+    columns := match alignments(src, lines[first + 1usize]) {
+        .some(found) => found,
+        .none => Vec(Align).new(),
+    }
+    node := Node.at(.table, lines[first].start, lines[first + 1usize].end)
+    node.children.push(tableRow(src, lines[first], columns.asSlice()))
+    i := first + 2usize
+    while i < lines.len() && !isBlank(src, lines[i]) && !interrupts(src, lines[i])
+        && src.slice(lines[i].start, lines[i].end).findByte(b'|') is .some(_) {
+        node.end = lines[i].end
+        node.children.push(tableRow(src, lines[i], columns.asSlice()))
+        i += 1usize
+    }
+    out.push(node)
+    return i
+}
+
+/// A row with a cell for every column: a missing one is empty and an extra one is dropped.
+@private(file)
+tableRow :: fn(src: str, line: Line, columns: []Align) -> Node {
+    row := Node.at(.row, line.start, line.end)
+    cells := tableCells(src, line)
+    bytes := src.asBytes()
+    for k in 0usize..columns.len() {
+        range := if k < cells.len() { cells[k] } else { Line.{ start = line.end, end = line.end } }
+        cell := Node.at(.cell(columns[k]), range.start, range.end)
+        // leave out the `\` of each `\|`, also inside a code span
+        parts := Vec(Line).new()
+        from := range.start
+        for i in range.start..range.end {
+            if bytes[i] == b'\\' && i + 1usize < range.end && bytes[i + 1usize] == b'|' {
+                parts.push(.{ start = from, end = i })
+                from = i + 1usize
+            }
+        }
+        parts.push(.{ start = from, end = range.end })
+        joinInline(src, parts.asSlice(), false, inout cell.children)
+        row.children.push(cell)
+    }
+    return row
+}
+
+// =================================================================================================
+// MARK: Inline
+// =================================================================================================
+
+/// Where a piece of the joined text of a block came from.
+@private(file)
+Piece :: struct {
+    at: usize,
+    source: usize,
+}
+
+/// The source offset of `at` in the joined text.
+@private(file)
+sourceOf :: fn(pieces: []Piece, at: usize) -> usize {
+    low := 0usize
+    high := pieces.len()
+    while high - low > 1usize {
+        middle := (low + high) / 2usize
+        if pieces[middle].at <= at {
+            low = middle
+        } else {
+            high = middle
+        }
+    }
+    return pieces[low].source + (at - pieces[low].at)
+}
+
+/// A run of `*`, `_` or `~` that may still open emphasis.
+@private(file)
+Delim :: struct {
+    /// The text node holding the run.
+    item: usize,
+    mark: u8,
+    count: usize,
+    original: usize,
+    closes: bool,
+}
+
+/// A `[` or `![` that a `]` may turn into a link.
+@private(file)
+Bracket :: struct {
+    item: usize,
+    delims: usize,
+    image: bool,
+}
+
+@private(file)
+Inline :: struct: ~Copy {
+    items: Vec(Node),
+    delims: Vec(Delim),
+    brackets: Vec(Bracket),
+    pieces: Vec(Piece),
+    /// The `[`s below this index are around a link already, and links do not nest.
+    linkFloor: usize,
+    /// For a kind of closer, the delimiters below this index hold no opener for it.
+    bottoms: Vec(usize),
+    /// Whether no run of this many backticks is left to close a code span.
+    unclosed: Vec(bool),
+}
+
+/// Parses the lines of a block, which follow each other in its text.
+@private(file)
+parseInline :: fn(src: str, parts: []Line, out: inout Vec(Node)) {
+    joinInline(src, parts, true, inout out)
+}
+
+@private(file)
+joinInline :: fn(src: str, parts: []Line, newlines: bool, out: inout Vec(Node)) {
+    text := String.new()
+    pieces := Vec(Piece).new()
+    for k in 0usize..parts.len() {
+        if k > 0usize && newlines {
+            text.pushChar('\n')
+        }
+        pieces.push(.{ at = text.len(), source = parts[k].start })
+        text.pushStr(src.slice(parts[k].start, parts[k].end))
+    }
+    state := Inline.{
+        items = Vec(Node).new(),
+        delims = Vec(Delim).new(),
+        brackets = Vec(Bracket).new(),
+        pieces = pieces,
+        linkFloor = 0usize,
+        bottoms = Vec(usize).new(),
+        unclosed = Vec(bool).new(),
+    }
+    state.bottoms.resize(18usize, 0usize)
+    state.unclosed.resize(MAX_DEPTH, false)
+    state.run(text.view())
+    tidy(inout state.items)
+    out.append(inout state.items)
+}
+
+/// Joins neighbouring text nodes and drops the empty ones.
+@private(file)
+tidy :: fn(nodes: inout Vec(Node)) {
+    result := Vec(Node).new()
+    nodes.reverse()
+    for {
+        node := match nodes.pop() {
+            .some(n) => n,
+            .none => break,
+        }
+        if node.kind is .text {
+            if node.text.isEmpty() {
+                continue
+            }
+            count := result.len()
+            if count > 0usize && result[count - 1usize].kind is .text {
+                result[count - 1usize].text.pushStr(node.text.view())
+                result[count - 1usize].end = node.end
+                continue
+            }
+        }
+        result.push(node)
+    }
+    nodes.append(inout result)
+}
+
+/// How deep the nodes are nested.
+@private(file)
+height :: fn(nodes: in Vec(Node), from: usize) -> usize {
+    most := 0usize
+    for i in from..nodes.len() {
+        if nodes[i].children.isEmpty() {
+            continue
+        }
+        h := 1usize + height(nodes[i].children, 0usize)
+        if h > most {
+            most = h
+        }
+    }
+    return most
+}
+
+@private(file)
+isPunctuation :: fn(c: char) -> bool = c.isAsciiPunctuation() || (c >= '\u{2010}' && c <= '\u{205E}')
+
+extend Inline {
+    run :: fn(inout self, text: str) {
+        bytes := text.asBytes()
+        n := bytes.len()
+        // the start of the plain text not yet added
+        kept := 0usize
+        i := 0usize
+        while i < n {
+            b := bytes[i]
+            if b == b'\\' && i + 1usize < n {
+                c := bytes[i + 1usize]
+                if c == b'\n' {
+                    self.plain(text, kept, i)
+                    self.items.push(self.node(.hardBreak, i, i + 2usize))
+                    i += 2usize
+                    kept = i
+                } else if c < 0x80u8 && (c.to(u32) >= 0x21u32 && !c.isAsciiAlphanumeric()) {
+                    self.plain(text, kept, i)
+                    kept = i + 1usize
+                    i += 2usize
+                } else {
+                    i += 1usize
+                }
+            } else if b == b'\n' {
+                end := i
+                while end > kept && bytes[end - 1usize] == b' ' {
+                    end -= 1usize
+                }
+                self.plain(text, kept, end)
+                kind := if i - end >= 2usize { Kind.hardBreak } else { Kind.softBreak }
+                self.items.push(self.node(kind, end, i + 1usize))
+                i += 1usize
+                kept = i
+            } else if b == b'`' {
+                length := runLength(text, i, n, b'`')
+                close := self.closingTicks(text, i + length, length)
+                if close == n {
+                    i += length
+                    continue
+                }
+                self.plain(text, kept, i)
+                self.codeSpan(text, i, i + length, close)
+                i = close + length
+                kept = i
+            } else if b == b'*' || b == b'_' || b == b'~' {
+                length := runLength(text, i, n, b)
+                self.plain(text, kept, i)
+                self.delimiter(text, i, length)
+                i += length
+                kept = i
+            } else if b == b'[' || (b == b'!' && i + 1usize < n && bytes[i + 1usize] == b'[') {
+                length := if b == b'!' { 2usize } else { 1usize }
+                self.plain(text, kept, i)
+                self.brackets.push(.{ item = self.items.len(), delims = self.delims.len(), image = b == b'!' })
+                self.plain(text, i, i + length)
+                i += length
+                kept = i
+            } else if b == b']' && !self.brackets.isEmpty() {
+                self.plain(text, kept, i)
+                kept = i
+                i = self.closeBracket(text, i)
+                if i > kept {
+                    kept = i
+                } else {
+                    i += 1usize
+                }
+            } else if b == b'<' {
+                end := autolinkEnd(text, i)
+                if end == i {
+                    i += 1usize
+                    continue
+                }
+                self.plain(text, kept, i)
+                self.autolink(text, i, end)
+                i = end
+                kept = i
+            } else if b == b'&' {
+                end := referenceEnd(text, i)
+                if end == i {
+                    i += 1usize
+                    continue
+                }
+                self.plain(text, kept, i)
+                node := self.node(.text, i, end)
+                XmlText.{
+                    raw = text.slice(i, end),
+                    kind = .html,
+                    needsDecode = true,
+                }.decodeInto(inout node.text)
+                self.items.push(node)
+                i = end
+                kept = i
+            } else {
+                i += 1usize
+            }
+        }
+        self.plain(text, kept, n)
+    }
+
+    /// A node for the range of the joined text.
+    node :: fn(in self, kind: Kind, start: usize, end: usize) -> Node {
+        pieces := self.pieces.asSlice()
+        from := sourceOf(pieces, start)
+        to := if end > start { sourceOf(pieces, end - 1usize) + 1usize } else { from }
+        return Node.at(kind, from, to)
+    }
+
+    plain :: fn(inout self, text: str, start: usize, end: usize) {
+        if start >= end {
+            return
+        }
+        node := self.node(.text, start, end)
+        node.text.pushStr(text.slice(start, end))
+        self.items.push(node)
+    }
+
+    /// Where the run of exactly `length` backticks that closes a span starts, or the end.
+    closingTicks :: fn(inout self, text: str, from: usize, length: usize) -> usize {
+        n := text.len()
+        if length >= MAX_DEPTH || self.unclosed[length] {
+            return n
+        }
+        bytes := text.asBytes()
+        i := from
+        while i < n {
+            if bytes[i] != b'`' {
+                i += 1usize
+                continue
+            }
+            found := runLength(text, i, n, b'`')
+            if found == length {
+                return i
+            }
+            i += found
+        }
+        self.unclosed[length] = true
+        return n
+    }
+
+    codeSpan :: fn(inout self, text: str, start: usize, from: usize, to: usize) {
+        node := self.node(.code, start, to + (from - start))
+        bytes := text.asBytes()
+        first := from
+        last := to
+        // one space on each side separates backticks in the code from the ones around it
+        spaced := last - first >= 2usize && (bytes[first] == b' ' || bytes[first] == b'\n')
+            && (bytes[last - 1usize] == b' ' || bytes[last - 1usize] == b'\n')
+        if spaced && !text.slice(first, last).trimAscii().isEmpty() {
+            first += 1usize
+            last -= 1usize
+        }
+        kept := first
+        for i in first..last {
+            if bytes[i] == b'\n' {
+                node.text.pushStr(text.slice(kept, i))
+                node.text.pushChar(' ')
+                kept = i + 1usize
+            }
+        }
+        node.text.pushStr(text.slice(kept, last))
+        self.items.push(node)
+    }
+
+    /// Closes what emphasis the run at `at` closes, and keeps the rest to open with.
+    delimiter :: fn(inout self, text: str, at: usize, length: usize) {
+        mark := text.asBytes()[at]
+        before := text.slice(0usize, at).lastChar() ?? ' '
+        after := text.slice(at + length, text.len()).firstChar() ?? ' '
+        spaceBefore := before.isWhitespace()
+        spaceAfter := after.isWhitespace()
+        left := !spaceAfter && (!isPunctuation(after) || spaceBefore || isPunctuation(before))
+        right := !spaceBefore && (!isPunctuation(before) || spaceAfter || isPunctuation(after))
+        // `_` does not work inside a word
+        opens := if mark == b'_' { left && (!right || isPunctuation(before)) } else { left }
+        closes := if mark == b'_' { right && (!left || isPunctuation(after)) } else { right }
+        start := at
+        count := length
+        while closes && count > 0usize {
+            used := self.closeEmphasis(text, mark, start, count, length, opens)
+            if used == 0usize {
+                break
+            }
+            start += used
+            count -= used
+        }
+        if count == 0usize {
+            return
+        }
+        if opens && (mark != b'~' || count == 2usize) {
+            self.delims.push(.{ item = self.items.len(), mark = mark, count = count, original = length, closes = closes })
+        }
+        self.plain(text, start, start + count)
+    }
+
+    /// Wraps what follows the nearest opener of `mark`, and returns how much of the closer it used.
+    closeEmphasis :: fn(
+        inout self, text: str, mark: u8, at: usize, count: usize, original: usize, opens: bool
+    ) -> usize {
+        if mark == b'~' && count < 2usize {
+            return 0usize
+        }
+        kind := if mark == b'*' { 0usize } else if mark == b'_' { 6usize } else { 12usize }
+        key := kind + if opens { 3usize } else { 0usize } + original % 3usize
+        // emphasis does not cross the `[` of a link
+        inBracket := !self.brackets.isEmpty()
+        floor := if inBracket { self.brackets[self.brackets.len() - 1usize].delims } else { 0usize }
+        if self.bottoms[key] > self.delims.len() {
+            self.bottoms[key] = self.delims.len()
+        }
+        if !inBracket && self.bottoms[key] > floor {
+            floor = self.bottoms[key]
+        }
+        k := self.delims.len()
+        for {
+            if k <= floor {
+                if !inBracket {
+                    self.bottoms[key] = self.delims.len()
+                }
+                return 0usize
+            }
+            k -= 1usize
+            d := self.delims[k]
+            if d.mark != mark {
+                continue
+            }
+            // runs that can both open and close pair up only if their lengths allow it
+            if (d.closes || opens) && (d.original + original) % 3usize == 0usize
+                && !(d.original % 3usize == 0usize && original % 3usize == 0usize) {
+                continue
+            }
+            break
+        }
+        opener := self.delims[k]
+        if height(self.items, opener.item + 1usize) + 1usize >= MAX_DEPTH {
+            return 0usize
+        }
+        used := if opener.count >= 2usize && count >= 2usize { 2usize } else { 1usize }
+        inner := self.items.splitOff(opener.item + 1usize)
+        tidy(inout inner)
+        self.delims.truncate(k + 1usize)
+        kind2 := if mark == b'~' {
+            Kind.strikethrough
+        } else if used == 2usize { Kind.strong } else { Kind.emphasis }
+        node := self.node(kind2, at, at + used)
+        // the opener gives its last bytes to the new node
+        item := opener.item
+        self.items[item].end -= used
+        node.start = self.items[item].end
+        self.items[item].text.truncate(opener.count - used)
+        node.children = inner
+        self.items.push(node)
+        if opener.count == used {
+            self.delims.truncate(k)
+        } else {
+            self.delims[k].count = opener.count - used
+        }
+        return used
+    }
+
+    /// Makes a link of the `[` last opened, if the `]` at `at` closes one. Returns where the link
+    /// ends, or `at` if the `]` is only text.
+    closeBracket :: fn(inout self, text: str, at: usize) -> usize {
+        opening := self.brackets[self.brackets.len() - 1usize]
+        self.brackets.truncate(self.brackets.len() - 1usize)
+        nested := !opening.image && self.brackets.len() < self.linkFloor
+        if self.linkFloor > self.brackets.len() {
+            self.linkFloor = self.brackets.len()
+        }
+        if nested || height(self.items, opening.item + 1usize) + 1usize >= MAX_DEPTH {
+            return at
+        }
+        bytes := text.asBytes()
+        n := bytes.len()
+        kind := if opening.image { Kind.image } else { Kind.link }
+        node := Node.new(kind)
+        end := at
+        next := if at + 1usize < n { bytes[at + 1usize] } else { 0u8 }
+        if next == b'(' {
+            match linkTail(text, at + 2usize) {
+                .some(tail) => {
+                    unescape(
+                        text.slice(tail.destination.start, tail.destination.end),
+                        inout node.info,
+                    )
+                    unescape(text.slice(tail.title.start, tail.title.end), inout node.text)
+                    end = tail.end
+                }
+                .none => return at,
+            }
+        } else if next == b'[' && at + 2usize < n && bytes[at + 2usize] == b'`' {
+            // ``[label][`name`]``
+            close := at + 3usize
+            while close < n && bytes[close] != b'`' && bytes[close] != b'\n' {
+                close += 1usize
+            }
+            if close + 1usize >= n || bytes[close] != b'`' || bytes[close + 1usize] != b']' {
+                return at
+            }
+            node.kind = .reference
+            node.info.pushStr(text.slice(at + 3usize, close))
+            end = close + 2usize
+        } else {
+            // ``[`name`]``
+            only := opening.item + 1usize
+            if opening.image || self.items.len() != only + 1usize || !(self.items[only].kind is .code) {
+                return at
+            }
+            node.kind = .reference
+            node.info.pushStr(self.items[only].text.view())
+            end = at + 1usize
+        }
+        inner := self.items.splitOff(opening.item + 1usize)
+        tidy(inout inner)
+        node.start = self.items[opening.item].start
+        node.end = sourceOf(self.pieces.asSlice(), end - 1usize) + 1usize
+        node.children = inner
+        self.items.truncate(opening.item)
+        self.items.push(node)
+        self.delims.truncate(opening.delims)
+        if !opening.image {
+            self.linkFloor = self.brackets.len()
+        }
+        return end
+    }
+
+    autolink :: fn(inout self, text: str, start: usize, end: usize) {
+        address := text.slice(start + 1usize, end - 1usize)
+        link := self.node(.link, start, end)
+        if address.findByte(b':') is .none {
+            link.info.pushStr("mailto:")
+        }
+        link.info.pushStr(address)
+        label := self.node(.text, start + 1usize, end - 1usize)
+        label.text.pushStr(address)
+        link.children.push(label)
+        self.items.push(link)
+    }
+}
+
+/// The offset after the `>` of an `<address>` or `<name@host>` at `at`, or `at`.
+@private(file)
+autolinkEnd :: fn(text: str, at: usize) -> usize {
+    bytes := text.asBytes()
+    n := bytes.len()
+    colon := 0usize
+    mail := 0usize
+    i := at + 1usize
+    while i < n {
+        b := bytes[i]
+        if b == b'>' {
+            break
+        }
+        if b <= b' ' || b == b'<' {
+            return at
+        }
+        if b == b':' && colon == 0usize {
+            colon = i
+        } else if b == b'@' {
+            mail = i
+        }
+        i += 1usize
+    }
+    if i == n {
+        return at
+    }
+    if colon > at + 2usize && bytes[at + 1usize].isAsciiAlphabetic() {
+        for k in at + 2usize..colon {
+            c := bytes[k]
+            if !(c.isAsciiAlphanumeric() || c == b'+' || c == b'.' || c == b'-') {
+                return at
+            }
+        }
+        return i + 1usize
+    }
+    return if colon == 0usize && mail > at + 1usize && mail + 1usize < i { i + 1usize } else { at }
+}
+
+/// The offset after the `;` of a character reference at `at`, or `at`.
+@private(file)
+referenceEnd :: fn(text: str, at: usize) -> usize {
+    bytes := text.asBytes()
+    n := bytes.len()
+    i := at + 1usize
+    if i < n && bytes[i] == b'#' {
+        i += 1usize
+    }
+    first := i
+    while i < n && i - first < 32usize && bytes[i].isAsciiAlphanumeric() {
+        i += 1usize
+    }
+    return if i > first && i < n && bytes[i] == b';' { i + 1usize } else { at }
+}
+
+/// What follows the `](` of a link.
+@private(file)
+LinkTail :: struct {
+    destination: Line,
+    title: Line,
+    /// The offset after the `)`.
+    end: usize,
+}
+
+@private(file)
+skipBreaks :: fn(text: str, at: usize) -> usize {
+    bytes := text.asBytes()
+    i := at
+    while i < bytes.len() && (isBlankByte(bytes[i]) || bytes[i] == b'\n') {
+        i += 1usize
+    }
+    return i
+}
+
+@private(file)
+linkTail :: fn(text: str, from: usize) -> Option(LinkTail) {
+    bytes := text.asBytes()
+    n := bytes.len()
+    i := skipBreaks(text, from)
+    destination := Line.{ start = i, end = i }
+    if i < n && bytes[i] == b'<' {
+        i += 1usize
+        destination.start = i
+        while i < n && bytes[i] != b'>' && bytes[i] != b'<' && bytes[i] != b'\n' {
+            i += 1usize
+        }
+        if i == n || bytes[i] != b'>' {
+            return .none
+        }
+        destination.end = i
+        i += 1usize
+    } else {
+        depth := 0usize
+        while i < n && bytes[i] > b' ' {
+            b := bytes[i]
+            if b == b'\\' && i + 1usize < n {
+                i += 1usize
+            } else if b == b'(' {
+                depth += 1usize
+                if depth > MAX_DEPTH {
+                    return .none
+                }
+            } else if b == b')' {
+                if depth == 0usize {
+                    break
+                }
+                depth -= 1usize
+            }
+            i += 1usize
+        }
+        destination.end = i
+    }
+    after := skipBreaks(text, i)
+    title := Line.{ start = after, end = after }
+    if after > i && after < n && (bytes[after] == b'"' || bytes[after] == b'\'' || bytes[after] == b'(') {
+        close := if bytes[after] == b'(' { b')' } else { bytes[after] }
+        k := after + 1usize
+        while k < n && bytes[k] != close {
+            k += if bytes[k] == b'\\' { 2usize } else { 1usize }
+        }
+        if k >= n {
+            return .none
+        }
+        title = .{ start = after + 1usize, end = k }
+        after = skipBreaks(text, k + 1usize)
+    }
+    if after >= n || bytes[after] != b')' {
+        return .none
+    }
+    return .some(.{ destination = destination, title = title, end = after + 1usize })
+}
+
+/// Appends a destination or title with its escapes and character references decoded.
+@private(file)
+unescape :: fn(raw: str, out: inout String) {
+    bytes := raw.asBytes()
+    n := bytes.len()
+    kept := 0usize
+    i := 0usize
+    while i < n {
+        if bytes[i] == b'\\' && i + 1usize < n && bytes[i + 1usize] < 0x80u8 && bytes[i + 1usize] > b' '
+            && !bytes[i + 1usize].isAsciiAlphanumeric() {
+            out.pushStr(raw.slice(kept, i))
+            kept = i + 1usize
+            i += 2usize
+        } else if bytes[i] == b'&' && referenceEnd(raw, i) > i {
+            end := referenceEnd(raw, i)
+            out.pushStr(raw.slice(kept, i))
+            XmlText.{
+                raw = raw.slice(i, end),
+                kind = .html,
+                needsDecode = true,
+            }.decodeInto(inout out)
+            i = end
+            kept = end
+        } else {
+            i += 1usize
+        }
+    }
+    out.pushStr(raw.slice(kept, n))
+}
+
+// =================================================================================================
+// MARK: HTML
+// =================================================================================================
+
+/// Whether a link may point at `url`: a relative address, or one of the harmless schemes.
+isSafeUrl :: fn(url: str) -> bool {
+    bytes := url.asBytes()
+    for i in 0usize..bytes.len() {
+        b := bytes[i]
+        if b == b'/' || b == b'?' || b == b'#' {
+            return true
+        }
+        if b == b':' {
+            // a browser drops tabs and newlines from a scheme, so only these exact ones pass
+            scheme := url.slice(0usize, i)
+            return scheme.eqIgnoreAsciiCase("http") || scheme.eqIgnoreAsciiCase("https")
+                || scheme.eqIgnoreAsciiCase("mailto")
+        }
+    }
+    return true
+}
+
+@private(file)
+escape :: fn(s: str, out: inout String) {
+    bytes := s.asBytes()
+    kept := 0usize
+    for i in 0usize..bytes.len() {
+        b := bytes[i]
+        if b != b'&' && b != b'<' && b != b'>' && b != b'"' {
+            continue
+        }
+        out.pushStr(s.slice(kept, i))
+        out.pushStr(if b == b'&' { "&amp;" } else if b == b'<' { "&lt;" } else if b == b'>' { "&gt;" } else { "&quot;" })
+        kept = i + 1usize
+    }
+    out.pushStr(s.slice(kept, bytes.len()))
+}
+
+@private(file)
+writeChildren :: fn(node: in Node, out: inout String, tight: bool) {
+    for i in 0usize..node.children.len() {
+        writeNode(node.children[i], inout out, tight)
+    }
+}
+
+/// Writes `<tag>`, the children and `</tag>`.
+@private(file)
+writeTag :: fn(node: in Node, out: inout String, tag: str, newline: bool) {
+    out.pushChar('<')
+    out.pushStr(tag)
+    out.pushChar('>')
+    writeChildren(node, inout out, false)
+    out.pushStr("</")
+    out.pushStr(tag)
+    out.pushChar('>')
+    if newline {
+        out.pushChar('\n')
+    }
+}
+
+/// `tight` is set for the direct content of an item of a tight list.
+@private(file)
+writeNode :: fn(node: in Node, out: inout String, tight: bool) {
+    match node.kind {
+        .document => writeChildren(node, inout out, false),
+        .paragraph => {
+            if tight {
+                writeChildren(node, inout out, false)
+            } else {
+                writeTag(node, inout out, "p", true)
+            }
+        }
+        .heading(level) => {
+            tags: [6]str = ["h1", "h2", "h3", "h4", "h5", "h6"]
+            index := if level < 1u8 {
+                0usize
+            } else if level > 6u8 { 5usize } else { (level - 1u8).to(usize) }
+            writeTag(node, inout out, tags[index], true)
+        }
+        .codeBlock => {
+            out.pushStr("<pre><code")
+            info := node.info.view()
+            end := 0usize
+            while end < info.len() && !isBlankByte(info.asBytes()[end]) && info.asBytes()[end] != b',' {
+                end += 1usize
+            }
+            if end > 0usize {
+                out.pushStr(" class=\"language-")
+                escape(info.slice(0usize, end), inout out)
+                out.pushChar('"')
+            }
+            out.pushChar('>')
+            escape(node.text.view(), inout out)
+            out.pushStr("</code></pre>\n")
+        }
+        .quote => {
+            out.pushStr("<blockquote>\n")
+            writeChildren(node, inout out, false)
+            out.pushStr("</blockquote>\n")
+        }
+        .callout => {
+            // the parser lets only letters into the kind, but a built tree may hold anything
+            kind := node.info.view().toAsciiLowercase()
+            out.pushStr("<div class=\"callout callout-")
+            escape(kind.view(), inout out)
+            out.pushStr("\">\n<p class=\"callout-title\">")
+            if node.text.isEmpty() {
+                escape(node.info.view(), inout out)
+            } else {
+                escape(node.text.view(), inout out)
+            }
+            out.pushStr("</p>\n")
+            writeChildren(node, inout out, false)
+            out.pushStr("</div>\n")
+        }
+        .list(info) => {
+            if !info.ordered {
+                out.pushStr("<ul>\n")
+            } else if info.first == 1u32 {
+                out.pushStr("<ol>\n")
+            } else {
+                out.pushStr("<ol start=\"")
+                number := info.first.toString()
+                out.pushStr(number.view())
+                out.pushStr("\">\n")
+            }
+            for i in 0usize..node.children.len() {
+                writeItem(node.children[i], inout out, info.tight)
+            }
+            out.pushStr(if info.ordered { "</ol>\n" } else { "</ul>\n" })
+        }
+        .item => writeItem(node, inout out, false),
+        .table => {
+            out.pushStr("<table>\n")
+            for i in 0usize..node.children.len() {
+                if i == 0usize {
+                    out.pushStr("<thead>\n")
+                } else if i == 1usize {
+                    out.pushStr("<tbody>\n")
+                }
+                writeRow(node.children[i], inout out, if i == 0usize { "th" } else { "td" })
+                if i == 0usize {
+                    out.pushStr("</thead>\n")
+                }
+            }
+            if node.children.len() > 1usize {
+                out.pushStr("</tbody>\n")
+            }
+            out.pushStr("</table>\n")
+        }
+        .row => writeRow(node, inout out, "td"),
+        .cell(_) => writeTag(node, inout out, "td", true),
+        .rule => out.pushStr("<hr />\n"),
+        .text => escape(node.text.view(), inout out),
+        .code => {
+            out.pushStr("<code>")
+            escape(node.text.view(), inout out)
+            out.pushStr("</code>")
+        }
+        .emphasis => writeTag(node, inout out, "em", false),
+        .strong => writeTag(node, inout out, "strong", false),
+        .strikethrough => writeTag(node, inout out, "del", false),
+        .link => {
+            if isSafeUrl(node.info.view()) {
+                out.pushStr("<a href=\"")
+                escape(node.info.view(), inout out)
+                out.pushChar('"')
+                writeTitle(node, inout out)
+                out.pushChar('>')
+                writeChildren(node, inout out, false)
+                out.pushStr("</a>")
+            } else {
+                writeChildren(node, inout out, false)
+            }
+        }
+        .image => {
+            description := String.new()
+            writePlain(node, inout description)
+            if isSafeUrl(node.info.view()) {
+                out.pushStr("<img src=\"")
+                escape(node.info.view(), inout out)
+                out.pushStr("\" alt=\"")
+                escape(description.view(), inout out)
+                out.pushChar('"')
+                writeTitle(node, inout out)
+                out.pushStr(" />")
+            } else {
+                escape(description.view(), inout out)
+            }
+        }
+        .reference => writeChildren(node, inout out, false),
+        .softBreak => out.pushChar('\n'),
+        .hardBreak => out.pushStr("<br />\n"),
+        .html => out.pushStr(node.text.view()),
+    }
+}
+
+@private(file)
+writeTitle :: fn(node: in Node, out: inout String) {
+    if !node.text.isEmpty() {
+        out.pushStr(" title=\"")
+        escape(node.text.view(), inout out)
+        out.pushChar('"')
+    }
+}
+
+@private(file)
+writeItem :: fn(node: in Node, out: inout String, tight: bool) {
+    out.pushStr("<li>")
+    for i in 0usize..node.children.len() {
+        inline := tight && node.children[i].kind is .paragraph
+        // a block starts on its own line
+        if !inline && (i == 0usize || tight && node.children[i - 1usize].kind is .paragraph) {
+            out.pushChar('\n')
+        }
+        writeNode(node.children[i], inout out, tight)
+    }
+    out.pushStr("</li>\n")
+}
+
+@private(file)
+writeRow :: fn(node: in Node, out: inout String, tag: str) {
+    out.pushStr("<tr>\n")
+    for i in 0usize..node.children.len() {
+        align := match node.children[i].kind {
+            .cell(found) => found,
+            _ => Align.none,
+        }
+        out.pushChar('<')
+        out.pushStr(tag)
+        match align {
+            .none => {}
+            .left => out.pushStr(" align=\"left\""),
+            .center => out.pushStr(" align=\"center\""),
+            .right => out.pushStr(" align=\"right\""),
+        }
+        out.pushChar('>')
+        writeChildren(node.children[i], inout out, false)
+        out.pushStr("</")
+        out.pushStr(tag)
+        out.pushStr(">\n")
+    }
+    out.pushStr("</tr>\n")
+}
+
+@private(file)
+writePlain :: fn(node: in Node, out: inout String) {
+    match node.kind {
+        .text => out.pushStr(node.text.view()),
+        .code => out.pushStr(node.text.view()),
+        .codeBlock => out.pushStr(node.text.view().trimEnd()),
+        .softBreak => out.pushChar(' '),
+        .hardBreak => out.pushChar(' '),
+        _ => {
+            if node.kind is .callout {
+                out.pushStr(node.text.view())
+            }
+            for i in 0usize..node.children.len() {
+                block := match node.children[i].kind {
+                    .paragraph => true,
+                    .heading(_) => true,
+                    .codeBlock => true,
+                    .quote => true,
+                    .callout => true,
+                    .list(_) => true,
+                    .item => true,
+                    .table => true,
+                    .row => true,
+                    .cell(_) => true,
+                    _ => false,
+                }
+                if block && !out.isEmpty() && !out.view().endsWith(" ") {
+                    out.pushChar(' ')
+                }
+                writePlain(node.children[i], inout out)
+            }
+        }
+    }
+}
+
+// =================================================================================================
+// MARK: Tests
+// =================================================================================================
+
+@private(file)
+check :: fn(src: str, expected: str) {
+    got := toHtml(src)
+    if !(got.view() == expected) {
+        println(f"--- source:\n{src}\n--- expected:\n{expected}\n--- got:\n{got}\n---")
+        assert(false, "wrong HTML")
+    }
+}
+
+#[test]
+headings_paragraphs_and_breaks :: fn() {
+    check("# Title\n\n## Sub ##\n#no", "<h1>Title</h1>\n<h2>Sub</h2>\n<p>#no</p>\n")
+    check("one\ntwo  \nthree\\\nfour", "<p>one\ntwo<br />\nthree<br />\nfour</p>\n")
+    check("a\r\nb\r\n", "<p>a\nb</p>\n")
+    check("---\n* * *\n___", "<hr />\n<hr />\n<hr />\n")
+    check("", "")
+}
+
+#[test]
+emphasis :: fn() {
+    check(
+        "*a* _b_ **c** __d__ ~~e~~",
+        "<p><em>a</em> <em>b</em> <strong>c</strong> <strong>d</strong> <del>e</del></p>\n",
+    )
+    check("***both***", "<p><em><strong>both</strong></em></p>\n")
+    check("**a *b* c**", "<p><strong>a <em>b</em> c</strong></p>\n")
+    check("snake_case_name and 2 * 3 * 4", "<p>snake_case_name and 2 * 3 * 4</p>\n")
+    check("*open and ~one~", "<p>*open and ~one~</p>\n")
+    check("*foo**bar*", "<p><em>foo**bar</em></p>\n")
+}
+
+#[test]
+code :: fn() {
+    check("`a < b` and `` x`y ``", "<p><code>a &lt; b</code> and <code>x`y</code></p>\n")
+    check("`*not*` `open", "<p><code>*not*</code> `open</p>\n")
+    check(
+        "```dark,no_run\nx := 1 < 2\n\n# y\n```",
+        "<pre><code class=\"language-dark\">x := 1 &lt; 2\n\n# y\n</code></pre>\n",
+    )
+    check("~~~\n```\n~~~", "<pre><code>```\n</code></pre>\n")
+    check("```\nunclosed", "<pre><code>unclosed\n</code></pre>\n")
+}
+
+#[test]
+links_and_images :: fn() {
+    check("[a *b*](x/y.html \"T\")", "<p><a href=\"x/y.html\" title=\"T\">a <em>b</em></a></p>\n")
+    check("![logo](i.png)", "<p><img src=\"i.png\" alt=\"logo\" /></p>\n")
+    check(
+        "<https://a.dev> <me@a.dev>",
+        "<p><a href=\"https://a.dev\">https://a.dev</a> <a href=\"mailto:me@a.dev\">me@a.dev</a></p>\n",
+    )
+    check("[a](b(c)d) [e](<f g>) [h]", "<p><a href=\"b(c)d\">a</a> <a href=\"f g\">e</a> [h]</p>\n")
+    check("[a [b](c) d](e)", "<p>[a <a href=\"c\">b</a> d](e)</p>\n")
+    check("*a [b* c](d)", "<p>*a <a href=\"d\">b* c</a></p>\n")
+    check("[`Vec`] and [a list][`Vec`]", "<p><code>Vec</code> and a list</p>\n")
+}
+
+#[test]
+nothing_in_the_source_becomes_markup :: fn() {
+    check(
+        "<script>x</script> & \"q\"",
+        "<p>&lt;script&gt;x&lt;/script&gt; &amp; &quot;q&quot;</p>\n",
+    )
+    check("[a](javascript:alert(1)) [b](JaVaScRiPt&#58;x) [c](<java\tscript:x>)", "<p>a b c</p>\n")
+    check("![d](data:x) [e](\"onclick=1)", "<p>d <a href=\"&quot;onclick=1\">e</a></p>\n")
+    check("&amp; &copy; &#x41; &nothing; \\*x\\*", "<p>&amp; \u{A9} A &amp;nothing; *x*</p>\n")
+}
+
+#[test]
+quotes_and_callouts :: fn() {
+    check(
+        "> a\nb\n>\n> > c",
+        "<blockquote>\n<p>a\nb</p>\n<blockquote>\n<p>c</p>\n</blockquote>\n</blockquote>\n",
+    )
+    check("> a plain quote", "<blockquote>\n<p>a plain quote</p>\n</blockquote>\n")
+    check(
+        "> [!SAFETY]\n> Take care.",
+        "<div class=\"callout callout-safety\">\n<p class=\"callout-title\">SAFETY</p>\n<p>Take care.</p>\n</div>\n",
+    )
+}
+
+#[test]
+lists :: fn() {
+    check(
+        "- a\n- b\n  - c\n- d",
+        "<ul>\n<li>a</li>\n<li>b\n<ul>\n<li>c</li>\n</ul>\n</li>\n<li>d</li>\n</ul>\n",
+    )
+    check("3. a\n4. b\nlazy", "<ol start=\"3\">\n<li>a</li>\n<li>b\nlazy</li>\n</ol>\n")
+    check("- a\n\n- b", "<ul>\n<li>\n<p>a</p>\n</li>\n<li>\n<p>b</p>\n</li>\n</ul>\n")
+    check("- a\n+ b", "<ul>\n<li>a</li>\n</ul>\n<ul>\n<li>b</li>\n</ul>\n")
+    check(
+        "1) x\n\n   ```\n   y\n   ```\nz",
+        "<ol>\n<li>\n<p>x</p>\n<pre><code>y\n</code></pre>\n</li>\n</ol>\n<p>z</p>\n",
+    )
+    check("in\n1984. a year", "<p>in\n1984. a year</p>\n")
+}
+
+#[test]
+tables :: fn() {
+    check(
+        "| a | b |\n|:--|--:|\n| `x\\|y` | 1 |\n| only |\n\nafter",
+        "<table>\n<thead>\n<tr>\n<th align=\"left\">a</th>\n<th align=\"right\">b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td align=\"left\"><code>x|y</code></td>\n<td align=\"right\">1</td>\n</tr>\n<tr>\n<td align=\"left\">only</td>\n<td align=\"right\"></td>\n</tr>\n</tbody>\n</table>\n<p>after</p>\n",
+    )
+    check("| a | b |\n|---|", "<p>| a | b |\n|---|</p>\n")
+}
+
+#[test]
+nodes_keep_their_place_in_the_source :: fn() {
+    src := "# Hi\n\n> say *it*\n> [now](x)"
+    tree := Node.parse(src)
+    assert(src.slice(tree.children[0usize].start, tree.children[0usize].end) == "# Hi")
+    for i in 0usize..tree.children[1usize].children[0usize].children.len() {
+        start := tree.children[1usize].children[0usize].children[i].start
+        end := tree.children[1usize].children[0usize].children[i].end
+        text := src.slice(start, end)
+        match tree.children[1usize].children[0usize].children[i].kind {
+            .emphasis => assert(text == "*it*", "emphasis"),
+            .link => assert(text == "[now](x)", "link"),
+            _ => {}
+        }
+    }
+    assert(tree.plainText().view() == "Hi say it now")
+}
+
+#[test]
+a_reference_can_be_resolved :: fn() {
+    tree := Node.parse("see [`Vec`]")
+    last := tree.children[0usize].children.len() - 1usize
+    assert(tree.children[0usize].children[last].info.view() == "Vec")
+    tree.children[0usize].children[last].kind = .link
+    tree.children[0usize].children[last].info.clear()
+    tree.children[0usize].children[last].info.pushStr("vec.html")
+    assert(tree.toHtml().view() == "<p>see <a href=\"vec.html\"><code>Vec</code></a></p>\n")
+}
+
+/// Whatever the input, parsing ends and the tree is within its limits.
+#[test]
+any_input_is_read :: fn() {
+    sample := "# h\n> [!N] t\n- a\n\n  1. ~~b~~ `c` [d](e \"f\") ![g](<h>) <i:j> &lt;\n| k |\n|---|\n```\n\u{E9}**_\\"
+    bytes := sample.asBytes()
+    swaps := "*[`>|-\n\\"
+    for at in 0usize..bytes.len() {
+        for w in 0usize..swaps.len() {
+            damaged := Vec(u8).new()
+            damaged.extendFromSlice(bytes)
+            damaged[at] = swaps.asBytes()[w]
+            if str.fromUtf8(damaged.asSlice()) is .ok(text) {
+                assert(toHtml(text).len() > 0usize, "damaged")
+            }
+        }
+    }
+    // deep nesting stays within MAX_DEPTH
+    deep := String.new()
+    for k in 0usize..200usize {
+        deep.pushStr("> - *a [")
+    }
+    for k in 0usize..200usize {
+        deep.pushStr("](b) b* ")
+    }
+    assert(toHtml(deep.view()).len() > 0usize)
+}
