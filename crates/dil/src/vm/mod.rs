@@ -3211,11 +3211,21 @@ impl Vm {
         {
             let entry = self.entry_of(*id);
             if entry == *stub || entry <= IN_VM {
-                self.note_args(*id, &args);
-                self.note_interpreted(&callee, unit, *op, code);
                 if acts.len() >= max {
                     return Err(format!("calls nested deeper than {max}"));
                 }
+                if self.inner.bytecode.load(std::sync::atomic::Ordering::Relaxed)
+                    && let Some(bc) = self.bc_for(&callable)
+                    && let Some(result) = self.run_bc(&bc, &args)
+                {
+                    let value = result?;
+                    return acts
+                        .last_mut()
+                        .expect("a caller")
+                        .finish_call(regs, Some(value));
+                }
+                self.note_args(*id, &args);
+                self.note_interpreted(&callee, unit, *op, code);
                 let built = self.function_code(unit, *op, code)?;
                 acts.push(Activation::new(callee, unit.clone(), *op, built, regs));
                 let act = acts.last().expect("just pushed");

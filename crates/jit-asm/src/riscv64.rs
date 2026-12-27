@@ -219,20 +219,26 @@ impl RiscV64Backend {
 
     /// Sets RVV vector configuration (`vsetivli x0, vl, sew, m1, ta, ma`) for `kind`.
     fn vsetivli(&mut self, kind: SimdKind) {
-        let (vl, sew_bits) = match kind {
+        let (vl, sew_bits) = match kind.chunk128() {
+            SimdKind::I8x16 => (16u32, 0b000u32),                // e8, m1
+            SimdKind::I16x8 => (8u32, 0b001u32),                 // e16, m1
             SimdKind::I32x4 | SimdKind::F32x4 => (4u32, 0b010u32), // e32, m1
             SimdKind::I64x2 | SimdKind::F64x2 => (2u32, 0b011u32), // e64, m1
+            _ => unreachable!(),
         };
         let vtypei = (1 << 7) | (1 << 6) | (sew_bits << 3); // ta=1, ma=1, lmul=m1
         // vsetivli rd=x0, uimm=vl, zimm=vtypei: opcode=0x57, funct3=7, bits[31:30]=11
         self.emit((0b11 << 30) | ((vtypei & 0x3FF) << 20) | ((vl & 0x1F) << 15) | (7 << 12) | 0x57);
     }
 
-    /// Loads 128-bit vector from `(slot, slot + 1)` into RVV register `vd` (clobbers `t3`, `sp`-scratch if pinned).
+    /// Loads 128-bit vector chunk from `(slot, slot + 1)` into RVV register `vd` (clobbers `t3`).
     fn ldr_vreg_slot(&mut self, vd: u32, slot: u16, kind: SimdKind) {
-        let width_f3 = match kind {
+        let width_f3 = match kind.chunk128() {
+            SimdKind::I8x16 => 0u32,                 // vle8.v
+            SimdKind::I16x8 => 5u32,                 // vle16.v
             SimdKind::I32x4 | SimdKind::F32x4 => 6u32, // vle32.v
             SimdKind::I64x2 | SimdKind::F64x2 => 7u32, // vle64.v
+            _ => unreachable!(),
         };
         if self.reg_of(slot).is_some() || self.reg_of(slot + 1).is_some() {
             let r0 = self.read_slot(slot, T0);
@@ -253,9 +259,12 @@ impl RiscV64Backend {
 
     /// Stores RVV register `vs` into `(slot, slot + 1)`.
     fn str_vreg_slot(&mut self, vs: u32, slot: u16, kind: SimdKind) {
-        let width_f3 = match kind {
+        let width_f3 = match kind.chunk128() {
+            SimdKind::I8x16 => 0u32,                 // vse8.v
+            SimdKind::I16x8 => 5u32,                 // vse16.v
             SimdKind::I32x4 | SimdKind::F32x4 => 6u32, // vse32.v
             SimdKind::I64x2 | SimdKind::F64x2 => 7u32, // vse64.v
+            _ => unreachable!(),
         };
         let off = (slot as i64) * 8;
         if off < 2048 {
@@ -754,6 +763,51 @@ impl MacroAsm for RiscV64Backend {
         self.write_slot(dst, rd);
     }
 
+    fn shl64(&mut self, dst: u16, a: u16, b: u16) {
+        let ra = self.read_slot(a, T0);
+        let rb = self.read_slot(b, T1);
+        let rd = self.dst_reg(dst, T0);
+        self.r_type(0x00, rb, ra, 1, rd, 0x33); // sll rd, ra, rb
+        self.write_slot(dst, rd);
+    }
+
+    fn lshr64(&mut self, dst: u16, a: u16, b: u16) {
+        let ra = self.read_slot(a, T0);
+        let rb = self.read_slot(b, T1);
+        let rd = self.dst_reg(dst, T0);
+        self.r_type(0x00, rb, ra, 5, rd, 0x33); // srl rd, ra, rb
+        self.write_slot(dst, rd);
+    }
+
+    fn ashr64(&mut self, dst: u16, a: u16, b: u16) {
+        let ra = self.read_slot(a, T0);
+        let rb = self.read_slot(b, T1);
+        let rd = self.dst_reg(dst, T0);
+        self.r_type(0x20, rb, ra, 5, rd, 0x33); // sra rd, ra, rb
+        self.write_slot(dst, rd);
+    }
+
+    fn smulh64(&mut self, dst: u16, a: u16, b: u16) {
+        let ra = self.read_slot(a, T0);
+        let rb = self.read_slot(b, T1);
+        let rd = self.dst_reg(dst, T0);
+        self.r_type(0x01, rb, ra, 1, rd, 0x33); // mulh rd, ra, rb
+        self.write_slot(dst, rd);
+    }
+
+    fn umulh64(&mut self, dst: u16, a: u16, b: u16) {
+        let ra = self.read_slot(a, T0);
+        let rb = self.read_slot(b, T1);
+        let rd = self.dst_reg(dst, T0);
+        self.r_type(0x01, rb, ra, 3, rd, 0x33); // mulhu rd, ra, rb
+        self.write_slot(dst, rd);
+    }
+
+    fn bail_if_zero(&mut self, cond: u16) {
+        let rc = self.read_slot(cond, T0);
+        self.b_cond_bail(Cond::Eq, rc, ZERO);
+    }
+
     fn f32_bits_to_f64(&mut self, dst: u16, src: u16) {
         let rs = self.read_slot(src, T0);
         self.r_type(0x78, 0, rs, 0, 10, 0x53); // fmv.w.x fa0, rs
@@ -930,82 +984,242 @@ impl MacroAsm for RiscV64Backend {
         self.sd(v1, T0, 0);
     }
 
-    fn simd_load128(&mut self, dst: u16, addr: u16) {
+    fn simd_load(&mut self, kind: SimdKind, dst: u16, addr: u16) {
         self.vsetivli(SimdKind::I64x2);
         let ra = self.read_slot(addr, T0);
-        self.emit((1 << 25) | (ra << 15) | (7 << 12) | (1 << 7) | 0x07); // vle64.v v1, (ra)
-        self.str_vreg_slot(1, dst, SimdKind::I64x2);
+        self.mv(T0, ra);
+        for c in 0..kind.chunks128() {
+            if c > 0 {
+                self.addi(T0, T0, 16);
+            }
+            self.emit((1 << 25) | (T0 << 15) | (7 << 12) | (1 << 7) | 0x07); // vle64.v v1, (t0)
+            self.str_vreg_slot(1, dst + (c * 2) as u16, SimdKind::I64x2);
+        }
     }
 
-    fn simd_store128(&mut self, val: u16, addr: u16) {
+    fn simd_store(&mut self, kind: SimdKind, val: u16, addr: u16) {
         self.vsetivli(SimdKind::I64x2);
-        self.ldr_vreg_slot(1, val, SimdKind::I64x2);
         let ra = self.read_slot(addr, T0);
-        self.emit((1 << 25) | (ra << 15) | (7 << 12) | (1 << 7) | 0x27); // vse64.v v1, (ra)
+        self.mv(T0, ra);
+        for c in 0..kind.chunks128() {
+            if c > 0 {
+                self.addi(T0, T0, 16);
+            }
+            self.ldr_vreg_slot(1, val + (c * 2) as u16, SimdKind::I64x2);
+            self.emit((1 << 25) | (T0 << 15) | (7 << 12) | (1 << 7) | 0x27); // vse64.v v1, (t0)
+        }
     }
 
     fn simd_splat(&mut self, kind: SimdKind, dst: u16, scalar: u16) {
-        self.vsetivli(kind);
+        let ckind = kind.chunk128();
+        self.vsetivli(ckind);
         let rs = self.read_slot(scalar, T0);
-        // vmv.v.x v1, rs: funct6=0b010111, funct3=4 (OPIVX), vs2=0
-        self.rv_vop(0b010111, 0, rs, 4, 1);
-        self.str_vreg_slot(1, dst, kind);
+        self.rv_vop(0b010111, 0, rs, 4, 1); // vmv.v.x v1, rs
+        for c in 0..kind.chunks128() {
+            self.str_vreg_slot(1, dst + (c * 2) as u16, ckind);
+        }
     }
 
     fn simd_binop(&mut self, kind: SimdKind, op: SimdBinOp, dst: u16, a: u16, b: u16) -> Option<()> {
-        let (f6, f3) = match (kind, op) {
-            (_, SimdBinOp::And) => (0b001001, 0), // vand.vv (OPIVV)
-            (_, SimdBinOp::Or) => (0b001010, 0),  // vor.vv
-            (_, SimdBinOp::Xor) => (0b001011, 0), // vxor.vv
-            (SimdKind::I32x4 | SimdKind::I64x2, SimdBinOp::Add) => (0b000000, 0), // vadd.vv
-            (SimdKind::I32x4 | SimdKind::I64x2, SimdBinOp::Sub) => (0b000010, 0), // vsub.vv
-            (SimdKind::I32x4 | SimdKind::I64x2, SimdBinOp::Mul) => (0b100101, 2), // vmul.vv (OPMVV)
-            (SimdKind::F32x4 | SimdKind::F64x2, SimdBinOp::Add) => (0b000000, 1), // vfadd.vv (OPFVV)
-            (SimdKind::F32x4 | SimdKind::F64x2, SimdBinOp::Sub) => (0b000010, 1), // vfsub.vv
-            (SimdKind::F32x4 | SimdKind::F64x2, SimdBinOp::Mul) => (0b100100, 1), // vfmul.vv
-            (SimdKind::F32x4 | SimdKind::F64x2, SimdBinOp::Div) => (0b100000, 1), // vfdiv.vv
+        let ckind = kind.chunk128();
+        let (f6, f3) = match (ckind.is_float(), op) {
+            (_, SimdBinOp::And) => (0b001001, 0),    // vand.vv
+            (_, SimdBinOp::Or) => (0b001010, 0),     // vor.vv
+            (_, SimdBinOp::Xor) => (0b001011, 0),    // vxor.vv
+            (false, SimdBinOp::Add) => (0b000000, 0), // vadd.vv
+            (false, SimdBinOp::Sub) => (0b000010, 0), // vsub.vv
+            (false, SimdBinOp::Mul) => (0b100101, 2), // vmul.vv
+            (false, SimdBinOp::Shl) => (0b100101, 0), // vsll.vv
+            (false, SimdBinOp::LShr) => (0b101000, 0), // vsrl.vv
+            (false, SimdBinOp::AShr) => (0b101001, 0), // vsra.vv
+            (true, SimdBinOp::Add) => (0b000000, 1),  // vfadd.vv
+            (true, SimdBinOp::Sub) => (0b000010, 1),  // vfsub.vv
+            (true, SimdBinOp::Mul) => (0b100100, 1),  // vfmul.vv
+            (true, SimdBinOp::Div) => (0b100000, 1),  // vfdiv.vv
             _ => return None,
         };
-        self.vsetivli(kind);
-        self.ldr_vreg_slot(1, a, kind);
-        self.ldr_vreg_slot(2, b, kind);
-        self.rv_vop(f6, 1, 2, f3, 1);
-        self.str_vreg_slot(1, dst, kind);
+        self.vsetivli(ckind);
+        for c in 0..kind.chunks128() {
+            let off = (c * 2) as u16;
+            self.ldr_vreg_slot(1, a + off, ckind);
+            self.ldr_vreg_slot(2, b + off, ckind);
+            self.rv_vop(f6, 1, 2, f3, 1);
+            self.str_vreg_slot(1, dst + off, ckind);
+        }
         Some(())
     }
 
     fn simd_fma(&mut self, kind: SimdKind, dst: u16, a: u16, b: u16, c: u16) -> Option<()> {
-        if !matches!(kind, SimdKind::F32x4 | SimdKind::F64x2) {
+        if !kind.is_float() {
             return None;
         }
-        self.vsetivli(kind);
-        self.ldr_vreg_slot(1, c, kind);
-        self.ldr_vreg_slot(2, a, kind);
-        self.ldr_vreg_slot(3, b, kind);
-        // vfmacc.vv v1, v2, v3 (v1 += v2 * v3): funct6=0b101100, funct3=1 (OPFVV)
-        self.rv_vop(0b101100, 3, 2, 1, 1);
-        self.str_vreg_slot(1, dst, kind);
+        let ckind = kind.chunk128();
+        self.vsetivli(ckind);
+        for ch in 0..kind.chunks128() {
+            let off = (ch * 2) as u16;
+            self.ldr_vreg_slot(1, c + off, ckind);
+            self.ldr_vreg_slot(2, a + off, ckind);
+            self.ldr_vreg_slot(3, b + off, ckind);
+            self.rv_vop(0b101100, 3, 2, 1, 1); // vfmacc.vv v1, v2, v3
+            self.str_vreg_slot(1, dst + off, ckind);
+        }
         Some(())
     }
 
     fn simd_reduce_add(&mut self, kind: SimdKind, dst: u16, src: u16) -> Option<()> {
-        self.vsetivli(kind);
-        self.ldr_vreg_slot(1, src, kind);
-        // v2 = 0 (scalar zero identity element)
-        self.rv_vop(0b010111, 0, ZERO, 4, 2);
-        match kind {
-            SimdKind::I32x4 | SimdKind::I64x2 => {
-                // vredsum.vs v3, v1, v2: funct6=0b000000, funct3=2 (OPMVV)
-                self.rv_vop(0b000000, 1, 2, 2, 3);
-            }
-            SimdKind::F32x4 | SimdKind::F64x2 => {
-                // vfredusum.vs v3, v1, v2: funct6=0b000001, funct3=1 (OPFVV)
-                self.rv_vop(0b000001, 1, 2, 1, 3);
+        let ckind = kind.chunk128();
+        self.vsetivli(ckind);
+        self.ldr_vreg_slot(1, src, ckind);
+        for ch in 1..kind.chunks128() {
+            self.ldr_vreg_slot(2, src + (ch * 2) as u16, ckind);
+            if ckind.is_float() {
+                self.rv_vop(0b000000, 1, 2, 1, 1); // vfadd.vv
+            } else {
+                self.rv_vop(0b000000, 1, 2, 0, 1); // vadd.vv
             }
         }
-        // vmv.x.s t0, v3: funct6=0b010000, vs2=3, vs1=0, funct3=2 (OPMVV), rd=t0
-        self.rv_vop(0b010000, 3, 0, 2, T0);
+        self.rv_vop(0b010111, 0, ZERO, 4, 2); // v2 = 0
+        if ckind.is_float() {
+            self.rv_vop(0b000001, 1, 2, 1, 3); // vfredusum.vs v3, v1, v2
+        } else {
+            self.rv_vop(0b000000, 1, 2, 2, 3); // vredsum.vs v3, v1, v2
+        }
+        self.rv_vop(0b010000, 3, 0, 2, T0); // vmv.x.s t0, v3
         self.write_slot(dst, T0);
+        Some(())
+    }
+
+    fn simd_extract_const(&mut self, kind: SimdKind, dst: u16, src: u16, lane: u16) {
+        let off = (src as i64) * 8 + (lane as usize * kind.elem_bytes()) as i64;
+        self.li(T1, off);
+        self.r_type(0, T1, S0, 0, T1, 0x33);
+        match kind.elem_bytes() {
+            1 => self.i_type(0, T1, 4, T0, 0x03), // lbu
+            2 => self.i_type(0, T1, 5, T0, 0x03), // lhu
+            4 => self.i_type(0, T1, 6, T0, 0x03), // lwu
+            _ => self.ld(T0, T1, 0),
+        }
+        self.write_slot(dst, T0);
+    }
+
+    fn simd_insert_const(&mut self, kind: SimdKind, dst: u16, src: u16, val: u16, lane: u16) {
+        if dst != src {
+            for w in 0..kind.words() as u16 {
+                self.copy1(dst + w, src + w);
+            }
+        }
+        let off = (dst as i64) * 8 + (lane as usize * kind.elem_bytes()) as i64;
+        self.li(T1, off);
+        self.r_type(0, T1, S0, 0, T1, 0x33);
+        let rv = self.read_slot(val, T0);
+        match kind.elem_bytes() {
+            1 => self.s_type(0, rv, T1, 0, 0x23), // sb
+            2 => self.s_type(0, rv, T1, 1, 0x23), // sh
+            4 => self.s_type(0, rv, T1, 2, 0x23), // sw
+            _ => self.sd(rv, T1, 0),
+        }
+    }
+
+    fn simd_extract_dyn(&mut self, kind: SimdKind, dst: u16, src: u16, idx: u16) {
+        let ri = self.read_slot(idx, T0);
+        self.li(T1, kind.lanes() as i64);
+        self.b_cond_bail(Cond::Uge, ri, T1);
+        let shift = kind.elem_bytes().trailing_zeros() as i32;
+        if shift > 0 {
+            self.i_type(shift, ri, 1, T1, 0x13); // slli t1, ri, shift
+        } else {
+            self.mv(T1, ri);
+        }
+        self.li(T2, (src as i64) * 8);
+        self.r_type(0, T2, S0, 0, T2, 0x33);
+        self.r_type(0, T1, T2, 0, T1, 0x33);
+        match kind.elem_bytes() {
+            1 => self.i_type(0, T1, 4, T0, 0x03),
+            2 => self.i_type(0, T1, 5, T0, 0x03),
+            4 => self.i_type(0, T1, 6, T0, 0x03),
+            _ => self.ld(T0, T1, 0),
+        }
+        self.write_slot(dst, T0);
+    }
+
+    fn simd_insert_dyn(&mut self, kind: SimdKind, dst: u16, src: u16, val: u16, idx: u16) {
+        if dst != src {
+            for w in 0..kind.words() as u16 {
+                self.copy1(dst + w, src + w);
+            }
+        }
+        let ri = self.read_slot(idx, T0);
+        self.li(T1, kind.lanes() as i64);
+        self.b_cond_bail(Cond::Uge, ri, T1);
+        let shift = kind.elem_bytes().trailing_zeros() as i32;
+        if shift > 0 {
+            self.i_type(shift, ri, 1, T1, 0x13);
+        } else {
+            self.mv(T1, ri);
+        }
+        self.li(T2, (dst as i64) * 8);
+        self.r_type(0, T2, S0, 0, T2, 0x33);
+        self.r_type(0, T1, T2, 0, T1, 0x33);
+        let rv = self.read_slot(val, T0);
+        match kind.elem_bytes() {
+            1 => self.s_type(0, rv, T1, 0, 0x23),
+            2 => self.s_type(0, rv, T1, 1, 0x23),
+            4 => self.s_type(0, rv, T1, 2, 0x23),
+            _ => self.sd(rv, T1, 0),
+        }
+    }
+
+    fn simd_shuffle(
+        &mut self,
+        dst_kind: SimdKind,
+        src_kind: SimdKind,
+        dst: u16,
+        a: u16,
+        b: u16,
+        mask: &[u32],
+    ) -> Option<()> {
+        if dst_kind.elem_bytes() != src_kind.elem_bytes() || mask.len() != dst_kind.lanes() {
+            return None;
+        }
+        let src_lanes = src_kind.lanes() as u32;
+        let eb = dst_kind.elem_bytes();
+        self.addi(SP, SP, -64);
+        for (out_i, &m) in mask.iter().enumerate() {
+            let (base_slot, in_lane) = if m < src_lanes {
+                (a, m as usize)
+            } else if m < 2 * src_lanes {
+                (b, (m - src_lanes) as usize)
+            } else {
+                return None;
+            };
+            let src_off = (base_slot as i64) * 8 + (in_lane * eb) as i64;
+            let dst_off = (out_i * eb) as i32;
+            self.li(T1, src_off);
+            self.r_type(0, T1, S0, 0, T1, 0x33);
+            match eb {
+                1 => {
+                    self.i_type(0, T1, 4, T0, 0x03);
+                    self.s_type(dst_off, T0, SP, 0, 0x23);
+                }
+                2 => {
+                    self.i_type(0, T1, 5, T0, 0x03);
+                    self.s_type(dst_off, T0, SP, 1, 0x23);
+                }
+                4 => {
+                    self.i_type(0, T1, 6, T0, 0x03);
+                    self.s_type(dst_off, T0, SP, 2, 0x23);
+                }
+                _ => {
+                    self.ld(T0, T1, 0);
+                    self.sd(T0, SP, dst_off);
+                }
+            }
+        }
+        for w in 0..dst_kind.words() as u16 {
+            self.ld(T0, SP, (w as i32) * 8);
+            self.write_slot(dst + w, T0);
+        }
+        self.addi(SP, SP, 64);
         Some(())
     }
 

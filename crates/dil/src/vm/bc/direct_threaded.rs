@@ -66,6 +66,10 @@ struct DirectCtx {
     bbase: usize,
     frames: FrameStack,
     result: Option<Result<Value, String>>,
+    next_ip: *const DirectOp,
+    next_r: *mut i64,
+    next_ops: *const DirectOp,
+    next_bc: *const Bc,
 }
 
 #[inline(always)]
@@ -1027,6 +1031,29 @@ fn exec_call_slow(
     bc: *const Bc,
     ctx: *mut DirectCtx,
     call_idx: u32,
+) -> bool {
+    let Some((nip, nr, nops, nbc)) = exec_call_slow_inner(ip, r, ops, bc, ctx, call_idx) else {
+        return false;
+    };
+    unsafe {
+        let c = &mut *ctx;
+        c.next_ip = nip;
+        c.next_r = nr;
+        c.next_ops = nops;
+        c.next_bc = nbc;
+    }
+    true
+}
+
+#[cold]
+#[inline(never)]
+fn exec_call_slow_inner(
+    ip: *const DirectOp,
+    r: *mut i64,
+    ops: *const DirectOp,
+    bc: *const Bc,
+    ctx: *mut DirectCtx,
+    call_idx: u32,
 ) -> Option<(*const DirectOp, *mut i64, *const DirectOp, *const Bc)> {
     let next = unsafe {
         let c = &mut *ctx;
@@ -1187,11 +1214,11 @@ fn exec_call_slow(
                                 count,
                             );
                         }
-                        Ty::Simd128(_) => {
+                        Ty::Simd(k) => {
                             std::ptr::copy_nonoverlapping(
                                 caller_r.add(hi as usize),
                                 callee_r.add(p.hi as usize),
-                                2,
+                                k.words(),
                             );
                         }
                         _ => {
@@ -1262,9 +1289,71 @@ fn exec_call_slow(
     Some(next)
 }
 
-fn d_call(ip: *const DirectOp, r: *mut i64, ops: *const DirectOp, bc: *const Bc, ctx: *mut DirectCtx) {
-    let op = unsafe { *ip };
-    let call_idx = ab_u32(&op);
+#[inline(never)]
+unsafe fn exec_fast_host_call(
+    r: *mut i64,
+    bc_ref: &Bc,
+    call: super::CallData,
+    fast: crate::vm::FastHostFn,
+) -> bool {
+    unsafe {
+        let args_slice = bc_ref.call_args.get_unchecked(
+            call.args_start as usize..call.args_start as usize + call.args_len as usize,
+        );
+        let n = args_slice.len();
+        if n == fast.arity()
+            && call.ret_hi == NONE16
+            && args_slice.iter().all(|&(_, hi)| hi == NONE16)
+        {
+            let mut raw = [0i64; 5];
+            for (k, &(lo, _)) in args_slice.iter().enumerate() {
+                raw[k] = *r.add(lo as usize);
+            }
+            let mut bail = 0u8;
+            if let Some(val) = fast.call_raw(&raw[..n], &mut bail)
+                && bail == 0
+            {
+                if call.ret_lo != NONE16 {
+                    *r.add(call.ret_lo as usize) = val;
+                }
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[inline(never)]
+fn push_fast_frame(
+    frames: &mut FrameStack,
+    callee: *const Bc,
+    new_base: usize,
+    bbase: usize,
+    ret_lo: u16,
+    ret_hi: u16,
+) {
+    frames.push(Frame {
+        bc: callee,
+        pc: 0,
+        base: new_base,
+        bbase,
+        ret_lo,
+        ret_hi,
+        back: None,
+        hot: false,
+        _allocas: None,
+    });
+}
+
+#[inline(never)]
+fn exec_call(
+    ip: *const DirectOp,
+    r: *mut i64,
+    ops: *const DirectOp,
+    bc: *const Bc,
+    ctx: *mut DirectCtx,
+    call_idx: u32,
+) -> bool {
     unsafe {
         let c = &mut *ctx;
         let bc_ref = &*bc;
@@ -1272,37 +1361,25 @@ fn d_call(ip: *const DirectOp, r: *mut i64, ops: *const DirectOp, bc: *const Bc,
         let s = bc_ref.sites.get_unchecked(call.site as usize);
         if matches!(&*s.callable, Callable::Host(_)) {
             if exec_host_call(ip, r, ops, bc, ctx, call_idx) {
-                return dispatch(ip.add(1), r, ops, bc, ctx);
+                let c = &mut *ctx;
+                c.next_ip = ip.add(1);
+                c.next_r = r;
+                c.next_ops = ops;
+                c.next_bc = bc;
+                return true;
             }
-            return;
+            return false;
         }
         if let Callable::FastHost { fast, .. } = &*s.callable {
-            let args_slice = bc_ref.call_args.get_unchecked(
-                call.args_start as usize..call.args_start as usize + call.args_len as usize,
-            );
-            let n = args_slice.len();
-            if n == fast.arity()
-                && call.ret_hi == NONE16
-                && args_slice.iter().all(|&(_, hi)| hi == NONE16)
-            {
-                let mut raw = [0i64; 5];
-                for (k, &(lo, _)) in args_slice.iter().enumerate() {
-                    raw[k] = *r.add(lo as usize);
-                }
-                let mut bail = 0u8;
-                if let Some(val) = fast.call_raw(&raw[..n], &mut bail)
-                    && bail == 0
-                {
-                    if call.ret_lo != NONE16 {
-                        *r.add(call.ret_lo as usize) = val;
-                    }
-                    return dispatch(ip.add(1), r, ops, bc, ctx);
-                }
+            if exec_fast_host_call(r, bc_ref, call, *fast) {
+                let c = &mut *ctx;
+                c.next_ip = ip.add(1);
+                c.next_r = r;
+                c.next_ops = ops;
+                c.next_bc = bc;
+                return true;
             }
-            if let Some((nip, nr, nops, nbc)) = exec_call_slow(ip, r, ops, bc, ctx, call_idx) {
-                return dispatch(nip, nr, nops, nbc, ctx);
-            }
-            return;
+            return exec_call_slow(ip, r, ops, bc, ctx, call_idx);
         }
         if c.call_hook.is_none() && !c.profiling && bc_ref.nboxed == 0 && c.frames.len() < c.max {
             if let Callable::Ir { id, stub, .. } = &*s.callable {
@@ -1330,34 +1407,42 @@ fn d_call(ip: *const DirectOp, r: *mut i64, ops: *const DirectOp, bc: *const Bc,
                                 *callee_r.add(p.lo as usize) = *r.add(lo as usize);
                             }
                             c.frames.last_mut().expect("running").pc = pc_of(ip, ops) + 1;
-                            c.frames.push(Frame {
-                                bc: callee,
-                                pc: 0,
-                                base: new_base,
-                                bbase: c.bbase,
-                                ret_lo: call.ret_lo,
-                                ret_hi: call.ret_hi,
-                                back: None,
-                                hot: false,
-                                _allocas: None,
-                            });
+                            push_fast_frame(
+                                &mut c.frames,
+                                callee,
+                                new_base,
+                                c.bbase,
+                                call.ret_lo,
+                                call.ret_hi,
+                            );
                             c.base = new_base;
                             let callee_ops = stream.ops.as_ptr();
-                            return dispatch(callee_ops, callee_r, callee_ops, callee, ctx);
+                            c.next_ip = callee_ops;
+                            c.next_r = callee_r;
+                            c.next_ops = callee_ops;
+                            c.next_bc = callee;
+                            return true;
                         }
                     }
                 }
             }
         }
     }
-    if let Some((nip, nr, nops, nbc)) = exec_call_slow(ip, r, ops, bc, ctx, call_idx) {
-        dispatch(nip, nr, nops, nbc, ctx);
+    exec_call_slow(ip, r, ops, bc, ctx, call_idx)
+}
+
+fn d_call(ip: *const DirectOp, r: *mut i64, ops: *const DirectOp, bc: *const Bc, ctx: *mut DirectCtx) {
+    let op = unsafe { *ip };
+    if !exec_call(ip, r, ops, bc, ctx, ab_u32(&op)) {
+        return;
     }
+    let c = unsafe { &*ctx };
+    dispatch(c.next_ip, c.next_r, c.next_ops, c.next_bc, ctx)
 }
 
 #[cold]
 #[inline(never)]
-fn exec_ret_slow(r: *mut i64, bc: *const Bc, ctx: *mut DirectCtx, src: u16, hi: u16) {
+fn exec_ret_slow(r: *mut i64, bc: *const Bc, ctx: *mut DirectCtx, src: u16, hi: u16) -> bool {
     let next = unsafe {
         let c = &mut *ctx;
         let done = &*bc;
@@ -1367,7 +1452,7 @@ fn exec_ret_slow(r: *mut i64, bc: *const Bc, ctx: *mut DirectCtx, src: u16, hi: 
                 None => Value::Int(0),
             };
             c.result = Some(Ok(v));
-            return;
+            return false;
         }
         let done_bbase = c.bbase;
         let finished = c.frames.pop().expect("running");
@@ -1395,11 +1480,11 @@ fn exec_ret_slow(r: *mut i64, bc: *const Bc, ctx: *mut DirectCtx, src: u16, hi: 
                             count,
                         );
                     }
-                    Some(Ty::Simd128(_)) => {
+                    Some(Ty::Simd(k)) => {
                         std::ptr::copy_nonoverlapping(
                             r.add(hi as usize),
                             caller_r.add(finished.ret_hi as usize),
-                            2,
+                            k.words(),
                         );
                     }
                     Some(_) => {
@@ -1418,7 +1503,14 @@ fn exec_ret_slow(r: *mut i64, bc: *const Bc, ctx: *mut DirectCtx, src: u16, hi: 
         drop(finished);
         (caller_ip, caller_r, caller_ops, caller_bc)
     };
-    dispatch(next.0, next.1, next.2, next.3, ctx)
+    unsafe {
+        let c = &mut *ctx;
+        c.next_ip = next.0;
+        c.next_r = next.1;
+        c.next_ops = next.2;
+        c.next_bc = next.3;
+    }
+    true
 }
 
 fn d_ret(ip: *const DirectOp, r: *mut i64, _ops: *const DirectOp, bc: *const Bc, ctx: *mut DirectCtx) {
@@ -1448,7 +1540,11 @@ fn d_ret(ip: *const DirectOp, r: *mut i64, _ops: *const DirectOp, bc: *const Bc,
             }
         }
     }
-    exec_ret_slow(r, bc, ctx, src, hi)
+    if !exec_ret_slow(r, bc, ctx, src, hi) {
+        return;
+    }
+    let c = unsafe { &*ctx };
+    dispatch(c.next_ip, c.next_r, c.next_ops, c.next_bc, ctx)
 }
 
 #[cold]
@@ -1549,6 +1645,10 @@ impl Vm {
             bbase: 0,
             frames,
             result: None,
+            next_ip: std::ptr::null(),
+            next_r: std::ptr::null_mut(),
+            next_ops: std::ptr::null(),
+            next_bc: std::ptr::null(),
         };
 
         dispatch(ops, r, ops, bc, &mut ctx as *mut DirectCtx);

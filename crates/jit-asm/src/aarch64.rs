@@ -809,6 +809,51 @@ impl MacroAsm for AArch64Backend {
         self.write_slot(dst, rd);
     }
 
+    fn shl64(&mut self, dst: u16, a: u16, b: u16) {
+        let ra = self.read_slot(a, 9);
+        let rb = self.read_slot(b, 10);
+        let rd = self.dst_reg(dst, 9);
+        self.emit(0x9AC0_2000 | (rb << 16) | (ra << 5) | rd); // lslv rd, ra, rb
+        self.write_slot(dst, rd);
+    }
+
+    fn lshr64(&mut self, dst: u16, a: u16, b: u16) {
+        let ra = self.read_slot(a, 9);
+        let rb = self.read_slot(b, 10);
+        let rd = self.dst_reg(dst, 9);
+        self.emit(0x9AC0_2400 | (rb << 16) | (ra << 5) | rd); // lsrv rd, ra, rb
+        self.write_slot(dst, rd);
+    }
+
+    fn ashr64(&mut self, dst: u16, a: u16, b: u16) {
+        let ra = self.read_slot(a, 9);
+        let rb = self.read_slot(b, 10);
+        let rd = self.dst_reg(dst, 9);
+        self.emit(0x9AC0_2800 | (rb << 16) | (ra << 5) | rd); // asrv rd, ra, rb
+        self.write_slot(dst, rd);
+    }
+
+    fn smulh64(&mut self, dst: u16, a: u16, b: u16) {
+        let ra = self.read_slot(a, 9);
+        let rb = self.read_slot(b, 10);
+        let rd = self.dst_reg(dst, 9);
+        self.emit(0x9B40_7C00 | (rb << 16) | (ra << 5) | rd); // smulh rd, ra, rb
+        self.write_slot(dst, rd);
+    }
+
+    fn umulh64(&mut self, dst: u16, a: u16, b: u16) {
+        let ra = self.read_slot(a, 9);
+        let rb = self.read_slot(b, 10);
+        let rd = self.dst_reg(dst, 9);
+        self.emit(0x9BC0_7C00 | (rb << 16) | (ra << 5) | rd); // umulh rd, ra, rb
+        self.write_slot(dst, rd);
+    }
+
+    fn bail_if_zero(&mut self, cond: u16) {
+        let rc = self.read_slot(cond, 9);
+        self.cbz_bail(rc);
+    }
+
     fn f32_bits_to_f64(&mut self, dst: u16, src: u16) {
         let rs = self.read_slot(src, 9);
         self.emit(0x1E27_0000 | (rs << 5)); // fmov s0, wrs
@@ -997,80 +1042,166 @@ impl MacroAsm for AArch64Backend {
         self.emit(0xF900_0120 | v1);
     }
 
-    fn simd_load128(&mut self, dst: u16, addr: u16) {
+    fn simd_load(&mut self, kind: SimdKind, dst: u16, addr: u16) {
         let ra = self.read_slot(addr, 9);
-        self.emit(0x3DC0_0000 | (ra << 5)); // ldr q0, [ra]
-        self.str_v128_slot(0, dst);
+        let chunks = kind.chunks128();
+        for c in 0..chunks {
+            let imm12 = c as u32;
+            self.emit(0x3DC0_0000 | (imm12 << 10) | (ra << 5)); // ldr q0, [ra, #(c*16)]
+            self.str_v128_slot(0, dst + (c * 2) as u16);
+        }
     }
 
-    fn simd_store128(&mut self, val: u16, addr: u16) {
-        self.ldr_v128_slot(0, val);
+    fn simd_store(&mut self, kind: SimdKind, val: u16, addr: u16) {
         let ra = self.read_slot(addr, 9);
-        self.emit(0x3D80_0000 | (ra << 5)); // str q0, [ra]
+        let chunks = kind.chunks128();
+        for c in 0..chunks {
+            self.ldr_v128_slot(0, val + (c * 2) as u16);
+            let imm12 = c as u32;
+            self.emit(0x3D80_0000 | (imm12 << 10) | (ra << 5)); // str q0, [ra, #(c*16)]
+        }
     }
 
     fn simd_splat(&mut self, kind: SimdKind, dst: u16, scalar: u16) {
         let rs = self.read_slot(scalar, 9);
-        match kind {
-            SimdKind::I32x4 | SimdKind::F32x4 => {
-                self.emit(0x4E04_0C00 | (rs << 5)); // dup v0.4s, wrs
-            }
-            SimdKind::I64x2 | SimdKind::F64x2 => {
-                self.emit(0x4E08_0C00 | (rs << 5)); // dup v0.2d, xrs
-            }
+        match kind.chunk128() {
+            SimdKind::I8x16 => self.emit(0x4E01_0C00 | (rs << 5)), // dup v0.16b, wrs
+            SimdKind::I16x8 => self.emit(0x4E02_0C00 | (rs << 5)), // dup v0.8h, wrs
+            SimdKind::I32x4 | SimdKind::F32x4 => self.emit(0x4E04_0C00 | (rs << 5)), // dup v0.4s, wrs
+            SimdKind::I64x2 | SimdKind::F64x2 => self.emit(0x4E08_0C00 | (rs << 5)), // dup v0.2d, xrs
+            _ => unreachable!(),
         }
-        self.str_v128_slot(0, dst);
+        for c in 0..kind.chunks128() {
+            self.str_v128_slot(0, dst + (c * 2) as u16);
+        }
     }
 
     fn simd_binop(&mut self, kind: SimdKind, op: SimdBinOp, dst: u16, a: u16, b: u16) -> Option<()> {
-        // v0 = a, v1 = b -> v0 = op(v0, v1)
-        let insn = match (kind, op) {
-            (_, SimdBinOp::And) => 0x4E21_1C00, // and v0.16b, v0.16b, v1.16b
-            (_, SimdBinOp::Or) => 0x4EA1_1C00,  // orr v0.16b, v0.16b, v1.16b
-            (_, SimdBinOp::Xor) => 0x6E21_1C00, // eor v0.16b, v0.16b, v1.16b
-            (SimdKind::I32x4, SimdBinOp::Add) => 0x4EA1_8400, // add v0.4s, v0.4s, v1.4s
-            (SimdKind::I64x2, SimdBinOp::Add) => 0x4EE1_8400, // add v0.2d, v0.2d, v1.2d
-            (SimdKind::I32x4, SimdBinOp::Sub) => 0x6EA1_8400, // sub v0.4s, v0.4s, v1.4s
-            (SimdKind::I64x2, SimdBinOp::Sub) => 0x6EE1_8400, // sub v0.2d, v0.2d, v1.2d
-            (SimdKind::I32x4, SimdBinOp::Mul) => 0x4EA1_9C00, // mul v0.4s, v0.4s, v1.4s
-            (SimdKind::F32x4, SimdBinOp::Add) => 0x4E21_D400, // fadd v0.4s, v0.4s, v1.4s
-            (SimdKind::F64x2, SimdBinOp::Add) => 0x4E61_D400, // fadd v0.2d, v0.2d, v1.2d
-            (SimdKind::F32x4, SimdBinOp::Sub) => 0x4EA1_D400, // fsub v0.4s, v0.4s, v1.4s
-            (SimdKind::F64x2, SimdBinOp::Sub) => 0x4EE1_D400, // fsub v0.2d, v0.2d, v1.2d
-            (SimdKind::F32x4, SimdBinOp::Mul) => 0x6E21_DC00, // fmul v0.4s, v0.4s, v1.4s
-            (SimdKind::F64x2, SimdBinOp::Mul) => 0x6E61_DC00, // fmul v0.2d, v0.2d, v1.2d
-            (SimdKind::F32x4, SimdBinOp::Div) => 0x6E21_FC00, // fdiv v0.4s, v0.4s, v1.4s
-            (SimdKind::F64x2, SimdBinOp::Div) => 0x6E61_FC00, // fdiv v0.2d, v0.2d, v1.2d
-            _ => return None,
-        };
-        self.ldr_v128_slot(0, a);
-        self.ldr_v128_slot(1, b);
-        self.emit(insn);
-        self.str_v128_slot(0, dst);
+        let ckind = kind.chunk128();
+        let chunks = kind.chunks128();
+        if ckind == SimdKind::I64x2 && op == SimdBinOp::Mul {
+            for w in 0..kind.words() as u16 {
+                self.mul64(dst + w, a + w, b + w);
+            }
+            return Some(());
+        }
+        for c in 0..chunks {
+            let off = (c * 2) as u16;
+            self.ldr_v128_slot(0, a + off);
+            self.ldr_v128_slot(1, b + off);
+            match (ckind, op) {
+                (_, SimdBinOp::And) => self.emit(0x4E21_1C00), // and v0.16b, v0.16b, v1.16b
+                (_, SimdBinOp::Or) => self.emit(0x4EA1_1C00),  // orr v0.16b, v0.16b, v1.16b
+                (_, SimdBinOp::Xor) => self.emit(0x6E21_1C00), // eor v0.16b, v0.16b, v1.16b
+                (SimdKind::I8x16, SimdBinOp::Add) => self.emit(0x4E21_8400),
+                (SimdKind::I16x8, SimdBinOp::Add) => self.emit(0x4E61_8400),
+                (SimdKind::I32x4, SimdBinOp::Add) => self.emit(0x4EA1_8400),
+                (SimdKind::I64x2, SimdBinOp::Add) => self.emit(0x4EE1_8400),
+                (SimdKind::I8x16, SimdBinOp::Sub) => self.emit(0x6E21_8400),
+                (SimdKind::I16x8, SimdBinOp::Sub) => self.emit(0x6E61_8400),
+                (SimdKind::I32x4, SimdBinOp::Sub) => self.emit(0x6EA1_8400),
+                (SimdKind::I64x2, SimdBinOp::Sub) => self.emit(0x6EE1_8400),
+                (SimdKind::I8x16, SimdBinOp::Mul) => self.emit(0x4E21_9C00),
+                (SimdKind::I16x8, SimdBinOp::Mul) => self.emit(0x4E61_9C00),
+                (SimdKind::I32x4, SimdBinOp::Mul) => self.emit(0x4EA1_9C00),
+                (SimdKind::I8x16, SimdBinOp::Shl) => self.emit(0x6E21_4400), // ushl v0.16b
+                (SimdKind::I16x8, SimdBinOp::Shl) => self.emit(0x6E61_4400), // ushl v0.8h
+                (SimdKind::I32x4, SimdBinOp::Shl) => self.emit(0x6EA1_4400), // ushl v0.4s
+                (SimdKind::I64x2, SimdBinOp::Shl) => self.emit(0x6EE1_4400), // ushl v0.2d
+                (SimdKind::I8x16, SimdBinOp::LShr) => {
+                    self.emit(0x6E20_B821); // neg v1.16b, v1.16b
+                    self.emit(0x6E21_4400); // ushl v0.16b, v0.16b, v1.16b
+                }
+                (SimdKind::I16x8, SimdBinOp::LShr) => {
+                    self.emit(0x6E60_B821); // neg v1.8h, v1.8h
+                    self.emit(0x6E61_4400); // ushl v0.8h, v0.8h, v1.8h
+                }
+                (SimdKind::I32x4, SimdBinOp::LShr) => {
+                    self.emit(0x6EA0_B821); // neg v1.4s, v1.4s
+                    self.emit(0x6EA1_4400); // ushl v0.4s, v0.4s, v1.4s
+                }
+                (SimdKind::I64x2, SimdBinOp::LShr) => {
+                    self.emit(0x6EE0_B821); // neg v1.2d, v1.2d
+                    self.emit(0x6EE1_4400); // ushl v0.2d, v0.2d, v1.2d
+                }
+                (SimdKind::I8x16, SimdBinOp::AShr) => {
+                    self.emit(0x6E20_B821); // neg v1.16b, v1.16b
+                    self.emit(0x4E21_4400); // sshl v0.16b, v0.16b, v1.16b
+                }
+                (SimdKind::I16x8, SimdBinOp::AShr) => {
+                    self.emit(0x6E60_B821); // neg v1.8h, v1.8h
+                    self.emit(0x4E61_4400); // sshl v0.8h, v0.8h, v1.8h
+                }
+                (SimdKind::I32x4, SimdBinOp::AShr) => {
+                    self.emit(0x6EA0_B821); // neg v1.4s, v1.4s
+                    self.emit(0x4EA1_4400); // sshl v0.4s, v0.4s, v1.4s
+                }
+                (SimdKind::I64x2, SimdBinOp::AShr) => {
+                    self.emit(0x6EE0_B821); // neg v1.2d, v1.2d
+                    self.emit(0x4EE1_4400); // sshl v0.2d, v0.2d, v1.2d
+                }
+                (SimdKind::F32x4, SimdBinOp::Add) => self.emit(0x4E21_D400),
+                (SimdKind::F64x2, SimdBinOp::Add) => self.emit(0x4E61_D400),
+                (SimdKind::F32x4, SimdBinOp::Sub) => self.emit(0x4EA1_D400),
+                (SimdKind::F64x2, SimdBinOp::Sub) => self.emit(0x4EE1_D400),
+                (SimdKind::F32x4, SimdBinOp::Mul) => self.emit(0x6E21_DC00),
+                (SimdKind::F64x2, SimdBinOp::Mul) => self.emit(0x6E61_DC00),
+                (SimdKind::F32x4, SimdBinOp::Div) => self.emit(0x6E21_FC00),
+                (SimdKind::F64x2, SimdBinOp::Div) => self.emit(0x6E61_FC00),
+                _ => return None,
+            }
+            self.str_v128_slot(0, dst + off);
+        }
         Some(())
     }
 
     fn simd_fma(&mut self, kind: SimdKind, dst: u16, a: u16, b: u16, c: u16) -> Option<()> {
-        let insn = match kind {
+        let insn = match kind.chunk128() {
             SimdKind::F32x4 => 0x4E22_CC20, // fmla v0.4s, v1.4s, v2.4s (v0 += v1 * v2)
             SimdKind::F64x2 => 0x4E62_CC20, // fmla v0.2d, v1.2d, v2.2d
             _ => return None,
         };
-        self.ldr_v128_slot(0, c);
-        self.ldr_v128_slot(1, a);
-        self.ldr_v128_slot(2, b);
-        self.emit(insn);
-        self.str_v128_slot(0, dst);
+        for ch in 0..kind.chunks128() {
+            let off = (ch * 2) as u16;
+            self.ldr_v128_slot(0, c + off);
+            self.ldr_v128_slot(1, a + off);
+            self.ldr_v128_slot(2, b + off);
+            self.emit(insn);
+            self.str_v128_slot(0, dst + off);
+        }
         Some(())
     }
 
     fn simd_reduce_add(&mut self, kind: SimdKind, dst: u16, src: u16) -> Option<()> {
+        let ckind = kind.chunk128();
+        let chunks = kind.chunks128();
         self.ldr_v128_slot(0, src);
+        let add_insn = match ckind {
+            SimdKind::I8x16 => 0x4E21_8400,
+            SimdKind::I16x8 => 0x4E61_8400,
+            SimdKind::I32x4 => 0x4EA1_8400,
+            SimdKind::I64x2 => 0x4EE1_8400,
+            SimdKind::F32x4 => 0x4E21_D400,
+            SimdKind::F64x2 => 0x4E61_D400,
+            _ => return None,
+        };
+        for ch in 1..chunks {
+            self.ldr_v128_slot(1, src + (ch * 2) as u16);
+            self.emit(add_insn);
+        }
         let rd = self.dst_reg(dst, 9);
-        match kind {
+        match ckind {
+            SimdKind::I8x16 => {
+                self.emit(0x4E31_B800); // addv b0, v0.16b
+                self.emit(0x0E01_3C00 | rd); // umov wrd, v0.b[0]
+            }
+            SimdKind::I16x8 => {
+                self.emit(0x4E71_B800); // addv h0, v0.8h
+                self.emit(0x0E02_3C00 | rd); // umov wrd, v0.h[0]
+            }
             SimdKind::I32x4 => {
                 self.emit(0x4EB1_B800); // addv s0, v0.4s
-                self.emit(0x1E26_0000 | rd); // fmov wrd, s0 (zero-extended to xrd)
+                self.emit(0x1E26_0000 | rd); // fmov wrd, s0
             }
             SimdKind::I64x2 => {
                 self.emit(0x5EF1_B800); // addp d0, v0.2d
@@ -1079,14 +1210,199 @@ impl MacroAsm for AArch64Backend {
             SimdKind::F32x4 => {
                 self.emit(0x6E20_D400); // faddp v0.4s, v0.4s, v0.4s
                 self.emit(0x6E20_D400); // faddp v0.4s, v0.4s, v0.4s
-                self.emit(0x1E26_0000 | rd); // fmov wrd, s0 (raw f32 bits)
+                self.emit(0x1E26_0000 | rd); // fmov wrd, s0
             }
             SimdKind::F64x2 => {
                 self.emit(0x7E70_D800); // faddp d0, v0.2d
                 self.emit(0x9E66_0000 | rd); // fmov xrd, d0
             }
+            _ => return None,
         }
         self.write_slot(dst, rd);
+        Some(())
+    }
+
+    fn simd_extract_const(&mut self, kind: SimdKind, dst: u16, src: u16, lane: u16) {
+        let eb = kind.elem_bytes();
+        let word_idx = (lane as usize * eb) / 8;
+        let bit_off = ((lane as usize * eb) % 8) * 8;
+        let slot = src + word_idx as u16;
+        let rs = self.read_slot(slot, 9);
+        let rd = self.dst_reg(dst, 9);
+        if bit_off > 0 {
+            self.emit(0xD340_FC00 | ((bit_off as u32) << 16) | (rs << 5) | rd); // lsr rd, rs, #bit_off
+            match eb {
+                1 => self.emit(0xD340_1C00 | (rd << 5) | rd), // uxtb rd, rd (ubfm xrd, xrd, #0, #7)
+                2 => self.emit(0xD340_3C00 | (rd << 5) | rd), // uxth rd, rd (ubfm xrd, xrd, #0, #15)
+                4 => self.emit(0xD340_7C00 | (rd << 5) | rd), // uxtw rd, rd (ubfm xrd, xrd, #0, #31)
+                _ => {}
+            }
+        } else {
+            match eb {
+                1 => self.emit(0xD340_1C00 | (rs << 5) | rd),
+                2 => self.emit(0xD340_3C00 | (rs << 5) | rd),
+                4 => self.emit(0xD340_7C00 | (rs << 5) | rd),
+                _ => self.mov_reg(rd, rs),
+            }
+        }
+        self.write_slot(dst, rd);
+    }
+
+    fn simd_insert_const(&mut self, kind: SimdKind, dst: u16, src: u16, val: u16, lane: u16) {
+        if dst != src {
+            for w in 0..kind.words() as u16 {
+                self.copy1(dst + w, src + w);
+            }
+        }
+        let eb = kind.elem_bytes();
+        let word_idx = (lane as usize * eb) / 8;
+        let bit_off = ((lane as usize * eb) % 8) * 8;
+        let target = dst + word_idx as u16;
+        if eb == 8 {
+            self.copy1(target, val);
+            return;
+        }
+        let elem_mask: u64 = (1u64 << (eb * 8)) - 1;
+        let clear_mask: u64 = !(elem_mask << bit_off);
+        self.ldr_slot(9, target);
+        self.mov_imm64(10, clear_mask);
+        self.emit(0x8A0A_0129); // and x9, x9, x10
+        self.ldr_slot(10, val);
+        self.mov_imm64(11, elem_mask);
+        self.emit(0x8A0B_014A); // and x10, x10, x11
+        if bit_off > 0 {
+            let immr = (64 - bit_off as u32) & 63;
+            let imms = 63 - bit_off as u32;
+            self.emit(0xD340_0000 | (immr << 16) | (imms << 10) | (10 << 5) | 10); // lsl x10, x10, #bit_off
+        }
+        self.emit(0xAA0A_0129); // orr x9, x9, x10
+        self.write_slot(target, 9);
+    }
+
+    fn simd_extract_dyn(&mut self, kind: SimdKind, dst: u16, src: u16, idx: u16) {
+        // Flush any pinned slots of `src` to `[x19 + slot*8]` so we can index directly.
+        for w in 0..kind.words() as u16 {
+            if let Some(r) = self.reg_of(src + w) {
+                self.str_slot_mem(r, src + w);
+            }
+        }
+        let ri = self.read_slot(idx, 9);
+        self.mov_imm64(10, kind.lanes() as u64);
+        self.cmp_reg(ri, 10);
+        self.b_cond_bail(COND_HS); // bail if idx >= lanes (unsigned)
+        let shift = kind.elem_bytes().trailing_zeros();
+        self.add_imm(10, 19, (src as i64) * 8);
+        if shift == 0 {
+            self.emit(0x8B00_014A | (ri << 16)); // add x10, x10, xri
+        } else {
+            self.emit(0x8B00_014A | (ri << 16) | (shift << 10)); // add x10, x10, xri, lsl #shift
+        }
+        let rd = self.dst_reg(dst, 9);
+        match kind.elem_bytes() {
+            1 => self.emit(0x3940_0140 | rd), // ldrb wrd, [x10]
+            2 => self.emit(0x7940_0140 | rd), // ldrh wrd, [x10]
+            4 => self.emit(0xB940_0140 | rd), // ldr wrd, [x10]
+            _ => self.emit(0xF940_0140 | rd), // ldr xrd, [x10]
+        }
+        self.write_slot(dst, rd);
+    }
+
+    fn simd_insert_dyn(&mut self, kind: SimdKind, dst: u16, src: u16, val: u16, idx: u16) {
+        if dst != src {
+            for w in 0..kind.words() as u16 {
+                self.copy1(dst + w, src + w);
+            }
+        }
+        for w in 0..kind.words() as u16 {
+            if let Some(r) = self.reg_of(dst + w) {
+                self.str_slot_mem(r, dst + w);
+            }
+        }
+        let ri = self.read_slot(idx, 9);
+        self.mov_imm64(10, kind.lanes() as u64);
+        self.cmp_reg(ri, 10);
+        self.b_cond_bail(COND_HS);
+        let shift = kind.elem_bytes().trailing_zeros();
+        self.add_imm(10, 19, (dst as i64) * 8);
+        if shift == 0 {
+            self.emit(0x8B00_014A | (ri << 16));
+        } else {
+            self.emit(0x8B00_014A | (ri << 16) | (shift << 10));
+        }
+        let rv = self.read_slot(val, 11);
+        match kind.elem_bytes() {
+            1 => self.emit(0x3900_0140 | rv), // strb wrv, [x10]
+            2 => self.emit(0x7900_0140 | rv), // strh wrv, [x10]
+            4 => self.emit(0xB900_0140 | rv), // str wrv, [x10]
+            _ => self.emit(0xF900_0140 | rv), // str xrv, [x10]
+        }
+        for w in 0..kind.words() as u16 {
+            if let Some(r) = self.reg_of(dst + w) {
+                self.ldr_slot_mem(r, dst + w);
+            }
+        }
+    }
+
+    fn simd_shuffle(
+        &mut self,
+        dst_kind: SimdKind,
+        src_kind: SimdKind,
+        dst: u16,
+        a: u16,
+        b: u16,
+        mask: &[u32],
+    ) -> Option<()> {
+        if dst_kind.elem_bytes() != src_kind.elem_bytes() || mask.len() != dst_kind.lanes() {
+            return None;
+        }
+        let src_lanes = src_kind.lanes() as u32;
+        let eb = dst_kind.elem_bytes();
+        // Flush `a` and `b` if pinned.
+        for w in 0..src_kind.words() as u16 {
+            if let Some(r) = self.reg_of(a + w) {
+                self.str_slot_mem(r, a + w);
+            }
+            if let Some(r) = self.reg_of(b + w) {
+                self.str_slot_mem(r, b + w);
+            }
+        }
+        // Stage output on the native stack (`sub sp, sp, #64`) so `dst == a || dst == b` is safe.
+        self.emit(0xD101_03FF); // sub sp, sp, #64
+        for (out_i, &m) in mask.iter().enumerate() {
+            let (base_slot, in_lane) = if m < src_lanes {
+                (a, m as usize)
+            } else if m < 2 * src_lanes {
+                (b, (m - src_lanes) as usize)
+            } else {
+                return None;
+            };
+            let src_byte = (base_slot as i64) * 8 + (in_lane * eb) as i64;
+            let dst_byte = (out_i * eb) as u32;
+            self.add_imm(10, 19, src_byte);
+            match eb {
+                1 => {
+                    self.emit(0x3940_0149); // ldrb w9, [x10]
+                    self.emit(0x3900_03E9 | (dst_byte << 10)); // strb w9, [sp, #dst_byte]
+                }
+                2 => {
+                    self.emit(0x7940_0149); // ldrh w9, [x10]
+                    self.emit(0x7900_03E9 | ((dst_byte / 2) << 10)); // strh w9, [sp, #dst_byte]
+                }
+                4 => {
+                    self.emit(0xB940_0149); // ldr w9, [x10]
+                    self.emit(0xB900_03E9 | ((dst_byte / 4) << 10)); // str w9, [sp, #dst_byte]
+                }
+                _ => {
+                    self.emit(0xF940_0149); // ldr x9, [x10]
+                    self.emit(0xF900_03E9 | ((dst_byte / 8) << 10)); // str x9, [sp, #dst_byte]
+                }
+            }
+        }
+        for w in 0..dst_kind.words() as u16 {
+            self.emit(0xF940_03E9 | ((w as u32) << 10)); // ldr x9, [sp, #(w*8)]
+            self.write_slot(dst + w, 9);
+        }
+        self.emit(0x9101_03FF); // add sp, sp, #64
         Some(())
     }
 

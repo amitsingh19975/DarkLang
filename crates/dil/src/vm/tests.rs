@@ -5096,3 +5096,110 @@ fn contract_clauses_trap_with_their_message_when_false() {
         assert!(failed.contains("got -1"), "{op}: {failed}");
     }
 }
+
+#[test]
+fn bytecode_jit_supports_assert_extended_arith_dyn_shift_and_array_load_store() {
+    let vm = Vm::new();
+    vm.add_source(
+        "func.func @checked_mul(%a: i64, %b: i64, %sh: i64) -> i64 {\n\
+           %lo, %hi = arith.mulsi_extended %a, %b : i64\n\
+           %c63 = arith.constant 63 : i64\n\
+           %sign = arith.shrsi %lo, %c63 : i64\n\
+           %ovf = arith.cmpi ne, %hi, %sign : i64\n\
+           %t = arith.constant true\n\
+           %ok = arith.xori %ovf, %t : i1\n\
+           cf.assert %ok, \"signed mul overflow\"\n\
+           %c64 = arith.constant 64 : i64\n\
+           %sh_ok = arith.cmpi ult, %sh, %c64 : i64\n\
+           cf.assert %sh_ok, \"shift out of range\"\n\
+           %r = arith.shrsi %lo, %sh : i64\n\
+           func.return %r : i64\n\
+         }\n\
+         func.func @arr_roundtrip(%v: i64) -> i64 {\n\
+           %one = arith.constant 1 : i64\n\
+           %p = llvm.alloca %one x array<4xi64> : (i64) -> !llvm.ptr\n\
+           %a = array.make %v, %v, %v, %v : array<4xi64>\n\
+           llvm.store %a, %p : array<4xi64>, !llvm.ptr\n\
+           %b = llvm.load %p : !llvm.ptr -> array<4xi64>\n\
+           %e = array.extract %b, 2 : array<4xi64>\n\
+           %i = arith.constant 1 : index\n\
+           %s, %c = arith.addui_extended %i, %i : index, i1\n\
+           %sh = arith.index_castui %s : index to i64\n\
+           %r = func.call @checked_mul(%e, %v, %sh) : (i64, i64, i64) -> i64\n\
+           func.return %r : i64\n\
+         }",
+    )
+    .unwrap();
+    assert!(vm.runs_on_bytecode("checked_mul"));
+    assert!(vm.runs_on_bytecode("arr_roundtrip"));
+    assert_eq!(vm.call("arr_roundtrip", &[Value::Int(12)]), Ok(Value::Int(36)));
+    let err = vm
+        .call("checked_mul", &[Value::Int(i64::MAX), Value::Int(2), Value::Int(0)])
+        .unwrap_err();
+    assert!(err.contains("signed mul overflow"), "got: {err}");
+    let err2 = vm
+        .call("checked_mul", &[Value::Int(1), Value::Int(1), Value::Int(64)])
+        .unwrap_err();
+    assert!(err2.contains("shift out of range"), "got: {err2}");
+}
+
+#[test]
+fn bytecode_jit_runs_wide_256_512_vector_dialect_and_lowered_scalar_ops() {
+    let vm = Vm::new();
+    vm.add_source(
+        "func.func @wide_vec(%x: i64, %sh: i64, %idx: index) -> i64 {\n\
+           %v = vector.splat %x : vector<4xi64>\n\
+           %s = vector.splat %sh : vector<4xi64>\n\
+           %l = arith.shli %v, %s : vector<4xi64>\n\
+           %r = arith.shrui %l, %s : vector<4xi64>\n\
+           %c99 = arith.constant 99 : i64\n\
+           %ins = vector.insertelement %c99, %r[%idx] : vector<4xi64>\n\
+           %shuf = vector.shuffle %ins, %r [1, 2, 3, 0] : vector<4xi64>, vector<4xi64>\n\
+           %sum = vector.reduction <add>, %shuf : vector<4xi64> into i64\n\
+           func.return %sum : i64\n\
+         }\n\
+         func.func @vec512_sum(%x: i32) -> i32 {\n\
+           %v = vector.splat %x : vector<16xi32>\n\
+           %v2 = arith.addi %v, %v : vector<16xi32>\n\
+           %sum = vector.reduction <add>, %v2 : vector<16xi32> into i32\n\
+           func.return %sum : i32\n\
+         }\n\
+         func.func @scalar_lowered(%a: i64, %b: i64) -> i64 {\n\
+           %q = arith.divsi %a, %b : i64\n\
+           %m = arith.maxsi %q, %b : i64\n\
+           %pop = math.ctpop %m : i64\n\
+           %f = arith.sitofp %m : i64 to f64\n\
+           %sq = math.sqrt %f : f64\n\
+           %neg = arith.negf %sq : f64\n\
+           %abs = math.absf %neg : f64\n\
+           %i = arith.fptosi %abs : f64 to i64\n\
+           %out = arith.addi %i, %pop : i64\n\
+           func.return %out : i64\n\
+         }",
+    )
+    .unwrap();
+    assert!(vm.runs_on_bytecode("wide_vec"));
+    assert!(vm.runs_on_bytecode("vec512_sum"));
+    assert!(vm.runs_on_bytecode("scalar_lowered"));
+    // wide_vec(10, 2, 1): [10, 99, 10, 10] rotated -> sum = 129
+    assert_eq!(vm.call("wide_vec", &[Value::Int(10), Value::Int(2), Value::Int(1)]), Ok(Value::Int(129)));
+    // vec512_sum(3): 16 lanes of (3+3) = 96
+    assert_eq!(vm.call("vec512_sum", &[Value::Int(3)]), Ok(Value::Int(96)));
+    // scalar_lowered(100, 4): q=25, max(25,4)=25, ctpop(25=0b11001)=3, sqrt(25)=5 -> 8
+    assert_eq!(vm.call("scalar_lowered", &[Value::Int(100), Value::Int(4)]), Ok(Value::Int(8)));
+    // Dynamic div-by-zero traps cleanly
+    assert!(vm.call("scalar_lowered", &[Value::Int(100), Value::Int(0)]).is_err());
+    #[cfg(all(
+        not(debug_assertions),
+        any(
+            all(target_arch = "aarch64", unix),
+            all(target_arch = "x86_64", unix),
+            all(target_arch = "riscv64", unix),
+        )
+    ))]
+    {
+        assert!(vm.runs_on_jit("wide_vec"));
+        assert!(vm.runs_on_jit("vec512_sum"));
+        assert!(vm.runs_on_jit("scalar_lowered"));
+    }
+}

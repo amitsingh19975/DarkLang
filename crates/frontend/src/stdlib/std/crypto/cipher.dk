@@ -11,6 +11,7 @@ use std.core.compiler.{ info, target }
 use std.core.mem.{ zeroed }
 use std.core.ptr.{ Ptr }
 use std.core.result.{ Result }
+use std.core.simd
 use std.crypto.encoding.{ CryptoError, constantTimeEq }
 use.syntax std.core.syntax
 
@@ -337,53 +338,71 @@ aes256GcmDecrypt :: fn(key: [32]u8, nonce: [12]u8, aad: []u8, ciphertext: []u8, 
     return .ok(pt)
 }
 
-// MARK: RFC 8439 ChaCha20-Poly1305 (Cross-Platform Constant-Time AEAD — Works on ALL Targets incl. WASM)
+// MARK: RFC 8439 ChaCha20-Poly1305 (Cross-Platform Constant-Time SIMD AEAD — Works on ALL Targets incl. WASM)
 
-@private(file) @inline ccRotl32 :: fn(x: u32, n: u32) -> u32 = (x << n) | (x >> (32u32 - n))
+@private(file)
+@inline ccRotl32x4 :: fn(x: u32x4, n: u32) -> u32x4 {
+    return (x << u32x4.splat(n)) | (x >> u32x4.splat(32u32 -% n))
+}
 
 @private(file)
 @inline loadLe32 :: fn(b: []u8, o: usize) -> u32 =
     b[o].to(u32) | (b[o + 1usize].to(u32) << 8u32) | (b[o + 2usize].to(u32) << 16u32) | (b[o + 3usize].to(u32) << 24u32)
 
 @private(file)
-ccQr :: fn(s: inout [16]u32, a: usize, b: usize, c: usize, d: usize) {
-    s[a] = s[a] +% s[b]; s[d] = ccRotl32(s[d] ^ s[a], 16u32)
-    s[c] = s[c] +% s[d]; s[b] = ccRotl32(s[b] ^ s[c], 12u32)
-    s[a] = s[a] +% s[b]; s[d] = ccRotl32(s[d] ^ s[a], 8u32)
-    s[c] = s[c] +% s[d]; s[b] = ccRotl32(s[b] ^ s[c], 7u32)
+@inline ccStoreRow :: fn(out: inout [64]u8, row: u32x4, base: usize) {
+    lanes := row.toArray()
+    for j in 0usize..4usize {
+        v := lanes[j]
+        o := base +% j *% 4usize
+        out[o] = (v & 0xFFu32).to(u8)
+        out[o +% 1usize] = ((v >> 8u32) & 0xFFu32).to(u8)
+        out[o +% 2usize] = ((v >> 16u32) & 0xFFu32).to(u8)
+        out[o +% 3usize] = ((v >> 24u32) & 0xFFu32).to(u8)
+    }
 }
 
 @private(file)
 chacha20Block :: fn(key: [32]u8, counter: u32, nonce: [12]u8) -> [64]u8 {
-    init := [
-        0x61707865u32, 0x3320646eu32, 0x79622d32u32, 0x6b206574u32,
-        loadLe32(key.asSlice(), 0usize), loadLe32(key.asSlice(), 4usize),
-        loadLe32(key.asSlice(), 8usize), loadLe32(key.asSlice(), 12usize),
-        loadLe32(key.asSlice(), 16usize), loadLe32(key.asSlice(), 20usize),
-        loadLe32(key.asSlice(), 24usize), loadLe32(key.asSlice(), 28usize),
-        counter,
-        loadLe32(nonce.asSlice(), 0usize), loadLe32(nonce.asSlice(), 4usize), loadLe32(nonce.asSlice(), 8usize),
-    ]
-    w := init
+    ks := key.asSlice()
+    ns := nonce.asSlice()
+    i0 := u32x4.fromArray([0x61707865u32, 0x3320646eu32, 0x79622d32u32, 0x6b206574u32])
+    i1 := u32x4.fromArray([loadLe32(ks, 0usize), loadLe32(ks, 4usize), loadLe32(ks, 8usize), loadLe32(ks, 12usize)])
+    i2 := u32x4.fromArray([loadLe32(ks, 16usize), loadLe32(ks, 20usize), loadLe32(ks, 24usize), loadLe32(ks, 28usize)])
+    i3 := u32x4.fromArray([counter, loadLe32(ns, 0usize), loadLe32(ns, 4usize), loadLe32(ns, 8usize)])
+
+    r0 := i0
+    r1 := i1
+    r2 := i2
+    r3 := i3
     for _ in 0usize..10usize {
-        ccQr(&w, 0usize, 4usize, 8usize, 12usize)
-        ccQr(&w, 1usize, 5usize, 9usize, 13usize)
-        ccQr(&w, 2usize, 6usize, 10usize, 14usize)
-        ccQr(&w, 3usize, 7usize, 11usize, 15usize)
-        ccQr(&w, 0usize, 5usize, 10usize, 15usize)
-        ccQr(&w, 1usize, 6usize, 11usize, 12usize)
-        ccQr(&w, 2usize, 7usize, 8usize, 13usize)
-        ccQr(&w, 3usize, 4usize, 9usize, 14usize)
+        // 4 column quarter-rounds in parallel
+        r0 = r0 +% r1; r3 = ccRotl32x4(r3 ^ r0, 16u32)
+        r2 = r2 +% r3; r1 = ccRotl32x4(r1 ^ r2, 12u32)
+        r0 = r0 +% r1; r3 = ccRotl32x4(r3 ^ r0, 8u32)
+        r2 = r2 +% r3; r1 = ccRotl32x4(r1 ^ r2, 7u32)
+
+        // Diagonalize
+        r1 = r1.rotateLeftLanes(1usize)
+        r2 = r2.rotateLeftLanes(2usize)
+        r3 = r3.rotateLeftLanes(3usize)
+
+        // 4 diagonal quarter-rounds in parallel
+        r0 = r0 +% r1; r3 = ccRotl32x4(r3 ^ r0, 16u32)
+        r2 = r2 +% r3; r1 = ccRotl32x4(r1 ^ r2, 12u32)
+        r0 = r0 +% r1; r3 = ccRotl32x4(r3 ^ r0, 8u32)
+        r2 = r2 +% r3; r1 = ccRotl32x4(r1 ^ r2, 7u32)
+
+        // Un-diagonalize
+        r1 = r1.rotateRightLanes(1usize)
+        r2 = r2.rotateRightLanes(2usize)
+        r3 = r3.rotateRightLanes(3usize)
     }
     out := unsafe { zeroed([64]u8) }
-    for i in 0usize..16usize {
-        v := w[i] +% init[i]
-        o := i * 4usize
-        out[o] = (v & 0xFFu32).to(u8)
-        out[o + 1usize] = ((v >> 8u32) & 0xFFu32).to(u8)
-        out[o + 2usize] = ((v >> 16u32) & 0xFFu32).to(u8)
-        out[o + 3usize] = ((v >> 24u32) & 0xFFu32).to(u8)
-    }
+    ccStoreRow(&out, r0 +% i0, 0usize)
+    ccStoreRow(&out, r1 +% i1, 16usize)
+    ccStoreRow(&out, r2 +% i2, 32usize)
+    ccStoreRow(&out, r3 +% i3, 48usize)
     return out
 }
 

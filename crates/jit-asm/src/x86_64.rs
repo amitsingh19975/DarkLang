@@ -52,6 +52,72 @@ struct Rel32Fixup {
     target_op: usize,
 }
 
+/// x86-64 SIMD ISA feature flags used to select SSE2/SSE4.1, AVX2 (256-bit VEX), FMA3,
+/// or AVX-512 (512-bit EVEX) instructions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct X86Features {
+    pub sse41: bool,
+    pub avx2: bool,
+    pub fma: bool,
+    pub avx512f: bool,
+    pub avx512bw: bool,
+    pub avx512dq: bool,
+}
+
+impl X86Features {
+    /// Detects host x86-64 CPU features at runtime (falls back to SSE4.1 baseline on non-x86-64 hosts).
+    pub fn detect() -> Self {
+        #[cfg(target_arch = "x86_64")]
+        {
+            Self {
+                sse41: std::is_x86_feature_detected!("sse4.1"),
+                avx2: std::is_x86_feature_detected!("avx2"),
+                fma: std::is_x86_feature_detected!("fma"),
+                avx512f: std::is_x86_feature_detected!("avx512f"),
+                avx512bw: std::is_x86_feature_detected!("avx512bw"),
+                avx512dq: std::is_x86_feature_detected!("avx512dq"),
+            }
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            Self::sse41()
+        }
+    }
+
+    pub const fn sse41() -> Self {
+        Self {
+            sse41: true,
+            avx2: false,
+            fma: false,
+            avx512f: false,
+            avx512bw: false,
+            avx512dq: false,
+        }
+    }
+
+    pub const fn avx2() -> Self {
+        Self {
+            sse41: true,
+            avx2: true,
+            fma: true,
+            avx512f: false,
+            avx512bw: false,
+            avx512dq: false,
+        }
+    }
+
+    pub const fn avx512() -> Self {
+        Self {
+            sse41: true,
+            avx2: true,
+            fma: true,
+            avx512f: true,
+            avx512bw: true,
+            avx512dq: true,
+        }
+    }
+}
+
 /// x86-64 System V baseline macro-assembler.
 pub struct X86_64Backend {
     code: Vec<u8>,
@@ -60,9 +126,108 @@ pub struct X86_64Backend {
     bail_fixups: Vec<usize>,
     entry_byte: usize,
     pinned: &'static [u8],
+    features: X86Features,
+    used_avx: bool,
 }
 
 impl X86_64Backend {
+    /// Creates a backend with explicit x86-64 SIMD feature flags (for cross-testing AVX2/AVX-512).
+    pub fn new_with_features(op_count: usize, is_leaf: bool, features: X86Features) -> Self {
+        Self {
+            code: Vec::with_capacity(op_count * 16 + 64),
+            op_offsets: vec![0; op_count],
+            fixups: Vec::new(),
+            bail_fixups: Vec::new(),
+            entry_byte: 0,
+            pinned: if is_leaf { &PINNED_LEAF } else { &PINNED_CALLEE },
+            features,
+            used_avx: false,
+        }
+    }
+
+    /// 3-byte VEX prefix (`C4`) for registers 0..7 (`R=X=B=1`).
+    /// `map`: `1`=`0F`, `2`=`0F38`, `3`=`0F3A`; `pp`: `0`=none, `1`=`66`, `2`=`F3`, `3`=`F2`.
+    #[inline(always)]
+    fn vex3(&mut self, w: bool, l256: bool, pp: u8, map: u8, vvvv: u8) {
+        self.used_avx = true;
+        self.code.extend_from_slice(&[
+            0xC4,
+            0xE0 | (map & 0x1F),
+            ((w as u8) << 7) | (((!vvvv) & 0x0F) << 3) | ((l256 as u8) << 2) | (pp & 3),
+        ]);
+    }
+
+    /// 4-byte EVEX prefix (`62`) for registers 0..7 (`R=X=B=R'=V'=1`, `aaa=0`, `z=0`, `b=0`).
+    /// `ll`: `0`=128, `1`=256, `2`=512; `map`: `1`=`0F`, `2`=`0F38`, `3`=`0F3A`.
+    #[inline(always)]
+    fn evex(&mut self, w: bool, ll: u8, pp: u8, map: u8, vvvv: u8) {
+        self.used_avx = true;
+        self.code.extend_from_slice(&[
+            0x62,
+            0xF0 | (map & 0x07),
+            ((w as u8) << 7) | (((!vvvv) & 0x0F) << 3) | 0x04 | (pp & 3),
+            ((ll & 3) << 5) | 0x08,
+        ]);
+    }
+
+    #[inline(always)]
+    fn flush_slots(&mut self, base: u16, words: usize) {
+        for w in 0..words as u16 {
+            if let Some(r) = self.reg_of(base + w) {
+                self.str_mem(r, base + w);
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn reload_slots(&mut self, base: u16, words: usize) {
+        for w in 0..words as u16 {
+            if let Some(r) = self.reg_of(base + w) {
+                self.ldr_mem(r, base + w);
+            }
+        }
+    }
+
+    /// Loads 256-bit vector from `[rbx + slot*8]` into `ymm{reg}` (AVX2).
+    fn ldr_ymm256_slot(&mut self, ymm: u8, slot: u16) {
+        self.flush_slots(slot, 4);
+        let off = (slot as i32) * 8;
+        self.vex3(false, true, 2, 1, 0); // vmovdqu ymm, [rbx + off]
+        self.code.push(0x6F);
+        self.modrm(2, ymm, RBX);
+        self.emit_i32(off);
+    }
+
+    /// Stores `ymm{reg}` to `[rbx + slot*8]` (AVX2).
+    fn str_ymm256_slot(&mut self, ymm: u8, slot: u16) {
+        let off = (slot as i32) * 8;
+        self.vex3(false, true, 2, 1, 0); // vmovdqu [rbx + off], ymm
+        self.code.push(0x7F);
+        self.modrm(2, ymm, RBX);
+        self.emit_i32(off);
+        self.reload_slots(slot, 4);
+    }
+
+    /// Loads 512-bit vector from `[rbx + slot*8]` into `zmm{reg}` (AVX-512F).
+    fn ldr_zmm512_slot(&mut self, zmm: u8, slot: u16) {
+        self.flush_slots(slot, 8);
+        let off = (slot as i32) * 8;
+        self.evex(true, 2, 2, 1, 0); // vmovdqu64 zmm, [rbx + off]
+        self.code.push(0x6F);
+        self.modrm(2, zmm, RBX);
+        self.emit_i32(off);
+    }
+
+    /// Stores `zmm{reg}` to `[rbx + slot*8]` (AVX-512F).
+    fn str_zmm512_slot(&mut self, zmm: u8, slot: u16) {
+        let off = (slot as i32) * 8;
+        self.evex(true, 2, 2, 1, 0); // vmovdqu64 [rbx + off], zmm
+        self.code.push(0x7F);
+        self.modrm(2, zmm, RBX);
+        self.emit_i32(off);
+        self.reload_slots(slot, 8);
+    }
+
     #[inline(always)]
     fn rex(&mut self, w: bool, r: u8, x: u8, b: u8) {
         let byte = 0x40
@@ -327,6 +492,9 @@ impl X86_64Backend {
     }
 
     fn emit_restore_frame(&mut self) {
+        if self.used_avx {
+            self.code.extend_from_slice(&[0xC5, 0xF8, 0x77]); // vzeroupper
+        }
         self.pop_r(R15);
         self.pop_r(R14);
         self.pop_r(R13);
@@ -381,14 +549,7 @@ impl MacroAsm for X86_64Backend {
     const FRAME_BYTES: usize = 64;
 
     fn new(op_count: usize, is_leaf: bool) -> Self {
-        Self {
-            code: Vec::with_capacity(op_count * 16 + 64),
-            op_offsets: vec![0; op_count],
-            fixups: Vec::new(),
-            bail_fixups: Vec::new(),
-            entry_byte: 0,
-            pinned: if is_leaf { &PINNED_LEAF } else { &PINNED_CALLEE },
-        }
+        Self::new_with_features(op_count, is_leaf, X86Features::detect())
     }
 
     fn emit_prologue(&mut self, param_slots: &[u16]) {
@@ -692,6 +853,51 @@ impl MacroAsm for X86_64Backend {
         self.write_slot(dst, RAX);
     }
 
+    fn shl64(&mut self, dst: u16, a: u16, b: u16) {
+        self.ldr_slot(RAX, a);
+        self.ldr_slot(RCX, b);
+        self.code.extend_from_slice(&[0x48, 0xD3, 0xE0]); // shl rax, cl
+        self.write_slot(dst, RAX);
+    }
+
+    fn lshr64(&mut self, dst: u16, a: u16, b: u16) {
+        self.ldr_slot(RAX, a);
+        self.ldr_slot(RCX, b);
+        self.code.extend_from_slice(&[0x48, 0xD3, 0xE8]); // shr rax, cl
+        self.write_slot(dst, RAX);
+    }
+
+    fn ashr64(&mut self, dst: u16, a: u16, b: u16) {
+        self.ldr_slot(RAX, a);
+        self.ldr_slot(RCX, b);
+        self.code.extend_from_slice(&[0x48, 0xD3, 0xF8]); // sar rax, cl
+        self.write_slot(dst, RAX);
+    }
+
+    fn smulh64(&mut self, dst: u16, a: u16, b: u16) {
+        self.ldr_slot(RAX, a);
+        let rb = self.read_slot(b, RCX);
+        self.rex_w(0, rb);
+        self.code.push(0xF7);
+        self.modrm(3, 5, rb); // imul rb (RDX:RAX = RAX * rb)
+        self.write_slot(dst, RDX);
+    }
+
+    fn umulh64(&mut self, dst: u16, a: u16, b: u16) {
+        self.ldr_slot(RAX, a);
+        let rb = self.read_slot(b, RCX);
+        self.rex_w(0, rb);
+        self.code.push(0xF7);
+        self.modrm(3, 4, rb); // mul rb (RDX:RAX = RAX * rb)
+        self.write_slot(dst, RDX);
+    }
+
+    fn bail_if_zero(&mut self, cond: u16) {
+        let rc = self.read_slot(cond, RAX);
+        self.alu_rr(0x85, rc, rc); // test rc, rc
+        self.jcc_bail(Cond::Eq);
+    }
+
     fn f32_bits_to_f64(&mut self, dst: u16, src: u16) {
         self.ldr_slot(RAX, src);
         self.code.extend_from_slice(&[0x66, 0x0F, 0x6E, 0xC0]); // movd xmm0, eax
@@ -888,109 +1094,642 @@ impl MacroAsm for X86_64Backend {
         self.emit_i32(off1 as i32);
     }
 
-    fn simd_load128(&mut self, dst: u16, addr: u16) {
+    fn simd_load(&mut self, kind: SimdKind, dst: u16, addr: u16) {
         self.ldr_slot(RCX, addr);
-        // movdqu xmm0, [rcx] -> F3 0F 6F 01
-        self.code.extend_from_slice(&[0xF3, 0x0F, 0x6F, 0x01]);
-        self.str_xmm128_slot(0, dst);
+        let bytes = kind.bytes();
+        if bytes == 64 && self.features.avx512f {
+            self.evex(true, 2, 2, 1, 0); // vmovdqu64 zmm0, [rcx]
+            self.code.extend_from_slice(&[0x6F, 0x01]);
+            self.str_zmm512_slot(0, dst);
+        } else if bytes == 64 && self.features.avx2 {
+            for c in 0..2 {
+                self.vex3(false, true, 2, 1, 0); // vmovdqu ymm0, [rcx + c*32]
+                self.code.push(0x6F);
+                self.modrm(2, 0, RCX);
+                self.emit_i32(c * 32);
+                self.str_ymm256_slot(0, dst + (c * 4) as u16);
+            }
+        } else if bytes == 32 && self.features.avx2 {
+            self.vex3(false, true, 2, 1, 0); // vmovdqu ymm0, [rcx]
+            self.code.extend_from_slice(&[0x6F, 0x01]);
+            self.str_ymm256_slot(0, dst);
+        } else {
+            for c in 0..kind.chunks128() {
+                // movdqu xmm0, [rcx + c*16]
+                self.code.extend_from_slice(&[0xF3, 0x0F, 0x6F]);
+                if c == 0 {
+                    self.modrm(0, 0, RCX);
+                } else {
+                    self.modrm(1, 0, RCX);
+                    self.code.push((c * 16) as u8);
+                }
+                self.str_xmm128_slot(0, dst + (c * 2) as u16);
+            }
+        }
     }
 
-    fn simd_store128(&mut self, val: u16, addr: u16) {
-        self.ldr_xmm128_slot(0, val);
-        self.ldr_slot(RCX, addr);
-        // movdqu [rcx], xmm0 -> F3 0F 7F 01
-        self.code.extend_from_slice(&[0xF3, 0x0F, 0x7F, 0x01]);
+    fn simd_store(&mut self, kind: SimdKind, val: u16, addr: u16) {
+        let bytes = kind.bytes();
+        if bytes == 64 && self.features.avx512f {
+            self.ldr_zmm512_slot(0, val);
+            self.ldr_slot(RCX, addr);
+            self.evex(true, 2, 2, 1, 0); // vmovdqu64 [rcx], zmm0
+            self.code.extend_from_slice(&[0x7F, 0x01]);
+        } else if bytes == 64 && self.features.avx2 {
+            self.ldr_slot(RCX, addr);
+            for c in 0..2 {
+                self.ldr_ymm256_slot(0, val + (c * 4) as u16);
+                self.vex3(false, true, 2, 1, 0); // vmovdqu [rcx + c*32], ymm0
+                self.code.push(0x7F);
+                self.modrm(2, 0, RCX);
+                self.emit_i32(c * 32);
+            }
+        } else if bytes == 32 && self.features.avx2 {
+            self.ldr_ymm256_slot(0, val);
+            self.ldr_slot(RCX, addr);
+            self.vex3(false, true, 2, 1, 0); // vmovdqu [rcx], ymm0
+            self.code.extend_from_slice(&[0x7F, 0x01]);
+        } else {
+            self.ldr_slot(RCX, addr);
+            for c in 0..kind.chunks128() {
+                self.ldr_xmm128_slot(0, val + (c * 2) as u16);
+                self.code.extend_from_slice(&[0xF3, 0x0F, 0x7F]);
+                if c == 0 {
+                    self.modrm(0, 0, RCX);
+                } else {
+                    self.modrm(1, 0, RCX);
+                    self.code.push((c * 16) as u8);
+                }
+            }
+        }
     }
 
     fn simd_splat(&mut self, kind: SimdKind, dst: u16, scalar: u16) {
         let rs = self.read_slot(scalar, RAX);
         self.movq_xmm_gpr(0, rs);
-        match kind {
-            SimdKind::I32x4 | SimdKind::F32x4 => {
-                // pshufd xmm0, xmm0, 0x00 -> 66 0F 70 C0 00
-                self.code.extend_from_slice(&[0x66, 0x0F, 0x70, 0xC0, 0x00]);
+        let bytes = kind.bytes();
+        let ckind = kind.chunk128();
+        let bcast_op = match ckind {
+            SimdKind::I8x16 => 0x78u8,  // vpbroadcastb
+            SimdKind::I16x8 => 0x79u8,  // vpbroadcastw
+            SimdKind::I32x4 | SimdKind::F32x4 => 0x58u8, // vpbroadcastd
+            SimdKind::I64x2 | SimdKind::F64x2 => 0x59u8, // vpbroadcastq
+            _ => unreachable!(),
+        };
+        let can_512 = self.features.avx512f
+            && (self.features.avx512bw || !matches!(ckind, SimdKind::I8x16 | SimdKind::I16x8));
+        if bytes == 64 && can_512 {
+            self.evex(false, 2, 1, 2, 0);
+            self.code.extend_from_slice(&[bcast_op, 0xC0]);
+            self.str_zmm512_slot(0, dst);
+        } else if bytes >= 32 && self.features.avx2 {
+            self.vex3(false, true, 1, 2, 0);
+            self.code.extend_from_slice(&[bcast_op, 0xC0]);
+            for c in 0..(bytes / 32) {
+                self.str_ymm256_slot(0, dst + (c * 4) as u16);
             }
-            SimdKind::I64x2 | SimdKind::F64x2 => {
-                // punpcklqdq xmm0, xmm0 -> 66 0F 6C C0
-                self.code.extend_from_slice(&[0x66, 0x0F, 0x6C, 0xC0]);
+        } else {
+            match ckind {
+                SimdKind::I8x16 => {
+                    // punpcklbw xmm0, xmm0; punpcklwd xmm0, xmm0; pshufd xmm0, xmm0, 0x00
+                    self.code.extend_from_slice(&[0x66, 0x0F, 0x60, 0xC0]);
+                    self.code.extend_from_slice(&[0x66, 0x0F, 0x61, 0xC0]);
+                    self.code.extend_from_slice(&[0x66, 0x0F, 0x70, 0xC0, 0x00]);
+                }
+                SimdKind::I16x8 => {
+                    // punpcklwd xmm0, xmm0; pshufd xmm0, xmm0, 0x00
+                    self.code.extend_from_slice(&[0x66, 0x0F, 0x61, 0xC0]);
+                    self.code.extend_from_slice(&[0x66, 0x0F, 0x70, 0xC0, 0x00]);
+                }
+                SimdKind::I32x4 | SimdKind::F32x4 => {
+                    self.code.extend_from_slice(&[0x66, 0x0F, 0x70, 0xC0, 0x00]);
+                }
+                SimdKind::I64x2 | SimdKind::F64x2 => {
+                    self.code.extend_from_slice(&[0x66, 0x0F, 0x6C, 0xC0]);
+                }
+                _ => unreachable!(),
+            }
+            for c in 0..kind.chunks128() {
+                self.str_xmm128_slot(0, dst + (c * 2) as u16);
             }
         }
-        self.str_xmm128_slot(0, dst);
     }
 
     fn simd_binop(&mut self, kind: SimdKind, op: SimdBinOp, dst: u16, a: u16, b: u16) -> Option<()> {
-        let bytes: &[u8] = match (kind, op) {
-            (_, SimdBinOp::And) => &[0x66, 0x0F, 0xDB, 0xC1],             // pand xmm0, xmm1
-            (_, SimdBinOp::Or) => &[0x66, 0x0F, 0xEB, 0xC1],              // por xmm0, xmm1
-            (_, SimdBinOp::Xor) => &[0x66, 0x0F, 0xEF, 0xC1],             // pxor xmm0, xmm1
-            (SimdKind::I32x4, SimdBinOp::Add) => &[0x66, 0x0F, 0xFE, 0xC1], // paddd
-            (SimdKind::I64x2, SimdBinOp::Add) => &[0x66, 0x0F, 0xD4, 0xC1], // paddq
-            (SimdKind::I32x4, SimdBinOp::Sub) => &[0x66, 0x0F, 0xFA, 0xC1], // psubd
-            (SimdKind::I64x2, SimdBinOp::Sub) => &[0x66, 0x0F, 0xFB, 0xC1], // psubq
-            (SimdKind::I32x4, SimdBinOp::Mul) => &[0x66, 0x0F, 0x38, 0x40, 0xC1], // pmulld (SSE4.1)
-            (SimdKind::F32x4, SimdBinOp::Add) => &[0x0F, 0x58, 0xC1],       // addps
-            (SimdKind::F64x2, SimdBinOp::Add) => &[0x66, 0x0F, 0x58, 0xC1], // addpd
-            (SimdKind::F32x4, SimdBinOp::Sub) => &[0x0F, 0x5C, 0xC1],       // subps
-            (SimdKind::F64x2, SimdBinOp::Sub) => &[0x66, 0x0F, 0x5C, 0xC1], // subpd
-            (SimdKind::F32x4, SimdBinOp::Mul) => &[0x0F, 0x59, 0xC1],       // mulps
-            (SimdKind::F64x2, SimdBinOp::Mul) => &[0x66, 0x0F, 0x59, 0xC1], // mulpd
-            (SimdKind::F32x4, SimdBinOp::Div) => &[0x0F, 0x5E, 0xC1],       // divps
-            (SimdKind::F64x2, SimdBinOp::Div) => &[0x66, 0x0F, 0x5E, 0xC1], // divpd
-            _ => return None,
+        let ckind = kind.chunk128();
+        let bytes = kind.bytes();
+        // Fast path 1: 512-bit EVEX (AVX-512F/BW/DQ)
+        if bytes == 64 && self.features.avx512f {
+            let evex_spec: Option<(bool, u8, u8, u8)> = match (ckind, op) {
+                (_, SimdBinOp::And) => Some((true, 1, 1, 0xDB)),  // vpandq
+                (_, SimdBinOp::Or) => Some((true, 1, 1, 0xEB)),   // vporq
+                (_, SimdBinOp::Xor) => Some((true, 1, 1, 0xEF)),  // vpxorq
+                (SimdKind::I8x16, SimdBinOp::Add) if self.features.avx512bw => Some((false, 1, 1, 0xFC)),
+                (SimdKind::I16x8, SimdBinOp::Add) if self.features.avx512bw => Some((false, 1, 1, 0xFD)),
+                (SimdKind::I32x4, SimdBinOp::Add) => Some((false, 1, 1, 0xFE)),
+                (SimdKind::I64x2, SimdBinOp::Add) => Some((true, 1, 1, 0xD4)),
+                (SimdKind::I8x16, SimdBinOp::Sub) if self.features.avx512bw => Some((false, 1, 1, 0xF8)),
+                (SimdKind::I16x8, SimdBinOp::Sub) if self.features.avx512bw => Some((false, 1, 1, 0xF9)),
+                (SimdKind::I32x4, SimdBinOp::Sub) => Some((false, 1, 1, 0xFA)),
+                (SimdKind::I64x2, SimdBinOp::Sub) => Some((true, 1, 1, 0xFB)),
+                (SimdKind::I16x8, SimdBinOp::Mul) if self.features.avx512bw => Some((false, 1, 1, 0xD5)),
+                (SimdKind::I32x4, SimdBinOp::Mul) => Some((false, 1, 2, 0x40)), // vpmulld
+                (SimdKind::I64x2, SimdBinOp::Mul) if self.features.avx512dq => Some((true, 1, 2, 0x40)), // vpmullq
+                (SimdKind::I32x4, SimdBinOp::Shl) => Some((false, 1, 2, 0x47)),  // vpsllvd
+                (SimdKind::I64x2, SimdBinOp::Shl) => Some((true, 1, 2, 0x47)),   // vpsllvq
+                (SimdKind::I32x4, SimdBinOp::LShr) => Some((false, 1, 2, 0x45)), // vpsrlvd
+                (SimdKind::I64x2, SimdBinOp::LShr) => Some((true, 1, 2, 0x45)),  // vpsrlvq
+                (SimdKind::I32x4, SimdBinOp::AShr) => Some((false, 1, 2, 0x46)), // vpsravd
+                (SimdKind::I64x2, SimdBinOp::AShr) => Some((true, 1, 2, 0x46)),  // vpsravq
+                (SimdKind::F32x4, SimdBinOp::Add) => Some((false, 0, 1, 0x58)),
+                (SimdKind::F64x2, SimdBinOp::Add) => Some((true, 1, 1, 0x58)),
+                (SimdKind::F32x4, SimdBinOp::Sub) => Some((false, 0, 1, 0x5C)),
+                (SimdKind::F64x2, SimdBinOp::Sub) => Some((true, 1, 1, 0x5C)),
+                (SimdKind::F32x4, SimdBinOp::Mul) => Some((false, 0, 1, 0x59)),
+                (SimdKind::F64x2, SimdBinOp::Mul) => Some((true, 1, 1, 0x59)),
+                (SimdKind::F32x4, SimdBinOp::Div) => Some((false, 0, 1, 0x5E)),
+                (SimdKind::F64x2, SimdBinOp::Div) => Some((true, 1, 1, 0x5E)),
+                _ => None,
+            };
+            if let Some((w, pp, map, opcode)) = evex_spec {
+                self.ldr_zmm512_slot(0, a);
+                self.ldr_zmm512_slot(1, b);
+                self.evex(w, 2, pp, map, 0);
+                self.code.extend_from_slice(&[opcode, 0xC1]);
+                self.str_zmm512_slot(0, dst);
+                return Some(());
+            }
+        }
+        // Fast path 2: 256-bit VEX (AVX2), also handles 512-bit as 2×256-bit
+        if bytes >= 32 && self.features.avx2 {
+            let vex_spec: Option<(bool, u8, u8, u8)> = match (ckind, op) {
+                (_, SimdBinOp::And) => Some((false, 1, 1, 0xDB)),
+                (_, SimdBinOp::Or) => Some((false, 1, 1, 0xEB)),
+                (_, SimdBinOp::Xor) => Some((false, 1, 1, 0xEF)),
+                (SimdKind::I8x16, SimdBinOp::Add) => Some((false, 1, 1, 0xFC)),
+                (SimdKind::I16x8, SimdBinOp::Add) => Some((false, 1, 1, 0xFD)),
+                (SimdKind::I32x4, SimdBinOp::Add) => Some((false, 1, 1, 0xFE)),
+                (SimdKind::I64x2, SimdBinOp::Add) => Some((false, 1, 1, 0xD4)),
+                (SimdKind::I8x16, SimdBinOp::Sub) => Some((false, 1, 1, 0xF8)),
+                (SimdKind::I16x8, SimdBinOp::Sub) => Some((false, 1, 1, 0xF9)),
+                (SimdKind::I32x4, SimdBinOp::Sub) => Some((false, 1, 1, 0xFA)),
+                (SimdKind::I64x2, SimdBinOp::Sub) => Some((false, 1, 1, 0xFB)),
+                (SimdKind::I16x8, SimdBinOp::Mul) => Some((false, 1, 1, 0xD5)),
+                (SimdKind::I32x4, SimdBinOp::Mul) => Some((false, 1, 2, 0x40)),
+                (SimdKind::I32x4, SimdBinOp::Shl) => Some((false, 1, 2, 0x47)),
+                (SimdKind::I64x2, SimdBinOp::Shl) => Some((true, 1, 2, 0x47)),
+                (SimdKind::I32x4, SimdBinOp::LShr) => Some((false, 1, 2, 0x45)),
+                (SimdKind::I64x2, SimdBinOp::LShr) => Some((true, 1, 2, 0x45)),
+                (SimdKind::I32x4, SimdBinOp::AShr) => Some((false, 1, 2, 0x46)),
+                (SimdKind::F32x4, SimdBinOp::Add) => Some((false, 0, 1, 0x58)),
+                (SimdKind::F64x2, SimdBinOp::Add) => Some((false, 1, 1, 0x58)),
+                (SimdKind::F32x4, SimdBinOp::Sub) => Some((false, 0, 1, 0x5C)),
+                (SimdKind::F64x2, SimdBinOp::Sub) => Some((false, 1, 1, 0x5C)),
+                (SimdKind::F32x4, SimdBinOp::Mul) => Some((false, 0, 1, 0x59)),
+                (SimdKind::F64x2, SimdBinOp::Mul) => Some((false, 1, 1, 0x59)),
+                (SimdKind::F32x4, SimdBinOp::Div) => Some((false, 0, 1, 0x5E)),
+                (SimdKind::F64x2, SimdBinOp::Div) => Some((false, 1, 1, 0x5E)),
+                _ => None,
+            };
+            if let Some((w, pp, map, opcode)) = vex_spec {
+                for c in 0..(bytes / 32) {
+                    let off = (c * 4) as u16;
+                    self.ldr_ymm256_slot(0, a + off);
+                    self.ldr_ymm256_slot(1, b + off);
+                    self.vex3(w, true, pp, map, 0);
+                    self.code.extend_from_slice(&[opcode, 0xC1]);
+                    self.str_ymm256_slot(0, dst + off);
+                }
+                return Some(());
+            }
+        }
+        // Fast path 3: 128-bit SSE2/SSE4.1 (and AVX2 VEX-128 for variable shifts)
+        let sse_bytes: Option<&[u8]> = match (ckind, op) {
+            (_, SimdBinOp::And) => Some(&[0x66, 0x0F, 0xDB, 0xC1]),
+            (_, SimdBinOp::Or) => Some(&[0x66, 0x0F, 0xEB, 0xC1]),
+            (_, SimdBinOp::Xor) => Some(&[0x66, 0x0F, 0xEF, 0xC1]),
+            (SimdKind::I8x16, SimdBinOp::Add) => Some(&[0x66, 0x0F, 0xFC, 0xC1]),
+            (SimdKind::I16x8, SimdBinOp::Add) => Some(&[0x66, 0x0F, 0xFD, 0xC1]),
+            (SimdKind::I32x4, SimdBinOp::Add) => Some(&[0x66, 0x0F, 0xFE, 0xC1]),
+            (SimdKind::I64x2, SimdBinOp::Add) => Some(&[0x66, 0x0F, 0xD4, 0xC1]),
+            (SimdKind::I8x16, SimdBinOp::Sub) => Some(&[0x66, 0x0F, 0xF8, 0xC1]),
+            (SimdKind::I16x8, SimdBinOp::Sub) => Some(&[0x66, 0x0F, 0xF9, 0xC1]),
+            (SimdKind::I32x4, SimdBinOp::Sub) => Some(&[0x66, 0x0F, 0xFA, 0xC1]),
+            (SimdKind::I64x2, SimdBinOp::Sub) => Some(&[0x66, 0x0F, 0xFB, 0xC1]),
+            (SimdKind::I16x8, SimdBinOp::Mul) => Some(&[0x66, 0x0F, 0xD5, 0xC1]),
+            (SimdKind::I32x4, SimdBinOp::Mul) if self.features.sse41 => {
+                Some(&[0x66, 0x0F, 0x38, 0x40, 0xC1])
+            }
+            (SimdKind::F32x4, SimdBinOp::Add) => Some(&[0x0F, 0x58, 0xC1]),
+            (SimdKind::F64x2, SimdBinOp::Add) => Some(&[0x66, 0x0F, 0x58, 0xC1]),
+            (SimdKind::F32x4, SimdBinOp::Sub) => Some(&[0x0F, 0x5C, 0xC1]),
+            (SimdKind::F64x2, SimdBinOp::Sub) => Some(&[0x66, 0x0F, 0x5C, 0xC1]),
+            (SimdKind::F32x4, SimdBinOp::Mul) => Some(&[0x0F, 0x59, 0xC1]),
+            (SimdKind::F64x2, SimdBinOp::Mul) => Some(&[0x66, 0x0F, 0x59, 0xC1]),
+            (SimdKind::F32x4, SimdBinOp::Div) => Some(&[0x0F, 0x5E, 0xC1]),
+            (SimdKind::F64x2, SimdBinOp::Div) => Some(&[0x66, 0x0F, 0x5E, 0xC1]),
+            _ => None,
         };
-        self.ldr_xmm128_slot(0, a);
-        self.ldr_xmm128_slot(1, b);
-        self.code.extend_from_slice(bytes);
-        self.str_xmm128_slot(0, dst);
+        if let Some(insns) = sse_bytes {
+            for c in 0..kind.chunks128() {
+                let off = (c * 2) as u16;
+                self.ldr_xmm128_slot(0, a + off);
+                self.ldr_xmm128_slot(1, b + off);
+                self.code.extend_from_slice(insns);
+                self.str_xmm128_slot(0, dst + off);
+            }
+            return Some(());
+        }
+        // Scalar-lane fallback for remaining integer ops (I8/I16 shifts, I64 mul/ashr, SSE2-only shifts)
+        if kind.is_float() {
+            return None;
+        }
+        self.flush_slots(a, kind.words());
+        self.flush_slots(b, kind.words());
+        let eb = kind.elem_bytes();
+        // Stage on stack if dst aliases a or b
+        self.code.extend_from_slice(&[0x48, 0x83, 0xEC, 0x40]); // sub rsp, 64
+        for lane in 0..kind.lanes() {
+            let a_off = (a as i32) * 8 + (lane * eb) as i32;
+            let b_off = (b as i32) * 8 + (lane * eb) as i32;
+            let d_off = (lane * eb) as i32;
+            let load_lane = |s: &mut Self, reg: u8, off: i32, signed: bool| match (eb, signed) {
+                (1, false) => {
+                    s.rex_w(reg, RBX);
+                    s.code.extend_from_slice(&[0x0F, 0xB6]);
+                    s.modrm(2, reg, RBX);
+                    s.emit_i32(off);
+                }
+                (1, true) => {
+                    s.rex_w(reg, RBX);
+                    s.code.extend_from_slice(&[0x0F, 0xBE]);
+                    s.modrm(2, reg, RBX);
+                    s.emit_i32(off);
+                }
+                (2, false) => {
+                    s.rex_w(reg, RBX);
+                    s.code.extend_from_slice(&[0x0F, 0xB7]);
+                    s.modrm(2, reg, RBX);
+                    s.emit_i32(off);
+                }
+                (2, true) => {
+                    s.rex_w(reg, RBX);
+                    s.code.extend_from_slice(&[0x0F, 0xBF]);
+                    s.modrm(2, reg, RBX);
+                    s.emit_i32(off);
+                }
+                (4, false) => {
+                    s.code.push(0x8B);
+                    s.modrm(2, reg, RBX);
+                    s.emit_i32(off);
+                }
+                (4, true) => {
+                    s.rex_w(reg, RBX);
+                    s.code.push(0x63); // movsxd
+                    s.modrm(2, reg, RBX);
+                    s.emit_i32(off);
+                }
+                _ => {
+                    s.rex_w(reg, RBX);
+                    s.code.push(0x8B);
+                    s.modrm(2, reg, RBX);
+                    s.emit_i32(off);
+                }
+            };
+            let signed = matches!(op, SimdBinOp::AShr);
+            load_lane(self, RAX, a_off, signed);
+            load_lane(self, RCX, b_off, false);
+            match op {
+                SimdBinOp::Mul => self.imul_rr(RAX, RCX),
+                SimdBinOp::Shl => self.code.extend_from_slice(&[0x48, 0xD3, 0xE0]),
+                SimdBinOp::LShr => self.code.extend_from_slice(&[0x48, 0xD3, 0xE8]),
+                SimdBinOp::AShr => self.code.extend_from_slice(&[0x48, 0xD3, 0xF8]),
+                _ => return None,
+            }
+            // Store lane to [rsp + d_off]
+            match eb {
+                1 => {
+                    self.code.extend_from_slice(&[0x88, 0x84, 0x24]);
+                    self.emit_i32(d_off);
+                }
+                2 => {
+                    self.code.extend_from_slice(&[0x66, 0x89, 0x84, 0x24]);
+                    self.emit_i32(d_off);
+                }
+                4 => {
+                    self.code.extend_from_slice(&[0x89, 0x84, 0x24]);
+                    self.emit_i32(d_off);
+                }
+                _ => {
+                    self.code.extend_from_slice(&[0x48, 0x89, 0x84, 0x24]);
+                    self.emit_i32(d_off);
+                }
+            }
+        }
+        for w in 0..kind.words() as u16 {
+            self.code.extend_from_slice(&[0x48, 0x8B, 0x84, 0x24]);
+            self.emit_i32((w as i32) * 8);
+            self.write_slot(dst + w, RAX);
+        }
+        self.code.extend_from_slice(&[0x48, 0x83, 0xC4, 0x40]); // add rsp, 64
         Some(())
     }
 
     fn simd_fma(&mut self, kind: SimdKind, dst: u16, a: u16, b: u16, c: u16) -> Option<()> {
-        let (mul, add): (&[u8], &[u8]) = match kind {
-            SimdKind::F32x4 => (&[0x0F, 0x59, 0xC1], &[0x0F, 0x58, 0xC2]),
-            SimdKind::F64x2 => (&[0x66, 0x0F, 0x59, 0xC1], &[0x66, 0x0F, 0x58, 0xC2]),
-            _ => return None,
+        if !kind.is_float() {
+            return None;
+        }
+        let w = kind.is_f64();
+        let bytes = kind.bytes();
+        if bytes == 64 && self.features.avx512f {
+            self.ldr_zmm512_slot(0, a);
+            self.ldr_zmm512_slot(1, b);
+            self.ldr_zmm512_slot(2, c);
+            self.evex(w, 2, 1, 2, 1); // vfmadd213ps/pd zmm0, zmm1, zmm2
+            self.code.extend_from_slice(&[0xA8, 0xC2]);
+            self.str_zmm512_slot(0, dst);
+            return Some(());
+        }
+        if bytes >= 32 && self.features.avx2 && self.features.fma {
+            for ch in 0..(bytes / 32) {
+                let off = (ch * 4) as u16;
+                self.ldr_ymm256_slot(0, a + off);
+                self.ldr_ymm256_slot(1, b + off);
+                self.ldr_ymm256_slot(2, c + off);
+                self.vex3(w, true, 1, 2, 1); // vfmadd213ps/pd ymm0, ymm1, ymm2
+                self.code.extend_from_slice(&[0xA8, 0xC2]);
+                self.str_ymm256_slot(0, dst + off);
+            }
+            return Some(());
+        }
+        let (mul, add): (&[u8], &[u8]) = if w {
+            (&[0x66, 0x0F, 0x59, 0xC1], &[0x66, 0x0F, 0x58, 0xC2])
+        } else {
+            (&[0x0F, 0x59, 0xC1], &[0x0F, 0x58, 0xC2])
         };
-        self.ldr_xmm128_slot(0, a);
-        self.ldr_xmm128_slot(1, b);
-        self.ldr_xmm128_slot(2, c);
-        self.code.extend_from_slice(mul);
-        self.code.extend_from_slice(add);
-        self.str_xmm128_slot(0, dst);
+        for ch in 0..kind.chunks128() {
+            let off = (ch * 2) as u16;
+            self.ldr_xmm128_slot(0, a + off);
+            self.ldr_xmm128_slot(1, b + off);
+            self.ldr_xmm128_slot(2, c + off);
+            self.code.extend_from_slice(mul);
+            self.code.extend_from_slice(add);
+            self.str_xmm128_slot(0, dst + off);
+        }
         Some(())
     }
 
     fn simd_reduce_add(&mut self, kind: SimdKind, dst: u16, src: u16) -> Option<()> {
+        let ckind = kind.chunk128();
+        let add_bytes: &[u8] = match ckind {
+            SimdKind::I8x16 => &[0x66, 0x0F, 0xFC, 0xC1],
+            SimdKind::I16x8 => &[0x66, 0x0F, 0xFD, 0xC1],
+            SimdKind::I32x4 => &[0x66, 0x0F, 0xFE, 0xC1],
+            SimdKind::I64x2 => &[0x66, 0x0F, 0xD4, 0xC1],
+            SimdKind::F32x4 => &[0x0F, 0x58, 0xC1],
+            SimdKind::F64x2 => &[0x66, 0x0F, 0x58, 0xC1],
+            _ => return None,
+        };
         self.ldr_xmm128_slot(0, src);
-        match kind {
+        for ch in 1..kind.chunks128() {
+            self.ldr_xmm128_slot(1, src + (ch * 2) as u16);
+            self.code.extend_from_slice(add_bytes);
+        }
+        match ckind {
+            SimdKind::I8x16 => {
+                // Fold 16 bytes -> 8 -> 4 -> 2 -> 1
+                self.code.extend_from_slice(&[0x66, 0x0F, 0x70, 0xC8, 0x4E]); // pshufd xmm1, xmm0, 0x4E
+                self.code.extend_from_slice(&[0x66, 0x0F, 0xFC, 0xC1]); // paddb xmm0, xmm1
+                self.code.extend_from_slice(&[0x66, 0x0F, 0x70, 0xC8, 0xB1]); // pshufd xmm1, xmm0, 0xB1
+                self.code.extend_from_slice(&[0x66, 0x0F, 0xFC, 0xC1]); // paddb xmm0, xmm1
+                self.code.extend_from_slice(&[0x66, 0x0F, 0x7E, 0xC0]); // movd eax, xmm0
+                self.code.extend_from_slice(&[0x89, 0xC1, 0xC1, 0xE9, 0x10, 0x01, 0xC8]); // mov ecx, eax; shr ecx, 16; add eax, ecx
+                self.code.extend_from_slice(&[0x89, 0xC1, 0xC1, 0xE9, 0x08, 0x01, 0xC8]); // mov ecx, eax; shr ecx, 8; add eax, ecx
+                self.code.extend_from_slice(&[0x48, 0x0F, 0xB6, 0xC0]); // movzx rax, al
+            }
+            SimdKind::I16x8 => {
+                self.code.extend_from_slice(&[0x66, 0x0F, 0x70, 0xC8, 0x4E]);
+                self.code.extend_from_slice(&[0x66, 0x0F, 0xFD, 0xC1]);
+                self.code.extend_from_slice(&[0x66, 0x0F, 0x70, 0xC8, 0xB1]);
+                self.code.extend_from_slice(&[0x66, 0x0F, 0xFD, 0xC1]);
+                self.code.extend_from_slice(&[0x66, 0x0F, 0x7E, 0xC0]); // movd eax, xmm0
+                self.code.extend_from_slice(&[0x89, 0xC1, 0xC1, 0xE9, 0x10, 0x01, 0xC8]); // shr 16; add
+                self.code.extend_from_slice(&[0x48, 0x0F, 0xB7, 0xC0]); // movzx rax, ax
+            }
             SimdKind::I32x4 => {
-                // pshufd xmm1, xmm0, 0x4E (swap hi/lo 64b); paddd xmm0, xmm1;
-                // pshufd xmm1, xmm0, 0xB1 (swap adjacent 32b); paddd xmm0, xmm1; movd eax, xmm0
                 self.code.extend_from_slice(&[0x66, 0x0F, 0x70, 0xC8, 0x4E]);
                 self.code.extend_from_slice(&[0x66, 0x0F, 0xFE, 0xC1]);
                 self.code.extend_from_slice(&[0x66, 0x0F, 0x70, 0xC8, 0xB1]);
                 self.code.extend_from_slice(&[0x66, 0x0F, 0xFE, 0xC1]);
-                self.code.extend_from_slice(&[0x66, 0x0F, 0x7E, 0xC0]); // movd eax, xmm0 (zero-extends to rax)
+                self.code.extend_from_slice(&[0x66, 0x0F, 0x7E, 0xC0]);
             }
             SimdKind::I64x2 => {
-                // pshufd xmm1, xmm0, 0x4E; paddq xmm0, xmm1; movq rax, xmm0
                 self.code.extend_from_slice(&[0x66, 0x0F, 0x70, 0xC8, 0x4E]);
                 self.code.extend_from_slice(&[0x66, 0x0F, 0xD4, 0xC1]);
                 self.movq_gpr_xmm(RAX, 0);
             }
             SimdKind::F32x4 => {
-                // haddps xmm0, xmm0 (SSE3) twice; movd eax, xmm0
                 self.code.extend_from_slice(&[0xF2, 0x0F, 0x7C, 0xC0]);
                 self.code.extend_from_slice(&[0xF2, 0x0F, 0x7C, 0xC0]);
                 self.code.extend_from_slice(&[0x66, 0x0F, 0x7E, 0xC0]);
             }
             SimdKind::F64x2 => {
-                // haddpd xmm0, xmm0 (SSE3); movq rax, xmm0
                 self.code.extend_from_slice(&[0x66, 0x0F, 0x7C, 0xC0]);
                 self.movq_gpr_xmm(RAX, 0);
             }
+            _ => return None,
         }
         self.write_slot(dst, RAX);
+        Some(())
+    }
+
+    fn simd_extract_const(&mut self, kind: SimdKind, dst: u16, src: u16, lane: u16) {
+        self.flush_slots(src, kind.words());
+        let off = (src as i32) * 8 + (lane as usize * kind.elem_bytes()) as i32;
+        match kind.elem_bytes() {
+            1 => {
+                self.rex_w(RAX, RBX);
+                self.code.extend_from_slice(&[0x0F, 0xB6]);
+                self.modrm(2, RAX, RBX);
+                self.emit_i32(off);
+            }
+            2 => {
+                self.rex_w(RAX, RBX);
+                self.code.extend_from_slice(&[0x0F, 0xB7]);
+                self.modrm(2, RAX, RBX);
+                self.emit_i32(off);
+            }
+            4 => {
+                self.code.push(0x8B);
+                self.modrm(2, RAX, RBX);
+                self.emit_i32(off);
+            }
+            _ => {
+                self.rex_w(RAX, RBX);
+                self.code.push(0x8B);
+                self.modrm(2, RAX, RBX);
+                self.emit_i32(off);
+            }
+        }
+        self.write_slot(dst, RAX);
+    }
+
+    fn simd_insert_const(&mut self, kind: SimdKind, dst: u16, src: u16, val: u16, lane: u16) {
+        if dst != src {
+            for w in 0..kind.words() as u16 {
+                self.copy1(dst + w, src + w);
+            }
+        }
+        self.flush_slots(dst, kind.words());
+        self.ldr_slot(RAX, val);
+        let off = (dst as i32) * 8 + (lane as usize * kind.elem_bytes()) as i32;
+        match kind.elem_bytes() {
+            1 => {
+                self.code.push(0x88);
+                self.modrm(2, RAX, RBX);
+                self.emit_i32(off);
+            }
+            2 => {
+                self.code.extend_from_slice(&[0x66, 0x89]);
+                self.modrm(2, RAX, RBX);
+                self.emit_i32(off);
+            }
+            4 => {
+                self.code.push(0x89);
+                self.modrm(2, RAX, RBX);
+                self.emit_i32(off);
+            }
+            _ => {
+                self.rex_w(RAX, RBX);
+                self.code.push(0x89);
+                self.modrm(2, RAX, RBX);
+                self.emit_i32(off);
+            }
+        }
+        self.reload_slots(dst, kind.words());
+    }
+
+    fn simd_extract_dyn(&mut self, kind: SimdKind, dst: u16, src: u16, idx: u16) {
+        self.flush_slots(src, kind.words());
+        self.ldr_slot(RCX, idx);
+        self.mov_ri64(RDX, kind.lanes() as u64);
+        self.cmp_rr(RCX, RDX);
+        self.jcc_bail(Cond::Uge);
+        let shift = kind.elem_bytes().trailing_zeros() as u8;
+        if shift > 0 {
+            self.code.extend_from_slice(&[0x48, 0xC1, 0xE1, shift]); // shl rcx, shift
+        }
+        self.rex_w(RCX, RBX);
+        self.code.push(0x8D); // lea rcx, [rbx + rcx + src*8]
+        self.modrm(2, RCX, 4);
+        self.code.push((0 << 6) | (RCX << 3) | RBX); // SIB: scale=1, idx=rcx, base=rbx
+        self.emit_i32((src as i32) * 8);
+        match kind.elem_bytes() {
+            1 => self.code.extend_from_slice(&[0x48, 0x0F, 0xB6, 0x01]),
+            2 => self.code.extend_from_slice(&[0x48, 0x0F, 0xB7, 0x01]),
+            4 => self.code.extend_from_slice(&[0x8B, 0x01]),
+            _ => self.code.extend_from_slice(&[0x48, 0x8B, 0x01]),
+        }
+        self.write_slot(dst, RAX);
+    }
+
+    fn simd_insert_dyn(&mut self, kind: SimdKind, dst: u16, src: u16, val: u16, idx: u16) {
+        if dst != src {
+            for w in 0..kind.words() as u16 {
+                self.copy1(dst + w, src + w);
+            }
+        }
+        self.flush_slots(dst, kind.words());
+        self.ldr_slot(RCX, idx);
+        self.mov_ri64(RDX, kind.lanes() as u64);
+        self.cmp_rr(RCX, RDX);
+        self.jcc_bail(Cond::Uge);
+        let shift = kind.elem_bytes().trailing_zeros() as u8;
+        if shift > 0 {
+            self.code.extend_from_slice(&[0x48, 0xC1, 0xE1, shift]);
+        }
+        self.rex_w(RCX, RBX);
+        self.code.push(0x8D);
+        self.modrm(2, RCX, 4);
+        self.code.push((0 << 6) | (RCX << 3) | RBX);
+        self.emit_i32((dst as i32) * 8);
+        self.ldr_slot(RAX, val);
+        match kind.elem_bytes() {
+            1 => self.code.extend_from_slice(&[0x88, 0x01]),
+            2 => self.code.extend_from_slice(&[0x66, 0x89, 0x01]),
+            4 => self.code.extend_from_slice(&[0x89, 0x01]),
+            _ => self.code.extend_from_slice(&[0x48, 0x89, 0x01]),
+        }
+        self.reload_slots(dst, kind.words());
+    }
+
+    fn simd_shuffle(
+        &mut self,
+        dst_kind: SimdKind,
+        src_kind: SimdKind,
+        dst: u16,
+        a: u16,
+        b: u16,
+        mask: &[u32],
+    ) -> Option<()> {
+        if dst_kind.elem_bytes() != src_kind.elem_bytes() || mask.len() != dst_kind.lanes() {
+            return None;
+        }
+        let src_lanes = src_kind.lanes() as u32;
+        let eb = dst_kind.elem_bytes();
+        self.flush_slots(a, src_kind.words());
+        self.flush_slots(b, src_kind.words());
+        self.code.extend_from_slice(&[0x48, 0x83, 0xEC, 0x40]); // sub rsp, 64
+        for (out_i, &m) in mask.iter().enumerate() {
+            let (base_slot, in_lane) = if m < src_lanes {
+                (a, m as usize)
+            } else if m < 2 * src_lanes {
+                (b, (m - src_lanes) as usize)
+            } else {
+                return None;
+            };
+            let src_off = (base_slot as i32) * 8 + (in_lane * eb) as i32;
+            let dst_off = (out_i * eb) as i32;
+            match eb {
+                1 => {
+                    self.rex_w(RAX, RBX);
+                    self.code.extend_from_slice(&[0x0F, 0xB6]);
+                    self.modrm(2, RAX, RBX);
+                    self.emit_i32(src_off);
+                    self.code.extend_from_slice(&[0x88, 0x84, 0x24]);
+                    self.emit_i32(dst_off);
+                }
+                2 => {
+                    self.rex_w(RAX, RBX);
+                    self.code.extend_from_slice(&[0x0F, 0xB7]);
+                    self.modrm(2, RAX, RBX);
+                    self.emit_i32(src_off);
+                    self.code.extend_from_slice(&[0x66, 0x89, 0x84, 0x24]);
+                    self.emit_i32(dst_off);
+                }
+                4 => {
+                    self.code.push(0x8B);
+                    self.modrm(2, RAX, RBX);
+                    self.emit_i32(src_off);
+                    self.code.extend_from_slice(&[0x89, 0x84, 0x24]);
+                    self.emit_i32(dst_off);
+                }
+                _ => {
+                    self.rex_w(RAX, RBX);
+                    self.code.push(0x8B);
+                    self.modrm(2, RAX, RBX);
+                    self.emit_i32(src_off);
+                    self.code.extend_from_slice(&[0x48, 0x89, 0x84, 0x24]);
+                    self.emit_i32(dst_off);
+                }
+            }
+        }
+        for w in 0..dst_kind.words() as u16 {
+            self.code.extend_from_slice(&[0x48, 0x8B, 0x84, 0x24]);
+            self.emit_i32((w as i32) * 8);
+            self.write_slot(dst + w, RAX);
+        }
+        self.code.extend_from_slice(&[0x48, 0x83, 0xC4, 0x40]); // add rsp, 64
         Some(())
     }
 

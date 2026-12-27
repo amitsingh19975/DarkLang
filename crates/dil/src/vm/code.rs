@@ -982,12 +982,16 @@ impl FuncCode {
                     bits: bits_of(result)?,
                 })
             }
-            ArithOp::INDEX_CAST | ArithOp::EXTSI | ArithOp::EXTUI | ArithOp::TRUNCI => {
+            ArithOp::INDEX_CAST
+            | ArithOp::INDEX_CASTUI
+            | ArithOp::EXTSI
+            | ArithOp::EXTUI
+            | ArithOp::TRUNCI => {
                 let (&(result, _), [a]) = (data.results.first()?, &data.operands[..]) else {
                     return None;
                 };
                 Some(Fast::Cast {
-                    signed: op_id != ArithOp::EXTUI && op_id != ArithOp::TRUNCI,
+                    signed: matches!(op_id, ArithOp::INDEX_CAST | ArithOp::EXTSI),
                     src: slot(a.value)?,
                     dst: slot(result)?,
                     from: bits_of(a.value)?,
@@ -1112,6 +1116,21 @@ impl FuncCode {
                     } else {
                         Fast::StoreStruct { value, addr, fields }
                     });
+                }
+                // an array of scalars: each element at `i * stride`
+                if let Some(Type::Array { elem, len }) = ctx.get_type(ty.base()) {
+                    if let (Some(n), Some(mem)) = (len.value(), mem_of(*elem)) {
+                        if n <= 4096 {
+                            let stride = super::memory::size_of(module, ctx, *elem).ok()?;
+                            let fields: Vec<(usize, Mem)> =
+                                (0..n as usize).map(|i| (i * stride as usize, mem)).collect();
+                            return Some(if op_id == LlvmOp::LOAD {
+                                Fast::LoadStruct { addr, dst: value, fields }
+                            } else {
+                                Fast::StoreStruct { value, addr, fields }
+                            });
+                        }
+                    }
                 }
                 let mem = mem_of(ty)?;
                 Some(if op_id == LlvmOp::LOAD {

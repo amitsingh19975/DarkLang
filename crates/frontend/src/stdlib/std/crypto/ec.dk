@@ -5,6 +5,7 @@
 
 use std.core.base
 use std.core.mem.{ zeroed }
+use std.core.simd
 use std.crypto.encoding.{ randomBytes }
 use.syntax std.core.syntax
 
@@ -38,43 +39,78 @@ feOne :: fn() -> Fe {
 
 @private(file)
 feCarry :: fn(o: inout Fe) {
-    for i in 0usize..16usize {
-        o[i] += 65536i64
-        c := o[i] >> 16i64
-        nextIdx := if i < 15usize { i + 1usize } else { 0usize }
-        o[nextIdx] += (c - 1i64) * (if i == 15usize { 38i64 } else { 1i64 })
-        o[i] -= c << 16i64
+    po := o.asPtr()
+    unsafe {
+        for i in 0usize..16usize {
+            pi := po.add(i)
+            v := pi.read() +% 65536i64
+            c := v >> 16i64
+            nextIdx := if i < 15usize { i +% 1usize } else { 0usize }
+            pn := po.add(nextIdx)
+            pn.write(pn.read() +% (c -% 1i64) *% (if i == 15usize { 38i64 } else { 1i64 }))
+            pi.write(v -% (c << 16i64))
+        }
     }
 }
 
 @private(file)
 feAdd :: fn(a: Fe, b: Fe) -> Fe {
     o := feZero()
-    for i in 0usize..16usize { o[i] = a[i] + b[i] }
+    pa := a.asPtr()
+    pb := b.asPtr()
+    po := o.asPtr()
+    unsafe {
+        for k in 0usize..8usize {
+            off := k *% 2usize
+            (i64x2.loadPtr(pa.add(off)) +% i64x2.loadPtr(pb.add(off))).storePtr(po.add(off))
+        }
+    }
     return o
 }
 
 @private(file)
 feSub :: fn(a: Fe, b: Fe) -> Fe {
     o := feZero()
-    for i in 0usize..16usize { o[i] = a[i] - b[i] }
+    pa := a.asPtr()
+    pb := b.asPtr()
+    po := o.asPtr()
+    unsafe {
+        for k in 0usize..8usize {
+            off := k *% 2usize
+            (i64x2.loadPtr(pa.add(off)) -% i64x2.loadPtr(pb.add(off))).storePtr(po.add(off))
+        }
+    }
     return o
 }
 
 @private(file)
 feMul :: fn(a: Fe, b: Fe) -> Fe {
     t := unsafe { zeroed([31]i64) }
-    for i in 0usize..16usize {
-        for j in 0usize..16usize {
-            t[i + j] += a[i] * b[j]
+    pa := a.asPtr()
+    pb := b.asPtr()
+    pt := t.asPtr()
+    unsafe {
+        for i in 0usize..16usize {
+            ai := pa.add(i).read()
+            for j in 0usize..16usize {
+                pij := pt.add(i +% j)
+                pij.write(pij.read() +% ai *% pb.add(j).read())
+            }
+        }
+        for i in 0usize..15usize {
+            pi := pt.add(i)
+            hi := pt.add(i +% 16usize).read()
+            pi.write(pi.read() +% 38i64 *% hi)
         }
     }
-    for i in 0usize..15usize {
-        hi := t[i + 16usize]
-        t[i] += 38i64 * hi
-    }
     o := feZero()
-    for i in 0usize..16usize { o[i] = t[i] }
+    po := o.asPtr()
+    unsafe {
+        for k in 0usize..8usize {
+            off := k *% 2usize
+            i64x2.loadPtr(pt.add(off)).storePtr(po.add(off))
+        }
+    }
     feCarry(&o)
     feCarry(&o)
     return o
@@ -99,11 +135,18 @@ feInv :: fn(z: Fe) -> Fe {
 
 @private(file)
 feCswap :: fn(p: inout Fe, q: inout Fe, b: i64) {
-    c := 0i64 - b
-    for i in 0usize..16usize {
-        t := c & (p[i] ^ q[i])
-        p[i] ^= t
-        q[i] ^= t
+    cv := i64x2.splat(0i64 -% b)
+    pp := p.asPtr()
+    pq := q.asPtr()
+    unsafe {
+        for k in 0usize..8usize {
+            off := k *% 2usize
+            vp := i64x2.loadPtr(pp.add(off))
+            vq := i64x2.loadPtr(pq.add(off))
+            vt := cv & (vp ^ vq)
+            (vp ^ vt).storePtr(pp.add(off))
+            (vq ^ vt).storePtr(pq.add(off))
+        }
     }
 }
 

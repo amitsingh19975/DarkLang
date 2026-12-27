@@ -94,6 +94,119 @@ fn site_activations(frames: &[Frame]) -> Vec<crate::vm::Activation> {
         .collect()
 }
 
+pub(super) extern "C" fn vm_math_unary(x_bits: i64, op_tag: i64, is_f32: i64) -> i64 {
+    let x = f64::from_bits(x_bits as u64);
+    let f32_mode = is_f32 != 0;
+    let round_f = |v: f64| -> i64 {
+        let out = if f32_mode { v as f32 as f64 } else { v };
+        out.to_bits() as i64
+    };
+    match op_tag as u8 {
+        0 => round_f(x.abs()),
+        1 => round_f(x.sqrt()),
+        2 => round_f(x.floor()),
+        3 => round_f(x.ceil()),
+        4 => round_f(x.round()),
+        5 => round_f(x.round_ties_even()),
+        6 => round_f(x.trunc()),
+        7 => round_f(x.sin()),
+        8 => round_f(x.cos()),
+        9 => round_f(x.tan()),
+        10 => round_f(x.asin()),
+        11 => round_f(x.acos()),
+        12 => round_f(x.atan()),
+        13 => round_f(x.sinh()),
+        14 => round_f(x.cosh()),
+        15 => round_f(x.tanh()),
+        16 => round_f(x.asinh()),
+        17 => round_f(x.acosh()),
+        18 => round_f(x.atanh()),
+        19 => round_f(x.exp()),
+        20 => round_f(x.exp2()),
+        21 => round_f(x.exp_m1()),
+        22 => round_f(x.ln()),
+        23 => round_f(x.log2()),
+        24 => round_f(x.log10()),
+        25 => round_f(x.ln_1p()),
+        26 => round_f(x.cbrt()),
+        27 => round_f(1.0 / x.sqrt()),
+        28 => i64::from(x.is_finite()),
+        29 => i64::from(x.is_infinite()),
+        30 => i64::from(x.is_nan()),
+        _ => i64::from(if f32_mode { (x as f32).is_normal() } else { x.is_normal() }),
+    }
+}
+
+pub(super) extern "C" fn vm_math_binary(a_bits: i64, b_bits: i64, op_tag: i64, is_f32: i64) -> i64 {
+    let a = f64::from_bits(a_bits as u64);
+    let b = f64::from_bits(b_bits as u64);
+    let out = match op_tag as u8 {
+        0 => a.atan2(b),
+        1 => a.copysign(b),
+        2 => a.powf(b),
+        3 => a % b,
+        4 => {
+            if a.is_nan() || b.is_nan() {
+                f64::NAN
+            } else if a == 0.0 && b == 0.0 {
+                if a.is_sign_positive() { a } else { b }
+            } else if a > b {
+                a
+            } else {
+                b
+            }
+        }
+        5 => {
+            if a.is_nan() || b.is_nan() {
+                f64::NAN
+            } else if a == 0.0 && b == 0.0 {
+                if a.is_sign_negative() { a } else { b }
+            } else if a < b {
+                a
+            } else {
+                b
+            }
+        }
+        6 => a.max(b),
+        _ => a.min(b),
+    };
+    let out = if is_f32 != 0 { out as f32 as f64 } else { out };
+    out.to_bits() as i64
+}
+
+pub(super) extern "C" fn vm_math_int(x: i64, op_tag: i64, bits: i64) -> i64 {
+    let bits = (bits as u32).clamp(1, 64);
+    let m = mask(bits);
+    let u = (x as u64) & m;
+    let out: u64 = match op_tag as u8 {
+        0 => sext(x, bits).wrapping_abs() as u64,
+        1 => if u == 0 { bits as u64 } else { (u.leading_zeros() - (64 - bits)) as u64 },
+        2 => if u == 0 { bits as u64 } else { u.trailing_zeros() as u64 },
+        3 => u.count_ones() as u64,
+        _ => match bits {
+            16 => (u as u16).swap_bytes() as u64,
+            32 => (u as u32).swap_bytes() as u64,
+            64 => u.swap_bytes(),
+            _ => u,
+        },
+    };
+    (out & m) as i64
+}
+
+pub(super) extern "C" fn vm_memmove(dst: usize, src: usize, len: usize) -> usize {
+    if len > 0 {
+        unsafe { std::ptr::copy(src as *const u8, dst as *mut u8, len) };
+    }
+    dst
+}
+
+pub(super) extern "C" fn vm_memset(dst: usize, val: usize, len: usize) -> usize {
+    if len > 0 {
+        unsafe { std::ptr::write_bytes(dst as *mut u8, val as u8, len) };
+    }
+    dst
+}
+
 #[cold]
 #[inline(never)]
 pub(super) fn check_mem(at: usize, size: usize, write: bool) -> Result<(), String> {
@@ -329,6 +442,81 @@ impl Vm {
                 let v = bregs[bbase + if rd!(*c) & 1 != 0 { *a } else { *b } as usize].clone();
                 bregs[bbase + *d as usize] = v;
             }
+            ExtraOp::Assert { cond, site } => {
+                if rd!(*cond) != 0 {
+                    return Ok(());
+                }
+                let s = &bc.slow[*site as usize];
+                let instr = &bc.code.blocks[s.block as usize].instrs[s.index as usize];
+                let Some(dialect) = &instr.dialect else {
+                    return Err(format!("`{}` belongs to no dialect", instr.name));
+                };
+                let mut tmp: Vec<Value> = vec![Value::Int(0); bc.narrow];
+                for &slot in &s.operands {
+                    tmp[slot] = bc.read(slot, r, &bregs[bbase..]);
+                }
+                let mut frame = crate::vm::VmFrame {
+                    vm: self,
+                    ctx: &bc.unit.ctx,
+                    module: &bc.unit.module,
+                    regs: &mut tmp[..],
+                    name: instr.name,
+                    op_id: instr.op_id,
+                    unit: &bc.unit,
+                    func: bc.func,
+                    code: &bc.code,
+                    function: &bc.name,
+                };
+                return match dialect.vm_exec(&mut frame, s.op) {
+                    Err(e) => Err(e),
+                    Ok(Some(crate::vm::Flow::Next)) => Ok(()),
+                    Ok(_) => Err(format!(
+                        "`{}` has no interpretation in dialect `{}`",
+                        instr.name,
+                        dialect.name()
+                    )),
+                };
+            }
+            ExtraOp::ShiftDyn { op, d, a, b, bits } => {
+                let m = mask(*bits);
+                let ub = rd!(*b) as u64 & m;
+                if ub >= u64::from(*bits) {
+                    return Err(format!("a shift by {ub} of an integer of {bits} bits"));
+                }
+                let v = rd!(*a);
+                let out = match *op {
+                    Sh::Left => (v as u64).wrapping_shl(ub as u32),
+                    Sh::RightLogical => (v as u64 & m) >> ub,
+                    Sh::RightArith => (sext(v, *bits) >> ub) as u64,
+                };
+                wr!(*d, (out & m) as i64);
+            }
+            ExtraOp::AddUiExt { d_val, d_ovf, a, b, bits } => {
+                let m = mask(*bits);
+                let ua = rd!(*a) as u64 & m;
+                let ub = rd!(*b) as u64 & m;
+                if *bits == 64 {
+                    let (sum, ovf) = ua.overflowing_add(ub);
+                    wr!(*d_val, sum as i64);
+                    wr!(*d_ovf, ovf as i64);
+                } else {
+                    let sum = ua + ub;
+                    wr!(*d_val, (sum & m) as i64);
+                    wr!(*d_ovf, (sum > m) as i64);
+                }
+            }
+            ExtraOp::MulSiExt { d_lo, d_hi, a, b, bits } => {
+                let m = mask(*bits);
+                let exact = (sext(rd!(*a), *bits) as i128) * (sext(rd!(*b), *bits) as i128);
+                wr!(*d_lo, (exact as u64 & m) as i64);
+                wr!(*d_hi, ((exact >> *bits) as u64 & m) as i64);
+            }
+            ExtraOp::MulUiExt { d_lo, d_hi, a, b, bits } => {
+                let m = mask(*bits);
+                let exact = ((rd!(*a) as u64 & m) as u128) * ((rd!(*b) as u64 & m) as u128);
+                wr!(*d_lo, (exact as u64 & m) as i64);
+                wr!(*d_hi, ((exact >> *bits) as u64 & m) as i64);
+            }
             ExtraOp::Slow { site } => {
                 let s = &bc.slow[*site as usize];
                 let instr = &bc.code.blocks[s.block as usize].instrs[s.index as usize];
@@ -532,168 +720,492 @@ impl Vm {
                 let n = usize::try_from(bytes).map_err(|_| "a negative size".to_owned())?;
                 wr!(*d, crate::vm::bump_alloc(n) as i64);
             }
-            ExtraOp::SimdLoad128 { d, addr } => {
-                let at = rd!(*addr) as u64 as usize;
-                if checking {
-                    check_mem(at, 16, false)?;
-                }
-                unsafe {
-                    wr!(*d, (at as *const i64).read_unaligned());
-                    wr!(*d as usize + 1, ((at + 8) as *const i64).read_unaligned());
+            ExtraOp::FNeg { d, s } => {
+                wr!(*d, ((-f64::from_bits(rd!(*s) as u64)).to_bits()) as i64);
+            }
+            ExtraOp::Bitcast { d, s, from_f32, to_f32 } => {
+                let v = rd!(*s);
+                let out = match (*from_f32, *to_f32) {
+                    (true, false) => (f64::from_bits(v as u64) as f32).to_bits() as u64 as i64,
+                    (false, true) => (f32::from_bits(v as u32) as f64).to_bits() as i64,
+                    _ => v,
+                };
+                wr!(*d, out);
+            }
+            ExtraOp::IntMinMax { pred, d, a, b, bits } => {
+                let (va, vb) = (rd!(*a), rd!(*b));
+                let m = mask(*bits);
+                let take_a = match *pred {
+                    Pred::Slt => sext(va, *bits) < sext(vb, *bits),
+                    Pred::Sgt => sext(va, *bits) > sext(vb, *bits),
+                    Pred::Ult => (va as u64 & m) < (vb as u64 & m),
+                    _ => (va as u64 & m) > (vb as u64 & m),
+                };
+                wr!(*d, ((if take_a { va } else { vb }) as u64 & m) as i64);
+            }
+            ExtraOp::Zero { d, n } => {
+                for k in 0..*n as usize {
+                    wr!(*d as usize + k, 0);
                 }
             }
-            ExtraOp::SimdStore128 { v, addr } => {
+            ExtraOp::Panic { site } => {
+                let s = &bc.slow[*site as usize];
+                let instr = &bc.code.blocks[s.block as usize].instrs[s.index as usize];
+                let Some(dialect) = &instr.dialect else {
+                    return Err(format!("`{}` belongs to no dialect", instr.name));
+                };
+                let mut tmp: Vec<Value> = vec![Value::Int(0); bc.narrow];
+                for &slot in &s.operands {
+                    tmp[slot] = bc.read(slot, r, &bregs[bbase..]);
+                }
+                let mut frame = crate::vm::VmFrame {
+                    vm: self,
+                    ctx: &bc.unit.ctx,
+                    module: &bc.unit.module,
+                    regs: &mut tmp[..],
+                    name: instr.name,
+                    op_id: instr.op_id,
+                    unit: &bc.unit,
+                    func: bc.func,
+                    code: &bc.code,
+                    function: &bc.name,
+                };
+                return match dialect.vm_exec(&mut frame, s.op) {
+                    Err(e) => Err(e),
+                    Ok(_) => Err("unreachable executed".into()),
+                };
+            }
+            ExtraOp::DivDyn { op, d, a, b, bits } => {
+                let m = mask(*bits);
+                let (va, vb) = (rd!(*a), rd!(*b));
+                let ub = vb as u64 & m;
+                if ub == 0 {
+                    return Err("division by zero".into());
+                }
+                let out = match *op {
+                    Dv::SDiv | Dv::SRem => {
+                        let sa = sext(va, *bits);
+                        let sb = sext(vb, *bits);
+                        let min = -1i64 << (*bits - 1);
+                        if sa == min && sb == -1 {
+                            return Err("signed division overflow".into());
+                        }
+                        if matches!(op, Dv::SDiv) {
+                            sa.wrapping_div(sb) as u64
+                        } else {
+                            sa.wrapping_rem(sb) as u64
+                        }
+                    }
+                    Dv::UDiv => (va as u64 & m) / ub,
+                    Dv::URem => (va as u64 & m) % ub,
+                };
+                wr!(*d, (out & m) as i64);
+            }
+            ExtraOp::MemOp { kind, dst, src_or_val, len } => {
+                let d_at = rd!(*dst) as u64 as usize;
+                let s_or_v = rd!(*src_or_val) as u64 as usize;
+                let n = rd!(*len) as u64 as usize;
+                if checking && n > 0 {
+                    check_mem(d_at, n, true)?;
+                    if !matches!(kind, MemOpKind::Memset) {
+                        check_mem(s_or_v, n, false)?;
+                    }
+                }
+                match *kind {
+                    MemOpKind::Memcpy => {
+                        if n > 0 {
+                            unsafe { std::ptr::copy_nonoverlapping(s_or_v as *const u8, d_at as *mut u8, n) };
+                        }
+                    }
+                    MemOpKind::Memmove => {
+                        vm_memmove(d_at, s_or_v, n);
+                    }
+                    MemOpKind::Memset => {
+                        vm_memset(d_at, s_or_v, n);
+                    }
+                }
+            }
+            ExtraOp::MathUnary { op, d, s, is_f32 } => {
+                wr!(*d, vm_math_unary(rd!(*s), *op as i64, i64::from(*is_f32)));
+            }
+            ExtraOp::MathBinary { op, d, a, b, is_f32 } => {
+                wr!(*d, vm_math_binary(rd!(*a), rd!(*b), *op as i64, i64::from(*is_f32)));
+            }
+            ExtraOp::MathInt { op, d, s, bits } => {
+                wr!(*d, vm_math_int(rd!(*s), *op as i64, i64::from(*bits)));
+            }
+            ExtraOp::SimdLoad { kind, d, addr } => {
                 let at = rd!(*addr) as u64 as usize;
                 if checking {
-                    check_mem(at, 16, true)?;
+                    check_mem(at, kind.bytes(), false)?;
                 }
-                unsafe {
-                    (at as *mut i64).write_unaligned(rd!(*v));
-                    ((at + 8) as *mut i64).write_unaligned(rd!(*v as usize + 1));
+                for w in 0..kind.words() {
+                    wr!(*d as usize + w, unsafe { ((at + w * 8) as *const i64).read_unaligned() });
+                }
+            }
+            ExtraOp::SimdStore { kind, v, addr } => {
+                let at = rd!(*addr) as u64 as usize;
+                if checking {
+                    check_mem(at, kind.bytes(), true)?;
+                }
+                for w in 0..kind.words() {
+                    unsafe { ((at + w * 8) as *mut i64).write_unaligned(rd!(*v as usize + w)) };
                 }
             }
             ExtraOp::SimdSplat { kind, d, scalar } => {
-                let raw = rd!(*scalar);
-                let (w0, w1) = match *kind {
+                let raw = rd!(*scalar) as u64;
+                let word: i64 = match kind.chunk128() {
+                    SimdKind::I8x16 => {
+                        let b = raw as u8 as u64;
+                        let w = b | (b << 8) | (b << 16) | (b << 24);
+                        (w | (w << 32)) as i64
+                    }
+                    SimdKind::I16x8 => {
+                        let h = raw as u16 as u64;
+                        (h | (h << 16) | (h << 32) | (h << 48)) as i64
+                    }
                     SimdKind::I32x4 => {
-                        let lane = raw as u32 as u64;
-                        let pair = (lane | (lane << 32)) as i64;
-                        (pair, pair)
+                        let l = raw as u32 as u64;
+                        (l | (l << 32)) as i64
                     }
-                    SimdKind::I64x2 | SimdKind::F64x2 => (raw, raw),
                     SimdKind::F32x4 => {
-                        let lane = (f64::from_bits(raw as u64) as f32).to_bits() as u64;
-                        let pair = (lane | (lane << 32)) as i64;
-                        (pair, pair)
+                        let l = (f64::from_bits(raw) as f32).to_bits() as u64;
+                        (l | (l << 32)) as i64
                     }
+                    SimdKind::I64x2 | SimdKind::F64x2 => raw as i64,
+                    _ => 0,
                 };
-                wr!(*d, w0);
-                wr!(*d as usize + 1, w1);
+                for w in 0..kind.words() {
+                    wr!(*d as usize + w, word);
+                }
             }
             ExtraOp::SimdBin { kind, op, d, a, b } => {
-                let (a0, a1) = (rd!(*a) as u64, rd!(*a as usize + 1) as u64);
-                let (b0, b1) = (rd!(*b) as u64, rd!(*b as usize + 1) as u64);
-                let (o0, o1) = match (*kind, *op) {
-                    (_, SimdBinOp::And) => (a0 & b0, a1 & b1),
-                    (_, SimdBinOp::Or) => (a0 | b0, a1 | b1),
-                    (_, SimdBinOp::Xor) => (a0 ^ b0, a1 ^ b1),
-                    (SimdKind::I32x4, op) => {
-                        let al = [a0 as u32 as i32, (a0 >> 32) as u32 as i32, a1 as u32 as i32, (a1 >> 32) as u32 as i32];
-                        let bl = [b0 as u32 as i32, (b0 >> 32) as u32 as i32, b1 as u32 as i32, (b1 >> 32) as u32 as i32];
-                        let f = |x: i32, y: i32| match op {
-                            SimdBinOp::Add => x.wrapping_add(y),
-                            SimdBinOp::Sub => x.wrapping_sub(y),
-                            SimdBinOp::Mul => x.wrapping_mul(y),
-                            _ => 0,
-                        };
-                        let r0 = (f(al[0], bl[0]) as u32 as u64) | ((f(al[1], bl[1]) as u32 as u64) << 32);
-                        let r1 = (f(al[2], bl[2]) as u32 as u64) | ((f(al[3], bl[3]) as u32 as u64) << 32);
-                        (r0, r1)
+                let words = kind.words();
+                if matches!(op, SimdBinOp::And | SimdBinOp::Or | SimdBinOp::Xor) {
+                    for w in 0..words {
+                        let va = rd!(*a as usize + w);
+                        let vb = rd!(*b as usize + w);
+                        wr!(*d as usize + w, match op {
+                            SimdBinOp::And => va & vb,
+                            SimdBinOp::Or => va | vb,
+                            _ => va ^ vb,
+                        });
                     }
-                    (SimdKind::I64x2, SimdBinOp::Add) => ((a0 as i64).wrapping_add(b0 as i64) as u64, (a1 as i64).wrapping_add(b1 as i64) as u64),
-                    (SimdKind::I64x2, SimdBinOp::Sub) => ((a0 as i64).wrapping_sub(b0 as i64) as u64, (a1 as i64).wrapping_sub(b1 as i64) as u64),
-                    (SimdKind::F32x4, op) => {
-                        let al = [f32::from_bits(a0 as u32), f32::from_bits((a0 >> 32) as u32), f32::from_bits(a1 as u32), f32::from_bits((a1 >> 32) as u32)];
-                        let bl = [f32::from_bits(b0 as u32), f32::from_bits((b0 >> 32) as u32), f32::from_bits(b1 as u32), f32::from_bits((b1 >> 32) as u32)];
-                        let f = |x: f32, y: f32| match op {
-                            SimdBinOp::Add => x + y,
-                            SimdBinOp::Sub => x - y,
-                            SimdBinOp::Mul => x * y,
-                            SimdBinOp::Div => x / y,
-                            _ => 0.0,
-                        };
-                        let r0 = (f(al[0], bl[0]).to_bits() as u64) | ((f(al[1], bl[1]).to_bits() as u64) << 32);
-                        let r1 = (f(al[2], bl[2]).to_bits() as u64) | ((f(al[3], bl[3]).to_bits() as u64) << 32);
-                        (r0, r1)
+                } else {
+                    let mut ab = [0u8; 64];
+                    let mut bb = [0u8; 64];
+                    let mut ob = [0u8; 64];
+                    for w in 0..words {
+                        ab[w * 8..w * 8 + 8].copy_from_slice(&rd!(*a as usize + w).to_le_bytes());
+                        bb[w * 8..w * 8 + 8].copy_from_slice(&rd!(*b as usize + w).to_le_bytes());
                     }
-                    (SimdKind::F64x2, op) => {
-                        let f = |x: f64, y: f64| match op {
-                            SimdBinOp::Add => x + y,
-                            SimdBinOp::Sub => x - y,
-                            SimdBinOp::Mul => x * y,
-                            SimdBinOp::Div => x / y,
-                            _ => 0.0,
-                        };
-                        (
-                            f(f64::from_bits(a0), f64::from_bits(b0)).to_bits(),
-                            f(f64::from_bits(a1), f64::from_bits(b1)).to_bits(),
-                        )
+                    let lanes = kind.lanes();
+                    match kind.chunk128() {
+                        SimdKind::I8x16 => {
+                            for i in 0..lanes {
+                                let (x, y) = (ab[i], bb[i]);
+                                ob[i] = match op {
+                                    SimdBinOp::Add => x.wrapping_add(y),
+                                    SimdBinOp::Sub => x.wrapping_sub(y),
+                                    SimdBinOp::Mul => x.wrapping_mul(y),
+                                    SimdBinOp::Shl => x.wrapping_shl(y as u32),
+                                    SimdBinOp::LShr => x.wrapping_shr(y as u32),
+                                    SimdBinOp::AShr => (x as i8).wrapping_shr(y as u32) as u8,
+                                    _ => 0,
+                                };
+                            }
+                        }
+                        SimdKind::I16x8 => {
+                            for i in 0..lanes {
+                                let x = u16::from_le_bytes(ab[i * 2..i * 2 + 2].try_into().unwrap());
+                                let y = u16::from_le_bytes(bb[i * 2..i * 2 + 2].try_into().unwrap());
+                                let res = match op {
+                                    SimdBinOp::Add => x.wrapping_add(y),
+                                    SimdBinOp::Sub => x.wrapping_sub(y),
+                                    SimdBinOp::Mul => x.wrapping_mul(y),
+                                    SimdBinOp::Shl => x.wrapping_shl(y as u32),
+                                    SimdBinOp::LShr => x.wrapping_shr(y as u32),
+                                    SimdBinOp::AShr => (x as i16).wrapping_shr(y as u32) as u16,
+                                    _ => 0,
+                                };
+                                ob[i * 2..i * 2 + 2].copy_from_slice(&res.to_le_bytes());
+                            }
+                        }
+                        SimdKind::I32x4 => {
+                            for i in 0..lanes {
+                                let x = u32::from_le_bytes(ab[i * 4..i * 4 + 4].try_into().unwrap());
+                                let y = u32::from_le_bytes(bb[i * 4..i * 4 + 4].try_into().unwrap());
+                                let res = match op {
+                                    SimdBinOp::Add => x.wrapping_add(y),
+                                    SimdBinOp::Sub => x.wrapping_sub(y),
+                                    SimdBinOp::Mul => x.wrapping_mul(y),
+                                    SimdBinOp::Shl => x.wrapping_shl(y),
+                                    SimdBinOp::LShr => x.wrapping_shr(y),
+                                    SimdBinOp::AShr => (x as i32).wrapping_shr(y) as u32,
+                                    _ => 0,
+                                };
+                                ob[i * 4..i * 4 + 4].copy_from_slice(&res.to_le_bytes());
+                            }
+                        }
+                        SimdKind::I64x2 => {
+                            for i in 0..lanes {
+                                let x = u64::from_le_bytes(ab[i * 8..i * 8 + 8].try_into().unwrap());
+                                let y = u64::from_le_bytes(bb[i * 8..i * 8 + 8].try_into().unwrap());
+                                let res = match op {
+                                    SimdBinOp::Add => x.wrapping_add(y),
+                                    SimdBinOp::Sub => x.wrapping_sub(y),
+                                    SimdBinOp::Mul => x.wrapping_mul(y),
+                                    SimdBinOp::Shl => x.wrapping_shl(y as u32),
+                                    SimdBinOp::LShr => x.wrapping_shr(y as u32),
+                                    SimdBinOp::AShr => (x as i64).wrapping_shr(y as u32) as u64,
+                                    _ => 0,
+                                };
+                                ob[i * 8..i * 8 + 8].copy_from_slice(&res.to_le_bytes());
+                            }
+                        }
+                        SimdKind::F32x4 => {
+                            for i in 0..lanes {
+                                let x = f32::from_le_bytes(ab[i * 4..i * 4 + 4].try_into().unwrap());
+                                let y = f32::from_le_bytes(bb[i * 4..i * 4 + 4].try_into().unwrap());
+                                let res = match op {
+                                    SimdBinOp::Add => x + y,
+                                    SimdBinOp::Sub => x - y,
+                                    SimdBinOp::Mul => x * y,
+                                    SimdBinOp::Div => x / y,
+                                    _ => 0.0,
+                                };
+                                ob[i * 4..i * 4 + 4].copy_from_slice(&res.to_le_bytes());
+                            }
+                        }
+                        SimdKind::F64x2 => {
+                            for i in 0..lanes {
+                                let x = f64::from_le_bytes(ab[i * 8..i * 8 + 8].try_into().unwrap());
+                                let y = f64::from_le_bytes(bb[i * 8..i * 8 + 8].try_into().unwrap());
+                                let res = match op {
+                                    SimdBinOp::Add => x + y,
+                                    SimdBinOp::Sub => x - y,
+                                    SimdBinOp::Mul => x * y,
+                                    SimdBinOp::Div => x / y,
+                                    _ => 0.0,
+                                };
+                                ob[i * 8..i * 8 + 8].copy_from_slice(&res.to_le_bytes());
+                            }
+                        }
+                        _ => {}
                     }
-                    _ => (0, 0),
-                };
-                wr!(*d, o0 as i64);
-                wr!(*d as usize + 1, o1 as i64);
+                    for w in 0..words {
+                        wr!(*d as usize + w, i64::from_le_bytes(ob[w * 8..w * 8 + 8].try_into().unwrap()));
+                    }
+                }
             }
             ExtraOp::SimdFma { kind, d, a, b, c } => {
-                let (a0, a1) = (rd!(*a) as u64, rd!(*a as usize + 1) as u64);
-                let (b0, b1) = (rd!(*b) as u64, rd!(*b as usize + 1) as u64);
-                let (c0, c1) = (rd!(*c) as u64, rd!(*c as usize + 1) as u64);
-                let (o0, o1) = match *kind {
-                    SimdKind::F32x4 => {
-                        let al = [f32::from_bits(a0 as u32), f32::from_bits((a0 >> 32) as u32), f32::from_bits(a1 as u32), f32::from_bits((a1 >> 32) as u32)];
-                        let bl = [f32::from_bits(b0 as u32), f32::from_bits((b0 >> 32) as u32), f32::from_bits(b1 as u32), f32::from_bits((b1 >> 32) as u32)];
-                        let cl = [f32::from_bits(c0 as u32), f32::from_bits((c0 >> 32) as u32), f32::from_bits(c1 as u32), f32::from_bits((c1 >> 32) as u32)];
-                        let r0 = (al[0].mul_add(bl[0], cl[0]).to_bits() as u64)
-                            | ((al[1].mul_add(bl[1], cl[1]).to_bits() as u64) << 32);
-                        let r1 = (al[2].mul_add(bl[2], cl[2]).to_bits() as u64)
-                            | ((al[3].mul_add(bl[3], cl[3]).to_bits() as u64) << 32);
-                        (r0, r1)
+                let words = kind.words();
+                let (mut ab, mut bb, mut cb, mut ob) = ([0u8; 64], [0u8; 64], [0u8; 64], [0u8; 64]);
+                for w in 0..words {
+                    ab[w * 8..w * 8 + 8].copy_from_slice(&rd!(*a as usize + w).to_le_bytes());
+                    bb[w * 8..w * 8 + 8].copy_from_slice(&rd!(*b as usize + w).to_le_bytes());
+                    cb[w * 8..w * 8 + 8].copy_from_slice(&rd!(*c as usize + w).to_le_bytes());
+                }
+                if kind.is_f32() {
+                    for i in 0..kind.lanes() {
+                        let x = f32::from_le_bytes(ab[i * 4..i * 4 + 4].try_into().unwrap());
+                        let y = f32::from_le_bytes(bb[i * 4..i * 4 + 4].try_into().unwrap());
+                        let z = f32::from_le_bytes(cb[i * 4..i * 4 + 4].try_into().unwrap());
+                        ob[i * 4..i * 4 + 4].copy_from_slice(&x.mul_add(y, z).to_le_bytes());
                     }
-                    SimdKind::F64x2 => (
-                        f64::from_bits(a0).mul_add(f64::from_bits(b0), f64::from_bits(c0)).to_bits(),
-                        f64::from_bits(a1).mul_add(f64::from_bits(b1), f64::from_bits(c1)).to_bits(),
-                    ),
-                    _ => (0, 0),
-                };
-                wr!(*d, o0 as i64);
-                wr!(*d as usize + 1, o1 as i64);
+                } else {
+                    for i in 0..kind.lanes() {
+                        let x = f64::from_le_bytes(ab[i * 8..i * 8 + 8].try_into().unwrap());
+                        let y = f64::from_le_bytes(bb[i * 8..i * 8 + 8].try_into().unwrap());
+                        let z = f64::from_le_bytes(cb[i * 8..i * 8 + 8].try_into().unwrap());
+                        ob[i * 8..i * 8 + 8].copy_from_slice(&x.mul_add(y, z).to_le_bytes());
+                    }
+                }
+                for w in 0..words {
+                    wr!(*d as usize + w, i64::from_le_bytes(ob[w * 8..w * 8 + 8].try_into().unwrap()));
+                }
             }
             ExtraOp::SimdReduceAdd { kind, d, src } => {
-                let (s0, s1) = (rd!(*src) as u64, rd!(*src as usize + 1) as u64);
-                let out = match *kind {
+                let mut sb = [0u8; 64];
+                for w in 0..kind.words() {
+                    sb[w * 8..w * 8 + 8].copy_from_slice(&rd!(*src as usize + w).to_le_bytes());
+                }
+                let out: i64 = match kind.chunk128() {
+                    SimdKind::I8x16 => {
+                        let mut acc = 0u8;
+                        for i in 0..kind.lanes() {
+                            acc = acc.wrapping_add(sb[i]);
+                        }
+                        acc as i64
+                    }
+                    SimdKind::I16x8 => {
+                        let mut acc = 0u16;
+                        for i in 0..kind.lanes() {
+                            acc = acc.wrapping_add(u16::from_le_bytes(sb[i * 2..i * 2 + 2].try_into().unwrap()));
+                        }
+                        acc as i64
+                    }
                     SimdKind::I32x4 => {
-                        let sum = (s0 as u32 as i32)
-                            .wrapping_add((s0 >> 32) as u32 as i32)
-                            .wrapping_add(s1 as u32 as i32)
-                            .wrapping_add((s1 >> 32) as u32 as i32);
-                        sum as u32 as i64
+                        let mut acc = 0u32;
+                        for i in 0..kind.lanes() {
+                            acc = acc.wrapping_add(u32::from_le_bytes(sb[i * 4..i * 4 + 4].try_into().unwrap()));
+                        }
+                        acc as i64
                     }
-                    SimdKind::I64x2 => (s0 as i64).wrapping_add(s1 as i64),
+                    SimdKind::I64x2 => {
+                        let mut acc = 0u64;
+                        for i in 0..kind.lanes() {
+                            acc = acc.wrapping_add(u64::from_le_bytes(sb[i * 8..i * 8 + 8].try_into().unwrap()));
+                        }
+                        acc as i64
+                    }
                     SimdKind::F32x4 => {
-                        let l0 = f32::from_bits(s0 as u32);
-                        let l1 = f32::from_bits((s0 >> 32) as u32);
-                        let l2 = f32::from_bits(s1 as u32);
-                        let l3 = f32::from_bits((s1 >> 32) as u32);
-                        let sum = (l0 + l1) + (l2 + l3);
-                        (sum as f64).to_bits() as i64
+                        let mut acc = 0.0f32;
+                        for i in 0..kind.lanes() {
+                            acc += f32::from_le_bytes(sb[i * 4..i * 4 + 4].try_into().unwrap());
+                        }
+                        (acc as f64).to_bits() as i64
                     }
-                    SimdKind::F64x2 => (f64::from_bits(s0) + f64::from_bits(s1)).to_bits() as i64,
+                    SimdKind::F64x2 => {
+                        let mut acc = 0.0f64;
+                        for i in 0..kind.lanes() {
+                            acc += f64::from_le_bytes(sb[i * 8..i * 8 + 8].try_into().unwrap());
+                        }
+                        acc.to_bits() as i64
+                    }
+                    _ => 0,
                 };
                 wr!(*d, out);
+            }
+            ExtraOp::SimdExtractConst { kind, d, src, lane } => {
+                let mut sb = [0u8; 64];
+                for w in 0..kind.words() {
+                    sb[w * 8..w * 8 + 8].copy_from_slice(&rd!(*src as usize + w).to_le_bytes());
+                }
+                let eb = kind.elem_bytes();
+                let off = (*lane as usize) * eb;
+                let out: i64 = match (kind.is_f32(), eb) {
+                    (true, _) => (f32::from_le_bytes(sb[off..off + 4].try_into().unwrap()) as f64).to_bits() as i64,
+                    (false, 1) => sb[off] as i64,
+                    (false, 2) => u16::from_le_bytes(sb[off..off + 2].try_into().unwrap()) as i64,
+                    (false, 4) => u32::from_le_bytes(sb[off..off + 4].try_into().unwrap()) as i64,
+                    _ => i64::from_le_bytes(sb[off..off + 8].try_into().unwrap()),
+                };
+                wr!(*d, out);
+            }
+            ExtraOp::SimdInsertConst { kind, d, src, val, lane } => {
+                let mut sb = [0u8; 64];
+                for w in 0..kind.words() {
+                    sb[w * 8..w * 8 + 8].copy_from_slice(&rd!(*src as usize + w).to_le_bytes());
+                }
+                let eb = kind.elem_bytes();
+                let off = (*lane as usize) * eb;
+                let v = rd!(*val) as u64;
+                match (kind.is_f32(), eb) {
+                    (true, _) => sb[off..off + 4].copy_from_slice(&(f64::from_bits(v) as f32).to_le_bytes()),
+                    (false, 1) => sb[off] = v as u8,
+                    (false, 2) => sb[off..off + 2].copy_from_slice(&(v as u16).to_le_bytes()),
+                    (false, 4) => sb[off..off + 4].copy_from_slice(&(v as u32).to_le_bytes()),
+                    _ => sb[off..off + 8].copy_from_slice(&v.to_le_bytes()),
+                }
+                for w in 0..kind.words() {
+                    wr!(*d as usize + w, i64::from_le_bytes(sb[w * 8..w * 8 + 8].try_into().unwrap()));
+                }
+            }
+            ExtraOp::SimdExtractDyn { kind, d, src, idx } => {
+                let i = rd!(*idx) as u64 as usize;
+                if i >= kind.lanes() {
+                    return Err("a position out of range".into());
+                }
+                let mut sb = [0u8; 64];
+                for w in 0..kind.words() {
+                    sb[w * 8..w * 8 + 8].copy_from_slice(&rd!(*src as usize + w).to_le_bytes());
+                }
+                let eb = kind.elem_bytes();
+                let off = i * eb;
+                let out: i64 = match (kind.is_f32(), eb) {
+                    (true, _) => (f32::from_le_bytes(sb[off..off + 4].try_into().unwrap()) as f64).to_bits() as i64,
+                    (false, 1) => sb[off] as i64,
+                    (false, 2) => u16::from_le_bytes(sb[off..off + 2].try_into().unwrap()) as i64,
+                    (false, 4) => u32::from_le_bytes(sb[off..off + 4].try_into().unwrap()) as i64,
+                    _ => i64::from_le_bytes(sb[off..off + 8].try_into().unwrap()),
+                };
+                wr!(*d, out);
+            }
+            ExtraOp::SimdInsertDyn { kind, d, src, val, idx } => {
+                let i = rd!(*idx) as u64 as usize;
+                if i >= kind.lanes() {
+                    return Err("a position out of range".into());
+                }
+                let mut sb = [0u8; 64];
+                for w in 0..kind.words() {
+                    sb[w * 8..w * 8 + 8].copy_from_slice(&rd!(*src as usize + w).to_le_bytes());
+                }
+                let eb = kind.elem_bytes();
+                let off = i * eb;
+                let v = rd!(*val) as u64;
+                match (kind.is_f32(), eb) {
+                    (true, _) => sb[off..off + 4].copy_from_slice(&(f64::from_bits(v) as f32).to_le_bytes()),
+                    (false, 1) => sb[off] = v as u8,
+                    (false, 2) => sb[off..off + 2].copy_from_slice(&(v as u16).to_le_bytes()),
+                    (false, 4) => sb[off..off + 4].copy_from_slice(&(v as u32).to_le_bytes()),
+                    _ => sb[off..off + 8].copy_from_slice(&v.to_le_bytes()),
+                }
+                for w in 0..kind.words() {
+                    wr!(*d as usize + w, i64::from_le_bytes(sb[w * 8..w * 8 + 8].try_into().unwrap()));
+                }
+            }
+            ExtraOp::SimdShuffle { dst_kind, src_kind, d, a, b, mask } => {
+                let (mut ab, mut bb, mut ob) = ([0u8; 64], [0u8; 64], [0u8; 64]);
+                for w in 0..src_kind.words() {
+                    ab[w * 8..w * 8 + 8].copy_from_slice(&rd!(*a as usize + w).to_le_bytes());
+                    bb[w * 8..w * 8 + 8].copy_from_slice(&rd!(*b as usize + w).to_le_bytes());
+                }
+                let eb = dst_kind.elem_bytes();
+                let src_lanes = src_kind.lanes() as u32;
+                for (out_i, &m) in mask.iter().enumerate() {
+                    let (src_buf, in_lane) = if m < src_lanes {
+                        (&ab, m as usize)
+                    } else if m < 2 * src_lanes {
+                        (&bb, (m - src_lanes) as usize)
+                    } else {
+                        return Err("shuffle index out of range".into());
+                    };
+                    ob[out_i * eb..(out_i + 1) * eb]
+                        .copy_from_slice(&src_buf[in_lane * eb..(in_lane + 1) * eb]);
+                }
+                for w in 0..dst_kind.words() {
+                    wr!(*d as usize + w, i64::from_le_bytes(ob[w * 8..w * 8 + 8].try_into().unwrap()));
+                }
             }
         }
         Ok(())
     }
 
     pub(super) fn exec_bc(&self, top: &Arc<Bc>, args: &[Value]) -> Result<Value, String> {
-        #[cfg(not(debug_assertions))]
-        {
-            return self.exec_bc_threaded(top, args);
-        }
-        #[cfg(debug_assertions)]
-        {
-        let max = self
-            .inner
-            .max_depth
-            .load(std::sync::atomic::Ordering::Relaxed);
-        // Hoist hook snapshots once per top-level call to avoid per-call RwLock reads.
+        let checking = self.inner.heap.checking();
         let osr = self.inner.osr.read().expect("not poisoned").clone();
         let has_osr = osr.is_some();
-        let call_hook = self.inner.hook.read().expect("not poisoned").clone();
         let deopting = self
             .inner
             .deopting
             .load(std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(debug_assertions))]
+        if !checking && !has_osr && !deopting {
+            #[cfg(all(
+                unix,
+                any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "riscv64")
+            ))]
+            if let Some(res) = self.try_exec_bc_jit(top, args) {
+                return res;
+            }
+            return self.exec_bc_direct_threaded(top, args);
+        }
+        let max = self
+            .inner
+            .max_depth
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let call_hook = self.inner.hook.read().expect("not poisoned").clone();
         let profiling = self
             .inner
             .profiling
@@ -1324,11 +1836,11 @@ impl Vm {
                                             count,
                                         );
                                     },
-                                    Ty::Simd128(_) => unsafe {
+                                    Ty::Simd(k) => unsafe {
                                         std::ptr::copy_nonoverlapping(
                                             caller_r.add(hi as usize),
                                             callee_r.add(p.hi as usize),
-                                            2,
+                                            k.words(),
                                         );
                                     },
                                     _ => unsafe {
@@ -1416,11 +1928,11 @@ impl Vm {
                                         count,
                                     );
                                 },
-                                Some(Ty::Simd128(_)) => unsafe {
+                                Some(Ty::Simd(k)) => unsafe {
                                     std::ptr::copy_nonoverlapping(
                                         done_r.add(hi as usize),
                                         r.add(finished.ret_hi as usize),
-                                        2,
+                                        k.words(),
                                     );
                                 },
                                 Some(_) => {
@@ -1455,7 +1967,6 @@ impl Vm {
             if osr_block != NONE16 && has_osr {
                 try_osr!(osr_block as usize);
             }
-        }
         }
     }
 

@@ -179,6 +179,11 @@ fn expand_param_slots(bc: &Bc) -> Option<Vec<u16>> {
                     out.push(p.hi.checked_add(k as u16)?);
                 }
             }
+            Ty::Simd(k) => {
+                for w in 0..k.words() {
+                    out.push(p.hi.checked_add(w as u16)?);
+                }
+            }
             _ => return None,
         }
     }
@@ -196,10 +201,23 @@ fn expand_call_args(bc: &Bc, slice: &[(u16, u16)]) -> Option<Vec<u16>> {
                     out.push(hi.checked_add(k as u16)?);
                 }
             }
+            Ty::Simd(k) => {
+                for w in 0..k.words() {
+                    out.push(hi.checked_add(w as u16)?);
+                }
+            }
             _ => return None,
         }
     }
     Some(out)
+}
+
+fn multi_ret_leaves(bc: &Bc) -> Option<usize> {
+    match bc.ret {
+        Some(Ty::Agg(n)) => Some(bc.aggs[n as usize].leaves()),
+        Some(Ty::Simd(k)) => Some(k.words()),
+        _ => None,
+    }
 }
 
 fn bit_mask(bits: u32) -> u64 {
@@ -256,13 +274,23 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
     if bc.nboxed != 0 {
         return None;
     }
-    if !matches!(bc.ret, None | Some(Ty::Int | Ty::Float | Ty::Agg(_))) {
+    if !matches!(bc.ret, None | Some(Ty::Int | Ty::Float | Ty::Agg(_) | Ty::Simd(_))) {
         return None;
     }
     let param_slots = expand_param_slots(bc)?;
 
     let is_leaf = bc.calls.is_empty()
-        && !bc.extra.iter().any(|e| matches!(e, ExtraOp::Runtime { .. }));
+        && !bc.extra.iter().any(|e| {
+            matches!(
+                e,
+                ExtraOp::Runtime { .. }
+                    | ExtraOp::MemOp { .. }
+                    | ExtraOp::MathUnary { .. }
+                    | ExtraOp::MathBinary { .. }
+                    | ExtraOp::MathInt { .. }
+                    | ExtraOp::FToI { .. }
+            )
+        });
     let scratch0 = u16::try_from(bc.slots).ok()?;
     let scratch1 = u16::try_from(bc.slots + 1).ok()?;
     let scratch2 = u16::try_from(bc.slots + 2).ok()?;
@@ -394,6 +422,12 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                                         b.load_reg_mem(slot, slot as usize);
                                     }
                                 }
+                                Ty::Simd(k) => {
+                                    for w in 0..k.words() {
+                                        let slot = c.ret_hi + w as u16;
+                                        b.load_reg_mem(slot, slot as usize);
+                                    }
+                                }
                                 _ => return None,
                             }
                         }
@@ -414,10 +448,9 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                             if args.len() != param_slots.len() {
                                 return None;
                             }
-                            if let Some(Ty::Agg(n)) = bc.ret {
+                            if let Some(leaves) = multi_ret_leaves(bc) {
                                 b.call_self(frame_slots, &args, &param_slots, None)?;
                                 if c.ret_hi != NONE16 {
-                                    let leaves = bc.aggs[n as usize].leaves();
                                     for k in 0..leaves {
                                         b.load_reg_mem(c.ret_hi + k as u16, frame_slots + k);
                                     }
@@ -449,7 +482,7 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                                 return None;
                             }
                             let callee_frame = callee_bc.slots + 3;
-                            if let Some(Ty::Agg(n)) = callee_bc.ret {
+                            if let Some(leaves) = multi_ret_leaves(&callee_bc) {
                                 b.call_native(
                                     frame_slots,
                                     callee_frame,
@@ -459,7 +492,6 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                                     None,
                                 )?;
                                 if c.ret_hi != NONE16 {
-                                    let leaves = callee_bc.aggs[n as usize].leaves();
                                     for k in 0..leaves {
                                         b.load_reg_mem(c.ret_hi + k as u16, frame_slots + k);
                                     }
@@ -470,7 +502,7 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                                 }
                                 let is_tail = !bc.uses_stack
                                     && !callee_bc.uses_stack
-                                    && !matches!(bc.ret, Some(Ty::Agg(_)))
+                                    && multi_ret_leaves(bc).is_none()
                                     && matches!(
                                         bc.ops.get(idx + 1),
                                         Some(Op::Ret { src, .. })
@@ -503,8 +535,7 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                 }
             }
             Op::Ret { src, hi } => {
-                if let Some(Ty::Agg(n)) = bc.ret {
-                    let leaves = bc.aggs[n as usize].leaves();
+                if let Some(leaves) = multi_ret_leaves(bc) {
                     for k in 0..leaves {
                         b.store_reg_mem(k, hi + k as u16);
                     }
@@ -608,6 +639,105 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                             scratch1
                         };
                         emit_store_mem(&mut b, v + k as u16, ptr, mem, scratch0)?;
+                    }
+                }
+                ExtraOp::Assert { cond, .. } => {
+                    b.bail_if_zero(cond);
+                }
+                ExtraOp::ShiftDyn { op, d, a, b: shift_reg, bits }
+                    if (1..=64).contains(&bits) =>
+                {
+                    let by_slot = if bits < 64 {
+                        b.const_i64(scratch0, bit_mask(bits) as i64);
+                        b.and64(scratch1, shift_reg, scratch0);
+                        scratch1
+                    } else {
+                        shift_reg
+                    };
+                    b.const_i64(scratch0, bits as i64);
+                    b.cmp64(Cond::Ult, scratch2, by_slot, scratch0);
+                    b.bail_if_zero(scratch2);
+                    match op {
+                        Sh::Left => {
+                            b.shl64(d, a, by_slot);
+                            if bits < 64 {
+                                b.const_i64(scratch0, bit_mask(bits) as i64);
+                                b.and64(d, d, scratch0);
+                            }
+                        }
+                        Sh::RightLogical => {
+                            let src = if bits < 64 {
+                                b.const_i64(scratch0, bit_mask(bits) as i64);
+                                b.and64(scratch0, a, scratch0);
+                                scratch0
+                            } else {
+                                a
+                            };
+                            b.lshr64(d, src, by_slot);
+                        }
+                        Sh::RightArith => {
+                            let src = if bits < 64 {
+                                b.sext64(scratch0, a, bits as u8);
+                                scratch0
+                            } else {
+                                a
+                            };
+                            b.ashr64(d, src, by_slot);
+                            if bits < 64 {
+                                b.const_i64(scratch0, bit_mask(bits) as i64);
+                                b.and64(d, d, scratch0);
+                            }
+                        }
+                    }
+                }
+                ExtraOp::AddUiExt { d_val, d_ovf, a, b: rhs, bits }
+                    if (1..=64).contains(&bits) =>
+                {
+                    if bits == 64 {
+                        b.add64(scratch0, a, rhs);
+                        b.cmp64(Cond::Ult, d_ovf, scratch0, a);
+                        b.copy1(d_val, scratch0);
+                    } else {
+                        b.const_i64(scratch1, bit_mask(bits) as i64);
+                        b.and64(scratch0, a, scratch1);
+                        b.and64(scratch2, rhs, scratch1);
+                        b.add64(scratch0, scratch0, scratch2);
+                        b.cmp64(Cond::Ugt, d_ovf, scratch0, scratch1);
+                        b.and64(d_val, scratch0, scratch1);
+                    }
+                }
+                ExtraOp::MulSiExt { d_lo, d_hi, a, b: rhs, bits }
+                    if bits == 64 || (1..=32).contains(&bits) =>
+                {
+                    if bits == 64 {
+                        b.mul64(scratch0, a, rhs);
+                        b.smulh64(d_hi, a, rhs);
+                        b.copy1(d_lo, scratch0);
+                    } else {
+                        b.sext64(scratch0, a, bits as u8);
+                        b.sext64(scratch1, rhs, bits as u8);
+                        b.mul64(scratch0, scratch0, scratch1);
+                        b.const_i64(scratch1, bit_mask(bits) as i64);
+                        b.and64(d_lo, scratch0, scratch1);
+                        b.ashr64_imm(scratch0, scratch0, bits as u8);
+                        b.and64(d_hi, scratch0, scratch1);
+                    }
+                }
+                ExtraOp::MulUiExt { d_lo, d_hi, a, b: rhs, bits }
+                    if bits == 64 || (1..=32).contains(&bits) =>
+                {
+                    if bits == 64 {
+                        b.mul64(scratch0, a, rhs);
+                        b.umulh64(d_hi, a, rhs);
+                        b.copy1(d_lo, scratch0);
+                    } else {
+                        b.const_i64(scratch1, bit_mask(bits) as i64);
+                        b.and64(scratch0, a, scratch1);
+                        b.and64(scratch2, rhs, scratch1);
+                        b.mul64(scratch0, scratch0, scratch2);
+                        b.and64(d_lo, scratch0, scratch1);
+                        b.lshr64_imm(scratch0, scratch0, bits as u8);
+                        b.and64(d_hi, scratch0, scratch1);
                     }
                 }
                 ExtraOp::Shift { op, d, a, by, bits }
@@ -810,12 +940,130 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                         Some(d),
                     )?;
                 }
+                ExtraOp::FNeg { d, s } => {
+                    b.const_i64(scratch0, i64::MIN);
+                    b.xor64(d, s, scratch0);
+                }
+                ExtraOp::Bitcast { d, s, from_f32, to_f32 } => match (from_f32, to_f32) {
+                    (true, false) => b.f64_to_f32_bits(d, s),
+                    (false, true) => b.f32_bits_to_f64(d, s),
+                    _ => b.copy1(d, s),
+                },
+                ExtraOp::IntMinMax { pred, d, a, b: rhs, bits } if (1..=64).contains(&bits) => {
+                    if bits == 64 {
+                        b.cmp64(map_pred(pred), scratch0, a, rhs);
+                        b.select64(d, scratch0, a, rhs);
+                    } else if matches!(pred, Pred::Slt | Pred::Sgt) {
+                        b.sext64(scratch0, a, bits as u8);
+                        b.sext64(scratch1, rhs, bits as u8);
+                        b.cmp64(map_pred(pred), scratch2, scratch0, scratch1);
+                        b.select64(d, scratch2, a, rhs);
+                        b.const_i64(scratch0, bit_mask(bits) as i64);
+                        b.and64(d, d, scratch0);
+                    } else {
+                        b.const_i64(scratch2, bit_mask(bits) as i64);
+                        b.and64(scratch0, a, scratch2);
+                        b.and64(scratch1, rhs, scratch2);
+                        b.cmp64(map_pred(pred), scratch2, scratch0, scratch1);
+                        b.select64(d, scratch2, scratch0, scratch1);
+                    }
+                }
+                ExtraOp::Zero { d, n } => {
+                    for k in 0..n {
+                        b.const_i64(d + k, 0);
+                    }
+                }
+                ExtraOp::Panic { .. } => {
+                    b.const_i64(scratch0, 0);
+                    b.bail_if_zero(scratch0);
+                }
+                ExtraOp::DivDyn { op, d, a, b: rhs, bits } if (1..=64).contains(&bits) => {
+                    let signed = matches!(op, Dv::SDiv | Dv::SRem);
+                    let src_b = if bits < 64 {
+                        if signed {
+                            b.sext64(scratch1, rhs, bits as u8);
+                        } else {
+                            b.const_i64(scratch0, bit_mask(bits) as i64);
+                            b.and64(scratch1, rhs, scratch0);
+                        }
+                        scratch1
+                    } else {
+                        rhs
+                    };
+                    // Bail if divisor == 0
+                    b.bail_if_zero(src_b);
+                    let src_a = if bits < 64 {
+                        if signed {
+                            b.sext64(scratch0, a, bits as u8);
+                        } else {
+                            b.const_i64(scratch0, bit_mask(bits) as i64);
+                            b.and64(scratch0, a, scratch0);
+                        }
+                        scratch0
+                    } else {
+                        a
+                    };
+                    if signed {
+                        // Bail if a == MIN && b == -1
+                        let min_val = -1i64 << (bits - 1);
+                        b.const_i64(scratch2, min_val);
+                        b.cmp64(Cond::Ne, scratch2, src_a, scratch2);
+                        // Also check b != -1; ok = (a != MIN) | (b != -1)
+                        b.const_i64(d, -1);
+                        b.cmp64(Cond::Ne, d, src_b, d);
+                        b.or64(scratch2, scratch2, d);
+                        b.bail_if_zero(scratch2);
+                    }
+                    b.div64(map_dv(op), d, src_a, src_b);
+                    if bits < 64 {
+                        b.const_i64(scratch0, bit_mask(bits) as i64);
+                        b.and64(d, d, scratch0);
+                    }
+                }
+                ExtraOp::MemOp { kind, dst, src_or_val, len } => {
+                    let addr = match kind {
+                        super::MemOpKind::Memcpy => heap::native_memcpy as *const () as usize,
+                        super::MemOpKind::Memmove => super::exec::vm_memmove as *const () as usize,
+                        super::MemOpKind::Memset => super::exec::vm_memset as *const () as usize,
+                    };
+                    b.call_c(addr, &[dst, src_or_val, len], false, None)?;
+                }
+                ExtraOp::MathUnary { op, d, s, is_f32 } => {
+                    b.const_i64(scratch0, op as i64);
+                    b.const_i64(scratch1, i64::from(is_f32));
+                    b.call_c(
+                        super::exec::vm_math_unary as *const () as usize,
+                        &[s, scratch0, scratch1],
+                        false,
+                        Some(d),
+                    )?;
+                }
+                ExtraOp::MathBinary { op, d, a, b: rhs, is_f32 } => {
+                    b.const_i64(scratch0, op as i64);
+                    b.const_i64(scratch1, i64::from(is_f32));
+                    b.call_c(
+                        super::exec::vm_math_binary as *const () as usize,
+                        &[a, rhs, scratch0, scratch1],
+                        false,
+                        Some(d),
+                    )?;
+                }
+                ExtraOp::MathInt { op, d, s, bits } => {
+                    b.const_i64(scratch0, op as i64);
+                    b.const_i64(scratch1, i64::from(bits));
+                    b.call_c(
+                        super::exec::vm_math_int as *const () as usize,
+                        &[s, scratch0, scratch1],
+                        false,
+                        Some(d),
+                    )?;
+                }
                 ExtraOp::AllocaConst { d, bytes } => b.alloca_const(d, bytes, jit_bump_alloc),
                 ExtraOp::Alloca { d, count, each } => b.alloca_dyn(d, count, each, jit_bump_alloc),
-                ExtraOp::SimdLoad128 { d, addr } => b.simd_load128(d, addr),
-                ExtraOp::SimdStore128 { v, addr } => b.simd_store128(v, addr),
+                ExtraOp::SimdLoad { kind, d, addr } => b.simd_load(kind, d, addr),
+                ExtraOp::SimdStore { kind, v, addr } => b.simd_store(kind, v, addr),
                 ExtraOp::SimdSplat { kind, d, scalar } => {
-                    if kind == dark_lang_jit_asm::SimdKind::F32x4 {
+                    if kind.is_f32() {
                         b.f64_to_f32_bits(scratch0, scalar);
                         b.simd_splat(kind, d, scratch0);
                     } else {
@@ -826,9 +1074,40 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                 ExtraOp::SimdFma { kind, d, a, b: rhs, c } => b.simd_fma(kind, d, a, rhs, c)?,
                 ExtraOp::SimdReduceAdd { kind, d, src } => {
                     b.simd_reduce_add(kind, d, src)?;
-                    if kind == dark_lang_jit_asm::SimdKind::F32x4 {
+                    if kind.is_f32() {
                         b.f32_bits_to_f64(d, d);
                     }
+                }
+                ExtraOp::SimdExtractConst { kind, d, src, lane } => {
+                    b.simd_extract_const(kind, d, src, lane);
+                    if kind.is_f32() {
+                        b.f32_bits_to_f64(d, d);
+                    }
+                }
+                ExtraOp::SimdInsertConst { kind, d, src, val, lane } => {
+                    if kind.is_f32() {
+                        b.f64_to_f32_bits(scratch0, val);
+                        b.simd_insert_const(kind, d, src, scratch0, lane);
+                    } else {
+                        b.simd_insert_const(kind, d, src, val, lane);
+                    }
+                }
+                ExtraOp::SimdExtractDyn { kind, d, src, idx } => {
+                    b.simd_extract_dyn(kind, d, src, idx);
+                    if kind.is_f32() {
+                        b.f32_bits_to_f64(d, d);
+                    }
+                }
+                ExtraOp::SimdInsertDyn { kind, d, src, val, idx } => {
+                    if kind.is_f32() {
+                        b.f64_to_f32_bits(scratch0, val);
+                        b.simd_insert_dyn(kind, d, src, scratch0, idx);
+                    } else {
+                        b.simd_insert_dyn(kind, d, src, val, idx);
+                    }
+                }
+                ExtraOp::SimdShuffle { dst_kind, src_kind, d, a, b: rhs, ref mask } => {
+                    b.simd_shuffle(dst_kind, src_kind, d, a, rhs, mask)?;
                 }
                 _ => return None,
             },
@@ -856,10 +1135,7 @@ impl Vm {
         let _allocas = (top.uses_stack || !top.calls.is_empty()).then(crate::vm::Frame::enter);
 
         let has_calls = !top.calls.is_empty();
-        let ret_leaves = match top.ret {
-            Some(Ty::Agg(n)) => top.aggs[n as usize].leaves(),
-            _ => 0,
-        };
+        let ret_leaves = multi_ret_leaves(top).unwrap_or(0);
         let needed = (top.slots + 3).max(ret_leaves); // +3 for `scratch0`/`scratch1`/`scratch2`
         let depth = if has_calls {
             max.saturating_sub(1).min(safe_stack_depth(HostBackend::FRAME_BYTES))
@@ -886,6 +1162,7 @@ impl Vm {
                 Some(Ty::Agg(n)) => {
                     top.aggs[n as usize].unflatten(&mut stack_regs[..ret_leaves].iter().copied())
                 }
+                Some(Ty::Simd(k)) => super::simd_from_words(k, &stack_regs[..k.words()]),
                 _ => return None,
             }
         } else {
@@ -916,6 +1193,7 @@ impl Vm {
                     Some(Ty::Agg(n)) => {
                         top.aggs[n as usize].unflatten(&mut regs[..ret_leaves].iter().copied())
                     }
+                    Some(Ty::Simd(k)) => super::simd_from_words(k, &regs[..k.words()]),
                     _ => return None,
                 })
             };

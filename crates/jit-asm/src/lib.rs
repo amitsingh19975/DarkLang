@@ -91,30 +91,147 @@ pub enum ShiftDiv {
     URem,
 }
 
-/// Element shape of a 128-bit SIMD vector stored across two adjacent 64-bit slots `(slot, slot + 1)`.
+/// Element shape and width of a SIMD vector stored across `words()` adjacent 64-bit slots
+/// (`2` words for 128-bit, `4` words for 256-bit, `8` words for 512-bit).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SimdKind {
-    /// 4 × 32-bit integer lanes (`v4i32`).
+    // 128-bit (2 words)
+    I8x16,
+    I16x8,
     I32x4,
-    /// 2 × 64-bit integer lanes (`v2i64`).
     I64x2,
-    /// 4 × 32-bit IEEE float lanes (`v4f32`).
     F32x4,
-    /// 2 × 64-bit IEEE float lanes (`v2f64`).
     F64x2,
+    // 256-bit (4 words)
+    I8x32,
+    I16x16,
+    I32x8,
+    I64x4,
+    F32x8,
+    F64x4,
+    // 512-bit (8 words)
+    I8x64,
+    I16x32,
+    I32x16,
+    I64x8,
+    F32x16,
+    F64x8,
 }
 
-/// Elementwise binary 128-bit SIMD operation.
+impl SimdKind {
+    #[inline(always)]
+    pub const fn lanes(self) -> usize {
+        match self {
+            SimdKind::I8x16 => 16,
+            SimdKind::I16x8 => 8,
+            SimdKind::I32x4 | SimdKind::F32x4 => 4,
+            SimdKind::I64x2 | SimdKind::F64x2 => 2,
+            SimdKind::I8x32 => 32,
+            SimdKind::I16x16 => 16,
+            SimdKind::I32x8 | SimdKind::F32x8 => 8,
+            SimdKind::I64x4 | SimdKind::F64x4 => 4,
+            SimdKind::I8x64 => 64,
+            SimdKind::I16x32 => 32,
+            SimdKind::I32x16 | SimdKind::F32x16 => 16,
+            SimdKind::I64x8 | SimdKind::F64x8 => 8,
+        }
+    }
+
+    #[inline(always)]
+    pub const fn elem_bytes(self) -> usize {
+        match self {
+            SimdKind::I8x16 | SimdKind::I8x32 | SimdKind::I8x64 => 1,
+            SimdKind::I16x8 | SimdKind::I16x16 | SimdKind::I16x32 => 2,
+            SimdKind::I32x4
+            | SimdKind::I32x8
+            | SimdKind::I32x16
+            | SimdKind::F32x4
+            | SimdKind::F32x8
+            | SimdKind::F32x16 => 4,
+            SimdKind::I64x2
+            | SimdKind::I64x4
+            | SimdKind::I64x8
+            | SimdKind::F64x2
+            | SimdKind::F64x4
+            | SimdKind::F64x8 => 8,
+        }
+    }
+
+    #[inline(always)]
+    pub const fn bytes(self) -> usize {
+        self.lanes() * self.elem_bytes()
+    }
+
+    #[inline(always)]
+    pub const fn words(self) -> usize {
+        self.bytes() / 8
+    }
+
+    #[inline(always)]
+    pub const fn is_f32(self) -> bool {
+        matches!(self, SimdKind::F32x4 | SimdKind::F32x8 | SimdKind::F32x16)
+    }
+
+    #[inline(always)]
+    pub const fn is_f64(self) -> bool {
+        matches!(self, SimdKind::F64x2 | SimdKind::F64x4 | SimdKind::F64x8)
+    }
+
+    #[inline(always)]
+    pub const fn is_float(self) -> bool {
+        self.is_f32() || self.is_f64()
+    }
+
+    /// Corresponding 128-bit chunk shape for multi-chunk lowering.
+    #[inline(always)]
+    pub const fn chunk128(self) -> SimdKind {
+        match self {
+            SimdKind::I8x16 | SimdKind::I8x32 | SimdKind::I8x64 => SimdKind::I8x16,
+            SimdKind::I16x8 | SimdKind::I16x16 | SimdKind::I16x32 => SimdKind::I16x8,
+            SimdKind::I32x4 | SimdKind::I32x8 | SimdKind::I32x16 => SimdKind::I32x4,
+            SimdKind::I64x2 | SimdKind::I64x4 | SimdKind::I64x8 => SimdKind::I64x2,
+            SimdKind::F32x4 | SimdKind::F32x8 | SimdKind::F32x16 => SimdKind::F32x4,
+            SimdKind::F64x2 | SimdKind::F64x4 | SimdKind::F64x8 => SimdKind::F64x2,
+        }
+    }
+
+    /// Number of 128-bit chunks (`1` for 128-bit, `2` for 256-bit, `4` for 512-bit).
+    #[inline(always)]
+    pub const fn chunks128(self) -> usize {
+        self.bytes() / 16
+    }
+
+    /// Corresponding 256-bit chunk shape (for 512-bit -> 2×256-bit AVX2 lowering).
+    #[inline(always)]
+    pub const fn chunk256(self) -> SimdKind {
+        match self {
+            SimdKind::I8x16 | SimdKind::I8x32 | SimdKind::I8x64 => SimdKind::I8x32,
+            SimdKind::I16x8 | SimdKind::I16x16 | SimdKind::I16x32 => SimdKind::I16x16,
+            SimdKind::I32x4 | SimdKind::I32x8 | SimdKind::I32x16 => SimdKind::I32x8,
+            SimdKind::I64x2 | SimdKind::I64x4 | SimdKind::I64x8 => SimdKind::I64x4,
+            SimdKind::F32x4 | SimdKind::F32x8 | SimdKind::F32x16 => SimdKind::F32x8,
+            SimdKind::F64x2 | SimdKind::F64x4 | SimdKind::F64x8 => SimdKind::F64x4,
+        }
+    }
+}
+
+/// Elementwise binary SIMD operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SimdBinOp {
     Add,
     Sub,
     Mul,
-    /// Floating-point division (`F32x4`, `F64x2`).
+    /// Floating-point division (`F32*`, `F64*`).
     Div,
     And,
     Or,
     Xor,
+    /// Elementwise left shift (`arith.shli`).
+    Shl,
+    /// Elementwise logical right shift (`arith.shrui`).
+    LShr,
+    /// Elementwise arithmetic right shift (`arith.shrsi`).
+    AShr,
 }
 
 /// Edge register-move specification for control-flow transitions.
@@ -159,6 +276,11 @@ pub trait MacroAsm: Sized {
     fn shl64_imm(&mut self, dst: u16, a: u16, by: u8);
     fn lshr64_imm(&mut self, dst: u16, a: u16, by: u8);
     fn ashr64_imm(&mut self, dst: u16, a: u16, by: u8);
+    fn shl64(&mut self, dst: u16, a: u16, b: u16);
+    fn lshr64(&mut self, dst: u16, a: u16, b: u16);
+    fn ashr64(&mut self, dst: u16, a: u16, b: u16);
+    fn smulh64(&mut self, dst: u16, a: u16, b: u16);
+    fn umulh64(&mut self, dst: u16, a: u16, b: u16);
     fn and64(&mut self, dst: u16, a: u16, b: u16);
     fn or64(&mut self, dst: u16, a: u16, b: u16);
     fn xor64(&mut self, dst: u16, a: u16, b: u16);
@@ -209,22 +331,47 @@ pub trait MacroAsm: Sized {
     fn load_agg2(&mut self, dst: u16, addr: u16, off1: u16);
     fn store_agg2(&mut self, val: u16, addr: u16, off1: u16);
 
-    // --- 128-bit SIMD vector operations (each vector occupies `(slot, slot + 1)`) ---
-    /// Loads 16 bytes from the pointer in `addr` into `(dst, dst + 1)`.
-    fn simd_load128(&mut self, dst: u16, addr: u16);
-    /// Stores 16 bytes from `(val, val + 1)` to the pointer in `addr`.
-    fn simd_store128(&mut self, val: u16, addr: u16);
-    /// Broadcasts the scalar lane in `scalar` (low 32 bits for `I32x4`/`F32x4`, 64 bits for `I64x2`/`F64x2`)
-    /// into all lanes of `(dst, dst + 1)`.
+    // --- SIMD vector operations (128/256/512-bit: occupies `kind.words()` consecutive 64-bit slots) ---
+    /// Loads `kind.bytes()` bytes from `addr` into `dst..dst+kind.words()`.
+    fn simd_load(&mut self, kind: SimdKind, dst: u16, addr: u16);
+    /// Stores `kind.bytes()` bytes from `val..val+kind.words()` to `addr`.
+    fn simd_store(&mut self, kind: SimdKind, val: u16, addr: u16);
+    /// Convenience 128-bit load.
+    fn simd_load128(&mut self, dst: u16, addr: u16) {
+        self.simd_load(SimdKind::I64x2, dst, addr);
+    }
+    /// Convenience 128-bit store.
+    fn simd_store128(&mut self, val: u16, addr: u16) {
+        self.simd_store(SimdKind::I64x2, val, addr);
+    }
+    /// Broadcasts the scalar lane in `scalar` into all lanes of `dst..dst+kind.words()`.
     fn simd_splat(&mut self, kind: SimdKind, dst: u16, scalar: u16);
-    /// Elementwise binary op on 128-bit vectors `(a, a + 1)` and `(b, b + 1)` into `(dst, dst + 1)`.
-    /// Returns `None` if `(kind, op)` is not supported by this backend.
+    /// Elementwise binary op on `kind` vectors `a` and `b` into `dst`.
     fn simd_binop(&mut self, kind: SimdKind, op: SimdBinOp, dst: u16, a: u16, b: u16) -> Option<()>;
-    /// Fused multiply-add `(a * b) + c` on floating-point 128-bit vectors (`F32x4`, `F64x2`).
+    /// Fused multiply-add `(a * b) + c` on floating-point `kind` vectors (`F32*`, `F64*`).
     fn simd_fma(&mut self, kind: SimdKind, dst: u16, a: u16, b: u16, c: u16) -> Option<()>;
-    /// Horizontal sum reduction of all lanes in `(src, src + 1)` into scalar `dst`
-    /// (`i32` zero-extended to `i64` for `I32x4`, `i64` for `I64x2`, raw `f32` bits for `F32x4`, `f64` bits for `F64x2`).
+    /// Horizontal sum reduction of all lanes in `src` into scalar `dst`
+    /// (zero-extended for integers, raw `f32` bits for `F32*`, `f64` bits for `F64*`).
     fn simd_reduce_add(&mut self, kind: SimdKind, dst: u16, src: u16) -> Option<()>;
+    /// Extracts constant lane `lane` of `src` into scalar `dst` (zero-extended / raw f32 bits).
+    fn simd_extract_const(&mut self, kind: SimdKind, dst: u16, src: u16, lane: u16);
+    /// Copies `src` to `dst` and writes scalar `val` into constant lane `lane`.
+    fn simd_insert_const(&mut self, kind: SimdKind, dst: u16, src: u16, val: u16, lane: u16);
+    /// Extracts dynamic lane `idx` of `src` into scalar `dst` (bails if `idx >= kind.lanes()`).
+    fn simd_extract_dyn(&mut self, kind: SimdKind, dst: u16, src: u16, idx: u16);
+    /// Copies `src` to `dst` and writes scalar `val` into dynamic lane `idx` (bails if `idx >= kind.lanes()`).
+    fn simd_insert_dyn(&mut self, kind: SimdKind, dst: u16, src: u16, val: u16, idx: u16);
+    /// Permutes lanes from two `src_kind` vectors `a` and `b` into a `dst_kind` vector `dst`
+    /// according to constant `mask` (`0..src_lanes` selects from `a`, `src_lanes..2*src_lanes` from `b`).
+    fn simd_shuffle(
+        &mut self,
+        dst_kind: SimdKind,
+        src_kind: SimdKind,
+        dst: u16,
+        a: u16,
+        b: u16,
+        mask: &[u32],
+    ) -> Option<()>;
 
     // --- Control flow ---
     fn jmp(&mut self, edge: EdgeMoves<'_>, cur_op: usize) -> Option<()>;
@@ -281,6 +428,9 @@ pub trait MacroAsm: Sized {
 
     /// Dynamic-count stack allocation (`count * each`, bails if negative) via `alloc_fn`.
     fn alloca_dyn(&mut self, dst: u16, count: u16, each: u32, alloc_fn: extern "C" fn(usize) -> usize);
+
+    /// Bails out (sets `*bail = 1` and returns 0) if `cond` is zero.
+    fn bail_if_zero(&mut self, cond: u16);
 
     /// Returns the value in `src` (or `0` when `src` is `None`).
     fn ret(&mut self, src: Option<u16>);
@@ -777,5 +927,116 @@ mod tests {
         assert_eq!(bail, 0);
         assert_eq!(out, 84);
         assert_eq!(regs[4], 42);
+    }
+
+    #[test]
+    fn x86_64_emits_avx2_vex_and_avx512_evex_and_vzeroupper() {
+        let emit_wide = |features: x86_64::X86Features, kind: SimdKind| -> Vec<u8> {
+            let mut b = x86_64::X86_64Backend::new_with_features(16, true, features);
+            b.emit_prologue(&[0, 1, 2]);
+            b.bind_op(0);
+            b.simd_load(kind, 8, 0);
+            b.simd_splat(kind, 16, 1);
+            b.simd_binop(kind, SimdBinOp::Add, 24, 8, 16).unwrap();
+            if !kind.is_float() {
+                b.simd_binop(kind, SimdBinOp::Shl, 24, 24, 16).unwrap();
+                b.simd_binop(kind, SimdBinOp::LShr, 24, 24, 16).unwrap();
+                b.simd_binop(kind, SimdBinOp::AShr, 24, 24, 16).unwrap();
+                b.simd_binop(kind, SimdBinOp::Mul, 24, 24, 16).unwrap();
+            } else {
+                b.simd_fma(kind, 24, 8, 16, 24).unwrap();
+            }
+            b.simd_store(kind, 24, 2);
+            b.simd_reduce_add(kind, 3, 24).unwrap();
+            b.simd_extract_const(kind, 4, 24, 1);
+            b.simd_insert_const(kind, 24, 24, 4, 0);
+            b.simd_extract_dyn(kind, 4, 24, 1);
+            b.simd_insert_dyn(kind, 24, 24, 4, 1);
+            let mask: Vec<u32> = (0..kind.lanes() as u32).rev().collect();
+            b.simd_shuffle(kind, kind, 24, 8, 16, &mask).unwrap();
+            b.ret(Some(3));
+            b.finish_bytes().unwrap()
+        };
+
+        // AVX2 256-bit must emit 3-byte VEX (`0xC4`) and `vzeroupper` (`C5 F8 77`)
+        for kind in [
+            SimdKind::I8x32,
+            SimdKind::I16x16,
+            SimdKind::I32x8,
+            SimdKind::I64x4,
+            SimdKind::F32x8,
+            SimdKind::F64x4,
+        ] {
+            let avx2 = emit_wide(x86_64::X86Features::avx2(), kind);
+            assert!(avx2.contains(&0xC4), "AVX2 {kind:?} should emit VEX");
+            assert!(
+                avx2.windows(3).any(|w| w == [0xC5, 0xF8, 0x77]),
+                "AVX2 {kind:?} should emit vzeroupper"
+            );
+            // SSE4.1 fallback must also succeed without VEX
+            let sse = emit_wide(x86_64::X86Features::sse41(), kind);
+            assert!(!sse.windows(3).any(|w| w == [0xC5, 0xF8, 0x77]));
+        }
+
+        // AVX-512 512-bit must emit 4-byte EVEX (`0x62`) and `vzeroupper`
+        for kind in [
+            SimdKind::I8x64,
+            SimdKind::I16x32,
+            SimdKind::I32x16,
+            SimdKind::I64x8,
+            SimdKind::F32x16,
+            SimdKind::F64x8,
+        ] {
+            let avx512 = emit_wide(x86_64::X86Features::avx512(), kind);
+            assert!(avx512.contains(&0x62), "AVX-512 {kind:?} should emit EVEX");
+            assert!(
+                avx512.windows(3).any(|w| w == [0xC5, 0xF8, 0x77]),
+                "AVX-512 {kind:?} should emit vzeroupper"
+            );
+            let avx2_fallback = emit_wide(x86_64::X86Features::avx2(), kind);
+            assert!(avx2_fallback.contains(&0xC4));
+        }
+    }
+
+    #[cfg(any(
+        all(target_arch = "aarch64", unix),
+        all(target_arch = "x86_64", unix),
+        all(target_arch = "riscv64", unix),
+    ))]
+    #[test]
+    fn host_backend_executes_wide_simd_shifts_extract_insert_and_shuffle() {
+        // Test 256-bit I64x4: load, splat shift, shl/lshr/ashr, shuffle rotate, extract/insert, reduce_add
+        let mut b = HostBackend::new(10, true);
+        b.emit_prologue(&[0, 1, 2]);
+        b.bind_op(0);
+        // slot 0 = in_ptr, slot 1 = shift_amt, slot 2 = out_ptr
+        b.simd_load(SimdKind::I64x4, 8, 0);
+        b.simd_splat(SimdKind::I64x4, 12, 1);
+        b.simd_binop(SimdKind::I64x4, SimdBinOp::Shl, 16, 8, 12).unwrap();
+        b.simd_binop(SimdKind::I64x4, SimdBinOp::LShr, 16, 16, 12).unwrap();
+        // rotate left by 1 lane: [1, 2, 3, 0]
+        b.simd_shuffle(SimdKind::I64x4, SimdKind::I64x4, 20, 16, 16, &[1, 2, 3, 0]).unwrap();
+        b.simd_extract_const(SimdKind::I64x4, 4, 20, 0); // original lane 1
+        b.const_i64(5, 2);
+        b.simd_insert_dyn(SimdKind::I64x4, 20, 20, 4, 5); // overwrite lane 2 with original lane 1
+        b.simd_store(SimdKind::I64x4, 20, 2);
+        b.simd_reduce_add(SimdKind::I64x4, 6, 20).unwrap();
+        b.ret(Some(6));
+        let mem = b.finish_exec().expect("exec mem");
+        let entry = unsafe { as_entry(&mem) };
+
+        let input: [i64; 4] = [10, 20, 30, 40];
+        let mut output: [i64; 4] = [0; 4];
+        let mut regs = [0i64; 32];
+        regs[0] = input.as_ptr() as usize as i64;
+        regs[1] = 3;
+        regs[2] = output.as_mut_ptr() as usize as i64;
+        let limit = unsafe { regs.as_ptr().add(regs.len()) };
+        let mut bail = 0u8;
+        let sum = entry(regs.as_mut_ptr(), limit, 0, &mut bail as *mut u8);
+        assert_eq!(bail, 0);
+        // After rotate left by 1: [20, 30, 40, 10]; after inserting lane0 (20) at lane2: [20, 30, 20, 10]
+        assert_eq!(output, [20, 30, 20, 10]);
+        assert_eq!(sum, 80);
     }
 }

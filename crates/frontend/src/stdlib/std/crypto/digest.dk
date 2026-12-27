@@ -13,6 +13,7 @@ use std.core.mem.{ zeroed }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
 use std.core.result.{ Result }
+use std.core.simd
 use std.core.slice.{ Slice }
 use std.core.str.{ str }
 use std.crypto.encoding.{ CryptoError }
@@ -528,7 +529,9 @@ hkdfSha256 :: fn(salt: []u8, ikm: []u8, infoBytes: []u8, outKey: inout Slice(u8)
 // MARK: RFC 7693 BLAKE2b (Cross-Platform Pure Dark, 64-bit Optimized)
 
 @private(file)
-@inline b2Rotr64 :: fn(x: u64, n: u64) -> u64 = (x >> n) | (x << (64u64 - n))
+@inline b2Rotr64x4 :: fn(x: u64x4, n: u64) -> u64x4 {
+    return (x >> u64x4.splat(n)) | (x << u64x4.splat(64u64 -% n))
+}
 
 @private(file)
 B2_IV :: [
@@ -553,52 +556,67 @@ B2_SIGMA :: [
 ]
 
 @private(file)
-b2G :: fn(v: inout [16]u64, a: usize, b: usize, c: usize, d: usize, x: u64, y: u64) {
-    v[a] = v[a] +% v[b] +% x
-    v[d] = b2Rotr64(v[d] ^ v[a], 32u64)
-    v[c] = v[c] +% v[d]
-    v[b] = b2Rotr64(v[b] ^ v[c], 24u64)
-    v[a] = v[a] +% v[b] +% y
-    v[d] = b2Rotr64(v[d] ^ v[a], 16u64)
-    v[c] = v[c] +% v[d]
-    v[b] = b2Rotr64(v[b] ^ v[c], 63u64)
-}
-
-@private(file)
 b2Compress :: fn(h: inout [8]u64, block: in [128]u8, t0: u64, t1: u64, last: bool) {
     m := unsafe { zeroed([16]u64) }
     for i in 0usize..16usize {
-        o := i * 8usize
+        o := i *% 8usize
         m[i] = block[o].to(u64)
-            | (block[o + 1usize].to(u64) << 8u64)
-            | (block[o + 2usize].to(u64) << 16u64)
-            | (block[o + 3usize].to(u64) << 24u64)
-            | (block[o + 4usize].to(u64) << 32u64)
-            | (block[o + 5usize].to(u64) << 40u64)
-            | (block[o + 6usize].to(u64) << 48u64)
-            | (block[o + 7usize].to(u64) << 56u64)
+            | (block[o +% 1usize].to(u64) << 8u64)
+            | (block[o +% 2usize].to(u64) << 16u64)
+            | (block[o +% 3usize].to(u64) << 24u64)
+            | (block[o +% 4usize].to(u64) << 32u64)
+            | (block[o +% 5usize].to(u64) << 40u64)
+            | (block[o +% 6usize].to(u64) << 48u64)
+            | (block[o +% 7usize].to(u64) << 56u64)
     }
-    v := unsafe { zeroed([16]u64) }
-    for i in 0usize..8usize {
-        v[i] = h[i]
-        v[i + 8usize] = B2_IV[i]
-    }
-    v[12] ^= t0
-    v[13] ^= t1
-    if last { v[14] = ~v[14] }
+    r0 := u64x4.fromArray([h[0], h[1], h[2], h[3]])
+    r1 := u64x4.fromArray([h[4], h[5], h[6], h[7]])
+    r2 := u64x4.fromArray([B2_IV[0], B2_IV[1], B2_IV[2], B2_IV[3]])
+    f0 := if last { ~B2_IV[6] } else { B2_IV[6] }
+    r3 := u64x4.fromArray([B2_IV[4] ^ t0, B2_IV[5] ^ t1, f0, B2_IV[7]])
 
     for r in 0usize..12usize {
-        s := r * 16usize
-        b2G(&v, 0usize, 4usize, 8usize, 12usize, m[B2_SIGMA[s]], m[B2_SIGMA[s + 1usize]])
-        b2G(&v, 1usize, 5usize, 9usize, 13usize, m[B2_SIGMA[s + 2usize]], m[B2_SIGMA[s + 3usize]])
-        b2G(&v, 2usize, 6usize, 10usize, 14usize, m[B2_SIGMA[s + 4usize]], m[B2_SIGMA[s + 5usize]])
-        b2G(&v, 3usize, 7usize, 11usize, 15usize, m[B2_SIGMA[s + 6usize]], m[B2_SIGMA[s + 7usize]])
-        b2G(&v, 0usize, 5usize, 10usize, 15usize, m[B2_SIGMA[s + 8usize]], m[B2_SIGMA[s + 9usize]])
-        b2G(&v, 1usize, 6usize, 11usize, 12usize, m[B2_SIGMA[s + 10usize]], m[B2_SIGMA[s + 11usize]])
-        b2G(&v, 2usize, 7usize, 8usize, 13usize, m[B2_SIGMA[s + 12usize]], m[B2_SIGMA[s + 13usize]])
-        b2G(&v, 3usize, 4usize, 9usize, 14usize, m[B2_SIGMA[s + 14usize]], m[B2_SIGMA[s + 15usize]])
+        s := r *% 16usize
+        // 4 column G-rounds in parallel
+        mx := u64x4.fromArray([m[B2_SIGMA[s]], m[B2_SIGMA[s +% 2usize]], m[B2_SIGMA[s +% 4usize]], m[B2_SIGMA[s +% 6usize]]])
+        my := u64x4.fromArray([m[B2_SIGMA[s +% 1usize]], m[B2_SIGMA[s +% 3usize]], m[B2_SIGMA[s +% 5usize]], m[B2_SIGMA[s +% 7usize]]])
+        r0 = r0 +% r1 +% mx
+        r3 = b2Rotr64x4(r3 ^ r0, 32u64)
+        r2 = r2 +% r3
+        r1 = b2Rotr64x4(r1 ^ r2, 24u64)
+        r0 = r0 +% r1 +% my
+        r3 = b2Rotr64x4(r3 ^ r0, 16u64)
+        r2 = r2 +% r3
+        r1 = b2Rotr64x4(r1 ^ r2, 63u64)
+
+        // Diagonalize
+        r1 = r1.rotateLeftLanes(1usize)
+        r2 = r2.rotateLeftLanes(2usize)
+        r3 = r3.rotateLeftLanes(3usize)
+
+        // 4 diagonal G-rounds in parallel
+        dx := u64x4.fromArray([m[B2_SIGMA[s +% 8usize]], m[B2_SIGMA[s +% 10usize]], m[B2_SIGMA[s +% 12usize]], m[B2_SIGMA[s +% 14usize]]])
+        dy := u64x4.fromArray([m[B2_SIGMA[s +% 9usize]], m[B2_SIGMA[s +% 11usize]], m[B2_SIGMA[s +% 13usize]], m[B2_SIGMA[s +% 15usize]]])
+        r0 = r0 +% r1 +% dx
+        r3 = b2Rotr64x4(r3 ^ r0, 32u64)
+        r2 = r2 +% r3
+        r1 = b2Rotr64x4(r1 ^ r2, 24u64)
+        r0 = r0 +% r1 +% dy
+        r3 = b2Rotr64x4(r3 ^ r0, 16u64)
+        r2 = r2 +% r3
+        r1 = b2Rotr64x4(r1 ^ r2, 63u64)
+
+        // Un-diagonalize
+        r1 = r1.rotateRightLanes(1usize)
+        r2 = r2.rotateRightLanes(2usize)
+        r3 = r3.rotateRightLanes(3usize)
     }
-    for i in 0usize..8usize { h[i] ^= v[i] ^ v[i + 8usize] }
+    h0 := (u64x4.fromArray([h[0], h[1], h[2], h[3]]) ^ r0 ^ r2).toArray()
+    h1 := (u64x4.fromArray([h[4], h[5], h[6], h[7]]) ^ r1 ^ r3).toArray()
+    for i in 0usize..4usize {
+        h[i] = h0[i]
+        h[i +% 4usize] = h1[i]
+    }
 }
 
 /// Computes RFC 7693 BLAKE2b with configurable digest length (`1..=64` bytes) and optional key.

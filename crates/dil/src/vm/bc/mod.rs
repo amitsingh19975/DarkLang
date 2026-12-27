@@ -9,7 +9,6 @@
 use std::sync::{Arc, OnceLock, Weak};
 
 use dark_lang_adt::map::FastMap;
-#[cfg(debug_assertions)]
 use dark_lang_common::likely::{likely, unlikely};
 use dark_lang_jit_asm::{SimdBinOp, SimdKind};
 use smallvec::SmallVec;
@@ -39,8 +38,8 @@ enum Ty {
     Boxed,
     /// Flattened aggregate of numbers; `hi` is the first leaf slot and `aggs[n]` gives its shape.
     Agg(u32),
-    /// Unboxed 128-bit SIMD vector (`v4i32`, `v2i64`, `v4f32`, `v2f64`); `hi` is the first of 2 adjacent words.
-    Simd128(SimdKind),
+    /// Unboxed SIMD vector (128/256/512-bit); `hi` is the first of `kind.words()` adjacent words.
+    Simd(SimdKind),
 }
 
 /// Tree shape describing how flattened aggregate words map back to [`Value::Struct`].
@@ -135,101 +134,79 @@ fn value_from(lo: i64, hi: i64, ty: Ty) -> Value {
         Ty::Wide(_) => Value::Wide(Arc::new(rug::Integer::from(
             ((hi as u64 as u128) << 64) | (lo as u64 as u128),
         ))),
-        Ty::Boxed | Ty::Agg(_) | Ty::Simd128(_) => Value::Int(0),
+        Ty::Boxed | Ty::Agg(_) | Ty::Simd(_) => Value::Int(0),
     }
 }
 
-fn simd128_from_words(kind: SimdKind, w0: i64, w1: i64) -> Value {
+fn simd_from_words(kind: SimdKind, words: &[i64]) -> Value {
     use crate::vm::simd::Simd;
-    let lo = w0 as u64;
-    let hi = w1 as u64;
-    let simd = match kind {
-        SimdKind::I32x4 => Simd::I32x4(wide::i32x4::new([
-            lo as u32 as i32,
-            (lo >> 32) as u32 as i32,
-            hi as u32 as i32,
-            (hi >> 32) as u32 as i32,
-        ])),
-        SimdKind::I64x2 => Simd::I64x2(wide::i64x2::new([w0, w1])),
-        SimdKind::F32x4 => Simd::F32x4(wide::f32x4::new([
-            f32::from_bits(lo as u32),
-            f32::from_bits((lo >> 32) as u32),
-            f32::from_bits(hi as u32),
-            f32::from_bits((hi >> 32) as u32),
-        ])),
-        SimdKind::F64x2 => Simd::F64x2(wide::f64x2::new([
-            f64::from_bits(lo),
-            f64::from_bits(hi),
-        ])),
-    };
-    Value::Simd(Arc::new(simd))
+    let mut raw = [0u8; 64];
+    for (i, &w) in words.iter().take(kind.words()).enumerate() {
+        raw[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
+    }
+    macro_rules! load_arr {
+        ($n:expr, $t:ty, $sz:expr, $from:expr) => {{
+            let mut a = [Default::default(); $n];
+            for i in 0..$n {
+                a[i] = $from(raw[i * $sz..(i + 1) * $sz].try_into().unwrap());
+            }
+            a
+        }};
+    }
+    match kind {
+        SimdKind::I8x16 => Value::Simd(Arc::new(Simd::I8x16(wide::i8x16::new(load_arr!(16, i8, 1, |b: [u8; 1]| b[0] as i8))))),
+        SimdKind::I8x32 => Value::Simd(Arc::new(Simd::I8x32(wide::i8x32::new(load_arr!(32, i8, 1, |b: [u8; 1]| b[0] as i8))))),
+        SimdKind::I8x64 => Value::Vector(Arc::new((0..64).map(|i| Value::Int(raw[i] as i64)).collect())),
+        SimdKind::I16x8 => Value::Simd(Arc::new(Simd::I16x8(wide::i16x8::new(load_arr!(8, i16, 2, i16::from_le_bytes))))),
+        SimdKind::I16x16 => Value::Simd(Arc::new(Simd::I16x16(wide::i16x16::new(load_arr!(16, i16, 2, i16::from_le_bytes))))),
+        SimdKind::I16x32 => Value::Vector(Arc::new((0..32).map(|i| Value::Int(u16::from_le_bytes(raw[i * 2..i * 2 + 2].try_into().unwrap()) as i64)).collect())),
+        SimdKind::I32x4 => Value::Simd(Arc::new(Simd::I32x4(wide::i32x4::new(load_arr!(4, i32, 4, i32::from_le_bytes))))),
+        SimdKind::I32x8 => Value::Simd(Arc::new(Simd::I32x8(wide::i32x8::new(load_arr!(8, i32, 4, i32::from_le_bytes))))),
+        SimdKind::I32x16 => Value::Simd(Arc::new(Simd::I32x16(wide::i32x16::new(load_arr!(16, i32, 4, i32::from_le_bytes))))),
+        SimdKind::I64x2 => Value::Simd(Arc::new(Simd::I64x2(wide::i64x2::new(load_arr!(2, i64, 8, i64::from_le_bytes))))),
+        SimdKind::I64x4 => Value::Simd(Arc::new(Simd::I64x4(wide::i64x4::new(load_arr!(4, i64, 8, i64::from_le_bytes))))),
+        SimdKind::I64x8 => Value::Simd(Arc::new(Simd::I64x8(wide::i64x8::new(load_arr!(8, i64, 8, i64::from_le_bytes))))),
+        SimdKind::F32x4 => Value::Simd(Arc::new(Simd::F32x4(wide::f32x4::new(load_arr!(4, f32, 4, f32::from_le_bytes))))),
+        SimdKind::F32x8 => Value::Simd(Arc::new(Simd::F32x8(wide::f32x8::new(load_arr!(8, f32, 4, f32::from_le_bytes))))),
+        SimdKind::F32x16 => Value::Simd(Arc::new(Simd::F32x16(wide::f32x16::new(load_arr!(16, f32, 4, f32::from_le_bytes))))),
+        SimdKind::F64x2 => Value::Simd(Arc::new(Simd::F64x2(wide::f64x2::new(load_arr!(2, f64, 8, f64::from_le_bytes))))),
+        SimdKind::F64x4 => Value::Simd(Arc::new(Simd::F64x4(wide::f64x4::new(load_arr!(4, f64, 8, f64::from_le_bytes))))),
+        SimdKind::F64x8 => Value::Simd(Arc::new(Simd::F64x8(wide::f64x8::new(load_arr!(8, f64, 8, f64::from_le_bytes))))),
+    }
 }
 
-fn words_from_simd128(kind: SimdKind, v: &Value) -> Option<(i64, i64)> {
-    use crate::vm::simd::Simd;
-    match (kind, v) {
-        (SimdKind::I32x4, Value::Simd(s)) => match **s {
-            Simd::I32x4(v) => {
-                let a = v.to_array();
-                let lo = (a[0] as u32 as u64) | ((a[1] as u32 as u64) << 32);
-                let hi = (a[2] as u32 as u64) | ((a[3] as u32 as u64) << 32);
-                Some((lo as i64, hi as i64))
-            }
-            _ => None,
-        },
-        (SimdKind::I64x2, Value::Simd(s)) => match **s {
-            Simd::I64x2(v) => {
-                let a = v.to_array();
-                Some((a[0], a[1]))
-            }
-            _ => None,
-        },
-        (SimdKind::F32x4, Value::Simd(s)) => match **s {
-            Simd::F32x4(v) => {
-                let a = v.to_array();
-                let lo = (a[0].to_bits() as u64) | ((a[1].to_bits() as u64) << 32);
-                let hi = (a[2].to_bits() as u64) | ((a[3].to_bits() as u64) << 32);
-                Some((lo as i64, hi as i64))
-            }
-            _ => None,
-        },
-        (SimdKind::F64x2, Value::Simd(s)) => match **s {
-            Simd::F64x2(v) => {
-                let a = v.to_array();
-                Some((a[0].to_bits() as i64, a[1].to_bits() as i64))
-            }
-            _ => None,
-        },
-        (SimdKind::I32x4, Value::Vector(lanes)) if lanes.len() == 4 => {
-            let [Value::Int(a), Value::Int(b), Value::Int(c), Value::Int(d)] = lanes.as_slice() else {
-                return None;
-            };
-            let lo = (*a as u32 as u64) | ((*b as u32 as u64) << 32);
-            let hi = (*c as u32 as u64) | ((*d as u32 as u64) << 32);
-            Some((lo as i64, hi as i64))
-        }
-        (SimdKind::I64x2, Value::Vector(lanes)) if lanes.len() == 2 => {
-            let [Value::Int(a), Value::Int(b)] = lanes.as_slice() else {
-                return None;
-            };
-            Some((*a, *b))
-        }
-        (SimdKind::F32x4, Value::Vector(lanes)) if lanes.len() == 4 => {
-            let [Value::Float(a), Value::Float(b), Value::Float(c), Value::Float(d)] = lanes.as_slice() else {
-                return None;
-            };
-            let lo = ((*a as f32).to_bits() as u64) | (((*b as f32).to_bits() as u64) << 32);
-            let hi = ((*c as f32).to_bits() as u64) | (((*d as f32).to_bits() as u64) << 32);
-            Some((lo as i64, hi as i64))
-        }
-        (SimdKind::F64x2, Value::Vector(lanes)) if lanes.len() == 2 => {
-            let [Value::Float(a), Value::Float(b)] = lanes.as_slice() else {
-                return None;
-            };
-            Some((a.to_bits() as i64, b.to_bits() as i64))
-        }
-        _ => None,
+fn words_from_simd(kind: SimdKind, v: &Value, out: &mut [i64]) -> Option<()> {
+    let lanes = v.lanes()?;
+    if lanes.len() != kind.lanes() {
+        return None;
     }
+    let mut raw = [0u8; 64];
+    let eb = kind.elem_bytes();
+    for (i, lane) in lanes.iter().enumerate() {
+        match (kind.is_f32(), kind.is_f64(), eb, lane) {
+            (true, _, _, Value::Float(f)) => {
+                raw[i * 4..i * 4 + 4].copy_from_slice(&(*f as f32).to_le_bytes());
+            }
+            (_, true, _, Value::Float(f)) => {
+                raw[i * 8..i * 8 + 8].copy_from_slice(&f.to_le_bytes());
+            }
+            (false, false, 1, Value::Int(n)) => raw[i] = *n as u8,
+            (false, false, 2, Value::Int(n)) => {
+                raw[i * 2..i * 2 + 2].copy_from_slice(&(*n as u16).to_le_bytes());
+            }
+            (false, false, 4, Value::Int(n)) => {
+                raw[i * 4..i * 4 + 4].copy_from_slice(&(*n as u32).to_le_bytes());
+            }
+            (false, false, 8, Value::Int(n)) => {
+                raw[i * 8..i * 8 + 8].copy_from_slice(&n.to_le_bytes());
+            }
+            _ => return None,
+        }
+    }
+    for w in 0..kind.words() {
+        out[w] = i64::from_le_bytes(raw[w * 8..w * 8 + 8].try_into().unwrap());
+    }
+    Some(())
 }
 
 /// Branch target stored inline in [`Bc::edges`]; moves live in [`Bc::moves`] / [`Bc::bmoves`].
@@ -332,6 +309,74 @@ enum Op {
 
 const _: () = assert!(std::mem::size_of::<Op>() == 16);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum MemOpKind {
+    Memcpy = 0,
+    Memmove = 1,
+    Memset = 2,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum MathUnaryOp {
+    Abs = 0,
+    Sqrt = 1,
+    Floor = 2,
+    Ceil = 3,
+    Round = 4,
+    RoundEven = 5,
+    Trunc = 6,
+    Sin = 7,
+    Cos = 8,
+    Tan = 9,
+    Asin = 10,
+    Acos = 11,
+    Atan = 12,
+    Sinh = 13,
+    Cosh = 14,
+    Tanh = 15,
+    Asinh = 16,
+    Acosh = 17,
+    Atanh = 18,
+    Exp = 19,
+    Exp2 = 20,
+    ExpM1 = 21,
+    Log = 22,
+    Log2 = 23,
+    Log10 = 24,
+    Log1p = 25,
+    Cbrt = 26,
+    Rsqrt = 27,
+    IsFinite = 28,
+    IsInf = 29,
+    IsNaN = 30,
+    IsNormal = 31,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum MathBinaryOp {
+    Atan2 = 0,
+    CopySign = 1,
+    Powf = 2,
+    Remf = 3,
+    Maximumf = 4,
+    Minimumf = 5,
+    MaxNumf = 6,
+    MinNumf = 7,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum MathIntOp {
+    Absi = 0,
+    Ctlz = 1,
+    Cttz = 2,
+    Ctpop = 3,
+    Bswap = 4,
+}
+
 /// Less frequent or wide instructions kept out-of-line so [`Op`] stays 16 bytes and the dispatch
 /// loop stays small.
 enum ExtraOp {
@@ -339,12 +384,29 @@ enum ExtraOp {
     CmpN { pred: Pred, d: u16, a: u16, b: u16, bits: u32 },
     FCmp { pred: FPred, d: u16, a: u16, b: u16 },
     Float32 { op: FBin, d: u16, a: u16, b: u16 },
+    FNeg { d: u16, s: u16 },
+    Bitcast { d: u16, s: u16, from_f32: bool, to_f32: bool },
+    IntMinMax { pred: Pred, d: u16, a: u16, b: u16, bits: u32 },
     Cast { signed: bool, from: u32, to: u32, d: u16, s: u16 },
     Load { d: u16, addr: u16, mem: Mem },
     Store { v: u16, addr: u16, mem: Mem },
     Copy { d: u16, s: u16, n: u16 },
+    Zero { d: u16, n: u16 },
     Shift { op: Sh, d: u16, a: u16, by: u32, bits: u32 },
+    ShiftDyn { op: Sh, d: u16, a: u16, b: u16, bits: u32 },
+    AddUiExt { d_val: u16, d_ovf: u16, a: u16, b: u16, bits: u32 },
+    MulSiExt { d_lo: u16, d_hi: u16, a: u16, b: u16, bits: u32 },
+    MulUiExt { d_lo: u16, d_hi: u16, a: u16, b: u16, bits: u32 },
+    /// Runtime assertion (`cf.assert`, `contract.requires`, `contract.ensures`): fast-path no-op when `cond != 0`.
+    Assert { cond: u16, site: u32 },
+    /// Unconditional trap (`cf.panic`, `llvm.unreachable`).
+    Panic { site: u32 },
     Div { op: Dv, d: u16, a: u16, y: i64, bits: u32 },
+    DivDyn { op: Dv, d: u16, a: u16, b: u16, bits: u32 },
+    MemOp { kind: MemOpKind, dst: u16, src_or_val: u16, len: u16 },
+    MathUnary { op: MathUnaryOp, d: u16, s: u16, is_f32: bool },
+    MathBinary { op: MathBinaryOp, d: u16, a: u16, b: u16, is_f32: bool },
+    MathInt { op: MathIntOp, d: u16, s: u16, bits: u32 },
     OffsetWide { d: u16, base: u16, count: u16, step: i64 },
     Runtime { which: super::RuntimeFn, args: Box<[u16]>, ret: u16 },
     LoadAgg { addr: u16, d: u16, items: Box<[(u32, Mem)]>, extent: usize },
@@ -365,13 +427,18 @@ enum ExtraOp {
     AllocaConst { d: u16, bytes: u32 },
     /// Dynamic-count stack frame allocation (`llvm.alloca %count x T`): zeroed, 16-byte aligned.
     Alloca { d: u16, count: u16, each: u32 },
-    /// Unboxed 128-bit SIMD operations (vector slots occupy `(slot, slot + 1)`).
-    SimdLoad128 { d: u16, addr: u16 },
-    SimdStore128 { v: u16, addr: u16 },
+    /// Unboxed SIMD operations (128/256/512-bit: occupies `kind.words()` consecutive 64-bit slots).
+    SimdLoad { kind: SimdKind, d: u16, addr: u16 },
+    SimdStore { kind: SimdKind, v: u16, addr: u16 },
     SimdSplat { kind: SimdKind, d: u16, scalar: u16 },
     SimdBin { kind: SimdKind, op: SimdBinOp, d: u16, a: u16, b: u16 },
     SimdFma { kind: SimdKind, d: u16, a: u16, b: u16, c: u16 },
     SimdReduceAdd { kind: SimdKind, d: u16, src: u16 },
+    SimdExtractConst { kind: SimdKind, d: u16, src: u16, lane: u16 },
+    SimdInsertConst { kind: SimdKind, d: u16, src: u16, val: u16, lane: u16 },
+    SimdExtractDyn { kind: SimdKind, d: u16, src: u16, idx: u16 },
+    SimdInsertDyn { kind: SimdKind, d: u16, src: u16, val: u16, idx: u16 },
+    SimdShuffle { dst_kind: SimdKind, src_kind: SimdKind, d: u16, a: u16, b: u16, mask: Box<[u32]> },
 }
 
 /// An op delegated to its dialect.
@@ -490,8 +557,6 @@ mod exec;
     any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "riscv64")
 ))]
 mod jit;
-#[cfg(not(debug_assertions))]
-mod threaded;
 
 impl Bc {
     fn read(&self, slot: usize, r: *const i64, boxed: &[Value]) -> Value {
@@ -501,7 +566,13 @@ impl Bc {
         match self.ty[slot] {
             Ty::Boxed => boxed[hi].clone(),
             Ty::Agg(n) => self.aggs[n as usize].unflatten(&mut (hi..).map(word)),
-            Ty::Simd128(kind) => simd128_from_words(kind, word(hi), word(hi + 1)),
+            Ty::Simd(kind) => {
+                let mut words = [0i64; 8];
+                for k in 0..kind.words() {
+                    words[k] = word(hi + k);
+                }
+                simd_from_words(kind, &words[..kind.words()])
+            }
             t => value_from(word(slot), if self.hi[slot] != NONE { word(hi) } else { 0 }, t),
         }
     }
@@ -523,12 +594,14 @@ impl Bc {
                     put(hi + k, w);
                 }
             }
-            Ty::Simd128(kind) => {
-                let Some((lo, high)) = words_from_simd128(kind, &v) else {
+            Ty::Simd(kind) => {
+                let mut words = [0i64; 8];
+                if words_from_simd(kind, &v, &mut words).is_none() {
                     return false;
-                };
-                put(hi, lo);
-                put(hi + 1, high);
+                }
+                for k in 0..kind.words() {
+                    put(hi + k, words[k]);
+                }
             }
             t => {
                 let Some((lo, high)) = words_of(&v, t) else {
@@ -634,8 +707,9 @@ impl Vm {
         for (v, p) in args.iter().zip(&bc.params) {
             match p.ty {
                 Ty::Agg(n) => bc.aggs[n as usize].flatten(v, &mut Vec::new())?,
-                Ty::Simd128(k) => {
-                    words_from_simd128(k, v)?;
+                Ty::Simd(k) => {
+                    let mut tmp = [0i64; 8];
+                    words_from_simd(k, v, &mut tmp)?;
                 }
                 t => {
                     words_of(v, t)?;
