@@ -25,7 +25,7 @@ use smallvec::SmallVec;
 use super::borrow::{self, Borrower};
 use super::core::OutlinedLoop;
 use super::place::{Operand, operands};
-use super::core::{Arg, AssertLabel, Body, CoreId, CoreRange, DropTarget, DynSource, Kind, LocalId, LoopId, Node, OutlinedCol, OutlinedRoot, Place, Root, ClosureBody};
+use super::core::{Arg, AssertLabel, Body, CoreId, CoreRange, DropTarget, Kind, LocalId, LoopId, Node, OutlinedCol, OutlinedRoot, Place, Root, ClosureBody};
 use crate::ids::TypeId;
 use crate::session::Session;
 use crate::syntax::NodeId;
@@ -262,7 +262,7 @@ pub(super) fn insert_last_use_drops(
 
     let root = pass.body.root;
     let empty = TargetSet::empty(n);
-    let (mut new_root, live_entry, unreach) = pass.process_node(root, &empty, false);
+    let (live_entry, unreach) = pass.process_node(root, &empty, false);
 
     // Any owned `move` parameter never used anywhere in the body drops immediately at function entry
     // in reverse parameter order (LIFO).
@@ -273,13 +273,9 @@ pub(super) fn insert_last_use_drops(
                 unused_params.insert(idx);
             }
         }
-        if !unused_params.is_empty() {
-            let at = pass.body.node(new_root).at;
-            new_root = pass.prepend_drops(new_root, &unused_params, at);
-        }
+        let at = pass.body.node(root).at;
+        pass.prepend_drops(root, &unused_params, at);
     }
-
-    pass.body.root = new_root;
 }
 
 struct DropPass<'a> {
@@ -511,9 +507,7 @@ impl<'a> DropPass<'a> {
     }
 
     fn collect_any_target_refs(&self, id: CoreId, out: &mut TargetSet) {
-        let mut dummy_moves = TargetSet::empty(self.n);
-        let mut dummy_cf = false;
-        self.collect_uses_and_moves(id, out, &mut dummy_moves, &mut dummy_cf);
+        self.collect_uses_and_moves(id, out, &mut TargetSet::empty(self.n));
     }
 
     /// Whether `local` is a `Context`: the one a block that assigns `context` has of its own.
@@ -687,9 +681,7 @@ impl<'a> DropPass<'a> {
     }
 
     /// Collects all owned target uses and unconditional `MarkMoved` transfers inside subtree `id`.
-    /// Sets `has_cf = true` if any nested control-flow node is encountered, allowing callers to skip
-    /// `process_nested_in_flat` entirely for flat expressions.
-    fn collect_uses_and_moves(&self, id: CoreId, uses: &mut TargetSet, moves: &mut TargetSet, has_cf: &mut bool) {
+    fn collect_uses_and_moves(&self, id: CoreId, uses: &mut TargetSet, moves: &mut TargetSet) {
         match &self.body.node(id).kind {
             Kind::Local(l) => self.add_local_uses(*l, uses),
             Kind::Param(p) => self.add_param_uses(*p, uses),
@@ -704,14 +696,13 @@ impl<'a> DropPass<'a> {
                 self.add_target_uses(*target, uses);
             }
             Kind::IfAlive { target, body } => {
-                *has_cf = true;
                 self.add_target_uses(*target, uses);
                 let mut bm = TargetSet::empty(self.n);
-                self.collect_uses_and_moves(*body, uses, &mut bm, has_cf);
+                self.collect_uses_and_moves(*body, uses, &mut bm);
             }
             Kind::Let { local, value } => {
                 let mut inner_uses = TargetSet::empty(self.n);
-                self.collect_uses_and_moves(*value, &mut inner_uses, moves, has_cf);
+                self.collect_uses_and_moves(*value, &mut inner_uses, moves);
                 if let Some(idx) = self.local_idx(*local) {
                     inner_uses.remove(idx);
                     moves.remove(idx);
@@ -719,8 +710,8 @@ impl<'a> DropPass<'a> {
                 uses.union_with(&inner_uses);
             }
             Kind::Assign { place, value } => {
-                self.collect_uses_and_moves(*value, uses, moves, has_cf);
-                self.place_uses(*place, uses, moves, has_cf);
+                self.collect_uses_and_moves(*value, uses, moves);
+                self.place_uses(*place, uses, moves);
                 if place.fields.is_empty() {
                     let t = match place.root {
                         Root::Local(l) => Some(DropTarget::Local(l)),
@@ -736,11 +727,10 @@ impl<'a> DropPass<'a> {
                 }
             }
             Kind::Block { stmts, value } => {
-                *has_cf = true;
                 let mut declared = TargetSet::empty(self.n);
                 for &st in self.body.items(*stmts) {
                     let mut su = TargetSet::empty(self.n);
-                    self.collect_uses_and_moves(st, &mut su, moves, has_cf);
+                    self.collect_uses_and_moves(st, &mut su, moves);
                     su.diff_with(&declared);
                     uses.union_with(&su);
                     if let Kind::Let { local, .. } = self.body.node(st).kind
@@ -752,59 +742,54 @@ impl<'a> DropPass<'a> {
                 }
                 if let Some(v) = value {
                     let mut vu = TargetSet::empty(self.n);
-                    self.collect_uses_and_moves(*v, &mut vu, moves, has_cf);
+                    self.collect_uses_and_moves(*v, &mut vu, moves);
                     vu.diff_with(&declared);
                     uses.union_with(&vu);
                 }
                 moves.diff_with(&declared);
             }
             Kind::If { cond, then, otherwise } => {
-                *has_cf = true;
-                self.collect_uses_and_moves(*cond, uses, moves, has_cf);
+                self.collect_uses_and_moves(*cond, uses, moves);
                 let mut tm = TargetSet::empty(self.n);
-                self.collect_uses_and_moves(*then, uses, &mut tm, has_cf);
+                self.collect_uses_and_moves(*then, uses, &mut tm);
                 if let Some(els) = otherwise {
                     let mut em = TargetSet::empty(self.n);
-                    self.collect_uses_and_moves(*els, uses, &mut em, has_cf);
+                    self.collect_uses_and_moves(*els, uses, &mut em);
                     tm.intersect_with(&em);
                     moves.union_with(&tm);
                 }
             }
             Kind::Scope { body, .. } => {
-                *has_cf = true;
                 // a `break` leaves past what comes after it: what the body moves is not moved on every way out, so it is
                 // still dropped where the scope's value goes (the drop looks at whether it was)
-                self.collect_uses_and_moves(*body, uses, &mut TargetSet::empty(self.n), has_cf);
+                self.collect_uses_and_moves(*body, uses, &mut TargetSet::empty(self.n));
             }
             Kind::While { cond, body, .. } => {
-                *has_cf = true;
                 if let Some(c) = cond {
-                    self.collect_uses_and_moves(*c, uses, moves, has_cf);
+                    self.collect_uses_and_moves(*c, uses, moves);
                 }
                 let mut body_moves = TargetSet::empty(self.n);
-                self.collect_uses_and_moves(*body, uses, &mut body_moves, has_cf);
+                self.collect_uses_and_moves(*body, uses, &mut body_moves);
             }
             Kind::Counted { var, start, end, body, .. } => {
-                *has_cf = true;
-                self.collect_uses_and_moves(*start, uses, moves, has_cf);
-                self.collect_uses_and_moves(*end, uses, moves, has_cf);
+                self.collect_uses_and_moves(*start, uses, moves);
+                self.collect_uses_and_moves(*end, uses, moves);
                 let mut bu = TargetSet::empty(self.n);
                 let mut bm = TargetSet::empty(self.n);
-                self.collect_uses_and_moves(*body, &mut bu, &mut bm, has_cf);
+                self.collect_uses_and_moves(*body, &mut bu, &mut bm);
                 if let Some(idx) = self.local_idx(*var) {
                     bu.remove(idx);
                 }
                 uses.union_with(&bu);
             }
             Kind::Parallel(pl) => {
-                *has_cf = true;
                 for ax in pl.axes.iter() {
-                    self.collect_uses_and_moves(ax.start, uses, moves, has_cf);
-                    self.collect_uses_and_moves(ax.end, uses, moves, has_cf);
+                    self.collect_uses_and_moves(ax.start, uses, moves);
+                    self.collect_uses_and_moves(ax.end, uses, moves);
                 }
                 let mut bu = TargetSet::empty(self.n);
                 let mut bm = TargetSet::empty(self.n);
-                self.collect_uses_and_moves(pl.body, &mut bu, &mut bm, has_cf);
+                self.collect_uses_and_moves(pl.body, &mut bu, &mut bm);
                 for &bl in pl.body_locals.iter() {
                     if let Some(idx) = self.local_idx(bl) {
                         bu.remove(idx);
@@ -813,16 +798,13 @@ impl<'a> DropPass<'a> {
                 uses.union_with(&bu);
             }
             Kind::OutlinedLoop(ol) => {
-                if !matches!(ol.ret, super::core::OutlinedReturn::None) {
-                    *has_cf = true;
-                }
                 for col in &ol.cols {
                     match col {
                         OutlinedCol::Invariant(Arg::Value(v)) => {
-                            self.collect_uses_and_moves(*v, uses, moves, has_cf);
+                            self.collect_uses_and_moves(*v, uses, moves);
                         }
                         OutlinedCol::Invariant(Arg::Place(p)) => {
-                            self.place_uses(*p, uses, moves, has_cf);
+                            self.place_uses(*p, uses, moves);
                         }
                         OutlinedCol::FieldOffset { root: OutlinedRoot::Local(l), .. } => {
                             if let Some(ti) = self.target_idx(DropTarget::Local(*l)) {
@@ -839,58 +821,53 @@ impl<'a> DropPass<'a> {
                 }
             }
             Kind::KeyPathSet { place, kp, value } => {
-                self.place_uses(*place, uses, moves, has_cf);
-                self.collect_uses_and_moves(*kp, uses, moves, has_cf);
-                self.collect_uses_and_moves(*value, uses, moves, has_cf);
+                self.place_uses(*place, uses, moves);
+                self.collect_uses_and_moves(*kp, uses, moves);
+                self.collect_uses_and_moves(*value, uses, moves);
             }
             Kind::Assert { cond, msg, labels, .. } => {
-                self.collect_uses_and_moves(*cond, uses, moves, has_cf);
+                self.collect_uses_and_moves(*cond, uses, moves);
                 if let Some(m) = msg {
-                    self.collect_uses_and_moves(*m, uses, moves, has_cf);
+                    self.collect_uses_and_moves(*m, uses, moves);
                 }
                 for lbl in labels.iter() {
                     if let AssertLabel::Value { val, .. } = lbl {
-                        self.collect_uses_and_moves(*val, uses, moves, has_cf);
+                        self.collect_uses_and_moves(*val, uses, moves);
                     }
                 }
             }
             Kind::Panic { msg: Some(m) } => {
-                self.collect_uses_and_moves(*m, uses, moves, has_cf);
+                self.collect_uses_and_moves(*m, uses, moves);
             }
             Kind::Yield(m) => {
-                *has_cf = true;
                 if let Some(m) = m {
-                    self.collect_uses_and_moves(*m, uses, moves, has_cf);
+                    self.collect_uses_and_moves(*m, uses, moves);
                 }
             }
             Kind::Return(m) => {
-                *has_cf = true;
                 if let Some(m) = m {
-                    self.collect_uses_and_moves(*m, uses, moves, has_cf);
+                    self.collect_uses_and_moves(*m, uses, moves);
                 }
             }
             Kind::Break { value: m, .. } => {
-                *has_cf = true;
                 if let Some(m) = m {
-                    self.collect_uses_and_moves(*m, uses, moves, has_cf);
+                    self.collect_uses_and_moves(*m, uses, moves);
                 }
             }
-            Kind::Continue(_) | Kind::Unreachable => {
-                *has_cf = true;
-            }
+            Kind::Continue(_) | Kind::Unreachable => {}
             Kind::CtQuote(idx) => {
                 for &(_, c, _) in &self.body.ct_quotes[*idx as usize].splices {
-                    self.collect_uses_and_moves(c, uses, moves, has_cf);
+                    self.collect_uses_and_moves(c, uses, moves);
                 }
             }
             Kind::CtTokens(idx) => {
                 for &(c, _) in &self.body.ct_token_quotes[*idx as usize].splices {
-                    self.collect_uses_and_moves(c, uses, moves, has_cf);
+                    self.collect_uses_and_moves(c, uses, moves);
                 }
             }
             Kind::CtInterp(idx) => {
                 for &(c, _) in &self.body.ct_interps[*idx as usize].args {
-                    self.collect_uses_and_moves(c, uses, moves, has_cf);
+                    self.collect_uses_and_moves(c, uses, moves);
                 }
             }
             // (every other node only reads its operands)
@@ -900,21 +877,21 @@ impl<'a> DropPass<'a> {
                 for operand in list {
                     match operand {
                         Operand::Value(v, _) | Operand::Part(v) | Operand::Receiver(v) | Operand::Filled(v) => {
-                            self.collect_uses_and_moves(v, uses, moves, has_cf);
+                            self.collect_uses_and_moves(v, uses, moves);
                         }
-                        Operand::Place(p) | Operand::Written(p) | Operand::Lent(p) => self.place_uses(p, uses, moves, has_cf),
+                        Operand::Place(p) | Operand::Written(p) | Operand::Lent(p) => self.place_uses(p, uses, moves),
                     }
                 }
             }
         }
     }
 
-    fn place_uses(&self, p: Place, uses: &mut TargetSet, moves: &mut TargetSet, has_cf: &mut bool) {
+    fn place_uses(&self, p: Place, uses: &mut TargetSet, moves: &mut TargetSet) {
         match p.root {
             Root::Local(l) => self.add_local_uses(l, uses),
             Root::Param(idx) => self.add_param_uses(idx, uses),
             Root::Global(_) => {}
-            Root::Expr(e) => self.collect_uses_and_moves(e, uses, moves, has_cf),
+            Root::Expr(e) => self.collect_uses_and_moves(e, uses, moves),
         }
     }
 
@@ -936,48 +913,113 @@ impl<'a> DropPass<'a> {
         }
     }
 
-    /// Prepends `Kind::Drop` nodes for `set` before `node`, preserving `node`'s result type.
-    fn prepend_drops(&mut self, node: CoreId, set: &TargetSet, at: NodeId) -> CoreId {
+    /// Makes `id` drop `set` before it runs, keeping its type.
+    fn prepend_drops(&mut self, id: CoreId, set: &TargetSet, at: NodeId) {
         if set.is_empty() {
-            return node;
+            return;
         }
-        let ty = self.body.node(node).ty;
-        let unit = self.unit();
+        let ty = self.body.node(id).ty;
         let mut stmts: SmallVec<[CoreId; 8]> = SmallVec::new();
         self.emit_drops(set, at, &mut stmts);
-        if let Kind::Block { stmts: inner, value } = self.body.node(node).kind {
+        let value = if let Kind::Block { stmts: inner, value } = self.body.node(id).kind {
             stmts.extend_from_slice(self.body.items(inner));
-            let range = self.push_items(&stmts);
-            self.push_node(Kind::Block { stmts: range, value }, ty, at)
-        } else if ty == unit || ty == self.s.types.never() {
-            stmts.push(node);
-            let range = self.push_items(&stmts);
-            self.push_node(Kind::Block { stmts: range, value: None }, ty, at)
+            value
+        } else if ty == self.unit() || ty == self.s.types.never() {
+            stmts.push(self.body.move_node(id));
+            None
         } else {
-            let range = self.push_items(&stmts);
-            self.push_node(Kind::Block { stmts: range, value: Some(node) }, ty, at)
+            Some(self.body.move_node(id))
+        };
+        self.block(id, &stmts, value, ty, at);
+    }
+
+    /// Makes `id` drop `set` after it has run, its value (if any) held meanwhile.
+    fn append_drops(&mut self, id: CoreId, set: &TargetSet, at: NodeId) {
+        if set.is_empty() {
+            return;
+        }
+        let ty = self.body.node(id).ty;
+        let inner = self.body.move_node(id);
+        let mut stmts: SmallVec<[CoreId; 8]> = SmallVec::new();
+        let value = self.hold(inner, at, &mut stmts);
+        self.emit_drops(set, at, &mut stmts);
+        self.block(id, &stmts, value, ty, at);
+    }
+
+    /// Makes `id` the block of `stmts` that gives `value`.
+    fn block(&mut self, id: CoreId, stmts: &[CoreId], value: Option<CoreId>, ty: TypeId, at: NodeId) {
+        let stmts = self.push_items(stmts);
+        self.body.nodes[id.0 as usize] = Node { kind: Kind::Block { stmts, value }, ty, at };
+    }
+
+    /// Runs `value` as a statement, so that what follows it can drop, and gives what reads its result (none: unit).
+    fn hold(&mut self, value: CoreId, at: NodeId, stmts: &mut SmallVec<[CoreId; 8]>) -> Option<CoreId> {
+        let ty = self.body.node(value).ty;
+        if ty == self.unit() || ty == self.s.types.never() {
+            stmts.push(value);
+            return None;
+        }
+        let tmp = self.hidden_temp(at, ty);
+        let unit = self.unit();
+        stmts.push(self.push_node(Kind::Let { local: tmp, value }, unit, at));
+        Some(self.push_node(Kind::Local(tmp), ty, at))
+    }
+
+    /// Makes `id` a `return` or `break` that drops `dying` once its value is made, on the way out.
+    fn leave_with(&mut self, id: CoreId, value: Option<CoreId>, dying: &TargetSet, exit: impl FnOnce(Option<CoreId>) -> Kind) {
+        let (unit, at) = (self.unit(), self.body.node(id).at);
+        let mut stmts: SmallVec<[CoreId; 8]> = SmallVec::new();
+        let read = value.and_then(|v| self.hold(v, at, &mut stmts));
+        self.emit_drops(dying, at, &mut stmts);
+        stmts.push(self.push_node(exit(read), unit, at));
+        self.block(id, &stmts, None, unit, at);
+    }
+
+    /// An expression with no control flow of its own, `after` live once it has run: what dies with it, and what is live
+    /// before it. `bound` is the local being given its value, which the expression does not use.
+    fn flat(&mut self, id: CoreId, after: &TargetSet, bound: Option<usize>) -> (TargetSet, TargetSet) {
+        let mut uses = TargetSet::empty(self.n);
+        let mut moves = TargetSet::empty(self.n);
+        self.collect_uses_and_moves(id, &mut uses, &mut moves);
+        if let Some(idx) = bound {
+            uses.remove(idx);
+            moves.remove(idx);
+        }
+        let mut dying = uses.diff(after);
+        dying.diff_with(&moves);
+        let before = after.union(&uses);
+        self.nested(id, &before);
+        (dying, before)
+    }
+
+    /// `id` whichever it is: what is live before it, what is left to drop after it, and whether its end is never reached.
+    fn value(&mut self, id: CoreId, after: &TargetSet, bound: Option<usize>, unreach: bool) -> (TargetSet, TargetSet, bool) {
+        if self.is_control_flow(id) {
+            let (before, unreach) = self.process_node(id, after, unreach);
+            (before, TargetSet::empty(self.n), unreach)
+        } else {
+            let (dying, before) = self.flat(id, after, bound);
+            (before, dying, unreach)
         }
     }
 
-    /// Appends `Kind::Drop` nodes for `set` after `node`, preserving `node`'s value in a hidden temp if non-unit.
-    fn append_drops(&mut self, node: CoreId, set: &TargetSet, at: NodeId) -> CoreId {
-        if set.is_empty() {
-            return node;
-        }
-        let ty = self.body.node(node).ty;
-        let unit = self.unit();
-        let mut stmts: SmallVec<[CoreId; 8]> = SmallVec::new();
-        let value = if ty != unit && ty != self.s.types.never() {
-            let tmp = self.hidden_temp(at, ty);
-            stmts.push(self.push_node(Kind::Let { local: tmp, value: node }, unit, at));
-            Some(self.push_node(Kind::Local(tmp), ty, at))
-        } else {
-            stmts.push(node);
-            None
+    /// Puts the drops of `set` after the next statement of a block that is built backwards.
+    fn drops_after(&mut self, set: &TargetSet, at: NodeId, reversed: &mut Vec<CoreId>) -> bool {
+        let mut drops: SmallVec<[CoreId; 8]> = SmallVec::new();
+        self.emit_drops(set, at, &mut drops);
+        reversed.extend(drops.into_iter().rev());
+        !set.is_empty()
+    }
+
+    /// Runs `walk` with `break` and `continue` to `id` reaching code with these live sets.
+    fn exiting<R>(&mut self, id: LoopId, out: &TargetSet, next: &TargetSet, walk: impl FnOnce(&mut Self) -> R) -> R {
+        let outer = self.exits.insert(id, (out.clone(), next.clone()));
+        let result = walk(self);
+        match outer {
+            Some(outer) => self.exits.insert(id, outer),
+            None => self.exits.remove(&id),
         };
-        self.emit_drops(set, at, &mut stmts);
-        let range = self.push_items(&stmts);
-        self.push_node(Kind::Block { stmts: range, value }, ty, at)
+        result
     }
 
     #[inline]
@@ -999,318 +1041,102 @@ impl<'a> DropPass<'a> {
         )
     }
 
-    /// Rewrites nested control-flow sub-expressions inside a flat expression/statement `id`,
-    /// preserving outer targets in `keep_live` so sub-expressions never drop values still needed
-    /// by sibling operands of `id`.
-    fn process_nested_in_flat(&mut self, id: CoreId, keep_live: &TargetSet) {
-        let mut kind = self.body.node(id).kind.clone();
-        let mut changed = false;
-        macro_rules! one {
-            ($value:expr) => {{
-                let new = self.process_subexpr(*$value, keep_live);
-                changed |= new != *$value;
-                *$value = new;
-            }};
-        }
-        macro_rules! place {
-            ($place:expr) => {
-                if let Root::Expr(e) = &mut $place.root {
-                    one!(e);
-                }
-            };
-        }
-        macro_rules! items {
-            ($range:expr) => {{
-                let mut list: SmallVec<[CoreId; 8]> = self.body.items(*$range).iter().copied().collect();
-                let before = changed;
-                changed = false;
-                for item in &mut list {
-                    one!(item);
-                }
-                if changed {
-                    *$range = self.push_items(&list);
-                }
-                changed |= before;
-            }};
-        }
-        macro_rules! args {
-            ($range:expr) => {{
-                let mut list: SmallVec<[Arg; 6]> = self.body.args(*$range).iter().copied().collect();
-                let before = changed;
-                changed = false;
-                for arg in &mut list {
-                    match arg {
-                        Arg::Value(v) => one!(v),
-                        Arg::Place(p) => place!(p),
-                        _ => {}
-                    }
-                }
-                if changed {
-                    let start = self.body.args.len() as u32;
-                    self.body.args.extend_from_slice(&list);
-                    *$range = CoreRange { start, len: list.len() as u32 };
-                }
-                changed |= before;
-            }};
-        }
-        match &mut kind {
-            Kind::Call { args, .. } | Kind::CallClosure { args, .. } | Kind::MakeClosure { captures: args, .. } => args!(args),
-            Kind::IndirectCall { callee, args } => {
-                one!(callee);
-                args!(args);
-            }
-            Kind::DynCall { receiver, args, .. } => {
-                one!(receiver);
-                args!(args);
-            }
-            Kind::Struct(items)
-            | Kind::Tuple(items)
-            | Kind::Array(items)
-            | Kind::Variant { payload: items, .. }
-            | Kind::CtBuiltin { args: items, .. }
-            | Kind::VariadicSliceConcat { parts: items, .. } => items!(items),
-            Kind::Union { value: child, .. }
-            | Kind::Field { base: child, .. }
-            | Kind::Element { base: child, .. }
-            | Kind::ArrayElem { base: child, .. }
-            | Kind::Deref(child)
-            | Kind::AddrOf(child)
-            | Kind::Is { value: child, .. }
-            | Kind::Payload { value: child, .. }
-            | Kind::Not(child)
-            | Kind::SliceFromArray { array: Some(child), .. }
-            | Kind::DynField { receiver: child, .. }
-            | Kind::VTableMeta { vtable: child, .. }
-            | Kind::DynUpcast { source: child, .. }
-            | Kind::Panic { msg: Some(child) }
-            | Kind::IntAssume(child)
-            | Kind::IntBase(child)
-            | Kind::IntHolds { val: child, .. }
-            | Kind::TypeInfoField { ty_expr: Some(child), .. } => one!(child),
-            Kind::ArrayIndex { base: a, index: b }
-            | Kind::Compare { a, b, .. }
-            | Kind::GenOp { lhs: a, rhs: b, .. }
-            | Kind::TypeCmp { lhs: a, rhs: b, .. }
-            | Kind::KeyPathGet { base: a, kp: b } => {
-                one!(a);
-                one!(b);
-            }
-            Kind::Assign { place, value } => {
-                one!(value);
-                place!(place);
-            }
+    /// Places the drops of the control flow inside the flat expression `id`, keeping `keep_live` alive so that none of it
+    /// drops what a sibling operand still needs.
+    fn nested(&mut self, id: CoreId, keep_live: &TargetSet) {
+        let through = |place: Place| match place.root {
+            Root::Expr(e) => Some(e),
+            _ => None,
+        };
+        let mut children: SmallVec<[CoreId; 8]> = SmallVec::new();
+        match &self.body.node(id).kind {
+            Kind::Assign { place, value } => children.extend([Some(*value), through(*place)].into_iter().flatten()),
             Kind::KeyPathSet { place, kp, value } => {
-                one!(kp);
-                one!(value);
-                place!(place);
+                children.extend([Some(*kp), Some(*value), through(*place)].into_iter().flatten())
             }
-            Kind::Assert { cond, msg, .. } => {
-                one!(cond);
-                if let Some(msg) = msg {
-                    one!(msg);
-                }
+            Kind::Assert { cond, msg, .. } => children.extend([Some(*cond), *msg].into_iter().flatten()),
+            Kind::Panic { msg } => children.extend(*msg),
+            _ => {
+                let mut list = SmallVec::new();
+                operands(self.s, self.body, id, &mut list);
+                children.extend(list.into_iter().filter_map(|operand| match operand {
+                    Operand::Value(v, _) | Operand::Part(v) | Operand::Receiver(v) | Operand::Filled(v) => Some(v),
+                    Operand::Place(p) | Operand::Written(p) | Operand::Lent(p) => through(p),
+                }));
             }
-            Kind::MakeDyn { source, .. } => match source {
-                DynSource::Value(v) => one!(v),
-                DynSource::Place(p) => place!(p),
-            },
-            Kind::Ir { values, .. } => {
-                for (_, value) in values.iter_mut() {
-                    one!(value);
-                }
-            }
-            // no operand can hold control flow of its own, or the node is control flow itself (`process_node`)
-            Kind::Unit
-            | Kind::Int(_)
-            | Kind::BigInt(_)
-            | Kind::Real(_)
-            | Kind::Bool(_)
-            | Kind::Const(_)
-            | Kind::Fold { .. }
-            | Kind::TraitHolds { .. }
-            | Kind::CtQuote(_)
-            | Kind::CtTokens(_)
-            | Kind::CtInterp(_)
-            | Kind::Bytes(_)
-            | Kind::Local(_)
-            | Kind::Global(_)
-            | Kind::Param(_)
-            | Kind::SliceFromArray { array: None, .. }
-            | Kind::KeyPathOffset(_)
-            | Kind::KeyPathInfo(_)
-            | Kind::WitnessVTable { .. }
-            | Kind::WitnessMethod { .. }
-            | Kind::WitnessFieldOffset { .. }
-            | Kind::WitnessLayout { .. }
-            | Kind::MemberDropThunk { .. }
-            | Kind::DropFn { .. }
-            | Kind::Panic { msg: None }
-            | Kind::Lifting { .. }
-            | Kind::TypeInfoField { ty_expr: None, .. }
-            | Kind::TypeInfo { .. }
-            | Kind::Drop { .. }
-            | Kind::MarkMoved(_)
-            | Kind::Undefined(_)
-            | Kind::Let { .. }
-            | Kind::Block { .. }
-            | Kind::Scope { .. }
-            | Kind::If { .. }
-            | Kind::IfAlive { .. }
-            | Kind::While { .. }
-            | Kind::Counted { .. }
-            | Kind::Parallel(_)
-            | Kind::Break { .. }
-            | Kind::Continue(_)
-            | Kind::Return(_)
-            | Kind::Yield(_)
-            | Kind::OutlinedLoop(_)
-            | Kind::Unreachable => {}
         }
-        if changed {
-            self.body.nodes[id.0 as usize].kind = kind;
+        for child in children {
+            if self.is_control_flow(child) {
+                self.process_node(child, keep_live, false);
+            } else {
+                self.nested(child, keep_live);
+            }
         }
     }
 
-    fn process_subexpr(&mut self, id: CoreId, keep_live: &TargetSet) -> CoreId {
-        if self.is_control_flow(id) {
-            self.process_node(id, keep_live, false).0
-        } else {
-            self.process_nested_in_flat(id, keep_live);
-            id
-        }
+    /// The target `place` is, where it is a whole value that is to be dropped.
+    fn reassigned(&self, place: Place) -> Option<(DropTarget, usize)> {
+        let target = match place.root {
+            Root::Local(l) => DropTarget::Local(l),
+            Root::Param(p) => DropTarget::Param(p),
+            Root::Global(_) | Root::Expr(_) => return None,
+        };
+        place.fields.is_empty().then(|| self.target_idx(target))?.map(|idx| (target, idx))
     }
 
     /// Backward structured liveness & last-use drop placement.
     /// Returns `(rewritten_node, live_before, is_unreachable)`.
-    fn process_node(&mut self, id: CoreId, live_after: &TargetSet, after_unreach: bool) -> (CoreId, TargetSet, bool) {
+    fn process_node(&mut self, id: CoreId, live_after: &TargetSet, after_unreach: bool) -> (TargetSet, bool) {
         let at = self.body.node(id).at;
         let ty = self.body.node(id).ty;
         let kind = self.body.node(id).kind.clone();
         match kind {
-            Kind::Unreachable => (id, TargetSet::empty(self.n), true),
+            Kind::Unreachable => (TargetSet::empty(self.n), true),
 
             Kind::Return(val) => {
                 // a pinned value outlives its last use: it lives to here, and is dropped before the function is left
-                let empty = self.pinned_open.clone();
+                let pinned = self.pinned_open.clone();
                 let Some(v) = val else {
-                    if empty.is_empty() {
-                        return (id, empty, false);
+                    if !pinned.is_empty() {
+                        self.leave_with(id, None, &pinned, Kind::Return);
                     }
-                    let unit = self.unit();
-                    let mut stmts: SmallVec<[CoreId; 8]> = SmallVec::new();
-                    self.emit_drops(&empty, at, &mut stmts);
-                    stmts.push(self.push_node(Kind::Return(None), unit, at));
-                    let range = self.push_items(&stmts);
-                    let blk = self.push_node(Kind::Block { stmts: range, value: None }, unit, at);
-                    return (blk, empty, false);
+                    return (pinned, false);
                 };
                 if self.is_control_flow(v) {
-                    let (v2, v_live, _) = self.process_node(v, &empty, false);
+                    let (live, _) = self.process_node(v, &pinned, false);
                     // what stays pinned is dropped once the value is made, unless making it moved it away
                     let mut uses = TargetSet::empty(self.n);
                     let mut moves = TargetSet::empty(self.n);
-                    self.collect_uses_and_moves(v2, &mut uses, &mut moves, &mut false);
-                    let dying = empty.diff(&moves);
-                    let vty = self.body.node(v2).ty;
-                    if dying.is_empty() || vty == self.s.types.never() {
-                        if v2 != v {
-                            self.body.nodes[id.0 as usize].kind = Kind::Return(Some(v2));
-                        }
-                        return (id, v_live, false);
+                    self.collect_uses_and_moves(v, &mut uses, &mut moves);
+                    let dying = pinned.diff(&moves);
+                    if !dying.is_empty() && self.body.node(v).ty != self.s.types.never() {
+                        self.leave_with(id, Some(v), &dying, Kind::Return);
                     }
-                    let unit = self.unit();
-                    let mut stmts: SmallVec<[CoreId; 8]> = SmallVec::new();
-                    let ret_val = if vty != unit {
-                        let tmp = self.hidden_temp(at, vty);
-                        stmts.push(self.push_node(Kind::Let { local: tmp, value: v2 }, unit, at));
-                        Some(self.push_node(Kind::Local(tmp), vty, at))
-                    } else {
-                        stmts.push(v2);
-                        None
-                    };
-                    self.emit_drops(&dying, at, &mut stmts);
-                    stmts.push(self.push_node(Kind::Return(ret_val), unit, at));
-                    let range = self.push_items(&stmts);
-                    let blk = self.push_node(Kind::Block { stmts: range, value: None }, unit, at);
-                    return (blk, v_live, false);
+                    return (live, false);
                 }
-                let mut v_uses = TargetSet::empty(self.n);
-                let mut v_moves = TargetSet::empty(self.n);
-                let mut has_cf = false;
-                self.collect_uses_and_moves(v, &mut v_uses, &mut v_moves, &mut has_cf);
-                v_uses.union_with(&empty);
-                if has_cf {
-                    self.process_nested_in_flat(v, &v_uses);
+                let mut uses = TargetSet::empty(self.n);
+                let mut moves = TargetSet::empty(self.n);
+                self.collect_uses_and_moves(v, &mut uses, &mut moves);
+                uses.union_with(&pinned);
+                self.nested(v, &uses);
+                // nothing runs after this: all that is live here dies here
+                let dying = uses.diff(&moves);
+                if !dying.is_empty() {
+                    self.leave_with(id, Some(v), &dying, Kind::Return);
                 }
-                let dying = v_uses.diff(&v_moves);
-                if dying.is_empty() {
-                    return (id, v_uses, false);
-                }
-                let unit = self.unit();
-                let vty = self.body.node(v).ty;
-                let mut stmts: SmallVec<[CoreId; 8]> = SmallVec::new();
-                let ret_val = if vty != unit && vty != self.s.types.never() {
-                    let tmp = self.hidden_temp(at, vty);
-                    stmts.push(self.push_node(Kind::Let { local: tmp, value: v }, unit, at));
-                    Some(self.push_node(Kind::Local(tmp), vty, at))
-                } else {
-                    stmts.push(v);
-                    None
-                };
-                self.emit_drops(&dying, at, &mut stmts);
-                stmts.push(self.push_node(Kind::Return(ret_val), unit, at));
-                let range = self.push_items(&stmts);
-                let blk = self.push_node(Kind::Block { stmts: range, value: None }, unit, at);
-                (blk, v_uses, false)
+                (uses, false)
             }
 
             Kind::Break { to, value } => {
-                let brk_live = self
-                    .exits
-                    .get(&to)
-                    .map(|(b, _)| b.clone())
-                    .unwrap_or_else(|| TargetSet::empty(self.n));
+                let out = self.exits.get(&to).map_or_else(|| TargetSet::empty(self.n), |(out, _)| out.clone());
                 let Some(v) = value else {
-                    return (id, brk_live, false);
+                    return (out, false);
                 };
-                if self.is_control_flow(v) {
-                    let (v2, v_live, _) = self.process_node(v, &brk_live, false);
-                    if v2 != v {
-                        self.body.nodes[id.0 as usize].kind = Kind::Break { to, value: Some(v2) };
-                    }
-                    return (id, v_live, false);
+                let (live, dying, _) = self.value(v, &out, None, false);
+                if !dying.is_empty() {
+                    self.leave_with(id, Some(v), &dying, |value| Kind::Break { to, value });
                 }
-                let mut v_uses = TargetSet::empty(self.n);
-                let mut v_moves = TargetSet::empty(self.n);
-                let mut has_cf = false;
-                self.collect_uses_and_moves(v, &mut v_uses, &mut v_moves, &mut has_cf);
-                let mut dying = v_uses.clone();
-                dying.diff_with(&brk_live);
-                dying.diff_with(&v_moves);
-                let mut keep = brk_live;
-                keep.union_with(&v_uses);
-                if has_cf {
-                    self.process_nested_in_flat(v, &keep);
-                }
-                if dying.is_empty() {
-                    return (id, keep, false);
-                }
-                let unit = self.unit();
-                let vty = self.body.node(v).ty;
-                let mut stmts: SmallVec<[CoreId; 8]> = SmallVec::new();
-                let brk_val = if vty != unit && vty != self.s.types.never() {
-                    let tmp = self.hidden_temp(at, vty);
-                    stmts.push(self.push_node(Kind::Let { local: tmp, value: v }, unit, at));
-                    Some(self.push_node(Kind::Local(tmp), vty, at))
-                } else {
-                    stmts.push(v);
-                    None
-                };
-                self.emit_drops(&dying, at, &mut stmts);
-                stmts.push(self.push_node(Kind::Break { to, value: brk_val }, unit, at));
-                let range = self.push_items(&stmts);
-                let blk = self.push_node(Kind::Block { stmts: range, value: None }, unit, at);
-                (blk, keep, false)
+                (live, false)
             }
 
             Kind::Continue(to) => {
@@ -1319,68 +1145,48 @@ impl<'a> DropPass<'a> {
                     .get(&to)
                     .map(|(_, c)| c.clone())
                     .unwrap_or_else(|| TargetSet::empty(self.n));
-                (id, cont_live, false)
+                (cont_live, false)
             }
 
             Kind::Scope { id: loop_id, body } => {
-                let prev = self.exits.insert(loop_id, (live_after.clone(), TargetSet::empty(self.n)));
-                let (body2, live_before, unreach) = self.process_node(body, live_after, after_unreach);
-                if let Some(p) = prev {
-                    self.exits.insert(loop_id, p);
-                } else {
-                    self.exits.remove(&loop_id);
-                }
-                if body2 != body {
-                    self.body.nodes[id.0 as usize].kind = Kind::Scope { id: loop_id, body: body2 };
-                }
-                (id, live_before, unreach)
+                let none = TargetSet::empty(self.n);
+                self.exiting(loop_id, live_after, &none, |this| this.process_node(body, live_after, after_unreach))
             }
 
-            Kind::IfAlive { target, body } => {
-                let (mut body2, live_body, body_unreach) = self.process_node(body, live_after, after_unreach);
-                let live_skip = live_after.clone();
+            Kind::IfAlive { body, .. } => {
+                let (live_body, body_unreach) = self.process_node(body, live_after, after_unreach);
                 let live_before = if !body_unreach && !after_unreach {
-                    let drop_in_body = live_skip.diff(&live_body);
-                    if !drop_in_body.is_empty() {
-                        body2 = self.prepend_drops(body2, &drop_in_body, at);
-                    }
-                    live_body.union(&live_skip)
+                    self.prepend_drops(body, &live_after.diff(&live_body), at);
+                    live_body.union(live_after)
                 } else if body_unreach {
-                    live_skip
+                    live_after.clone()
                 } else {
                     live_body
                 };
-                self.body.nodes[id.0 as usize].kind = Kind::IfAlive { target, body: body2 };
-                (id, live_before, body_unreach && after_unreach)
+                (live_before, body_unreach && after_unreach)
             }
 
             Kind::If { cond, then, otherwise } => {
-                let (mut then2, live_then, then_unreach) = self.process_node(then, live_after, after_unreach);
-                let (mut else2, live_else, else_unreach) = match otherwise {
-                    Some(els) => {
-                        let (e2, le, eu) = self.process_node(els, live_after, after_unreach);
-                        (Some(e2), le, eu)
-                    }
-                    None => (None, live_after.clone(), after_unreach),
+                let (live_then, then_unreach) = self.process_node(then, live_after, after_unreach);
+                let (live_else, else_unreach) = match otherwise {
+                    Some(els) => self.process_node(els, live_after, after_unreach),
+                    None => (live_after.clone(), after_unreach),
                 };
 
                 let live_branches = match (then_unreach, else_unreach) {
                     (false, false) => {
+                        self.prepend_drops(then, &live_else.diff(&live_then), at);
                         let drop_in_else = live_then.diff(&live_else);
-                        let drop_in_then = live_else.diff(&live_then);
-                        if !drop_in_then.is_empty() {
-                            then2 = self.prepend_drops(then2, &drop_in_then, at);
-                        }
-                        if !drop_in_else.is_empty() {
-                            else2 = Some(match else2 {
-                                Some(els) => self.prepend_drops(els, &drop_in_else, at),
-                                None => {
-                                    let mut stmts: SmallVec<[CoreId; 8]> = SmallVec::new();
-                                    self.emit_drops(&drop_in_else, at, &mut stmts);
-                                    let range = self.push_items(&stmts);
-                                    self.push_node(Kind::Block { stmts: range, value: None }, self.unit(), at)
-                                }
-                            });
+                        match otherwise {
+                            Some(els) => self.prepend_drops(els, &drop_in_else, at),
+                            None if drop_in_else.is_empty() => {}
+                            None => {
+                                let mut stmts: SmallVec<[CoreId; 8]> = SmallVec::new();
+                                self.emit_drops(&drop_in_else, at, &mut stmts);
+                                let stmts = self.push_items(&stmts);
+                                let dropped = self.push_node(Kind::Block { stmts, value: None }, self.unit(), at);
+                                self.body.nodes[id.0 as usize].kind = Kind::If { cond, then, otherwise: Some(dropped) };
+                            }
                         }
                         live_then.union(&live_else)
                     }
@@ -1389,68 +1195,39 @@ impl<'a> DropPass<'a> {
                     (true, true) => TargetSet::empty(self.n),
                 };
 
-                let (cond2, live_before, dying_after_cond) = if self.is_control_flow(cond) {
-                    let (c2, lc, _) = self.process_node(cond, &live_branches, false);
-                    (c2, lc, TargetSet::empty(self.n))
-                } else {
-                    let mut cu = TargetSet::empty(self.n);
-                    let mut cm = TargetSet::empty(self.n);
-                    let mut has_cf = false;
-                    self.collect_uses_and_moves(cond, &mut cu, &mut cm, &mut has_cf);
-                    let mut dying = cu.clone();
-                    dying.diff_with(&live_branches);
-                    dying.diff_with(&cm);
-                    let mut keep = live_branches;
-                    keep.union_with(&cu);
-                    if has_cf {
-                        self.process_nested_in_flat(cond, &keep);
+                let (live_before, dying_after_cond, _) = self.value(cond, &live_branches, None, false);
+                if !dying_after_cond.is_empty() {
+                    // Evaluate the condition into a temp, drop values whose last use it was, then branch.
+                    let unit = self.unit();
+                    let cty = self.body.node(cond).ty;
+                    let tmp = self.hidden_temp(at, cty);
+                    let mut stmts: SmallVec<[CoreId; 8]> = SmallVec::new();
+                    stmts.push(self.push_node(Kind::Let { local: tmp, value: cond }, unit, at));
+                    self.emit_drops(&dying_after_cond, at, &mut stmts);
+                    let cond_read = self.push_node(Kind::Local(tmp), cty, at);
+                    if let Kind::If { cond, .. } = &mut self.body.nodes[id.0 as usize].kind {
+                        *cond = cond_read;
                     }
-                    (cond, keep, dying)
-                };
-
-                self.body.nodes[id.0 as usize].kind = Kind::If {
-                    cond: cond2,
-                    then: then2,
-                    otherwise: else2,
-                };
-                if dying_after_cond.is_empty() {
-                    return (id, live_before, then_unreach && else_unreach);
+                    let branch = self.body.move_node(id);
+                    let value = if ty != unit && ty != self.s.types.never() {
+                        Some(branch)
+                    } else {
+                        stmts.push(branch);
+                        None
+                    };
+                    self.block(id, &stmts, value, ty, at);
                 }
-
-                // Evaluate `cond2` into a scalar bool temp, drop values whose last use was `cond2`, then branch.
-                let unit = self.unit();
-                let cty = self.body.node(cond2).ty;
-                let tmp = self.hidden_temp(at, cty);
-                let mut stmts: SmallVec<[CoreId; 8]> = SmallVec::new();
-                stmts.push(self.push_node(Kind::Let { local: tmp, value: cond2 }, unit, at));
-                self.emit_drops(&dying_after_cond, at, &mut stmts);
-                let cond_read = self.push_node(Kind::Local(tmp), cty, at);
-                self.body.nodes[id.0 as usize].kind = Kind::If {
-                    cond: cond_read,
-                    then: then2,
-                    otherwise: else2,
-                };
-                let value = if ty != unit && ty != self.s.types.never() {
-                    Some(id)
-                } else {
-                    stmts.push(id);
-                    None
-                };
-                let range = self.push_items(&stmts);
-                let blk = self.push_node(Kind::Block { stmts: range, value }, ty, at);
-                (blk, live_before, then_unreach && else_unreach)
+                (live_before, then_unreach && else_unreach)
             }
 
-            Kind::While { id: loop_id, cond, body, exits } => {
+            Kind::While { id: loop_id, cond, body, .. } => {
                 let mut loop_uses = TargetSet::empty(self.n);
                 let mut dummy_moves = TargetSet::empty(self.n);
-                let mut cond_cf = false;
                 if let Some(c) = cond {
-                    self.collect_uses_and_moves(c, &mut loop_uses, &mut dummy_moves, &mut cond_cf);
+                    self.collect_uses_and_moves(c, &mut loop_uses, &mut dummy_moves);
                 }
-                let mut body_cf = false;
                 let mut body_uses = TargetSet::empty(self.n);
-                self.collect_uses_and_moves(body, &mut body_uses, &mut dummy_moves, &mut body_cf);
+                self.collect_uses_and_moves(body, &mut body_uses, &mut dummy_moves);
                 loop_uses.union_with(&body_uses);
                 self.remove_declared_in(loop_id, &mut loop_uses);
 
@@ -1459,41 +1236,24 @@ impl<'a> DropPass<'a> {
                 // what the condition binds (`while next() is .some(v)`) is read by the body, not yet dead after it
                 let cond_live = header_live.union(&body_uses);
 
-                let prev = self
-                    .exits
-                    .insert(loop_id, (header_live.clone(), header_live.clone()));
-                let (body2, _, _) = self.process_node(body, &header_live, false);
-                let cond2 = cond.map(|c| {
-                    if self.is_control_flow(c) {
-                        self.process_node(c, &cond_live, false).0
-                    } else {
-                        if cond_cf {
-                            self.process_nested_in_flat(c, &cond_live);
+                self.exiting(loop_id, &header_live, &header_live, |this| {
+                    this.process_node(body, &header_live, false);
+                    match cond {
+                        Some(c) if this.is_control_flow(c) => {
+                            this.process_node(c, &cond_live, false);
                         }
-                        c
+                        Some(c) => this.nested(c, &cond_live),
+                        None => {}
                     }
                 });
-                if let Some(p) = prev {
-                    self.exits.insert(loop_id, p);
-                } else {
-                    self.exits.remove(&loop_id);
-                }
-
-                self.body.nodes[id.0 as usize].kind = Kind::While {
-                    id: loop_id,
-                    cond: cond2,
-                    body: body2,
-                    exits,
-                };
-                let out = self.append_drops(id, &dying_after_loop, at);
-                (out, header_live, false)
+                self.append_drops(id, &dying_after_loop, at);
+                (header_live, false)
             }
 
-            Kind::Counted { id: loop_id, var, start, end, step, inclusive, body, exits } => {
+            Kind::Counted { id: loop_id, var, start, end, body, .. } => {
                 let mut loop_uses = TargetSet::empty(self.n);
                 let mut dummy_moves = TargetSet::empty(self.n);
-                let mut body_cf = false;
-                self.collect_uses_and_moves(body, &mut loop_uses, &mut dummy_moves, &mut body_cf);
+                self.collect_uses_and_moves(body, &mut loop_uses, &mut dummy_moves);
                 if let Some(idx) = self.local_idx(var) {
                     loop_uses.remove(idx);
                 }
@@ -1501,10 +1261,8 @@ impl<'a> DropPass<'a> {
 
                 let mut bound_uses = TargetSet::empty(self.n);
                 let mut bound_moves = TargetSet::empty(self.n);
-                let mut start_cf = false;
-                let mut end_cf = false;
-                self.collect_uses_and_moves(start, &mut bound_uses, &mut bound_moves, &mut start_cf);
-                self.collect_uses_and_moves(end, &mut bound_uses, &mut bound_moves, &mut end_cf);
+                self.collect_uses_and_moves(start, &mut bound_uses, &mut bound_moves);
+                self.collect_uses_and_moves(end, &mut bound_uses, &mut bound_moves);
 
                 let dying_after_loop = loop_uses.diff(live_after);
                 let header_live = live_after.union(&loop_uses);
@@ -1512,75 +1270,46 @@ impl<'a> DropPass<'a> {
                 dying_after_bounds.diff_with(&header_live);
                 dying_after_bounds.diff_with(&bound_moves);
 
-                let prev = self
-                    .exits
-                    .insert(loop_id, (header_live.clone(), header_live.clone()));
-                let (body2, _, _) = self.process_node(body, &header_live, false);
-                if let Some(p) = prev {
-                    self.exits.insert(loop_id, p);
-                } else {
-                    self.exits.remove(&loop_id);
-                }
+                self.exiting(loop_id, &header_live, &header_live, |this| this.process_node(body, &header_live, false));
 
                 let keep_bounds = header_live.union(&bound_uses);
-                let start2 = if start_cf { self.process_subexpr(start, &keep_bounds) } else { start };
-                let end2 = if end_cf { self.process_subexpr(end, &keep_bounds) } else { end };
-
-                if dying_after_bounds.is_empty() {
-                    self.body.nodes[id.0 as usize].kind = Kind::Counted {
-                        id: loop_id,
-                        var,
-                        start: start2,
-                        end: end2,
-                        step,
-                        inclusive,
-                        body: body2,
-                        exits,
-                    };
-                    let out = self.append_drops(id, &dying_after_loop, at);
-                    (out, keep_bounds, false)
-                } else {
-                    // Bounds use a droppable value that isn't needed inside or after the loop:
-                    // evaluate bounds first, drop the dead value before entering the loop.
+                for bound in [start, end] {
+                    self.value(bound, &keep_bounds, None, false);
+                }
+                // Bounds use a droppable value that isn't needed inside or after the loop: evaluate them first, and drop
+                // the dead value before entering the loop.
+                let mut stmts: SmallVec<[CoreId; 8]> = SmallVec::new();
+                if !dying_after_bounds.is_empty() {
                     let unit = self.unit();
-                    let sty = self.body.node(start2).ty;
-                    let ety = self.body.node(end2).ty;
-                    let s_tmp = self.hidden_temp(at, sty);
-                    let e_tmp = self.hidden_temp(at, ety);
-                    let mut stmts: SmallVec<[CoreId; 8]> = SmallVec::new();
-                    stmts.push(self.push_node(Kind::Let { local: s_tmp, value: start2 }, unit, at));
-                    stmts.push(self.push_node(Kind::Let { local: e_tmp, value: end2 }, unit, at));
+                    let reads = [start, end].map(|bound| {
+                        let bty = self.body.node(bound).ty;
+                        let tmp = self.hidden_temp(at, bty);
+                        stmts.push(self.push_node(Kind::Let { local: tmp, value: bound }, unit, at));
+                        self.push_node(Kind::Local(tmp), bty, at)
+                    });
                     self.emit_drops(&dying_after_bounds, at, &mut stmts);
-                    let s_read = self.push_node(Kind::Local(s_tmp), sty, at);
-                    let e_read = self.push_node(Kind::Local(e_tmp), ety, at);
-                    self.body.nodes[id.0 as usize].kind = Kind::Counted {
-                        id: loop_id,
-                        var,
-                        start: s_read,
-                        end: e_read,
-                        step,
-                        inclusive,
-                        body: body2,
-                        exits,
-                    };
-                    let loop_node = self.append_drops(id, &dying_after_loop, at);
-                    let value = if ty != unit && ty != self.s.types.never() {
-                        Some(loop_node)
+                    if let Kind::Counted { start, end, .. } = &mut self.body.nodes[id.0 as usize].kind {
+                        [*start, *end] = reads;
+                    }
+                }
+                self.append_drops(id, &dying_after_loop, at);
+                if !stmts.is_empty() {
+                    let looped = self.body.move_node(id);
+                    let value = if ty != self.unit() && ty != self.s.types.never() {
+                        Some(looped)
                     } else {
-                        stmts.push(loop_node);
+                        stmts.push(looped);
                         None
                     };
-                    let range = self.push_items(&stmts);
-                    let blk = self.push_node(Kind::Block { stmts: range, value }, ty, at);
-                    (blk, keep_bounds, false)
+                    self.block(id, &stmts, value, ty, at);
                 }
+                (keep_bounds, false)
             }
 
-            Kind::Parallel(mut pl) => {
+            Kind::Parallel(pl) => {
                 let mut loop_uses = TargetSet::empty(self.n);
                 let mut dummy_moves = TargetSet::empty(self.n);
-                let mut dummy_cf = false;
-                self.collect_uses_and_moves(pl.body, &mut loop_uses, &mut dummy_moves, &mut dummy_cf);
+                self.collect_uses_and_moves(pl.body, &mut loop_uses, &mut dummy_moves);
                 for &bl in pl.body_locals.iter() {
                     if let Some(idx) = self.local_idx(bl) {
                         loop_uses.remove(idx);
@@ -1588,10 +1317,9 @@ impl<'a> DropPass<'a> {
                 }
                 let dying_after_loop = loop_uses.diff(live_after);
                 let header_live = live_after.union(&loop_uses);
-                pl.body = self.process_node(pl.body, &header_live, false).0;
-                self.body.nodes[id.0 as usize].kind = Kind::Parallel(pl);
-                let out = self.append_drops(id, &dying_after_loop, at);
-                (out, header_live, false)
+                self.process_node(pl.body, &header_live, false);
+                self.append_drops(id, &dying_after_loop, at);
+                (header_live, false)
             }
 
             Kind::Block { stmts: stmt_range, value } => {
@@ -1628,31 +1356,13 @@ impl<'a> DropPass<'a> {
                 let mut new_value = value;
                 let mut trailing_after: SmallVec<[CoreId; 8]> = SmallVec::new();
                 if let Some(v) = value {
-                    if self.is_control_flow(v) {
-                        let (v2, v_live, _) = self.process_node(v, &live, after_unreach);
-                        new_value = Some(v2);
-                        live = v_live;
-                    } else {
-                        let mut vu = TargetSet::empty(self.n);
-                        let mut vm = TargetSet::empty(self.n);
-                        let mut has_cf = false;
-                        self.collect_uses_and_moves(v, &mut vu, &mut vm, &mut has_cf);
-                        let mut dying_v = vu.clone();
-                        dying_v.diff_with(&live);
-                        dying_v.diff_with(&vm);
-                        live.union_with(&vu);
-                        if has_cf {
-                            self.process_nested_in_flat(v, &live);
-                        }
-                        if !dying_v.is_empty() || !pinned_dying.is_empty() {
-                            let unit = self.unit();
-                            let vty = self.body.node(v).ty;
-                            let tmp = self.hidden_temp(at, vty);
-                            trailing_after.push(self.push_node(Kind::Let { local: tmp, value: v }, unit, at));
-                            dying_v.union_with(&pinned_dying);
-                            self.emit_drops(&dying_v, at, &mut trailing_after);
-                            new_value = Some(self.push_node(Kind::Local(tmp), vty, at));
-                        }
+                    let flat = !self.is_control_flow(v);
+                    let (before, mut dying, _) = self.value(v, &live, None, after_unreach);
+                    live = before;
+                    if flat && (!dying.is_empty() || !pinned_dying.is_empty()) {
+                        dying.union_with(&pinned_dying);
+                        new_value = self.hold(v, at, &mut trailing_after);
+                        self.emit_drops(&dying, at, &mut trailing_after);
                     }
                 } else if !pinned_dying.is_empty() {
                     self.emit_drops(&pinned_dying, at, &mut trailing_after);
@@ -1682,170 +1392,62 @@ impl<'a> DropPass<'a> {
                                 live.remove(idx);
                             }
 
-                            if self.is_control_flow(rhs) {
-                                let (rhs2, mut rhs_live, rhs_unreach) = self.process_node(rhs, &live, block_unreach);
-                                if let Some(idx) = self.local_idx(local) {
-                                    rhs_live.remove(idx);
-                                }
-                                if rhs2 != rhs {
-                                    self.body.nodes[s.0 as usize].kind = Kind::Let { local, value: rhs2 };
-                                }
-                                if !dying.is_empty() {
-                                    stmts_changed = true;
-                                    let mut drops: SmallVec<[CoreId; 8]> = SmallVec::new();
-                                    self.emit_drops(&dying, s_at, &mut drops);
-                                    for &d in drops.iter().rev() {
-                                        rev_stmts.push(d);
-                                    }
-                                }
-                                rev_stmts.push(s);
-                                live = rhs_live;
-                                block_unreach = rhs_unreach;
-                            } else {
-                                let mut ru = TargetSet::empty(self.n);
-                                let mut rm = TargetSet::empty(self.n);
-                                let mut has_cf = false;
-                                self.collect_uses_and_moves(rhs, &mut ru, &mut rm, &mut has_cf);
-                                // `local` is being declared here; flow-insensitive `local_deps` from later
-                                // statements (e.g. `v.append(&tail)`) must not treat `local` as used by `rhs`.
-                                if let Some(idx) = self.local_idx(local) {
-                                    ru.remove(idx);
-                                    rm.remove(idx);
-                                }
-                                let mut rhs_dying = ru.clone();
-                                rhs_dying.diff_with(&live);
-                                rhs_dying.diff_with(&rm);
-                                dying.union_with(&rhs_dying);
-                                live.union_with(&ru);
-                                if has_cf {
-                                    self.process_nested_in_flat(rhs, &live);
-                                }
-                                if !dying.is_empty() {
-                                    stmts_changed = true;
-                                    let mut drops: SmallVec<[CoreId; 8]> = SmallVec::new();
-                                    self.emit_drops(&dying, s_at, &mut drops);
-                                    for &d in drops.iter().rev() {
-                                        rev_stmts.push(d);
-                                    }
-                                }
-                                rev_stmts.push(s);
+                            let cf = self.is_control_flow(rhs);
+                            let bound = self.local_idx(local);
+                            let (mut before, rhs_dying, unreach) = self.value(rhs, &live, bound, block_unreach);
+                            if let Some(idx) = bound.filter(|_| cf) {
+                                before.remove(idx);
                             }
+                            dying.union_with(&rhs_dying);
+                            stmts_changed |= self.drops_after(&dying, s_at, &mut rev_stmts);
+                            rev_stmts.push(s);
+                            live = before;
+                            block_unreach = unreach;
                         }
 
-                        Kind::Assign { place, value: rhs } if place.fields.is_empty() => {
-                            let target_opt = match place.root {
-                                Root::Local(l) => Some(DropTarget::Local(l)),
-                                Root::Param(p) => Some(DropTarget::Param(p)),
-                                Root::Global(_) | Root::Expr(_) => None,
-                            };
-                            let owned_idx = target_opt.and_then(|t| self.target_idx(t));
-
-                            if let (Some(target), Some(idx)) = (target_opt, owned_idx) {
-                                stmts_changed = true;
-                                // Whole-target reassignment:
-                                // 1. If the newly assigned value is never used after, drop `target` right after.
-                                // 2. Evaluate `rhs` into a hidden temp FIRST (so `x = f(x.id)` reads old `x`),
-                                //    drop old `target`, then store the new value (re-arming `target`'s drop flag).
-                                let mut post_drops: SmallVec<[CoreId; 8]> = SmallVec::new();
-                                if !live.contains(idx) {
-                                    let mut post_set = TargetSet::empty(self.n);
-                                    post_set.insert(idx);
-                                    self.emit_drops(&post_set, s_at, &mut post_drops);
-                                }
-
-                                // `target` IS live entering the old-value `Kind::Drop(target)` before the store!
-                                let mut after_rhs_live = live.clone();
-                                after_rhs_live.insert(idx);
-
-                                let (rhs2, rhs_live, other_dying) = if self.is_control_flow(rhs) {
-                                    let (r2, rl, _) = self.process_node(rhs, &after_rhs_live, false);
-                                    (r2, rl, TargetSet::empty(self.n))
-                                } else {
-                                    let mut ru = TargetSet::empty(self.n);
-                                    let mut rm = TargetSet::empty(self.n);
-                                    let mut has_cf = false;
-                                    self.collect_uses_and_moves(rhs, &mut ru, &mut rm, &mut has_cf);
-                                    let mut dying = ru.clone();
-                                    dying.diff_with(&after_rhs_live);
-                                    dying.diff_with(&rm);
-                                    let mut keep = after_rhs_live;
-                                    keep.union_with(&ru);
-                                    if has_cf {
-                                        self.process_nested_in_flat(rhs, &keep);
-                                    }
-                                    (rhs, keep, dying)
-                                };
-
-                                let unit = self.unit();
-                                let vty = self.body.node(rhs2).ty;
-                                let tmp = self.hidden_temp(s_at, vty);
-                                let mut seq: SmallVec<[CoreId; 8]> = SmallVec::new();
-                                seq.push(self.push_node(Kind::Let { local: tmp, value: rhs2 }, unit, s_at));
-                                seq.push(self.push_node(Kind::Drop { target, ty: place.ty }, unit, s_at));
-                                let read = self.push_node(Kind::Local(tmp), vty, s_at);
-                                seq.push(self.push_node(Kind::Assign { place, value: read }, unit, s_at));
-                                self.emit_drops(&other_dying, s_at, &mut seq);
-                                seq.extend(post_drops);
-
-                                for &step in seq.iter().rev() {
-                                    rev_stmts.push(step);
-                                }
-                                live = rhs_live;
-                            } else {
-                                // Non-droppable whole assignment: process like a flat statement.
-                                let mut su = TargetSet::empty(self.n);
-                                let mut sm = TargetSet::empty(self.n);
-                                let mut has_cf = false;
-                                self.collect_uses_and_moves(s, &mut su, &mut sm, &mut has_cf);
-                                let mut dying = su.clone();
-                                dying.diff_with(&live);
-                                dying.diff_with(&sm);
-                                live.union_with(&su);
-                                if has_cf {
-                                    self.process_nested_in_flat(s, &live);
-                                }
-                                if !dying.is_empty() {
-                                    stmts_changed = true;
-                                    let mut drops: SmallVec<[CoreId; 8]> = SmallVec::new();
-                                    self.emit_drops(&dying, s_at, &mut drops);
-                                    for &d in drops.iter().rev() {
-                                        rev_stmts.push(d);
-                                    }
-                                }
-                                rev_stmts.push(s);
+                        // a whole value that is to be dropped is given another
+                        Kind::Assign { place, value: rhs } if self.reassigned(place).is_some() => {
+                            let Some((target, idx)) = self.reassigned(place) else { continue };
+                            stmts_changed = true;
+                            // 1. If the newly assigned value is never used after, drop `target` right after.
+                            // 2. Evaluate `rhs` into a hidden temp FIRST (so `x = f(x.id)` reads old `x`),
+                            //    drop old `target`, then store the new value (re-arming `target`'s drop flag).
+                            let mut post_drops: SmallVec<[CoreId; 8]> = SmallVec::new();
+                            if !live.contains(idx) {
+                                let mut post_set = TargetSet::empty(self.n);
+                                post_set.insert(idx);
+                                self.emit_drops(&post_set, s_at, &mut post_drops);
                             }
+
+                            // `target` IS live entering the old-value `Kind::Drop(target)` before the store!
+                            let mut after_rhs_live = live.clone();
+                            after_rhs_live.insert(idx);
+                            let (rhs_live, other_dying, _) = self.value(rhs, &after_rhs_live, None, false);
+
+                            let unit = self.unit();
+                            let vty = self.body.node(rhs).ty;
+                            let tmp = self.hidden_temp(s_at, vty);
+                            let mut seq: SmallVec<[CoreId; 8]> = SmallVec::new();
+                            seq.push(self.push_node(Kind::Let { local: tmp, value: rhs }, unit, s_at));
+                            seq.push(self.push_node(Kind::Drop { target, ty: place.ty }, unit, s_at));
+                            let read = self.push_node(Kind::Local(tmp), vty, s_at);
+                            seq.push(self.push_node(Kind::Assign { place, value: read }, unit, s_at));
+                            self.emit_drops(&other_dying, s_at, &mut seq);
+                            seq.extend(post_drops);
+
+                            rev_stmts.extend(seq.into_iter().rev());
+                            live = rhs_live;
                         }
 
                         _ if self.is_control_flow(s) => {
-                            let (s2, s_live, s_unreach) = self.process_node(s, &live, block_unreach);
-                            if s2 != s {
-                                stmts_changed = true;
-                            }
-                            rev_stmts.push(s2);
-                            live = s_live;
-                            block_unreach = s_unreach;
+                            (live, block_unreach) = self.process_node(s, &live, block_unreach);
+                            rev_stmts.push(s);
                         }
 
                         _ => {
-                            let mut su = TargetSet::empty(self.n);
-                            let mut sm = TargetSet::empty(self.n);
-                            let mut has_cf = false;
-                            self.collect_uses_and_moves(s, &mut su, &mut sm, &mut has_cf);
-                            let mut dying = su.clone();
-                            dying.diff_with(&live);
-                            dying.diff_with(&sm);
-                            live.union_with(&su);
-                            if has_cf {
-                                self.process_nested_in_flat(s, &live);
-                            }
-                            if !dying.is_empty() {
-                                stmts_changed = true;
-                                let mut drops: SmallVec<[CoreId; 8]> = SmallVec::new();
-                                self.emit_drops(&dying, s_at, &mut drops);
-                                for &d in drops.iter().rev() {
-                                    rev_stmts.push(d);
-                                }
-                            }
+                            let (dying, before) = self.flat(s, &live, None);
+                            live = before;
+                            stmts_changed |= self.drops_after(&dying, s_at, &mut rev_stmts);
                             rev_stmts.push(s);
                         }
                     }
@@ -1864,24 +1466,14 @@ impl<'a> DropPass<'a> {
                         value: new_value,
                     };
                 }
-                (id, live, block_unreach)
+                (live, block_unreach)
             }
 
             _ => {
                 // Flat expression at top of a region (e.g. single-expression `if` arm).
-                let mut eu = TargetSet::empty(self.n);
-                let mut em = TargetSet::empty(self.n);
-                let mut has_cf = false;
-                self.collect_uses_and_moves(id, &mut eu, &mut em, &mut has_cf);
-                let mut dying = eu.clone();
-                dying.diff_with(live_after);
-                dying.diff_with(&em);
-                let keep = live_after.union(&eu);
-                if has_cf {
-                    self.process_nested_in_flat(id, &keep);
-                }
-                let out = self.append_drops(id, &dying, at);
-                (out, keep, false)
+                let (dying, keep) = self.flat(id, live_after, None);
+                self.append_drops(id, &dying, at);
+                (keep, false)
             }
         }
     }

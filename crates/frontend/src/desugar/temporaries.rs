@@ -398,7 +398,7 @@ impl Temporaries<'_> {
             let yes = self.push(Node { kind: Kind::Bool(true), ty: bool_ty, at });
             let place = Place { root: Root::Local(owns), fields: CoreRange::EMPTY, ty: bool_ty };
             let set = self.push(Node { kind: Kind::Assign { place, value: yes }, ty: unit, at });
-            let value = self.move_node(leaf);
+            let value = self.body.move_node(leaf);
             let stmts = self.push_items(&[set]);
             debug_assert!(node_ty == self.body.node(value).ty);
             self.body.nodes[leaf.0 as usize].kind = Kind::Block { stmts, value: Some(value) };
@@ -436,7 +436,7 @@ impl Temporaries<'_> {
         let at = self.body.node(id).at;
         let local = LocalId(self.body.locals.len() as u32);
         self.body.locals.push(Local { ty, assigned: false, at, name: None });
-        let value = self.move_node(id);
+        let value = self.body.move_node(id);
         self.body.nodes[id.0 as usize].kind = Kind::Local(local);
         let made = self.push(Node { kind: Kind::Let { local, value }, ty: self.s.types.unit(), at });
         self.pending.push(made);
@@ -453,7 +453,7 @@ impl Temporaries<'_> {
             return;
         }
         let made: SmallVec<[CoreId; 5]> = self.pending.drain(before..).collect();
-        let moved = self.move_node(id);
+        let moved = self.body.move_node(id);
         let mut list = made;
         // a `return` is a statement, not the block's value
         let value = match self.body.node(moved).kind {
@@ -465,19 +465,6 @@ impl Temporaries<'_> {
         };
         let stmts = self.push_items(&list);
         self.body.nodes[id.0 as usize].kind = Kind::Block { stmts, value };
-    }
-
-    /// A copy of the node `id`, whose place is to be taken.
-    fn move_node(&mut self, id: CoreId) -> CoreId {
-        let (ty, at) = (self.body.node(id).ty, self.body.node(id).at);
-        let exp = self.body.exp_loc(id);
-        let kind = std::mem::replace(&mut self.body.nodes[id.0 as usize].kind, Kind::Unit);
-        let moved = self.push(Node { kind, ty, at });
-        if let Some(range) = exp {
-            // (sorted by id, and `moved` is the newest)
-            self.body.exp_locs.push((moved, range));
-        }
-        moved
     }
 
     fn push_items(&mut self, list: &[CoreId]) -> CoreRange {

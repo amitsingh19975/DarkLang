@@ -56,8 +56,8 @@ path    := .field | .element | [index] | payload(variant, i) | .*
 use     := copy place | move place | borrow place | borrow_mut place | write place
 ```
 
-Every operand in core that reads an existing value is one of these uses. A value nothing names (a call result) is given a
-local when it is lowered, so "temporary" is not a separate idea and `temporaries.rs` goes.
+Every operand in core that reads an existing value is one of these uses. A value nothing names (a call result) that is
+only borrowed is given a local right after lowering (`temporaries.rs`), so it is dropped like any other.
 
 Whether a use of a place is a copy or a move follows from the type. Whether it is a move or a borrow follows from what
 reads it: the callee's mode, a store, a return, a binding.
@@ -95,8 +95,8 @@ Three passes over the graph:
    definite initialisation of `out`, and linear values that reach a scope end unconsumed.
 2. **Loans** (liveness backward, then forward). A borrow is live while anything that holds it may be used. A move or a
    write of a place that overlaps a live loan is an error.
-3. **Drops.** From pass 1: at the last use, drop what is initialised; where it is "either", use a flag. This replaces
-   `drops.rs` and keeps its rules (last use, reverse creation order, `defer`).
+3. **Drops.** From pass 1: at the last use, drop what is initialised; where it is "either", use a flag. Built as a
+   walk of the tree (`drops.rs`, step 5). Its rules: last use, reverse creation order, `defer`.
 
 Two places overlap when one path is a prefix of the other. Fields and payloads of one variant are distinct; two indices
 are assumed to overlap.
@@ -200,7 +200,8 @@ a loop's turn consumes where the loop may not run.
 
 #### Drop placement (`desugar/drops.rs`, not yet on the graph)
 
-A backward pass over the core tree, with a bit set of the targets that are live.
+A backward pass over the core tree, with a bit set of the targets that are live. A node that gets drops is rewritten in
+place (it becomes a block around what it was), so its parent needs no change.
 
 1. **Borrow dependencies.** For each local, the targets its value views, spread along `let`, assignment and calls until
    nothing changes. A use of the local is a use of them too.
@@ -262,7 +263,7 @@ under `--check-memory`.
    holder unreadable; so does assigning it or passing it `inout`, except for a closure, which reads the variable itself
    and sees the change. `modes.rs` tracks no views. Not built: a closure stored in a field or returned is not followed
    beyond what the other rules of `modes.rs` refuse.
-5. **Drops.** Pass 3 replaces `drops.rs` and `temporaries.rs`. *Gate: no leak and no double free in the test programs, the
+5. **Drops.** The drop placer. *Gate: no leak and no double free in the test programs, the
    examples and the standard library's tests.*
    Done in pieces that each leave the lowered IR of the examples and test programs unchanged, names and order of
    functions aside:
@@ -270,9 +271,11 @@ under `--check-memory`.
    2. **Built:** one walk of what a value may view (`desugar/borrow.rs`), which the loan and drop passes answer in their
       own way: to the drop pass any call's result may view any argument, whatever `@borrows` says. The drop pass still
       spreads this between locals itself (`build_deps`), which goes with the graph.
-   3. The flat graph of section 5, with the drop pass's liveness on it. **The graph is built** and the move pass runs on
-      it; the drop pass still walks the tree.
-   4. A value nothing names gets its local when it is lowered, and `temporaries.rs` goes.
+   3. **Built:** the flat graph of section 5, with the move and loan pass on it. Drop placement stays a walk of the tree:
+      it rewrites the tree as it goes, and on the graph it would need a way back from each edge to where in the tree a
+      drop goes, which is not simpler.
+   4. Kept: `temporaries.rs`. Binding an unnamed value while it is lowered would spread one exhaustive walk over every
+      lowering site, and whether a moved value is read again is only known once the whole body is there.
 
 Steps 1 and 2 already fix the memory errors. Steps 3 to 5 are where the old code is deleted; stopping in between leaves two
 checkers, so they are one piece of work.

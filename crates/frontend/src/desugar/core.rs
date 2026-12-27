@@ -296,6 +296,19 @@ impl Body {
             .ok()
             .map(|i| self.exp_locs[i].1)
     }
+    /// A copy of the node `id`, so that another can be written in its place.
+    pub(super) fn move_node(&mut self, id: CoreId) -> CoreId {
+        let (ty, at) = (self.node(id).ty, self.node(id).at);
+        let exp = self.exp_loc(id);
+        let kind = std::mem::replace(&mut self.nodes[id.0 as usize].kind, Kind::Unit);
+        let moved = CoreId(self.nodes.len() as u32);
+        self.nodes.push(Node { kind, ty, at });
+        if let Some(range) = exp {
+            // (sorted by id, and `moved` is the newest)
+            self.exp_locs.push((moved, range));
+        }
+        moved
+    }
     #[inline]
     pub fn node(&self, id: CoreId) -> &Node {
         &self.nodes[id.0 as usize]
