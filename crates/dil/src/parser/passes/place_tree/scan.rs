@@ -183,6 +183,44 @@ fn grown_in_region(c: &Checks<'_>, call: OpId) -> Vec<ValueId> {
 
 /// A borrowing closure or a block of an allocator that is the function's own, handed back: it goes with the function's
 /// `Stack` scope when `func.return` runs.
+/// A call that hands a borrow of a local, or a closure with its environment on this stack, to a parameter the callee keeps
+/// in a global: what is kept there outlives the local.
+pub(super) fn check_kept_globally(
+    c: &Checks<'_>,
+    ops: &[OpId],
+    kinds: &AHashMap<ValueId, Kind>,
+    loans: &AHashMap<ValueId, Loans>,
+    out: &mut Vec<rep::Report>,
+) {
+    let module = c.module;
+    let made_here = |v: ValueId| match module.value(v).def {
+        ValueDef::OpResult { op } => Some(op),
+        _ => None,
+    };
+    let local = |v: ValueId| made_here(v).is_some_and(|op| matches!(module.get_string(module.op(op).name), "llvm.alloca" | "memref.alloca" | "memref.alloc" | "func.call"));
+    for &op in ops {
+        if let Some(&env) = c.inferred().stored_globally.get(&op) {
+            out.push(report(rep::Kind::KeptGlobally { root: env }, PassLoc::Operand { op, index: 0 }));
+        }
+        let Some(kept) = c.inferred().kept_globally.get(&op) else { continue };
+        for &index in kept {
+            let Some(u) = module.op(op).operands.get(index) else { continue };
+            // a view of a local, or a closure that borrows one
+            let viewed = c.brought(kinds, loans, u.value).into_iter().map(|l| l.root);
+            let root = viewed.chain(c.closure_borrows(loans, u.value).map(|l| l.root)).find(|&root| local(root));
+            // one that borrows nothing still has its environment in this frame
+            let environment = made_here(u.value)
+                .filter(|&made| module.get_string(module.op(made).name) == "struct.make")
+                .and_then(|made| module.op(made).operands.get(1))
+                .map(|e| e.value)
+                .filter(|&e| c.is_local_slot(e));
+            if let Some(root) = root.or(environment) {
+                out.push(report(rep::Kind::KeptGlobally { root }, PassLoc::Operand { op, index }));
+            }
+        }
+    }
+}
+
 pub(super) fn check_local_escapes(c: &Checks<'_>, f: OpId, ops: &[OpId], out: &mut Vec<rep::Report>) {
     let module = c.module;
     // only a function with a slot of its own that hands something back can: the summary is not asked for others

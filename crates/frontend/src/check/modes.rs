@@ -1276,6 +1276,13 @@ impl<'a> Checker<'a> {
                 _ => break,
             }
         }
+        // what a block gives is its last expression
+        if t.kind(inner) == K::Block {
+            if let Some(last) = t.nodes(inner).last() {
+                self.mark_expr_moved(last, last, state, linear);
+            }
+            return;
+        }
         // a macro call that gives one of its arguments gives it up as the argument itself would
         if t.kind(inner) == K::Call {
             let given = match self.side.expansion(inner) {
@@ -2231,6 +2238,15 @@ impl<'a> Checker<'a> {
                 }
                 if self.expr_type(lhs).is_some_and(|ty| is_view_type(self.s, ty)) {
                     self.check_viewed_temporary(rhs);
+                    // a view kept where it outlives the function may not be of what the function owns
+                    if self.place_escapes_function(lhs)
+                        && let Some(owner) = self.viewed_local(rhs)
+                    {
+                        let name = self.decl_name(owner);
+                        let err = Problem::BadArgMode(format!("cannot keep a view of the local `{name}` where it outlives it"))
+                            .help(format!("keep a value of its own, such as `{name}.clone()`"));
+                        self.mode_error(rhs, err);
+                    }
                 }
                 if let Some((decl, true, param_idx)) = self.root_decl(lhs) {
                     self.mark_expr_moved(rhs, n, state, linear);
@@ -2446,7 +2462,9 @@ impl<'a> Checker<'a> {
                 let children: SmallVec<[NodeId; 4]> = t.nodes(n).collect();
                 for c in children {
                     self.mode_node(c, state, closures, linear);
-                    self.mark_expr_moved(c, c, state, linear);
+                    // (`(name = value)` moves the value)
+                    let value = if t.kind(c) == K::NamedArg { t.child(c, 1) } else { c };
+                    self.mark_expr_moved(value, value, state, linear);
                 }
             }
             K::Interp | K::Placeholder | K::FormatSpec => {
@@ -3184,7 +3202,7 @@ impl<'a> Checker<'a> {
                     if binds_linear {
                         linear.defers.push(SmallVec::new());
                         self.mode_node(body, &mut branch, closures, linear);
-                        if form_yields_value && t.kind(body) != K::Block && !branch.diverged {
+                        if form_yields_value && !branch.diverged {
                             self.mark_expr_moved(body, body, &mut branch, linear);
                         }
                         let arm_defers = linear.defers.pop().unwrap_or_default();
@@ -3195,7 +3213,7 @@ impl<'a> Checker<'a> {
                         }
                     } else {
                         self.mode_node(body, &mut branch, closures, linear);
-                        if form_yields_value && t.kind(body) != K::Block && !branch.diverged {
+                        if form_yields_value && !branch.diverged {
                             self.mark_expr_moved(body, body, &mut branch, linear);
                         }
                     }
@@ -3214,7 +3232,7 @@ impl<'a> Checker<'a> {
                     if let Some(els) = else_node {
                         let mut branch = fallthrough;
                         self.mode_node(els, &mut branch, closures, linear);
-                        if form_yields_value && t.kind(els) != K::Block && !branch.diverged {
+                        if form_yields_value && !branch.diverged {
                             self.mark_expr_moved(els, els, &mut branch, linear);
                         }
                         merged = Some(match merged {
@@ -3268,7 +3286,7 @@ impl<'a> Checker<'a> {
                     }
                     self.mode_node(parts[2], &mut branch, closures, linear);
                     // (a `match` that is a part of a borrowed value moves nothing: what takes its result is checked there)
-                    if form_yields_value && t.kind(parts[2]) != K::Block && !branch.diverged && !self.is_borrowed_match(n) {
+                    if form_yields_value && !branch.diverged && !self.is_borrowed_match(n) {
                         self.mark_expr_moved(parts[2], parts[2], &mut branch, linear);
                     }
                     let arm_defers = linear.defers.pop().unwrap_or_default();
@@ -3453,7 +3471,8 @@ impl<'a> Checker<'a> {
                 K::Index => lhs = t.child(lhs, 0),
                 K::Postfix => return true, // `p.* = ...` writes through raw pointer
                 K::Name => {
-                    return matches!(self.root_decl(lhs), Some((_, _, Some(_))));
+                    // (a parameter's place is the caller's, and a global outlives every function)
+                    return matches!(self.root_decl(lhs), Some((_, _, Some(_)))) || self.global_root(lhs).is_some();
                 }
                 _ => return false,
             }
@@ -5171,6 +5190,22 @@ impl<'a> Checker<'a> {
             cur = t.child(cur, 0);
         }
         match t.kind(cur) {
+            // (a block that is not itself a closure gives its last expression)
+            K::Block if self.resolve_closure_node(cur, closures).is_none() => {
+                if let Some(last) = t.nodes(cur).last() {
+                    self.check_closure_escape(last, is_return, closures);
+                }
+                return;
+            }
+            // `.some(f)`: a variant goes where its payload goes
+            K::Call if t.kind(t.child(cur, 0)) == K::ImplicitMember => {
+                let args: SmallVec<[NodeId; 4]> = t.nodes(cur).skip(1).collect();
+                for a in args {
+                    let a = self.unwrap_call_arg(a);
+                    self.check_closure_escape(a, is_return, closures);
+                }
+                return;
+            }
             K::Tuple | K::Array => {
                 let elems: SmallVec<[NodeId; 4]> = t.nodes(cur).collect();
                 for e in elems {
@@ -5236,9 +5271,7 @@ impl<'a> Checker<'a> {
                 // a view captured by value still views what it did: one of a local may not leave with the closure either
                 CaptureKind::ByValue => {
                     if is_view_type(self.s, cap.ty)
-                        && let Some(Some(owner)) = self.borrowed_view_origin(cap.at, 0)
-                        && t.kind(owner) == K::Var
-                        && self.side.ty(owner).is_some_and(|ty| !is_view_type(self.s, ty))
+                        && let Some(owner) = self.viewed_local(cap.at)
                     {
                         let name = self.decl_name(owner);
                         self.mode_error(
@@ -5379,6 +5412,13 @@ impl<'a> Checker<'a> {
                 .help("bind the value to a name first, so that it lives as long as the view");
             self.mode_error(temporary, err);
         }
+    }
+
+    /// The local that owns what the view `n` is of.
+    fn viewed_local(&self, n: NodeId) -> Option<NodeId> {
+        let owner = self.borrowed_view_origin(n, 0)??;
+        let owns = self.tree.kind(owner) == K::Var && self.side.ty(owner).is_some_and(|ty| !is_view_type(self.s, ty));
+        owns.then_some(owner)
     }
 
     /// Returns the local variable / `move` param / temporary origin borrowed by a view expression `val_node`

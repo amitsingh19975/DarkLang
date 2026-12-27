@@ -787,7 +787,8 @@ impl Vm {
                         let sa = sext(va, *bits);
                         let sb = sext(vb, *bits);
                         let min = -1i64 << (*bits - 1);
-                        if sa == min && sb == -1 {
+                        // (a remainder by -1 is 0: only the quotient does not fit)
+                        if matches!(op, Dv::SDiv) && sa == min && sb == -1 {
                             return Err("signed division overflow".into());
                         }
                         if matches!(op, Dv::SDiv) {
@@ -1183,6 +1184,7 @@ impl Vm {
     }
 
     pub(super) fn exec_bc(&self, top: &Arc<Bc>, args: &[Value]) -> Result<Value, String> {
+        #[cfg(not(debug_assertions))]
         let checking = self.inner.heap.checking();
         let osr = self.inner.osr.read().expect("not poisoned").clone();
         let has_osr = osr.is_some();

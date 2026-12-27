@@ -607,6 +607,11 @@ pub mod diganostic_error {
             , help: ["write " code("move { .. }") " or " code("{ [move x] .. }") " so the closure takes what it uses"]
             , class: User
         };
+        KeptGlobally("E389", root: &str) {
+            msg: ["what this borrows from " code(root) " is kept in a global, which outlives it"]
+            , help: ["give it a value of its own: a " code("move { .. }") " closure, or a " code(".clone()")]
+            , class: User
+        };
         UnprovenAssert("E386") {
             msg: ["cannot show that this " code("assert") " always holds"]
             , help: ["it is still checked as the program runs"

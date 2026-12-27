@@ -6485,6 +6485,126 @@ fn entity_has_own_auto_drop(s: &crate::session::Session, entity: EntityId) -> bo
 /// True if `ty` is a contagiously borrowed view type (`Slice(T)`, `str`, `AnyView`, or a non-owning
 /// aggregate holding one; an owning `@drop` container like `String` or `Vec(T)` is only a view type
 /// if one of its type arguments is itself a view type, e.g. `Vec(str)`).
+/// Whether a view in a value of type `result` can point into what a value of type `arg` itself stores: the bytes of a
+/// `String`, the elements of a `Vec(T)`, an inline array. Where it cannot (a `str` handed back by something that only holds
+/// `str`s), the result views what the argument views, and changing the argument leaves it alone. Where the types don't say
+/// (a type parameter, a raw pointer or `Dyn` in the result), it can.
+pub fn may_view_into(s: &crate::session::Session, result: TypeId, arg: TypeId) -> bool {
+    let mut viewed = SmallVec::<[TypeId; 4]>::new();
+    !viewed_elements(s, result, &mut viewed, &mut SmallVec::new()) || stores(s, arg, &viewed, false, &mut SmallVec::new())
+}
+
+/// What [`may_view_into`] reads of `ty` that isn't made yet: the declarations of the types it is made of.
+pub fn missing_members(s: &crate::session::Session, stages: &crate::units::Stages, ty: TypeId, keys: &mut Vec<crate::units::Key>) {
+    let mut seen = SmallVec::<[TypeId; 16]>::new();
+    let mut open: SmallVec<[TypeId; 16]> = smallvec::smallvec![ty];
+    while let Some(ty) = open.pop() {
+        if seen.contains(&ty) {
+            continue;
+        }
+        seen.push(ty);
+        match s.types.get(ty) {
+            Type::MemRef { elem, .. } | Type::Array { elem, .. } | Type::Ptr { pointee: elem } => open.push(*elem),
+            Type::Tuple { elems, .. } => open.extend(elems.iter().copied()),
+            Type::Nominal { entity, args } => {
+                open.extend(args.iter().filter_map(|a| match a {
+                    CtValue::Type(t) => Some(*t),
+                    _ => None,
+                }));
+                match member_types(s, *entity, args) {
+                    Some(members) => open.extend(members),
+                    None => {
+                        if let Err(Some(key)) = stages.check_stage(crate::units::UnitId::Entity(*entity), crate::units::EntityStage::Header)
+                            && !keys.contains(&key)
+                        {
+                            keys.push(key);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The types of the elements the views in a `ty` point at. False: they don't say.
+fn viewed_elements(s: &crate::session::Session, ty: TypeId, out: &mut SmallVec<[TypeId; 4]>, seen: &mut SmallVec<[TypeId; 8]>) -> bool {
+    if seen.contains(&ty) {
+        return true;
+    }
+    seen.push(ty);
+    match s.types.get(ty) {
+        Type::MemRef { elem, .. } => {
+            out.push(*elem);
+            true
+        }
+        Type::Array { elem, .. } => viewed_elements(s, *elem, out, seen),
+        Type::Tuple { elems, .. } => elems.iter().all(|&e| viewed_elements(s, e, out, seen)),
+        Type::Nominal { entity, args } => {
+            if Some(*entity) == s.well_known.slice {
+                return match args.first() {
+                    Some(CtValue::Type(elem)) => {
+                        out.push(*elem);
+                        true
+                    }
+                    _ => false,
+                };
+            }
+            if Some(*entity) == s.well_known.dyn_ty || Some(*entity) == s.well_known.any_view_ty {
+                return false;
+            }
+            if !is_view_type(s, ty) {
+                return true;
+            }
+            member_types(s, *entity, args).is_some_and(|members| members.iter().all(|&m| viewed_elements(s, m, out, seen)))
+        }
+        Type::Unit | Type::Never | Type::Int { .. } | Type::Index { .. } | Type::Float { .. } | Type::Mask { .. } => true,
+        _ => false,
+    }
+}
+
+/// Whether a value of `ty` has storage of its own for one of `elements`. `owned`: a buffer met here belongs to the value
+/// (a field of a type with a destructor), else it is a view of somebody else's.
+fn stores(s: &crate::session::Session, ty: TypeId, elements: &[TypeId], owned: bool, seen: &mut SmallVec<[(TypeId, bool); 8]>) -> bool {
+    if seen.contains(&(ty, owned)) {
+        return false;
+    }
+    seen.push((ty, owned));
+    // (what is stored is itself storage; a buffer's elements own their views no more than they do anywhere else)
+    let mut holds = |t: TypeId, owned: bool| elements.contains(&t) || stores(s, t, elements, owned, seen);
+    match s.types.get(ty) {
+        Type::MemRef { elem, .. } | Type::Ptr { pointee: elem } => owned && holds(*elem, false),
+        Type::Array { elem, .. } => holds(*elem, owned),
+        Type::Tuple { elems, .. } => elems.iter().any(|&e| holds(e, owned)),
+        Type::Nominal { entity, args } => {
+            if Some(*entity) == s.well_known.dyn_ty || Some(*entity) == s.well_known.any_view_ty {
+                return false;
+            }
+            if Some(*entity) == s.well_known.slice {
+                return owned && matches!(args.first(), Some(&CtValue::Type(elem)) if holds(elem, false));
+            }
+            let drops = entity_has_own_auto_drop(s, *entity);
+            // (what a `Box(Dyn)` owns can't be told)
+            if drops && args.iter().any(|a| matches!(a, CtValue::Type(t) if matches!(s.types.get(*t), Type::Nominal { entity: e, .. } if Some(*e) == s.well_known.dyn_ty))) {
+                return true;
+            }
+            member_types(s, *entity, args).is_none_or(|members| members.iter().any(|&m| holds(m, owned || drops)))
+        }
+        Type::Unit | Type::Never | Type::Int { .. } | Type::Index { .. } | Type::Float { .. } | Type::Mask { .. } => false,
+        _ => true,
+    }
+}
+
+/// The types of the fields of a record, or of the payloads of an enum, with `args` for its parameters.
+fn member_types(s: &crate::session::Session, entity: EntityId, args: &[CtValue]) -> Option<SmallVec<[TypeId; 8]>> {
+    let of = |t: TypeId| crate::types::subst::subst(s, t, entity, args);
+    match s.entities.header(entity) {
+        Some(Header::Record(h)) => Some(h.fields.iter().filter(|f| !f.compile_time).map(|f| of(f.ty)).collect()),
+        Some(Header::Enum(h)) => Some(h.variants.iter().flat_map(|v| v.payload.iter().map(|&t| of(t))).collect()),
+        _ => None,
+    }
+}
+
 pub fn is_view_type(s: &crate::session::Session, ty: TypeId) -> bool {
     let mut seen = SmallVec::<[EntityId; 8]>::new();
     is_view_type_inner(s, ty, &mut seen)

@@ -627,6 +627,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(debug_assertions), ignore = "a debug assertion")]
     #[should_panic(expected = "decide before you mutate")]
     fn editing_and_then_reporting_no_match_is_caught() {
         let mut built = adds_of_zero(1);

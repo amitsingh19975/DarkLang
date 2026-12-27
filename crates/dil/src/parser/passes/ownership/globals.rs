@@ -2,12 +2,16 @@
 //!
 //! A `{borrow}`, `{mut}` or `{out}` parameter is `noalias` to the backend (`strip-ownership`): while the call runs, what it points at is
 //! reached through it alone. A caller cannot see into a callee's use of a global, so this follows the calls: a function reaches what it
-//! names, what the functions it calls reach, and, where it calls a function value or one with no body, what every function whose
-//! address is taken reaches. A `{borrow}` parameter is only read, so only a write by name breaks its promise.
+//! names, what the functions it calls reach, what a call of a function value or through `Dyn` can reach (by signature or trait),
+//! and, where it calls one with no body, what every function whose address is taken reaches, but those marked `closure_abi`
+//! (they take an environment, so only Dark calls them). A `{borrow}` parameter is only read, so only a write by name breaks
+//! its promise.
 //!
 //! A callee that does reach the global is still accepted where the bytes it reaches by name are provably not the ones it is handed
 //! ([`Ranges`]: constant fields and indices, followed through calls). `strip-ownership` then promises nothing of that parameter
 //! ([`shared_params`]): the callee does reach the global through another pointer, and a value read whole covers more than is used.
+
+use std::cell::OnceCell;
 
 use ahash::{AHashMap, AHashSet};
 
@@ -29,6 +33,8 @@ use crate::parser::{
     report as rep,
 };
 
+use super::super::region_tree::Targets;
+use super::super::threads::Threads;
 use super::modes::{Mode, Sig};
 
 /// What one function does with globals, and what it calls.
@@ -37,7 +43,7 @@ struct Facts {
     /// The globals it names, and whether it may write each (a use other than reading through the address).
     globals: AHashMap<OpId, bool>,
     callees: Vec<OpId>,
-    /// It calls a function value, or a function whose body is elsewhere.
+    /// It calls a C function value, resumes a coroutine, or calls a function whose body is elsewhere.
     unknown: bool,
 }
 
@@ -47,9 +53,29 @@ struct Globals<'a> {
     symbols: &'a SymbolTableInfo,
     facts: AHashMap<OpId, Facts>,
     address_taken: Option<Vec<OpId>>,
+    /// What a call of a function value or through `Dyn` reaches, built when first asked.
+    threads: &'a OnceCell<Threads<'a>>,
+    targets: OnceCell<Targets<'a, 'a>>,
 }
 
-impl Globals<'_> {
+impl<'a> Globals<'a> {
+    fn new(module: &'a Module, ctx: &'a Context, symbols: &'a SymbolTableInfo, threads: &'a OnceCell<Threads<'a>>) -> Self {
+        Self { module, ctx, symbols, facts: AHashMap::new(), address_taken: None, threads, targets: OnceCell::new() }
+    }
+
+    /// The functions a call of a function value or through `Dyn` can reach, by its signature or trait; `None`: any of
+    /// those whose address is taken (a C function value, a resumed coroutine).
+    fn indirect_targets(&self, function: OpId, op: OpId) -> Option<Vec<OpId>> {
+        if !matches!(self.name(op), "func.call_indirect" | "dyn.call") {
+            return None;
+        }
+        let threads = self.threads.get_or_init(|| Threads::new(self.module, self.ctx));
+        if threads.says(function, "resumes") {
+            return None;
+        }
+        Some(self.targets.get_or_init(|| Targets::new(self.module, self.ctx, threads)).of(op).0)
+    }
+
     fn name(&self, op: OpId) -> &str {
         self.module.get_string(self.module.op(op).name)
     }
@@ -124,7 +150,12 @@ impl Globals<'_> {
             for &op in &body {
                 let references = self.references(op);
                 let name = self.name(op);
-                if matches!(name, "func.call_indirect" | "dyn.call") || (name == "llvm.call" && !references.iter().any(|r| r.0)) {
+                if matches!(name, "func.call_indirect" | "dyn.call") {
+                    match self.indirect_targets(function, op) {
+                        Some(targets) => facts.callees.extend(targets),
+                        None => facts.unknown = true,
+                    }
+                } else if name == "llvm.call" && !references.iter().any(|r| r.0) {
                     facts.unknown = true;
                 }
                 for (callee, target) in references {
@@ -157,15 +188,24 @@ impl Globals<'_> {
         self.address_taken.as_deref().unwrap_or_default()
     }
 
-    /// Whether running `callee` (`None`: a function value) reaches `global` by name; only a write counts when `writes_only`.
-    fn reaches(&mut self, root: OpId, callee: Option<OpId>, global: OpId, writes_only: bool) -> bool {
+    fn takes_environment(&self, function: OpId) -> bool {
+        matches!(self.ctx.get_attr(self.module.op(function).attrs), Some(AttrValue::Dict(entries, _))
+            if entries.iter().any(|(k, _)| self.module.get_string(*k) == "closure_abi"))
+    }
+
+    /// Whether a call that can run `targets` (`None`: any function whose address is taken) reaches `global` by name; only
+    /// a write counts when `writes_only`.
+    fn reaches(&mut self, root: OpId, targets: Option<Vec<OpId>>, global: OpId, writes_only: bool) -> bool {
         let mut seen = AHashSet::new();
         let mut work: Vec<OpId> = Vec::new();
-        match callee {
-            Some(f) => work.push(f),
-            None => work.extend_from_slice(self.address_taken(root)),
+        let mut unknown_done = false;
+        match targets {
+            Some(targets) => work = targets,
+            None => {
+                unknown_done = true;
+                work.extend_from_slice(self.address_taken(root));
+            }
         }
-        let mut unknown_done = callee.is_none();
         while let Some(f) = work.pop() {
             if !seen.insert(f) {
                 continue;
@@ -177,7 +217,8 @@ impl Globals<'_> {
             work.extend_from_slice(&facts.callees);
             if facts.unknown && !unknown_done {
                 unknown_done = true;
-                work.extend_from_slice(self.address_taken(root));
+                let taken = self.address_taken(root).to_vec();
+                work.extend(taken.into_iter().filter(|&f| !self.takes_environment(f)));
             }
         }
         false
@@ -265,7 +306,8 @@ fn global_arguments(g: &mut Globals<'_>, function: OpId) -> Vec<(OpId, Option<Op
 
 /// The parameters that are handed a global the function also reaches by name: nothing is to be promised of them.
 pub(super) fn shared_params(module: &Module, ctx: &Context, symbols: &SymbolTableInfo, root: OpId) -> AHashSet<(OpId, usize)> {
-    let mut g = Globals { module, ctx, symbols, facts: AHashMap::new(), address_taken: None };
+    let threads = OnceCell::new();
+    let mut g = Globals::new(module, ctx, symbols, &threads);
     let mut out = AHashSet::new();
     for function in ops_under(module, root) {
         if g.name(function) != "func.func" {
@@ -273,7 +315,7 @@ pub(super) fn shared_params(module: &Module, ctx: &Context, symbols: &SymbolTabl
         }
         for (_, callee, i, _, globals) in global_arguments(&mut g, function) {
             if let Some(callee) = callee
-                && globals.iter().any(|&global| g.reaches(root, Some(callee), global, false))
+                && globals.iter().any(|&global| g.reaches(root, Some(vec![callee]), global, false))
             {
                 out.insert((callee, i));
             }
@@ -537,7 +579,7 @@ impl Ranges<'_, '_> {
                     let named = self.g.references(op).into_iter().find(|r| r.0).map(|r| r.1);
                     match named {
                         Some(callee) => {
-                            let reaches = self.g.reaches(self.root, Some(callee), self.global, false);
+                            let reaches = self.g.reaches(self.root, Some(vec![callee]), self.global, false);
                             if module.op(callee).regions.is_empty() {
                                 if matters || reaches {
                                     return None;
@@ -551,8 +593,11 @@ impl Ranges<'_, '_> {
                         }
                         None => {
                             let indirect = matches!(name, "func.call_indirect" | "dyn.call" | "llvm.call");
-                            if indirect && self.g.reaches(self.root, None, self.global, false) {
-                                return None;
+                            if indirect {
+                                let targets = self.g.indirect_targets(function, op);
+                                if self.g.reaches(self.root, targets, self.global, false) {
+                                    return None;
+                                }
                             }
                             // anything else that is handed the global's address may do anything with it
                             if inputs.iter().any(|a| matches!(a, Abs::Global(_) | Abs::Slot(..)) && a.matters(&self.slots)) {
@@ -649,7 +694,8 @@ pub(super) fn check(
     functions: &[OpId],
     found: &mut Vec<rep::Report>,
 ) {
-    let mut g = Globals { module, ctx, symbols, facts: AHashMap::new(), address_taken: None };
+    let threads = OnceCell::new();
+    let mut g = Globals::new(module, ctx, symbols, &threads);
     for &function in functions {
         let mut reported = AHashSet::new();
         for (call, callee, i, argument, globals) in global_arguments(&mut g, function) {
@@ -665,7 +711,8 @@ pub(super) fn check(
             };
             let size = callee.and_then(|f| pointee_size(module, ctx, f, i));
             let clash = globals.iter().copied().find(|&global| {
-                g.reaches(root, callee, global, writes_only)
+                let targets = callee.map(|f| vec![f]).or_else(|| g.indirect_targets(function, call));
+                g.reaches(root, targets, global, writes_only)
                     && !callee.zip(size).is_some_and(|(f, size)| globals.len() == 1 && g.clear_of(root, f, global, argument, size, writes_only))
             });
             if let Some(global) = clash

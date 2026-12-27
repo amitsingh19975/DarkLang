@@ -1117,7 +1117,8 @@ pub(crate) fn load_pkg_plugins(
 
             let vm = Vm::new();
             let discovered: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
-            vm.add_host_function("__dark_build_job_new", move |_args| Ok(Value::Int(0)))?;
+            // (a `Job` is a struct of its id)
+            vm.add_host_function("__dark_build_job_new", move |_args| Ok(Value::Struct(Arc::new(vec![Value::Int(0)]))))?;
             {
                 let d = discovered.clone();
                 vm.add_host_function("__dark_build_job_register_pkg_plugin_meta", move |args| {

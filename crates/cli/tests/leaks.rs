@@ -408,7 +408,7 @@ fn runs_clean(name: &str, source: &str, said: &str) {
         let printed = String::from_utf8_lossy(&out.stdout);
         let errors = String::from_utf8_lossy(&out.stderr);
         // (a native build that fails says so and runs the program all the same)
-        assert!(out.status.success() && printed.starts_with(said) && !errors.contains("error:"), "{mode}: {} {printed} {errors}", out.status);
+        assert!(out.status.success() && printed.starts_with(said) && !errors.contains("error:") && !errors.contains("native build failed"), "{mode}: {} {printed} {errors}", out.status);
     }
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -578,4 +578,199 @@ main :: fn() {
 }
 "#;
     refused("captured-view", source, "E330");
+}
+
+// an `in` parameter stays the caller's, by whichever way it is kept: it would be freed twice
+#[test]
+fn a_borrowed_parameter_is_not_kept_through_a_branch_or_a_named_element() {
+    for (name, keep) in [
+        ("kept-if", "keep :: fn(in s: String) -> String = if s.len() > 0 { s } else { String.fromStr(\"x\") }"),
+        ("kept-match", "keep :: fn(in s: String) -> String = match s.len() { 0 => String.fromStr(\"x\"), _ => { s } }"),
+        ("kept-named", "keep :: fn(in s: String) -> (value: String) = (value = s)"),
+    ] {
+        let source = format!("{keep}\n\nmain :: fn() {{\n    a := String.fromStr(\"probe\")\n    _ := keep(a)\n}}\n");
+        refused(name, &source, "E324");
+    }
+}
+
+// a global outlives every function: nothing kept in it may borrow what a function owns
+#[test]
+fn a_global_or_an_inout_parameter_does_not_keep_what_borrows_a_local() {
+    let owner = "owner := String.fromStr(\"probe\")";
+    for (name, global, set, code) in [
+        ("global-closure", "KEPT: Option(fn() -> usize) = .none", "KEPT = .some({ owner.len() })", "E330"),
+        ("global-capture", "KEPT: Option(fn() -> usize) = .none", "v := owner.view()\n    KEPT = .some(move { v.len() })", "E330"),
+        ("global-view", "KEPT: str = \"\"", "KEPT = owner.view()", "E324"),
+    ] {
+        let source = format!("{global}\n\nset :: fn() {{\n    {owner}\n    {set}\n}}\n\nmain :: fn() {{\n    set()\n}}\n");
+        refused(name, &source, code);
+    }
+    let inout = format!("set :: fn(dst: inout str) {{\n    {owner}\n    dst = owner.view()\n}}\n\nmain :: fn() {{\n    s: str = \"\"\n    set(inout s)\n}}\n");
+    refused("inout-view", &inout, "E324");
+}
+
+// what a function keeps of what it is handed is read from its body
+const KEEPS: &str = r#"
+use std.io.{ println }
+use std.collections.{ Vec }
+
+KEPT: Option(fn() -> usize) = .none
+
+Holder :: struct { f: Option(fn() -> usize) }
+
+keep :: fn(move f: fn() -> usize) { KEPT = .some(f) }
+relay :: fn(move f: fn() -> usize) { keep(f) }
+run :: fn(move f: fn() -> usize) -> usize = f()
+put :: fn(move f: fn() -> usize, inout slot: Option(fn() -> usize)) { slot = .some(f) }
+wrap :: fn(move f: fn() -> usize) -> Holder { return Holder.{ f = .some(f) } }
+same :: fn(move f: fn() -> usize) -> Option(fn() -> usize) { return Option(fn() -> usize).some(f) }
+
+main :: fn() {
+    held: Option(fn() -> usize) = .none
+    h := Holder.{ f = .none }
+    all := Vec(fn() -> usize).new()
+    {
+        owner := String.fromStr("owned by a block that ends before what was kept is used")
+        println(f"{run({ owner.len() })}")
+        other := String.fromStr("taken by the closure that is kept")
+        keep(move { other.len() })
+        HERE
+    }
+    if held is .some(f) { println(f"{f()}") }
+    if h.f is .some(f) { println(f"{f()}") }
+    for f in all { println(f"{f()}") }
+}
+"#;
+
+#[test]
+fn what_runs_a_closure_and_returns_takes_one_that_borrows() {
+    runs_clean("keeps-nothing", &KEEPS.replace("HERE", ""), "55\n");
+}
+
+#[test]
+fn a_closure_that_borrows_is_not_handed_to_what_keeps_it() {
+    for (name, call, code) in [
+        ("kept-global", "keep({ owner.len() })", "E389"),
+        ("kept-global-twice", "relay({ owner.len() })", "E389"),
+        ("kept-global-indirect", "k := keep\n        k({ owner.len() })", "E389"),
+        ("kept-global-result", "KEPT = same({ owner.len() })", "E389"),
+        ("kept-inout", "put({ owner.len() }, &held)", "E176"),
+        ("kept-result", "h = wrap({ owner.len() })", "E176"),
+        ("kept-container", "all.push({ owner.len() })", "E176"),
+    ] {
+        refused(name, &KEEPS.replace("HERE", call), code);
+    }
+}
+
+// through a trait object the closure is handed over in a slot
+#[test]
+fn a_trait_object_that_keeps_a_closure_is_not_handed_one_that_borrows() {
+    refused(
+        "kept-dyn",
+        r#"
+use std.core.dyn.{ Dyn }
+
+KEPT: Option(fn() -> usize) = .none
+
+Sink :: trait { take :: fn(self, f: move fn() -> usize) }
+Global :: struct { n: i64 }
+extend Global: Sink {
+    take :: fn(self, f: move fn() -> usize) { KEPT = .some(f) }
+}
+
+main :: fn() {
+    g := Global.{ n = 1 }
+    d: Dyn(Sink) = g
+    owner := String.fromStr("handed to a method called through a trait object")
+    d.take({ owner.len() })
+}
+"#,
+        "E389",
+    );
+}
+
+// a `str` can't point into a value that stores no bytes: what it hands back is a view of what it views
+const NAMES: &str = r#"
+use std.io.{ println }
+use std.xml.{ Reader }
+
+main :: fn() {
+    input := String.fromStr("<a><b/><c/></a>")
+    r := Reader.new(input.view())
+    names := Vec(str).new()
+    for {
+        if r.next() is .ok(e) {
+            match e {
+                .start(n) => names.push(n),
+                .eof => break,
+                _ => {},
+            }
+        } else {
+            break
+        }
+    }
+    for n in names { println(n) }
+}
+"#;
+
+#[test]
+fn names_a_parser_hands_back_outlive_its_next_step() {
+    runs_clean("parser-names", NAMES, "a\nb\nc\n");
+    let grown = NAMES.replace("    for n in names", "    input.push(\"<d/>\")\n    for n in names");
+    refused("parser-names-grown", &grown, "E324");
+}
+
+#[test]
+fn a_view_of_what_a_value_stores_ends_when_it_changes() {
+    refused(
+        "stored-view",
+        r#"
+use std.io.{ println }
+
+Own :: struct { many: Vec(String) }
+extend Own {
+    first :: fn(inout self) -> str = self.many[0usize].view()
+    clear :: fn(inout self) { self.many.clear() }
+}
+
+main :: fn() {
+    o := Own.{ many = Vec(String).new() }
+    o.many.push(String.fromStr("abc"))
+    n := o.first()
+    o.clear()
+    println(n)
+}
+"#,
+        "E324",
+    );
+}
+
+// a view out of a global is refused only to what can reach the global by name: a function value or a trait object it can't
+const OUT_OF_A_GLOBAL: &str = r#"
+use std.io.{ println }
+
+SEEN: Option(str) = .none
+change :: fn(n: i64) { SEEN = .some("y") }
+
+show :: fn(s: str, then: fn(i64)) {
+    println(s)
+    then(1i64)
+    println(s)
+}
+
+quiet :: fn(n: i64) {}
+
+main :: fn() {
+    SEEN = .some("x")
+    if SEEN is .some(s) { println(s) }
+    if SEEN is .some(s) { show(s, quiet) }
+    change(0i64)
+}
+"#;
+
+#[test]
+fn a_view_out_of_a_global_reaches_what_cannot_write_it() {
+    runs_clean("global-view", OUT_OF_A_GLOBAL, "x\nx\nx\n");
+    let writes = OUT_OF_A_GLOBAL.replace("show(s, quiet)", "show(s, change)");
+    refused("global-view-written", &writes, "E378");
 }

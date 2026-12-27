@@ -2490,8 +2490,9 @@ argument where it changes meaning, in Hylo's spelling with interchangeable keywo
 
 **A global and an exclusive parameter.** While a call runs, what an `inout` or `out` parameter points at is reached through it alone. So a
 global (or a part of one) is not passed to a function that also uses that global by name, directly or through what it calls (`E378`); one
-passed by the default (read-only) mode is not passed to a function that writes it by name. A call of a function value or trait object
-counts as reaching every function whose address is taken.
+passed by the default (read-only) mode is not passed to a function that writes it by name. A call of a function value counts as
+reaching every function of its signature whose address is taken, a call through `Dyn` every implementation of the method, and a foreign
+function every function but those that take an environment (C is only handed C callbacks).
 
 The call is accepted where the bytes reached by name are provably not the ones passed: fields and elements at indices known while
 compiling, followed through the calls (`take(&limits[1])` where `take` reads `limits[0]`). Such a parameter is then not marked `noalias`.
@@ -2553,6 +2554,8 @@ consume(move a)                        // `a` is dead from here
   place that is valid while the source is not changed. The checker needs no annotation because of one rule: the result
   borrows from `self`, else from every borrowed parameter. `@borrows(a, b)` on the function names them instead
   (`@borrows(.static)` for immortal data). It lowers to a result whose `holds` names those parameters ([loans.md](loans.md)).
+  A view that can't point into such a parameter is a view of what the parameter views, and leaves it free to change: a
+  `str` handed back by a parser that stores no bytes of its own (it holds `str`s, `Vec(str)`) points into its input.
 - **Nothing moves out of a place something else owns (built).** For a value that has a destructor, what a projection, a `.*` that
   borrows, or a field or element gives is used where it is (read, passed to a borrowing parameter, matched) and is not bound,
   stored, returned or passed to `move`; `b := first(w)` is an error as `b := w.b` is. What a pattern binds out of such a place is

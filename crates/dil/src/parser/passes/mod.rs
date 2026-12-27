@@ -122,7 +122,7 @@ pub use erase_generics::{EraseGenericsPass, LowerGenPass};
 pub use facts::ExportFactsPass;
 pub use flatten::FlattenAggregatesPass;
 pub use gvn::GvnPass;
-pub use inline::InlinePass;
+pub use inline::{number_made_names, InlinePass};
 mod check_elim;
 pub use check_elim::{CheckElimPass, TRAPPED, USER_ASSERT};
 pub use ipa::IpaPass;

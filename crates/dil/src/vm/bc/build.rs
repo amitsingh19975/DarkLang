@@ -592,6 +592,8 @@ impl Vm {
                             if let Some(gname) = gname
                                 && let Some(dark_lang_common::runtime::Symbol::Data(id)) =
                                     self.runtime().lookup(gname)
+                                // (a thread-local is at another address on each thread: looked up where it runs)
+                                && !self.runtime().is_thread_local(id)
                                 && let Some(addr) = self.runtime().data_address(id)
                             {
                                 ops.push(Op::Const {
@@ -1505,6 +1507,18 @@ impl Vm {
                 any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "riscv64")
             ))]
             jit: OnceLock::new(),
+            #[cfg(all(
+                not(debug_assertions),
+                unix,
+                any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "riscv64")
+            ))]
+            jit_uses_heap: Default::default(),
+            #[cfg(all(
+                not(debug_assertions),
+                unix,
+                any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "riscv64")
+            ))]
+            jit_effects: Default::default(),
         }))
     }
 

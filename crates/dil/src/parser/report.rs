@@ -27,7 +27,7 @@ use dark_lang_diagnostics::errors::{
         AliasInAggregate, AliasInCall, BadOwnershipMode, ConsumeBorrowed, ContextNotThreadSafe, EmptySlot, FreeUnowned,
         LoanConflict, MixedOwnership, OutNotInitialized, OverwriteOwned, OwnershipLeak,
         ReadUninitialized, RegionMismatch, ReturnsLocalView, ReturnsOtherView, SlotStillOwns,
-        StackEscapes, UseAfterMove, ViewOutlives, WriteThroughBorrow, UserDataMissing, TaskInvalidates, TaskResultInScratch, RegionStillOpen, ClosureEscapes,
+        StackEscapes, UseAfterMove, ViewOutlives, WriteThroughBorrow, UserDataMissing, TaskInvalidates, TaskResultInScratch, RegionStillOpen, ClosureEscapes, KeptGlobally,
     },
 };
 
@@ -217,6 +217,10 @@ pub enum Kind {
     ClosureEscapes {
         root: ValueId,
     },
+    /// What borrows `root`, a local, is handed to a parameter its callee keeps in a global.
+    KeptGlobally {
+        root: ValueId,
+    },
     /// An allocator is grown, reset or given a second child while a region opened on it may still be used.
     RegionStillOpen,
     /// A task's or thread's result may point into scratch memory that ends with it.
@@ -292,6 +296,7 @@ impl Kind {
             Kind::TaskResultInScratch => "TaskResultInScratch",
             Kind::RegionStillOpen => "RegionStillOpen",
             Kind::ClosureEscapes { .. } => "ClosureEscapes",
+            Kind::KeptGlobally { .. } => "KeptGlobally",
             Kind::TaskInvalidates { .. } => "TaskInvalidates",
             Kind::EmptySlot { .. } => "EmptySlot",
             Kind::SlotStillOwns { .. } => "SlotStillOwns",
@@ -688,7 +693,7 @@ fn kind_args(cx: &MapCx<'_>, kind: &Kind) -> Vec<(&'static str, String)> {
         Kind::UserDataMissing => {}
         Kind::TaskResultInScratch => {}
         Kind::RegionStillOpen => {}
-        Kind::ClosureEscapes { root } => args.push(("root", cx.value_name(*root))),
+        Kind::ClosureEscapes { root } | Kind::KeptGlobally { root } => args.push(("root", cx.value_name(*root))),
         Kind::TaskInvalidates { why } => args.push(("why", (*why).to_owned())),
         Kind::ContextNotThreadSafe { field, why } => {
             args.push(("field", (*field).to_owned()));
@@ -1058,6 +1063,7 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
         Kind::TaskResultInScratch => TaskResultInScratch::diag(),
         Kind::RegionStillOpen => RegionStillOpen::diag(),
         Kind::ClosureEscapes { root } => ClosureEscapes::diag(&cx.value_name(*root)),
+        Kind::KeptGlobally { root } => KeptGlobally::diag(&cx.value_name(*root)),
         Kind::TaskInvalidates { why } => TaskInvalidates::diag(why),
         Kind::ReturnsOtherView { value, root, from } => {
             ReturnsOtherView::diag(&cx.value_name(*value), &cx.value_name(*root), from)

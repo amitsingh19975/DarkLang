@@ -1009,6 +1009,7 @@ fn main() {
         }
 
         if args.dump_ir && !has_error {
+            dark_lang_dil::parser::passes::number_made_names(&mut converted.module);
             let mut text = String::new();
             Writer::new(&mut text)
                 .write_module(&ctx, &converted.module)
@@ -1529,6 +1530,7 @@ fn run_frontend(args: &Args) {
                 std::process::exit(1);
             }
             if args.dump_ir {
+                dark_lang_dil::parser::passes::number_made_names(&mut lowered.built.module);
                 println!("{}", lowered.built.text());
             }
 
@@ -1702,6 +1704,7 @@ fn run_frontend(args: &Args) {
             let _ = manager.run(&lowered.built.ctx, &mut lowered.built.module, &err_consumer, &codes);
         }
         if args.dump_ir {
+            dark_lang_dil::parser::passes::number_made_names(&mut lowered.built.module);
             println!("{}", lowered.built.text());
         }
         #[cfg(feature = "run")]

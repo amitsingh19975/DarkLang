@@ -242,7 +242,7 @@ impl<'a> Folder<'a> {
                 let sym = format!("__fold_ir${fold_id}");
                 let source_id = *loaded.ir_fold_sources.entry(env.file).or_insert_with(|| {
                     let tokens_arc = self.s.sources.lexed_arc(env.file).clone();
-                    self.s.vm.context().extension::<SourceRegistry>().add(tokens_arc)
+                    self.s.vm.context().extension::<SourceRegistry>().add_keyed(env.file.index(), tokens_arc)
                 });
 
                 let ctx = self.s.vm.context().clone();

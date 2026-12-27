@@ -216,6 +216,26 @@ place (it becomes a block around what it was), so its parent needs no change.
 Before it, `desugar/temporaries.rs` gives a local to every new value that is only borrowed where it is made, so that the
 pass above frees it like any other.
 
+#### What a called function keeps
+
+Which function keeps what it is handed is read from its body, so a signature says nothing about it. The ownership check of
+the DIL works out, for every function and over all calls to a fixed point (`passes/place_infer.rs`), where its parameters
+go: into memory another parameter lends, into its result, or into a global. Generic functions are specialized by then, and
+a call through a function value with known targets is a call of them. At each call:
+
+- what the callee keeps in an `inout` or `out` parameter, and what it hands back in its result, holds the borrows of the
+  argument: `add({ owner.len() }, &all)` and `h = wrap({ owner.len() })` keep `owner` borrowed while `all` or `h` is used
+  (`E176`);
+- what the callee keeps in a global must borrow no local (`E389`): `keep({ owner.len() })` where `keep` stores its
+  parameter in a global is refused, as is storing there a closure a call handed back. A `move { .. }` closure and a
+  `.clone()` have values of their own, and go anywhere.
+
+A call through a function value or a trait object reaches every function it can. A foreign function has no body to
+read, and is taken to keep nothing.
+
+The standard library's own globals (its runtime's state, marked `runtime` on the global) are not counted: what it puts
+there it takes out again before what it borrows is gone.
+
 ## 6. Generics
 
 The graph is built from the generic body, so it is checked where it is written. A value of an open type is owned unless a
@@ -263,8 +283,9 @@ under `--check-memory`.
    holder unreadable; so does assigning it or passing it `inout`, except for a closure, which reads the variable itself
    and sees the change. `modes.rs` tracks no views. A call that is given a container `inout` and is moved a closure keeps what
    the closure borrows (`xs.push({ s.len() })`), as it does the views it is given when the container holds views. A closure
-   that leaves its function is refused (`E330`), also when it captures by value a view of a local. Not built: a closure
-   kept by a call that is not given the container as an argument it changes, such as one a function keeps in a global.
+   that leaves its function is refused (`E330`), also when it captures by value a view of a local. A closure or a view
+   handed to a function that keeps it is followed by the ownership check of the lowered code (below).
+
 5. **Drops.** The drop placer. *Gate: no leak and no double free in the test programs, the
    examples and the standard library's tests.*
    Done in pieces that each leave the lowered IR of the examples and test programs unchanged, names and order of

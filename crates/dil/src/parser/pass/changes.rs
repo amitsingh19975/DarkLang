@@ -1323,6 +1323,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(debug_assertions), ignore = "a debug assertion")]
     #[should_panic(expected = "still used")]
     fn erasing_an_op_whose_result_is_used_is_caught() {
         let mut b = Builder::new();
@@ -1489,6 +1490,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(debug_assertions), ignore = "a debug assertion")]
     #[should_panic(expected = "only SSA CFG and callable")]
     fn graph_regions_cannot_be_split() {
         let mut b = Builder::new();

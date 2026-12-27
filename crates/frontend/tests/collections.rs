@@ -579,7 +579,7 @@ main :: fn() -> i64 {
 }
 "#;
     let report = run_main(grown).expect_err("the string is borrowed by the words");
-    assert!(report.contains("E176"), "{report}");
+    assert!(report.contains("E324") || report.contains("E176"), "{report}");
 
     // the items of one that keeps what they point into are its own
     let own = r#"

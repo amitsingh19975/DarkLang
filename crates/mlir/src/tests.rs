@@ -3153,7 +3153,9 @@ fn a_loop_that_runs_hot_in_the_vm_continues_in_native_code() {
         "native code for the loop was made"
     );
     // the interpreter alone does this loop in about a second in a debug build: continuing natively is a fraction of that
+    // (without the bytecode engine, whose own compiled code would run this loop in a release build)
     let plain = Vm::new();
+    plain.set_bytecode(false);
     plain.add_source(SUM_LOOP).unwrap();
     let started = std::time::Instant::now();
     assert_eq!(

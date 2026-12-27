@@ -23,6 +23,21 @@ extern "C" fn jit_bump_alloc(bytes: usize) -> usize {
     crate::vm::bump_alloc(bytes)
 }
 
+thread_local! {
+    /// What releases the stack of each compiled call that is running and takes stack memory.
+    static JIT_FRAMES: std::cell::RefCell<Vec<crate::vm::Frame>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Around a compiled call of a function that takes stack memory: it is released when the call returns, as in the interpreter.
+extern "C" fn jit_frame_enter() {
+    JIT_FRAMES.with(|f| f.borrow_mut().push(crate::vm::Frame::enter()));
+}
+
+extern "C" fn jit_frame_leave() {
+    let frame = JIT_FRAMES.with(|f| f.borrow_mut().pop());
+    drop(frame);
+}
+
 extern "C" fn jit_ftoi_checked(f_bits: i64, meta: i64, bail: *mut u8) -> i64 {
     let signed = (meta & 1) != 0;
     let bits = ((meta >> 1) as u32).clamp(1, 64);
@@ -252,6 +267,98 @@ fn edge_moves<'a>(bc: &'a Bc, edge_idx: u32) -> Option<EdgeMoves<'a>> {
 }
 
 /// Compiles `bc` into native machine code using any [`MacroAsm`] backend `B`.
+/// What an instruction, or a whole function, does that matters when compiled code is run again: it calls the host or the
+/// heap, it stores to memory, it can fail a check, it goes a call deeper into itself.
+const CALLS_OUT: u8 = 1;
+const STORES: u8 = 2;
+const FAILS: u8 = 4;
+const DEEPENS: u8 = 8;
+
+/// Whether `bc`'s compiled code may be run again from the start, which is what happens when it gives up. The interpreter
+/// runs it again and says why, or goes on. Where a check failed it fails again, so only what is seen outside the program
+/// (a host or heap call) must not have happened yet; where the recursion went deeper than the machine's stack takes, the
+/// second run goes on, so nothing may have been written at all. Notes on `bc` what it does, for its callers.
+///
+/// Not covered: memory written before a failing check is written again before the same failure. (A host function that
+/// itself fails is called a second time, by the interpreter, which reports it.)
+fn safe_to_rerun(bc: &Bc) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let own = |pc: usize| -> u8 {
+        match bc.ops[pc] {
+            Op::Store8 { .. } | Op::Store64 { .. } | Op::StoreIdx1 { .. } | Op::StoreIdx8 { .. } | Op::StoreAgg2 { .. } => STORES,
+            Op::Extra(e) => match bc.extra[e as usize] {
+                ExtraOp::Store { .. } | ExtraOp::StoreAgg { .. } | ExtraOp::SimdStore { .. } | ExtraOp::MemOp { .. } => STORES,
+                ExtraOp::Runtime { which, .. } if matches!(which, RuntimeFn::Memcpy) => STORES,
+                ExtraOp::Runtime { .. } => CALLS_OUT,
+                ExtraOp::Assert { .. }
+                | ExtraOp::Panic { .. }
+                | ExtraOp::DivDyn { .. }
+                | ExtraOp::ShiftDyn { .. }
+                | ExtraOp::FToI { .. }
+                | ExtraOp::Alloca { .. }
+                | ExtraOp::SimdExtractDyn { .. }
+                | ExtraOp::SimdInsertDyn { .. } => FAILS,
+                _ => 0,
+            },
+            Op::Call(call) => {
+                let site = &bc.sites[bc.calls[call as usize].site as usize];
+                match &*site.callable {
+                    Callable::Ir { op, .. } if *op == bc.func => DEEPENS,
+                    Callable::Ir { .. } => site.bc.get().and_then(std::sync::Weak::upgrade).map_or(CALLS_OUT | FAILS, |callee| callee.jit_effects.load(Relaxed)),
+                    _ => CALLS_OUT,
+                }
+            }
+            _ => 0,
+        }
+    };
+    let all = (0..bc.ops.len()).fold(0, |all, pc| all | own(pc));
+    bc.jit_effects.store(all, Relaxed);
+    let unsafe_after = |done: u8, next: u8| (next & FAILS != 0 && done & CALLS_OUT != 0) || (next & DEEPENS != 0 && done != 0);
+    if !unsafe_after(all, all) {
+        return true;
+    }
+    // what may have been done on the way to each instruction, followed over the jumps
+    let mut before: Vec<Option<u8>> = vec![None; bc.ops.len()];
+    let mut open: Vec<(usize, u8)> = vec![(0, 0)];
+    while let Some((pc, done)) = open.pop() {
+        if pc >= bc.ops.len() || before[pc].is_some_and(|b| b | done == b) {
+            continue;
+        }
+        let done = done | before[pc].unwrap_or(0);
+        before[pc] = Some(done);
+        let mut does = own(pc);
+        // (a call of itself has done what the function does before it goes deeper still)
+        if does & DEEPENS != 0 {
+            does |= all;
+        }
+        if unsafe_after(done, does) {
+            return false;
+        }
+        let after = done | (does & (CALLS_OUT | STORES));
+        let edge = |e: u32| bc.edges[e as usize].pc as usize;
+        match bc.ops[pc] {
+            Op::Ret { .. } => {}
+            Op::JmpFast { pc, .. } | Op::Jmp1 { pc, .. } | Op::Jmp2 { pc, .. } => open.push((pc as usize, after)),
+            Op::Jmp(e) => open.push((edge(e), after)),
+            Op::JmpIf { then, otherwise, .. }
+            | Op::Cmp64JmpIf { then, otherwise, .. }
+            | Op::CmpEqJmpIf { then, otherwise, .. }
+            | Op::CmpSltJmpIf { then, otherwise, .. }
+            | Op::CmpSleJmpIf { then, otherwise, .. }
+            | Op::CmpSgeJmpIf { then, otherwise, .. } => open.extend([(edge(then), after), (edge(otherwise), after)]),
+            Op::Cmp64JmpIfFast { then_pc, else_pc, .. }
+            | Op::CmpEqJmpIfFast { then_pc, else_pc, .. }
+            | Op::CmpNeJmpIfFast { then_pc, else_pc, .. }
+            | Op::CmpSltJmpIfFast { then_pc, else_pc, .. }
+            | Op::CmpSleJmpIfFast { then_pc, else_pc, .. }
+            | Op::CmpSgtJmpIfFast { then_pc, else_pc, .. }
+            | Op::CmpSgeJmpIfFast { then_pc, else_pc, .. } => open.extend([(then_pc as usize, after), (else_pc as usize, after)]),
+            _ => open.push((pc + 1, after)),
+        }
+    }
+    true
+}
+
 pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
     thread_local! {
         static COMPILING: std::cell::RefCell<Vec<crate::parser::ir::ids::OpId>> =
@@ -448,6 +555,9 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                             if args.len() != param_slots.len() {
                                 return None;
                             }
+                            if bc.uses_stack {
+                                b.call_c(jit_frame_enter as *const () as usize, &[], false, None)?;
+                            }
                             if let Some(leaves) = multi_ret_leaves(bc) {
                                 b.call_self(frame_slots, &args, &param_slots, None)?;
                                 if c.ret_hi != NONE16 {
@@ -460,6 +570,9 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                                     return None;
                                 }
                                 b.call_self(frame_slots, &args, &param_slots, ret_slot)?;
+                            }
+                            if bc.uses_stack {
+                                b.call_c(jit_frame_leave as *const () as usize, &[], false, None)?;
                             }
                         } else {
                             let callee_bc = match s.bc.get() {
@@ -482,6 +595,13 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                                 return None;
                             }
                             let callee_frame = callee_bc.slots + 3;
+                            if callee_bc.jit_uses_heap.load(std::sync::atomic::Ordering::Relaxed) {
+                                bc.jit_uses_heap.store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            // (not a tail call, which is only made where neither takes stack memory)
+                            if callee_bc.uses_stack {
+                                b.call_c(jit_frame_enter as *const () as usize, &[], false, None)?;
+                            }
                             if let Some(leaves) = multi_ret_leaves(&callee_bc) {
                                 b.call_native(
                                     frame_slots,
@@ -528,6 +648,9 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                                         ret_slot,
                                     )?;
                                 }
+                            }
+                            if callee_bc.uses_stack {
+                                b.call_c(jit_frame_leave as *const () as usize, &[], false, None)?;
                             }
                         }
                     }
@@ -794,6 +917,12 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                     } else {
                         a
                     };
+                    // (the divisor is extended as the dividend is: it is kept as its bits)
+                    let y = match bits {
+                        64 => y,
+                        _ if signed => (y << (64 - bits)) >> (64 - bits),
+                        _ => y & bit_mask(bits) as i64,
+                    };
                     b.const_i64(scratch1, y);
                     b.div64(map_dv(op), d, src, scratch1);
                     if bits < 64 {
@@ -827,6 +956,9 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                     }
                 }
                 ExtraOp::Runtime { which, ref args, ret } => {
+                    if !matches!(which, RuntimeFn::Memcpy) {
+                        bc.jit_uses_heap.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
                     let addr = match which {
                         RuntimeFn::Malloc => heap::native_malloc as *const () as usize,
                         RuntimeFn::Calloc => heap::native_calloc as *const () as usize,
@@ -1003,8 +1135,18 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                     } else {
                         a
                     };
-                    if signed {
-                        // Bail if a == MIN && b == -1
+                    let src_b = if matches!(op, Dv::SRem) {
+                        // a remainder by -1 is that by 1, which a CPU does not trap on
+                        b.const_i64(scratch2, -1);
+                        b.cmp64(Cond::Eq, scratch2, src_b, scratch2);
+                        b.const_i64(d, 1);
+                        b.select64(scratch1, scratch2, d, src_b);
+                        scratch1
+                    } else {
+                        src_b
+                    };
+                    if matches!(op, Dv::SDiv) {
+                        // Bail if a == MIN && b == -1 (the interpreter says it overflows, and a CPU may trap)
                         let min_val = -1i64 << (bits - 1);
                         b.const_i64(scratch2, min_val);
                         b.cmp64(Cond::Ne, scratch2, src_a, scratch2);
@@ -1114,6 +1256,9 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
         }
     }
 
+    if !safe_to_rerun(bc) {
+        return None;
+    }
     b.finish_exec()
 }
 
@@ -1127,12 +1272,26 @@ impl Vm {
             return None;
         }
         let code = top.jit.get_or_init(|| compile_with::<HostBackend>(self, top)).as_ref()?;
+        // a block is reported where the program made it, which only the interpreter can say
+        if top.jit_uses_heap.load(std::sync::atomic::Ordering::Relaxed) && self.inner.heap.tracking_sites() {
+            return None;
+        }
         let max = self
             .inner
             .max_depth
             .load(std::sync::atomic::Ordering::Relaxed);
         let _current = heap::enter_native(&self.inner.heap);
+        // (a run given up part of the way leaves the calls it was in: they are released here, the last first)
+        struct Frames(usize);
+        impl Drop for Frames {
+            fn drop(&mut self) {
+                while JIT_FRAMES.with(|f| f.borrow().len()) > self.0 {
+                    jit_frame_leave();
+                }
+            }
+        }
         let _allocas = (top.uses_stack || !top.calls.is_empty()).then(crate::vm::Frame::enter);
+        let _frames = Frames(JIT_FRAMES.with(|f| f.borrow().len()));
 
         let has_calls = !top.calls.is_empty();
         let ret_leaves = multi_ret_leaves(top).unwrap_or(0);

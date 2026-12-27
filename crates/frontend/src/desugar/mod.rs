@@ -74,6 +74,27 @@ pub fn moved_reads(
         return Err(Stop::Need(need));
     }
     let mut body = out.map_err(Stop::Fail)?;
+    // where a call hands back a view, whether it can point into an argument is read off the argument's type
+    let mut missing = Vec::new();
+    for node in &body.nodes {
+        let Kind::Call { args, .. } = node.kind else { continue };
+        if node.ty == TypeId::INVALID || !crate::types::header::is_view_type(s, node.ty) {
+            continue;
+        }
+        for &arg in body.args(args) {
+            let ty = match arg {
+                core::Arg::Value(v) => body.node(v).ty,
+                core::Arg::Place(p) => p.ty,
+                _ => TypeId::INVALID,
+            };
+            if ty != TypeId::INVALID {
+                crate::types::header::missing_members(s, stages, ty, &mut missing);
+            }
+        }
+    }
+    if !missing.is_empty() {
+        return Err(Stop::Need(missing));
+    }
     let mut found = Vec::new();
     // an `out` slice is given with its header: its elements are what is unwritten, which the syntax check follows
     let unset: Vec<u16> = h

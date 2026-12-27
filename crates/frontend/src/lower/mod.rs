@@ -293,6 +293,7 @@ impl LowerSession {
                 locs: loc::Locs::default(),
                 globals: Vec::new(),
                 static_globals: FastMap::default(),
+                runtime_globals: FastSet::default(),
                 const_globals: FastMap::default(),
                 outlined_helpers: FastMap::default(),
                 arenas: FastMap::default(),
@@ -644,6 +645,10 @@ impl LowerSession {
             }
             if g.thread_local {
                 op = op.attr("thread_local", Attr::unit());
+            }
+            // the standard library's own: what it keeps there it takes out again, so it is not held to what outlives a local
+            if lw.runtime_globals.contains(&g.name) {
+                op = op.attr("runtime", Attr::unit());
             }
             if g.align > 1 {
                 op = op.attr("alignment", Attr::TypedInt(i64::from(g.align).into(), i64_ty));
@@ -1170,7 +1175,8 @@ impl FnEnvWrapper {
         f.private()
             .args(&args)
             .returns(&self.ret_tys)
-            .attr("inline", Attr::unit());
+            .attr("inline", Attr::unit())
+            .attr("closure_abi", Attr::unit());
         if self.contextless {
             f.attr("contextless", Attr::unit());
         }
@@ -1300,6 +1306,8 @@ pub(super) struct Lowerer {
     pub(super) globals: Vec<ConstGlobal>,
     /// Deduplication map for mutable `@static` / `@threadLocal` globals (`GlobalRef -> sym`).
     pub(super) static_globals: FastMap<crate::desugar::core::GlobalRef, String>,
+    /// Those of them the standard library declares.
+    pub(super) runtime_globals: FastSet<String>,
     /// Deduplication map for read-only constant aggregate globals (`(bytes, align, relocs) -> sym`).
     pub(super) const_globals: FastMap<(Vec<u8>, u32, Vec<(u32, String, i64)>), String>,
     /// Deduplication map for concrete outlined `#for` helpers shared across monomorphizations.
@@ -1837,7 +1845,7 @@ impl Lowerer {
     fn source(&mut self, s: &Session, file: FileId) -> u32 {
         *self.sources.entry(file).or_insert_with(|| {
             let tokens: Arc<Tokens> = s.sources.lexed_arc(file).clone();
-            s.vm.context().extension::<SourceRegistry>().add(tokens)
+            s.vm.context().extension::<SourceRegistry>().add_keyed(file.index(), tokens)
         })
     }
 
@@ -2761,6 +2769,10 @@ impl Lowerer {
             }
             if cl.contextless {
                 f.attr("contextless", Attr::unit());
+            }
+            // (it takes its environment first, so C cannot call it: only a C callback wrapper is handed to C)
+            if !cl.is_thin {
+                f.attr("closure_abi", Attr::unit());
             }
             // Emit `arg_attrs` for the closure (`nocapture` + `noundef` on `%env`, plus scalar hints on user params)
             // and `res_attrs` on the return so DIL's `vrp`/`mem_opt`/`pea` and LLVM optimize closure calls cleanly.

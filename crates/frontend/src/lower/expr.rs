@@ -5840,7 +5840,15 @@ impl<'a> FnCx<'a> {
             if let Some(v) = &init {
                 self.serialize_ct_into_bytes(lw, at, &mut bytes, &mut relocs, 0, cty, v)?;
             }
-            lw.add_static_global(gref, &base_name, bytes, align, relocs, thread_local)
+            let file = match gref {
+                crate::desugar::core::GlobalRef::Entity(e) => self.s.entities.get(e).file,
+                crate::desugar::core::GlobalRef::Local { file, .. } => file,
+            };
+            let name = lw.add_static_global(gref, &base_name, bytes, align, relocs, thread_local);
+            if self.s.sources.package_named("std") == Some(self.s.sources.get(file).package) {
+                lw.runtime_globals.insert(name.clone());
+            }
+            name
         };
         let ptr_ty = b.ptr();
         b.op("llvm.mlir.addressof")

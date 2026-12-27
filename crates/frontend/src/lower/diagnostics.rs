@@ -340,6 +340,16 @@ impl DiagnosticMapper for DarkDiagnosticMapper {
                     ..Mapped::default()
                 }
             }
+            Kind::KeptGlobally { root } => {
+                let name = value_or(cx, *root, "a local");
+                Mapped {
+                    code: Some("E389"),
+                    message: diag_msg!("what this borrows from " code(name.as_str()) " is kept in a global, which outlives it"),
+                    primary_label: Some(diag_msg!("this is what is kept")),
+                    helps: vec![diag_msg!("give it a value of its own: a " code("move { .. }") " closure, or a " code(".clone()"))],
+                    ..Mapped::default()
+                }
+            }
             Kind::TaskResultInScratch => Mapped {
                 code: Some("E370"),
                 message: "what this task or thread returns may point into its scratch memory, which ends with it".to_owned().into(),

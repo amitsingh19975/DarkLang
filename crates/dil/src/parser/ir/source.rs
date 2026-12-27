@@ -10,7 +10,7 @@
 //! builder.loc(Loc::Source { source, first: 12, last: 14 });                // for the ops that follow
 //! ```
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use dark_lang_adt::map::{AppendVec, ConcurrentMap};
 
@@ -156,19 +156,24 @@ impl<K: TokenKind + Send + Sync> TokenSource for TokenizedBuffer<K> {
 
 /// The front-end sources of a context: a `Loc::Source` names one by its index.
 pub struct SourceRegistry {
-    sources: AppendVec<Arc<dyn TokenSource>>,
+    /// By number; empty while a number is reserved and nothing has asked for its source.
+    sources: AppendVec<Slot>,
+    /// The number of each key of [`SourceRegistry::add_keyed`].
+    keyed: Mutex<Vec<u32>>,
 }
 
+type Slot = OnceLock<Arc<dyn TokenSource>>;
+
 /// The sources a new context starts with (see [`SourceRegistry::hand_down`]).
-static HANDED_DOWN: OnceLock<Vec<Arc<dyn TokenSource>>> = OnceLock::new();
+static HANDED_DOWN: OnceLock<Vec<Option<Arc<dyn TokenSource>>>> = OnceLock::new();
 
 impl Default for SourceRegistry {
     fn default() -> Self {
         let sources = AppendVec::default();
         for source in HANDED_DOWN.get().into_iter().flatten() {
-            sources.push(source.clone());
+            sources.push(source.clone().map(OnceLock::from).unwrap_or_default());
         }
-        Self { sources }
+        Self { sources, keyed: Mutex::default() }
     }
 }
 
@@ -177,15 +182,28 @@ impl SourceRegistry {
     /// only by number (`source(3, ..)`), so a program that hands its text to something that reads it into its own context
     /// (the VM, the JIT, a debugger) calls this first, or their reports can't show the code. For the process, once.
     pub fn hand_down(&self) {
-        HANDED_DOWN.get_or_init(|| (0..).map_while(|i| self.get(i)).collect());
+        HANDED_DOWN.get_or_init(|| (0..).map_while(|i| self.sources.get(i).map(|s| s.get().cloned())).collect());
     }
 
     pub fn add(&self, source: Arc<dyn TokenSource>) -> u32 {
-        self.sources.push(source) as u32
+        self.sources.push(OnceLock::from(source)) as u32
+    }
+
+    /// As [`SourceRegistry::add`], with a number that follows `key` (a front end's file id) and not who asks first: the numbers
+    /// of the keys up to it are reserved in order, so threads that reach the files in another order write the same text.
+    pub fn add_keyed(&self, key: usize, source: Arc<dyn TokenSource>) -> u32 {
+        let mut keyed = self.keyed.lock().unwrap_or_else(|e| e.into_inner());
+        while keyed.len() <= key {
+            keyed.push(self.sources.push(Slot::new()) as u32);
+        }
+        let number = keyed[key];
+        let held = self.sources.get(number as usize).map(|s| s.get_or_init(|| source.clone()));
+        // (another front end on the same context has its own file under this key)
+        if held.is_some_and(|h| Arc::ptr_eq(h, &source)) { number } else { self.add(source) }
     }
 
     pub fn get(&self, index: u32) -> Option<Arc<dyn TokenSource>> {
-        self.sources.get(index as usize).cloned()
+        self.sources.get(index as usize)?.get().cloned()
     }
 }
 

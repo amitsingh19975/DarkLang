@@ -12,6 +12,8 @@
 //! this module only converts what it is told: it names no op. What cannot be built is an error that names the op or the attribute, and the
 //! finished module is verified by MLIR.
 
+use std::sync::{Arc, Mutex};
+
 use dark_lang_adt::map::{FastMap, FastSet};
 use dark_lang_common::index::Index as _;
 use dark_lang_dil::parser::{
@@ -77,6 +79,28 @@ unsafe extern "C" {
     ) -> mlir_sys::MlirAttribute;
     fn dark_mlir_set_gep_nowrap_flags(op: mlir_sys::MlirOperation, flags: u32);
     fn dark_wide_integer_attr(ty: mlir_sys::MlirType, words: *const u64, count: isize) -> mlir_sys::MlirAttribute;
+}
+
+/// How the reason for a module MLIR's verifier refuses begins: a bug of the compiler, not of the program.
+pub(crate) const REJECTED: &str = "MLIR rejected ";
+
+/// Verifies a module that was built: what MLIR objects to first is in the error instead of on the terminal.
+fn verified(context: &Context, module: &Module, what: &str) -> Result<(), String> {
+    let first = Arc::new(Mutex::new(None));
+    let sink = first.clone();
+    let handler = context.attach_diagnostic_handler(move |d| {
+        if let Ok(mut first) = sink.lock() {
+            first.get_or_insert_with(|| d.to_string());
+        }
+        true
+    });
+    let ok = module.as_operation().verify();
+    context.detach_diagnostic_handler(handler);
+    if ok {
+        return Ok(());
+    }
+    let why = first.lock().ok().and_then(|mut w| w.take()).unwrap_or_default();
+    Err(format!("{REJECTED}{what}: {why}"))
 }
 
 /// The builtin `f80` type.
@@ -428,9 +452,7 @@ pub fn build_rebet<'c>(
     for helper in main.helpers.clone() {
         crate::boxed::declare_helper(context, &body, &helper)?;
     }
-    if !module.as_operation().verify() {
-        return Err("MLIR rejected the new bet (see its diagnostics)".into());
-    }
+    verified(context, &module, "the new bet")?;
     Ok(module)
 }
 
@@ -752,11 +774,11 @@ fn build_impl_data<'c>(
     if !errors.is_empty() {
         return Err(errors.join("\n"));
     }
-    if !module.as_operation().verify() {
+    if let Err(why) = verified(context, &module, "the module it was built") {
         if std::env::var_os("DARK_DUMP_MLIR").is_some() {
             eprintln!("{}", module.as_operation());
         }
-        return Err("MLIR rejected the module it was built (see its diagnostics)".into());
+        return Err(why);
     }
     if let Some(out) = data_out {
         out.extend(defined.iter().cloned());
@@ -1101,9 +1123,7 @@ fn build_osr_with<'c>(
                             errors.push(e);
                         }
                         if errors.is_empty() {
-                            if !module.as_operation().verify() {
-                                return Err("MLIR rejected the continuation of the loop (see its diagnostics)".into());
-                            }
+                            verified(context, &module, "the continuation of the loop")?;
                             return Ok((module, sig));
                         }
                     }

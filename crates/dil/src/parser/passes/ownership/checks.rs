@@ -1025,6 +1025,7 @@ impl Checks<'_> {
                         }
                         "func.call" => {
                             self.scratch_results(&mut flow, op);
+                            self.handed_back_closures(&mut flow, op);
                             let sig = self.sig_of(op);
                             for (i, &(r, _)) in d.results.iter().enumerate() {
                                 // what it returns stores the allocator it was given through the context: it holds what the context holds of it
@@ -1626,7 +1627,7 @@ impl Checks<'_> {
     }
 
     /// The loans memory takes on when `v` is put in it: those `v` holds, or one on what it is a view of.
-    pub(super) fn brought(
+    pub(in crate::parser::passes) fn brought(
         &self,
         kinds: &AHashMap<ValueId, Kind>,
         loans: &AHashMap<ValueId, Loans>,
@@ -1676,8 +1677,8 @@ impl Checks<'_> {
         let name = module.get_string(d.name);
         // Fast path for `llvm.store`: check if the stored value carries any views before calling `place_with`.
         let keeps = name == "func.call";
-        let pairs: smallvec::SmallVec<[(usize, usize); 2]> = match name {
-            "llvm.store" => smallvec::smallvec![(1, 0)],
+        let pairs: smallvec::SmallVec<[(usize, usize, bool); 2]> = match name {
+            "llvm.store" => smallvec::smallvec![(1, 0, true)],
             "func.call" => {
                 let Some(f) = self.callee_op(op) else {
                     return Vec::new();
@@ -1690,14 +1691,16 @@ impl Checks<'_> {
             _ => return Vec::new(),
         };
         let mut found = Vec::new();
-        for (into, from) in pairs {
+        for (into, from, view) in pairs {
             let (Some(to), Some(u)) = (d.operands.get(into), d.operands.get(from)) else {
                 continue;
             };
             let brought_all = match loans.get(&u.value) {
                 // (a value handed over in memory: what that memory holds)
-                Some(held) if keeps => held.iter().map(|(_, l)| l.clone()).collect(),
-                _ => self.brought(kinds, loans, u.value),
+                Some(held) if keeps && view => held.iter().map(|(_, l)| l.clone()).collect(),
+                _ if view => self.brought(kinds, loans, u.value),
+                // no view is put there: only what a closure borrows goes with it
+                _ => self.closure_borrows(loans, u.value).cloned().collect(),
             };
             if brought_all.is_empty() {
                 continue;
@@ -1762,17 +1765,50 @@ impl Checks<'_> {
 
     /// Which parameters of `f` are kept in the memory another is: `(into, from)`. Only what the caller lends to be written
     /// (`inout`, `out`) keeps anything: what goes where a large result is wanted is the result, not kept.
-    pub(super) fn kept(&self, f: OpId) -> Vec<(usize, usize)> {
+    pub(super) fn kept(&self, f: OpId) -> Vec<(usize, usize, bool)> {
         let Some(sig) = self.sigs.get(&f) else { return Vec::new() };
-        let lent = |into: usize| {
-            sig.result_slot.get(into) != Some(&true)
-                && matches!(sig.params.get(into), Some(Some(Mode::Mut | Mode::Out)))
+        let lent = |into: usize, view: bool| match sig.result_slot.get(into) {
+            Some(&true) => !view,
+            _ => matches!(sig.params.get(into), Some(Some(Mode::Mut | Mode::Out))),
         };
-        self.inferred().keeps.get(&f).into_iter().flatten().copied().filter(|&(into, _)| lent(into)).collect()
+        self.inferred().keeps.get(&f).into_iter().flatten().copied().filter(|&(into, _, view)| lent(into, view)).collect()
     }
 
     /// The results of a call that can reach a function handing out scratch memory are in the caller's scratch memory too: they
     /// hold a loan of the context the call is given, which `reset` and `rewind` end.
+    /// What a closure that the value `v` is, or that the slot `v` hands over, borrows. (A slot's own entries are those of
+    /// what it holds, whatever their key.)
+    pub(in crate::parser::passes) fn closure_borrows<'l>(&self, loans: &'l AHashMap<ValueId, Loans>, v: ValueId) -> impl Iterator<Item = &'l Loan> {
+        let slot = self.is_local_slot(v);
+        loans.get(&v).into_iter().flat_map(|l| l.iter()).filter(move |(k, l)| l.ends_only && (slot || !k.starts_with('@'))).map(|(_, l)| l)
+    }
+
+    /// A closure the callee hands back in its result (`Holder(f)`) takes what it borrows with it.
+    fn handed_back_closures(&self, flow: &mut Flow, call: OpId) {
+        let d = self.module.op(call);
+        // only a result that can hold one, of a call that is given one that borrows
+        if !d.results.iter().any(|&(r, _)| self.can_point(self.module.value(r).ty))
+            || !d.operands.iter().any(|u| self.closure_borrows(&flow.loans, u.value).next().is_some())
+        {
+            return;
+        }
+        let Some(back) = self.inferred().handed_back.get(&call) else { return };
+        let held: Loans = back
+            .iter()
+            .filter_map(|&i| d.operands.get(i))
+            .flat_map(|u| self.closure_borrows(&flow.loans, u.value))
+            .map(|l| (String::new(), l.clone()))
+            .collect();
+        if held.is_empty() {
+            return;
+        }
+        for &(r, _) in &d.results {
+            if self.can_point(self.module.value(r).ty) {
+                flow.set_loans(r, None, held.clone());
+            }
+        }
+    }
+
     fn scratch_results(&self, flow: &mut Flow, call: OpId) {
         let Some(reached) = self.scratch.calls.get(&call) else { return };
         if !reached.iter().any(|t| self.in_scratch.borrow().contains(t)) {

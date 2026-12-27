@@ -704,6 +704,40 @@ fn callsites(ed: &mut crate::parser::pass::Editor<'_>, copy: OpId, call: OpId) {
     }
 }
 
+/// Renumbers the names passes made (`r<n>`, `a<n>`, see [`rename_values`]) in the order they are printed. `n` there is the
+/// value's slot, which differs with how threads shared the work, so a dump of the same program would differ from run to run.
+pub fn number_made_names(module: &mut Module) {
+    fn made(name: &str) -> Option<char> {
+        let mut chars = name.chars();
+        let letter = chars.next().filter(|c| matches!(c, 'r' | 'a'))?;
+        let digits = chars.as_str();
+        (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(letter)
+    }
+    let mut values: Vec<ValueId> = Vec::new();
+    let top: Vec<OpId> = module.block_ops(module.module_block()).collect();
+    for root in top {
+        for op in std::iter::once(root).chain(ops_under(module, root)) {
+            values.extend(module.op(op).results.iter().map(|(v, _)| *v));
+            for region in module.op(op).regions.iter() {
+                for &b in module.region(*region).blocks.iter() {
+                    values.extend(module.block(b).args.iter().copied());
+                }
+            }
+        }
+    }
+    let mut next = 0usize;
+    for v in values {
+        let name = module.value(v).name;
+        if !name.is_valid() {
+            continue;
+        }
+        let Some(letter) = made(module.get_ident(name)) else { continue };
+        let ident = module.intern_ident(&format!("{letter}{next}"));
+        module.value_mut(v).name = ident;
+        next += 1;
+    }
+}
+
 /// Gives the values of the copy `root` (its own blocks' arguments too) new names (`r<n>` for a result, `a<n>` for an
 /// argument, `n` the value's own slot), so that the function it goes into does not name two values alike.
 pub(super) fn rename_values(ed: &mut crate::parser::pass::Editor<'_>, root: OpId) {

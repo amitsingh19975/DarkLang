@@ -97,8 +97,8 @@ pub(crate) const INT_PREDICATES: &[&str] = &[
 ];
 
 pub(crate) const FLOAT_PREDICATES: &[&str] = &[
-    "oeq", "ogt", "oge", "olt", "ole", "one", "ord", "ueq", "ugt", "uge", "ult", "ule", "une",
-    "uno",
+    "false", "oeq", "ogt", "oge", "olt", "ole", "one", "ord", "ueq", "ugt", "uge", "ult", "ule", "une",
+    "uno", "true",
 ];
 
 pub(crate) const ALL: &[&str] = &[

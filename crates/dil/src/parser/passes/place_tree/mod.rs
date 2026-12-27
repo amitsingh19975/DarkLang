@@ -381,6 +381,7 @@ pub(in crate::parser::passes) fn check_function(
     if entry_has_alloca {
         scan::check_local_escapes(c, f, &func_ops, out);
     }
+    scan::check_kept_globally(c, &func_ops, kinds, loans, out);
     if loans.is_empty() && sig.result_from.iter().all(Option::is_none) {
         return;
     }

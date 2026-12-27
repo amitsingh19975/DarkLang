@@ -496,6 +496,20 @@ pub(super) struct Bc {
         any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "riscv64")
     ))]
     jit: OnceLock<Option<dark_lang_jit_asm::ExecMem>>,
+    /// Its compiled code, or that of a function it calls, allocates or frees on the heap (set as it is compiled).
+    #[cfg(all(
+        not(debug_assertions),
+        unix,
+        any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "riscv64")
+    ))]
+    jit_uses_heap: std::sync::atomic::AtomicBool,
+    /// What running it again would repeat, and what can make it give up (see `jit::safe_to_rerun`).
+    #[cfg(all(
+        not(debug_assertions),
+        unix,
+        any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "riscv64")
+    ))]
+    jit_effects: std::sync::atomic::AtomicU8,
 }
 
 /// One activation frame on the bytecode stack.

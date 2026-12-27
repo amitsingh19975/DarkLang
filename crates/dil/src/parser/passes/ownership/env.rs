@@ -189,7 +189,7 @@ impl Env<'_, '_> {
                             let declared = declared
                                 || callee.is_some_and(|f| {
                                     let kept = c.kept(f);
-                                    kept.contains(&(i, first)) || kept.contains(&(first, i))
+                                    kept.iter().any(|&(a, b, view)| view && ((a, b) == (i, first) || (a, b) == (first, i)))
                                 });
                             // memory the context's allocator gave that one argument only holds is not reached by the other
                             let shared = context_operand

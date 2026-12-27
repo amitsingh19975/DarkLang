@@ -626,6 +626,33 @@ impl Moves<'_> {
         }
     }
 
+    fn arg_type(&self, arg: Arg) -> TypeId {
+        match arg {
+            Arg::Value(v) => self.body.node(v).ty,
+            Arg::Place(p) => match p.root {
+                Root::Local(l) => self.body.local(l).ty,
+                _ => p.ty,
+            },
+            _ => TypeId::INVALID,
+        }
+    }
+
+    /// What `arg` itself views, without a borrow of it.
+    fn through(&self, arg: Arg, out: &mut Owners) {
+        match arg {
+            Arg::Value(v) => match self.body.place_of(v) {
+                Some((base, _)) => self.held(target_of(base), out),
+                None => self.views(v, out),
+            },
+            Arg::Place(p) => match p.root {
+                Root::Local(l) => self.held(DropTarget::Local(l), out),
+                Root::Param(i) => self.held(DropTarget::Param(i), out),
+                Root::Global(_) | Root::Expr(_) => {}
+            },
+            _ => {}
+        }
+    }
+
     fn gives_a_place(&self, f: EntityId) -> bool {
         matches!(self.s.entities.header(f), Some(Header::Function(h)) if matches!(h.result_mode, Mode::In | Mode::Inout))
     }
@@ -634,9 +661,17 @@ impl Moves<'_> {
     fn from_regions(&self, id: CoreId, f: EntityId, args: CoreRange, out: &mut Owners) {
         let Some(Header::Function(h)) = self.s.entities.header(f) else { return };
         if let ResultRegionResolution::Params(from) = h.resolve_result_regions(self.s, None, Some(self.body.node(id).ty)) {
+            let result = self.body.node(id).ty;
+            let projected = matches!(h.result_mode, Mode::In | Mode::Inout);
             for i in from {
                 if let Some(&arg) = self.body.args(args).get(i as usize) {
-                    self.source(arg, out);
+                    let ty = self.arg_type(arg);
+                    // a view that can't point into the argument is of what the argument views
+                    if !projected && ty != TypeId::INVALID && result != TypeId::INVALID && !crate::types::header::may_view_into(self.s, result, ty) {
+                        self.through(arg, out);
+                    } else {
+                        self.source(arg, out);
+                    }
                 }
             }
         }

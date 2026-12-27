@@ -488,6 +488,10 @@ impl Naming<'_, '_> {
         for name in into {
             let Root::Made(slot) = name.root else {
                 for (at, what) in held {
+                    // what is put in a global is there when the function has returned: the caller is told of its part
+                    if matches!(name.root, Root::Global(_)) && matches!(what.root, Root::Param(_) | Root::Made(_)) && f.writes.len() < MANY {
+                        changed |= f.writes.insert((name.clone(), *at, what.clone(), view));
+                    }
                     match name.root {
                         // the caller's memory: told it in the summary
                         Root::Param(_) if f.writes.len() < MANY => changed |= f.writes.insert((name.clone(), *at, what.clone(), view)),
@@ -919,8 +923,15 @@ pub(crate) struct Inferred {
     pub functions: AHashMap<OpId, BTreeMap<Name, (u8, OpId)>>,
     /// For each call, the operands it takes from, ends or divides.
     pub calls: AHashMap<OpId, Vec<usize>>,
-    /// For each function that keeps what it is handed: `(into, from)`, parameters.
-    pub keeps: AHashMap<OpId, Vec<(usize, usize)>>,
+    /// For each function that keeps what it is handed: `(into, from, view)`, parameters, and whether what is kept is a view
+    /// (else it may be a closure, which borrows too).
+    pub keeps: AHashMap<OpId, Vec<(usize, usize, bool)>>,
+    /// For each call, the operands that what it calls hands back in its result.
+    pub handed_back: AHashMap<OpId, Vec<usize>>,
+    /// For each call, the operands that what it calls keeps in a global.
+    pub kept_globally: AHashMap<OpId, Vec<usize>>,
+    /// For each store into a global of a closure whose environment is on this stack: that environment.
+    pub stored_globally: AHashMap<OpId, ValueId>,
     /// The functions whose result holds something of the context they are handed: an allocator of it, or a block of one.
     pub of_context: AHashSet<OpId>,
     /// For each function, the closure environments on its own stack that it hands back, or puts into what it was lent.
@@ -1170,6 +1181,73 @@ pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -
         .filter(|(_, s)| s.returns.iter().any(|(_, name)| matches!(name.root, Root::Context(_))))
         .map(|(&f, _)| f)
         .collect();
+    // (what the standard library keeps in its own globals it takes out again, as the scheduler does a task it waits for)
+    let runtime: AHashSet<&str> = module
+        .block_ops(module.module_block())
+        .filter(|&op| threads.attr(op, "runtime").is_some() && module.get_string(module.op(op).name) == "llvm.mlir.global")
+        .map(|op| module.get_ident(module.op(op).sym_name))
+        .collect();
+    let outlives = |root: &Root| matches!(root, Root::Global(name) if !runtime.contains(&**name));
+    // the arguments of a call that what it calls keeps in a global
+    let mut kept_globally: AHashMap<OpId, Vec<usize>> = AHashMap::new();
+    // and those it hands back in its result
+    let mut handed_back: AHashMap<OpId, Vec<usize>> = AHashMap::new();
+    for (&op, call) in &naming.calls {
+        let mut back: Vec<usize> = call
+            .targets
+            .iter()
+            .filter_map(|t| naming.summaries.get(t))
+            .flat_map(|s| &s.returns)
+            .filter_map(|(_, what)| match what.root {
+                Root::Param(from) => Some(naming.operand(op, call.skip, from)),
+                _ => None,
+            })
+            .collect();
+        back.sort_unstable();
+        back.dedup();
+        if !back.is_empty() {
+            handed_back.insert(op, back);
+        }
+        let mut kept: Vec<usize> = call
+            .targets
+            .iter()
+            .filter_map(|t| naming.summaries.get(t))
+            .flat_map(|s| &s.writes)
+            .filter_map(|(to, _, what, _)| match (&to.root, &what.root) {
+                (to, &Root::Param(from)) if outlives(to) => Some(naming.operand(op, call.skip, from)),
+                _ => None,
+            })
+            .collect();
+        kept.sort_unstable();
+        kept.dedup();
+        if !kept.is_empty() {
+            kept_globally.insert(op, kept);
+        }
+    }
+    // a closure that a call handed back with its environment on this stack, stored in a global
+    let mut stored_globally: AHashMap<OpId, ValueId> = AHashMap::new();
+    for f in &functions {
+        let envs: AHashSet<OpId> = f.objects.ops.iter().filter_map(|&op| naming.environment(op)).collect();
+        if envs.is_empty() {
+            continue;
+        }
+        for &op in &f.objects.ops {
+            let d = module.op(op);
+            let [value, slot] = d.operands.as_slice() else { continue };
+            if module.get_string(d.name) != "llvm.store"
+                || !Naming::of(f, slot.value).iter().any(|(_, n)| outlives(&n.root))
+            {
+                continue;
+            }
+            let env = Naming::of(f, value.value).iter().find_map(|(_, n)| match n.root {
+                Root::Made(env) if envs.contains(&env) => module.op(env).results.first().map(|r| r.0),
+                _ => None,
+            });
+            if let Some(env) = env {
+                stored_globally.insert(op, env);
+            }
+        }
+    }
     let mut escaping = AHashMap::new();
     for f in &functions {
         let Some(summary) = naming.summaries.get(&f.op) else { continue };
@@ -1209,22 +1287,22 @@ pub(crate) fn summarize(module: &Module, ctx: &Context, threads: &Threads<'_>) -
     }
     let mut keeps = AHashMap::new();
     for (&f, summary) in &naming.summaries {
-        let mut pairs: Vec<(usize, usize)> = summary
+        let mut pairs: Vec<(usize, usize, bool)> = summary
             .writes
             .iter()
-            .filter(|w| w.3)
-            .filter_map(|(to, _, what, _)| match (&to.root, &what.root) {
-                (&Root::Param(into), &Root::Param(from)) if into != from => Some((into, from)),
+            .filter_map(|(to, _, what, view)| match (&to.root, &what.root) {
+                (&Root::Param(into), &Root::Param(from)) if into != from => Some((into, from, *view)),
                 _ => None,
             })
             .collect();
-        pairs.sort_unstable();
-        pairs.dedup();
+        // one entry for a pair: a view, when anything put there is one
+        pairs.sort_unstable_by_key(|&(into, from, view)| (into, from, !view));
+        pairs.dedup_by_key(|&mut (into, from, _)| (into, from));
         if !pairs.is_empty() {
             keeps.insert(f, pairs);
         }
     }
-    Inferred { functions: naming.summaries.into_iter().map(|(f, s)| (f, s.effects)).collect(), keeps, blocks, calls, at, of_context, escaping }
+    Inferred { functions: naming.summaries.into_iter().map(|(f, s)| (f, s.effects)).collect(), keeps, handed_back, kept_globally, stored_globally, blocks, calls, at, of_context, escaping }
 }
 
 /// `end(context.temp) take(param(0).8.*)`, sorted by name.
@@ -1285,7 +1363,7 @@ impl Pass for ExplainPlacesPass {
                 println!("places {} inferred=[{inferred}] marked=[{}]", module.get_ident(module.op(f).sym_name), marked.join(" "));
             }
             if let Some(pairs) = inferred_all.keeps.get(&f) {
-                let pairs: Vec<String> = pairs.iter().map(|(into, from)| format!("{from} in {into}")).collect();
+                let pairs: Vec<String> = pairs.iter().map(|(into, from, _)| format!("{from} in {into}")).collect();
                 println!("keeps {} [{}]", module.get_ident(module.op(f).sym_name), pairs.join(", "));
             }
         }

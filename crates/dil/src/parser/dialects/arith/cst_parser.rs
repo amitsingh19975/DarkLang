@@ -41,7 +41,12 @@ impl IrCstParser for ArithDialect {
             }
             // arith.cmpi slt, %a, %b : i32
             OpClass::CmpI | OpClass::CmpF => {
-                p.expect(Identifier);
+                // (two of the float predicates are spelled as the literals are)
+                if matches!(classify(name), Some(OpClass::CmpF)) && (p.at(TrueLiteral) || p.at(FalseLiteral)) {
+                    p.bump_any();
+                } else {
+                    p.expect(Identifier);
+                }
                 p.expect(Comma);
                 p.operands();
                 p.opt_attr_dict();

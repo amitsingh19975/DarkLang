@@ -22,9 +22,9 @@ func.func @f(%a: i32) -> i32 {
 
 ```output
 func.func @f(%a: i32) -> i32 {
-  %r8 = arith.constant 3 : i32
-  %r9 = arith.shli %a, %r8 : i32
-  func.return %r9 : i32
+  %r0 = arith.constant 3 : i32
+  %r1 = arith.shli %a, %r0 : i32
+  func.return %r1 : i32
 }
 ```
 

@@ -779,6 +779,23 @@ fn a_global_holds_the_address_of_another_global_and_of_a_function_of_a_nested_mo
     assert_eq!(vm.call("through_table", &[]), Ok(Value::Int(1)));
 }
 
+// (the engine folds a global's address into the code, which a thread-local's is not: each thread has its own)
+#[test]
+fn the_bytecode_engine_finds_a_thread_local_on_the_thread_that_runs() {
+    let vm = Vm::new();
+    vm.add_source(
+        "llvm.mlir.global internal thread_local @count(dense<[0]> : tensor<1xi64>) : !llvm.array<1 x i64>\n\
+         func.func @bump() -> i64 {\n %p = llvm.mlir.addressof @count : !llvm.ptr\n %v = llvm.load %p : !llvm.ptr -> i64\n %one = arith.constant 1 : i64\n %n = arith.addi %v, %one : i64\n llvm.store %n, %p : i64, !llvm.ptr\n func.return %n : i64\n}",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(vm.call("bump", &[]), Ok(Value::Int(1)));
+    assert!(vm.runs_on_bytecode("bump"));
+    assert_eq!(vm.call("bump", &[]), Ok(Value::Int(2)));
+    let other = std::thread::scope(|s| s.spawn(|| vm.call("bump", &[])).join().expect("no panic"));
+    assert_eq!(other, Ok(Value::Int(1)));
+    assert_eq!(vm.call("bump", &[]), Ok(Value::Int(3)));
+}
+
 #[test]
 fn a_relocation_that_does_not_fit_or_names_nothing_is_refused() {
     let vm = Vm::new();
@@ -5202,4 +5219,159 @@ fn bytecode_jit_runs_wide_256_512_vector_dialect_and_lowered_scalar_ops() {
         assert!(vm.runs_on_jit("vec512_sum"));
         assert!(vm.runs_on_jit("scalar_lowered"));
     }
+}
+
+/// Every integer operation at the machine widths, with both operands given and with the right one a constant, gives on the
+/// bytecode engine (and, in a release build, on its compiled code) what the plain interpreter gives.
+#[test]
+fn integer_operations_agree_with_the_plain_interpreter_at_every_width() {
+    let binary = [
+        "addi", "subi", "muli", "andi", "ori", "xori", "shli", "shrsi", "shrui", "divsi", "divui", "remsi", "remui",
+        "ceildivsi", "ceildivui", "floordivsi", "maxsi", "maxui", "minsi", "minui",
+    ];
+    let predicates = ["eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ule", "ugt", "uge"];
+    let mut wrong = Vec::new();
+    for bits in [1u32, 7, 8, 16, 32, 33, 64] {
+        let mask = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+        let min = (1u64 << (bits - 1)) as i64;
+        let mut values: Vec<i64> = [0i64, 1, 2, 7, -1, -3, min, min.wrapping_sub(1)].iter().map(|&v| (v as u64 & mask) as i64).collect();
+        values.sort();
+        values.dedup();
+        let ty = format!("i{bits}");
+        let ops: Vec<(String, &str)> = binary
+            .iter()
+            .map(|op| (format!("arith.{op} %a, %b : {ty}"), ty.as_str()))
+            .chain(predicates.iter().map(|p| (format!("arith.cmpi {p}, %a, %b : {ty}"), "i1")))
+            .collect();
+        // one module of one function per operation, and per operation and constant
+        let mut source = String::new();
+        let mut calls: Vec<(String, Vec<Value>)> = Vec::new();
+        for (k, (op, out)) in ops.iter().enumerate() {
+            source.push_str(&format!("func.func @f{k}(%a: {ty}, %b: {ty}) -> {out} {{\n %r = {op}\n func.return %r : {out}\n}}\n"));
+            for &b in &values {
+                let signed = if bits == 64 { b } else { (b << (64 - bits)) >> (64 - bits) };
+                source.push_str(&format!(
+                    "func.func @c{k}_{}(%a: {ty}) -> {out} {{\n %b = arith.constant {signed} : {ty}\n %r = {op}\n func.return %r : {out}\n}}\n",
+                    b as u64
+                ));
+                for &a in &values {
+                    calls.push((format!("f{k}"), vec![Value::Int(a), Value::Int(b)]));
+                    calls.push((format!("c{k}_{}", b as u64), vec![Value::Int(a)]));
+                }
+            }
+        }
+        let engine = Vm::new();
+        engine.add_source(&source).unwrap_or_else(|e| panic!("{e}"));
+        let plain = Vm::new();
+        plain.set_bytecode(false);
+        plain.add_source(&source).unwrap_or_else(|e| panic!("{e}"));
+        for (name, args) in &calls {
+            let (got, want) = (engine.call(name, args), plain.call(name, args));
+            // (what stops a program stops it on both, whatever each says)
+            let same = match (&got, &want) {
+                (Ok(g), Ok(w)) => g == w,
+                (g, w) => g.is_err() && w.is_err(),
+            };
+            if !same && wrong.len() < 40 {
+                let k: usize = name[1..].split('_').next().and_then(|k| k.parse().ok()).expect("an index");
+                wrong.push(format!("{} with {name} {args:?}: {got:?}, plain {want:?}", ops[k].0));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// As above, for the float operations and the casts between numbers.
+#[test]
+fn float_operations_and_casts_agree_with_the_plain_interpreter() {
+    let floats = [0.0f64, -0.0, 1.0, -1.5, 3.25, 1e30, -1e30, 1e-40, f64::INFINITY, f64::NEG_INFINITY, f64::NAN];
+    let ints = [0i64, 1, -1, -3, 127, 128, 255, i32::MAX as i64, i32::MIN as i64, i64::MAX, i64::MIN];
+    let bits_of = |v: i64, bits: u32| Value::Int(if bits == 64 { v } else { v & ((1i64 << bits) - 1) });
+    // (the operation, what its operands are, what it gives, and the values it is tried with)
+    let mut ops: Vec<(String, String, String, Vec<Vec<Value>>)> = Vec::new();
+    for ty in ["f32", "f64"] {
+        let narrowed: Vec<Value> = floats.iter().map(|&x| Value::Float(if ty == "f32" { x as f32 as f64 } else { x })).collect();
+        let pairs: Vec<Vec<Value>> = narrowed.iter().flat_map(|a| narrowed.iter().map(move |b| vec![a.clone(), b.clone()])).collect();
+        let singles: Vec<Vec<Value>> = narrowed.iter().map(|a| vec![a.clone()]).collect();
+        for op in ["addf", "subf", "mulf", "divf", "remf", "maximumf", "minimumf", "maxnumf", "minnumf"] {
+            ops.push((format!("arith.{op} %a, %b : {ty}"), format!("%a: {ty}, %b: {ty}"), ty.into(), pairs.clone()));
+        }
+        for p in ["false", "oeq", "ogt", "oge", "olt", "ole", "one", "ord", "ueq", "ugt", "uge", "ult", "ule", "une", "uno", "true"] {
+            ops.push((format!("arith.cmpf {p}, %a, %b : {ty}"), format!("%a: {ty}, %b: {ty}"), "i1".into(), pairs.clone()));
+        }
+        ops.push((format!("arith.negf %a : {ty}"), format!("%a: {ty}"), ty.into(), singles.clone()));
+        for bits in [8u32, 32, 64] {
+            for cast in ["fptosi", "fptoui"] {
+                ops.push((format!("arith.{cast} %a : {ty} to i{bits}"), format!("%a: {ty}"), format!("i{bits}"), singles.clone()));
+            }
+        }
+    }
+    for from in [1u32, 8, 16, 32, 64] {
+        let values: Vec<Vec<Value>> = ints.iter().map(|&v| vec![bits_of(v, from)]).collect();
+        for ty in ["f32", "f64"] {
+            for cast in ["sitofp", "uitofp"] {
+                ops.push((format!("arith.{cast} %a : i{from} to {ty}"), format!("%a: i{from}"), ty.into(), values.clone()));
+            }
+        }
+        for to in [8u32, 16, 32, 64] {
+            let cast: &[&str] = match to.cmp(&from) {
+                std::cmp::Ordering::Greater => &["extsi", "extui"],
+                std::cmp::Ordering::Less => &["trunci"],
+                std::cmp::Ordering::Equal => &[],
+            };
+            for cast in cast {
+                ops.push((format!("arith.{cast} %a : i{from} to i{to}"), format!("%a: i{from}"), format!("i{to}"), values.clone()));
+            }
+        }
+    }
+    let source: String = ops
+        .iter()
+        .enumerate()
+        .map(|(k, (op, params, out, _))| format!("func.func @f{k}({params}) -> {out} {{\n %r = {op}\n func.return %r : {out}\n}}\n"))
+        .collect();
+    let engine = Vm::new();
+    engine.add_source(&source).unwrap_or_else(|e| panic!("{e}"));
+    let plain = Vm::new();
+    plain.set_bytecode(false);
+    plain.add_source(&source).unwrap_or_else(|e| panic!("{e}"));
+    let mut wrong = Vec::new();
+    for (k, (op, _, _, calls)) in ops.iter().enumerate() {
+        let name = format!("f{k}");
+        for args in calls {
+            let (got, want) = (engine.call(&name, args), plain.call(&name, args));
+            let same = match (&got, &want) {
+                // (which not-a-number is not said)
+                (Ok(Value::Float(g)), Ok(Value::Float(w))) => g.to_bits() == w.to_bits() || (g.is_nan() && w.is_nan()),
+                (Ok(g), Ok(w)) => g == w,
+                (g, w) => g.is_err() && w.is_err(),
+            };
+            if !same && wrong.len() < 40 {
+                wrong.push(format!("{op} {args:?}: {got:?}, plain {want:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What stops a function part of the way is reported once, and what the function had asked of the host is asked once:
+/// compiled code that gives up is not run again over a call it made.
+#[test]
+fn a_function_that_stops_part_of_the_way_does_not_call_the_host_again() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let vm = Vm::new();
+    let count = calls.clone();
+    vm.add_host_function("tell", move |_| {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(Value::Int(0))
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+    vm.add_source(
+        "func.func private @tell(i64) -> i64\n\
+         func.func @divide(%d: i64) -> i64 {\n %one = arith.constant 1 : i64\n %t = func.call @tell(%one) : (i64) -> i64\n %q = arith.divsi %one, %d : i64\n func.return %q : i64\n}",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(vm.call("divide", &[Value::Int(1)]), Ok(Value::Int(1)));
+    let error = vm.call("divide", &[Value::Int(0)]).unwrap_err();
+    assert!(error.contains("division by zero"), "{error}");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
 }

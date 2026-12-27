@@ -2022,7 +2022,18 @@ fn dec_pending(shared: &Shared) {
     shared.idle.notify_all();
 }
 
+/// A function the JIT cannot build stays in the VM, and most such reasons are its limits. A module MLIR refuses is a bug, so it is said, once.
+fn warn_rejected(why: &str) {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    if why.starts_with(crate::build::REJECTED) {
+        SAID.call_once(|| eprintln!("warning: the native build failed, so this runs in the interpreter (a compiler bug, please report it): {why}"));
+    }
+}
+
 fn finish(shared: &Shared, id: FuncId, outcome: Outcome) {
+    if let Outcome::Failed(why) = &outcome {
+        warn_rejected(why);
+    }
     shared.outcomes.insert(id, outcome);
     dec_pending(shared);
 }
@@ -2171,6 +2182,9 @@ fn worker(
                         }
                     },
                 };
+                if let OsrState::Failed(why) = &state {
+                    warn_rejected(why);
+                }
                 shared.osr.insert(key, state);
                 dec_pending(&shared);
                 continue;
