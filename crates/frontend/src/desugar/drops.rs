@@ -1055,7 +1055,7 @@ impl<'a> DropPass<'a> {
                 children.extend([Some(*kp), Some(*value), through(*place)].into_iter().flatten())
             }
             Kind::Assert { cond, msg, .. } => children.extend([Some(*cond), *msg].into_iter().flatten()),
-            Kind::Panic { msg } => children.extend(*msg),
+            Kind::Panic { msg: value } | Kind::Yield(value) => children.extend(*value),
             _ => {
                 let mut list = SmallVec::new();
                 operands(self.s, self.body, id, &mut list);
@@ -1356,10 +1356,9 @@ impl<'a> DropPass<'a> {
                 let mut new_value = value;
                 let mut trailing_after: SmallVec<[CoreId; 8]> = SmallVec::new();
                 if let Some(v) = value {
-                    let flat = !self.is_control_flow(v);
                     let (before, mut dying, _) = self.value(v, &live, None, after_unreach);
                     live = before;
-                    if flat && (!dying.is_empty() || !pinned_dying.is_empty()) {
+                    if !dying.is_empty() || !pinned_dying.is_empty() {
                         dying.union_with(&pinned_dying);
                         new_value = self.hold(v, at, &mut trailing_after);
                         self.emit_drops(&dying, at, &mut trailing_after);

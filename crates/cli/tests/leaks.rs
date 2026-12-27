@@ -391,6 +391,27 @@ fn dyn_indirect_and_overwrite_drops_have_no_leaks_or_double_frees() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Runs `source` in each mode with the memory checker: it prints `said` and leaks nothing.
+fn runs_clean(name: &str, source: &str, said: &str) {
+    let dir = std::env::temp_dir().join(format!("dark-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{name}.dk"));
+    std::fs::write(&file, source).unwrap();
+    let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
+    for mode in ["--no-jit", "--jit-eager", "--release"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dark"))
+            .arg(&file)
+            .args(["--lib-dir", lib, "--run", "main", mode, "--check-memory", "--fail-on-leaks"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let printed = String::from_utf8_lossy(&out.stdout);
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && printed.starts_with(said), "{mode}: {} {printed} {errors}", out.status);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 // each turn hands the view one local along, against the order the assignments are written
 const HANDED_ALONG: &str = r#"
 use std.io.{ println }
@@ -430,23 +451,57 @@ main :: fn() {
 }
 "#;
 
+// the string is made and dropped inside the branch whose value is yielded
+const YIELDED: &str = r#"
+use std.io.{ println }
+use std.coro.{ Coroutine }
+
+peek :: fn(s: String) -> i64 = 1
+
+gen :: fn(c: bool) -> Coroutine(i64) {
+    yield if c { peek(String.fromStr("made inside the yielded branch")) } else { 0 }
+}
+
+main :: fn() {
+    for x in gen(true) { println(f"{x}") }
+}
+"#;
+
+// what is given beside an `inout` parameter may be kept there: it lives until its block ends, however the block ends
+const PINNED: &str = r#"
+use std.io.{ println }
+
+note :: fn(inout total: isize, s: str) { total += s.len().to(isize) }
+
+count :: fn(inout total: isize) -> isize {
+    n := {
+        owner := String.fromStr("kept until the block ends")
+        note(inout total, owner.view())
+        unsafe {
+            k := total
+            k
+        }
+    }
+    return n
+}
+
+main :: fn() {
+    total: isize = 0
+    println(f"{count(inout total)}")
+}
+"#;
+
 #[test]
 fn an_owner_lives_while_a_long_chain_of_views_of_it_does() {
-    let dir = std::env::temp_dir().join(format!("dark-chain-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("chain.dk");
-    std::fs::write(&file, HANDED_ALONG).unwrap();
-    let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
-    for mode in ["--no-jit", "--jit-eager", "--release"] {
-        let out = Command::new(env!("CARGO_BIN_EXE_dark"))
-            .arg(&file)
-            .args(["--lib-dir", lib, "--run", "main", mode, "--check-memory", "--fail-on-leaks"])
-            .current_dir(&dir)
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&out.stdout);
-        let errors = String::from_utf8_lossy(&out.stderr);
-        assert!(out.status.success() && said.starts_with("viewed through a long chain\n"), "{mode}: {} {said} {errors}", out.status);
-    }
-    std::fs::remove_dir_all(&dir).ok();
+    runs_clean("chain", HANDED_ALONG, "viewed through a long chain\n");
+}
+
+#[test]
+fn a_value_made_inside_a_yielded_branch_is_freed() {
+    runs_clean("yielded", YIELDED, "1\n");
+}
+
+#[test]
+fn a_value_kept_to_the_end_of_its_block_is_freed_there() {
+    runs_clean("pinned", PINNED, "25\n");
 }
