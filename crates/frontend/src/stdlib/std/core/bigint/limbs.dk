@@ -45,33 +45,33 @@ limbsForBits :: fn($Bits: usize, $Word: type = u64) -> usize =
 @inline(.always)
 karatsubaCutoff :: fn() -> usize {
     #if info().target.isGpu() {
-        return 24usize
+        return 32usize
     } else {
-        return 48usize
+        return 80usize
     }
 }
 
-/// Limb-count threshold reserved for Toom-Cook 3-way multiplication.
+/// Limb-count threshold where full multiplication switches from Karatsuba to Toom-Cook 3-way.
 @inline(.always)
 toom3Cutoff :: fn() -> usize {
     #if info().target.isGpu() {
         return 96usize
     } else {
-        return 160usize
+        return 128usize
     }
 }
 
-/// Limb-count threshold reserved for NTT / Schonhage-Strassen multiplication.
+/// Limb-count threshold where full multiplication switches to GMP Schönhage–Strassen FFT/NTT.
 @inline(.always)
 nttCutoff :: fn() -> usize = 1024usize
 
-/// Divisor limb-count threshold where division switches from Knuth Algorithm D to Burnikel–Ziegler.
+/// Divisor limb-count threshold where division switches from Möller–Granlund Knuth D to Burnikel–Ziegler.
 @inline(.always)
 burnikelZieglerCutoff :: fn() -> usize {
     #if info().target.isGpu() {
-        return 16usize
+        return 128usize
     } else {
-        return 32usize
+        return 256usize
     }
 }
 
