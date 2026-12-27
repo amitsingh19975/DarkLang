@@ -10,7 +10,7 @@ use super::place::{Base, Operand, Path, Step, operands};
 use crate::ids::TypeId;
 use crate::session::Session;
 use crate::syntax::NodeId;
-use crate::types::header::{Header, ResultRegionResolution};
+use crate::types::header::{Header, Mode, ResultRegionResolution};
 use crate::types::layout::LinearFieldKey;
 
 #[derive(Clone)]
@@ -25,6 +25,8 @@ struct Moved {
     at: NodeId,
     /// Of a borrow: what `target` holds a view of.
     owner: Option<DropTarget>,
+    /// Of a borrow: the part of `owner` viewed, empty for the whole of it.
+    of: Path,
 }
 
 /// A read that some path reaches after what it reads was moved.
@@ -59,6 +61,8 @@ pub enum Why {
     Borrows,
     /// What `target` holds is a view of a value that was moved.
     Dangling,
+    /// The same, of a value that was changed: passed `inout` or assigned.
+    Stale,
     /// It was never given one.
     Unset,
     /// An `out` parameter still without one where the function returns (`read` is that place).
@@ -85,8 +89,8 @@ fn overlap(a: &[Step], b: &[Step]) -> bool {
     a.iter().zip(b).all(|(x, y)| x == y)
 }
 
-/// The values a view is of.
-type Owners = SmallVec<[DropTarget; 2]>;
+/// What a view is of: each owner, and the part of it.
+type Owners = SmallVec<[(DropTarget, Path); 2]>;
 
 /// The parts moved on some path to here. `None`: this point is not reached.
 type State = Option<SmallVec<[Moved; 4]>>;
@@ -140,7 +144,7 @@ pub(super) fn read_after_move(
 ) -> Vec<MovedRead> {
     let entry = unset
         .iter()
-        .map(|&p| Moved { why: Why::Unset, maybe: false, target: DropTarget::Param(p), path: Path::new(), ty: TypeId::INVALID, at: body.node(body.root).at, owner: None })
+        .map(|&p| Moved { why: Why::Unset, maybe: false, target: DropTarget::Param(p), path: Path::new(), ty: TypeId::INVALID, at: body.node(body.root).at, owner: None, of: Path::new() })
         .collect();
     let mut pass = Moves {
         s,
@@ -184,7 +188,7 @@ fn join(into: &mut State, other: &State) {
         return;
     };
     let same = |a: &Moved, b: &Moved| {
-        a.target == b.target && a.path == b.path && (a.why == Why::Borrows) == (b.why == Why::Borrows) && (a.why != Why::Borrows || a.owner == b.owner)
+        a.target == b.target && a.path == b.path && (a.why == Why::Borrows) == (b.why == Why::Borrows) && (a.why != Why::Borrows || (a.owner == b.owner && a.of == b.of))
     };
     for moved in into.iter_mut() {
         let there = other.iter().find(|m| same(m, moved));
@@ -412,25 +416,70 @@ impl Moves<'_> {
         }
         // the lowering records a move of every generic value: one the bounds make `Copy` is only copied
         paths.retain(|(_, ty)| *ty == TypeId::INVALID || !self.is_copy(*ty));
+        let mut ended: SmallVec<[Path; 2]> = SmallVec::new();
         if let Some(state) = &mut self.state {
             for (path, ty) in paths {
                 if !state.iter().any(|m| m.target == target && m.why != Why::Borrows && m.path == path) {
-                    state.push(Moved { why: Why::Moved, maybe: false, target, path, ty, at, owner: None });
+                    state.push(Moved { why: Why::Moved, maybe: false, target, path: path.clone(), ty, at, owner: None, of: Path::new() });
                 }
+                ended.push(path);
             }
-            self.dangle(target, at);
+        }
+        for path in ended {
+            self.dangle(target, &path, Why::Dangling, at);
         }
     }
 
-    /// What holds a view of `owner` has nothing to read from here on.
-    fn dangle(&mut self, owner: DropTarget, at: NodeId) {
+    /// What views the part `path` of `owner` has nothing to read from here on.
+    fn dangle(&mut self, owner: DropTarget, path: &[Step], why: Why, at: NodeId) {
         let Some(state) = &mut self.state else { return };
-        let holders: SmallVec<[DropTarget; 2]> =
-            state.iter().filter(|m| m.why == Why::Borrows && m.owner == Some(owner) && m.target != owner).map(|m| m.target).collect();
+        let holders: SmallVec<[DropTarget; 2]> = state
+            .iter()
+            .filter(|m| m.why == Why::Borrows && m.owner == Some(owner) && m.target != owner && overlap(&m.of, path))
+            .map(|m| m.target)
+            .collect();
         for holder in holders {
-            if !state.iter().any(|m| m.target == holder && m.why == Why::Dangling) {
-                state.push(Moved { why: Why::Dangling, maybe: false, target: holder, path: Path::new(), ty: TypeId::INVALID, at, owner: Some(owner) });
+            if !state.iter().any(|m| m.target == holder && matches!(m.why, Why::Dangling | Why::Stale)) {
+                state.push(Moved { why, maybe: false, target: holder, path: Path::new(), ty: TypeId::INVALID, at, owner: Some(owner), of: Path::new() });
             }
+        }
+    }
+
+    /// `place` was changed: views of what it covers are of what was there before.
+    fn changed(&mut self, place: Place) {
+        let (path, at) = (self.body.path_of(place), self.at);
+        match place.root {
+            Root::Local(l) => self.dangle(DropTarget::Local(l), &path, Why::Stale, at),
+            Root::Param(p) => self.dangle(DropTarget::Param(p), &path, Why::Stale, at),
+            Root::Global(_) | Root::Expr(_) => {}
+        }
+    }
+
+    /// The places a call changes: those it is given `inout`.
+    fn changes(&mut self, id: CoreId) {
+        let (args, f) = match self.body.node(id).kind {
+            Kind::Call { f, args } => (args, Some(f)),
+            Kind::DynCall { args, .. } | Kind::IndirectCall { args, .. } => (args, None),
+            _ => return,
+        };
+        self.at = self.body.node(id).at;
+        // (a call through a value passes a place only where it may change it)
+        let writes = |i: usize| match f.map(|f| self.s.entities.header(f)) {
+            Some(Some(Header::Function(h))) => h.params.get(i).is_some_and(|p| p.mode == Mode::Inout),
+            _ => true,
+        };
+        let places: SmallVec<[Place; 4]> = self
+            .body
+            .args(args)
+            .iter()
+            .enumerate()
+            .filter_map(|(i, arg)| match *arg {
+                Arg::Place(p) if writes(i) => Some(p),
+                _ => None,
+            })
+            .collect();
+        for place in places {
+            self.changed(place);
         }
     }
 
@@ -438,24 +487,30 @@ impl Moves<'_> {
     fn hold(&mut self, holder: DropTarget, owners: Owners) {
         let at = self.at;
         let Some(state) = &mut self.state else { return };
-        for owner in owners {
-            if owner != holder && !state.iter().any(|m| m.why == Why::Borrows && m.target == holder && m.owner == Some(owner)) {
-                state.push(Moved { why: Why::Borrows, maybe: false, target: holder, path: Path::new(), ty: TypeId::INVALID, at, owner: Some(owner) });
+        for (owner, of) in owners {
+            if owner != holder && !state.iter().any(|m| m.why == Why::Borrows && m.target == holder && m.owner == Some(owner) && m.of == of) {
+                state.push(Moved { why: Why::Borrows, maybe: false, target: holder, path: Path::new(), ty: TypeId::INVALID, at, owner: Some(owner), of });
             }
         }
     }
 
-    /// What reading the place rooted at `target` hands on: the views it holds, and itself where it owns what a view
-    /// of it would point into.
-    fn lends(&self, target: DropTarget, ty: TypeId, out: &mut Owners) {
-        let held = self.state.iter().flatten().filter(|m| m.why == Why::Borrows && m.target == target).filter_map(|m| m.owner);
-        for owner in held {
-            if !out.contains(&owner) {
-                out.push(owner);
+    /// The views `target` holds.
+    fn held(&self, target: DropTarget, out: &mut Owners) {
+        for m in self.state.iter().flatten().filter(|m| m.why == Why::Borrows && m.target == target) {
+            if let Some(owner) = m.owner
+                && !out.iter().any(|(o, of)| *o == owner && *of == m.of)
+            {
+                out.push((owner, m.of.clone()));
             }
         }
-        if ty != TypeId::INVALID && !self.is_copy(ty) && !out.contains(&target) {
-            out.push(target);
+    }
+
+    /// What reading the part `path` of `target` hands on: the views it holds, and the part itself where it owns what a
+    /// view of it would point into.
+    fn lends(&self, target: DropTarget, ty: TypeId, path: Path, out: &mut Owners) {
+        self.held(target, out);
+        if ty != TypeId::INVALID && !self.is_copy(ty) && !out.iter().any(|(o, of)| *o == target && *of == path) {
+            out.push((target, path));
         }
     }
 
@@ -470,15 +525,15 @@ impl Moves<'_> {
     fn source(&self, arg: Arg, out: &mut Owners) {
         match arg {
             Arg::Value(v) => match self.body.place_of(v) {
-                Some((base, _)) => {
+                Some((base, path)) => {
                     let target = target_of(base);
-                    self.lends(target, self.root_type(target, self.body.node(v).ty), out);
+                    self.lends(target, self.root_type(target, self.body.node(v).ty), path, out);
                 }
                 None => self.views(v, out),
             },
             Arg::Place(p) => match p.root {
-                Root::Local(l) => self.lends(DropTarget::Local(l), self.body.local(l).ty, out),
-                Root::Param(i) => self.lends(DropTarget::Param(i), p.ty, out),
+                Root::Local(l) => self.lends(DropTarget::Local(l), self.body.local(l).ty, self.body.path_of(p), out),
+                Root::Param(i) => self.lends(DropTarget::Param(i), p.ty, self.body.path_of(p), out),
                 Root::Global(_) | Root::Expr(_) => {}
             },
             _ => {}
@@ -517,13 +572,7 @@ impl Moves<'_> {
             Kind::Local(_) | Kind::Param(_) | Kind::Field { .. } | Kind::Element { .. } | Kind::Payload { .. } => {
                 if let Some((base, _)) = self.body.place_of(id) {
                     // (a part of a view is a view of the same, not of the holder)
-                    let target = target_of(base);
-                    let held = self.state.iter().flatten().filter(|m| m.why == Why::Borrows && m.target == target).filter_map(|m| m.owner);
-                    for owner in held {
-                        if !out.contains(&owner) {
-                            out.push(owner);
-                        }
-                    }
+                    self.held(target_of(base), out);
                 } else if let Kind::Field { base, .. } | Kind::Element { base, .. } | Kind::Payload { value: base, .. } = node.kind {
                     self.views(base, out);
                 }
@@ -538,6 +587,15 @@ impl Moves<'_> {
                     }
                 }
             }
+            // (nothing says what such a result views: any argument, and what the function value holds)
+            Kind::IndirectCall { callee, args } => {
+                self.views(*callee, out);
+                for &arg in self.body.args(*args) {
+                    self.source(arg, out);
+                }
+            }
+            // (the receiver, as a method's result is of its `self`)
+            Kind::DynCall { receiver, .. } => self.source(Arg::Value(*receiver), out),
             Kind::Struct(items) | Kind::Tuple(items) | Kind::Array(items) | Kind::Variant { payload: items, .. } => {
                 for &item in self.body.items(*items) {
                     self.views(item, out);
@@ -750,7 +808,7 @@ impl Moves<'_> {
                             if p.variants == 0 || index >= 64 || path.as_slice() != tested.as_slice() {
                                 continue;
                             }
-                            let vacant = Moved { why: Why::Vacant, maybe: false, target, path: path.clone(), ty: p.ty, at: self.at, owner: None };
+                            let vacant = Moved { why: Why::Vacant, maybe: false, target, path: path.clone(), ty: p.ty, at: self.at, owner: None, of: Path::new() };
                             if p.variants & (1 << index) == 0
                                 && let Some(holds) = &mut holds
                                 && !consumed(holds, target, tested)
@@ -815,7 +873,7 @@ impl Moves<'_> {
                     && let Some(state) = &mut self.state
                 {
                     let (ty, at) = (self.body.local(local).ty, self.body.node(id).at);
-                    state.push(Moved { why: Why::Vacant, maybe: false, target, path: Path::new(), ty, at, owner: None });
+                    state.push(Moved { why: Why::Vacant, maybe: false, target, path: Path::new(), ty, at, owner: None, of: Path::new() });
                 }
             }
             Kind::Assign { place, value } => {
@@ -829,6 +887,7 @@ impl Moves<'_> {
                 }
                 let owners = self.borrows(*value);
                 self.write(place);
+                self.changed(place);
                 match place.root {
                     Root::Local(l) => self.hold(DropTarget::Local(l), owners),
                     Root::Param(p) => self.hold(DropTarget::Param(p), owners),
@@ -973,7 +1032,7 @@ impl Moves<'_> {
                 let (ty, at) = (self.body.local(*local).ty, self.body.node(id).at);
                 if let Some(state) = &mut self.state {
                     state.retain(|m| m.target != target);
-                    state.push(Moved { why: Why::Unset, maybe: false, target, path: Path::new(), ty, at, owner: None });
+                    state.push(Moved { why: Why::Unset, maybe: false, target, path: Path::new(), ty, at, owner: None, of: Path::new() });
                 }
             }
             Kind::Drop { .. } | Kind::Lifting { .. } => {}
@@ -998,10 +1057,12 @@ impl Moves<'_> {
                         }
                     }
                 }
+                self.changes(id);
                 self.kept(id);
                 // (written by the call, once its arguments are read)
                 for operand in list {
                     if let Operand::Written(p) = operand {
+                        self.changed(p);
                         match p.root {
                             Root::Local(l) => self.overwrites(DropTarget::Local(l), &self.body.path_of(p), "is overwritten by `out` parameter"),
                             Root::Param(i) => self.overwrites(DropTarget::Param(i), &self.body.path_of(p), "is overwritten by `out` parameter"),

@@ -159,11 +159,11 @@ under `--check-memory`.
    from the syntax alone there. Function types keep no `out`/`inout`, so a value of one cannot be given an unset place;
    a closure's `out` parameters are not checked.
 4. **Loans.** Pass 2 replaces the view and closure-borrow tracking of `modes.rs`.
-   **In part:** the lowered pass records what each local holds a view of: from a call (by the header's `@borrows` rules),
-   a struct, tuple, variant, array, `if` or block value, another view, and a view pushed into a container. Moving an
-   owner makes its holders unreadable. Not built: mutation and reassignment of an owner (a borrow here names the owner,
-   not the field viewed, so it would refuse changes the IR's `E176` rightly allows), closure borrows and bindings of
-   patterns: those are still `modes.rs`, whose view tracking is not yet removed, and `E176`; a result of an indirect or `dyn` call borrows nothing.
+   **In part:** the lowered pass records what each local holds a view of, field by field: from a call (by the header's
+   `@borrows` rules), a call through a function value (any argument) or a `dyn` call (the receiver), a struct, tuple,
+   variant, array, `if` or block value, another view, and a view pushed into a container. Moving, assigning or passing
+   `inout` an overlapping part makes the holder unreadable. Not built: closure borrows and bindings of patterns are
+   still `modes.rs`, whose view tracking is not yet removed.
 5. **Drops.** Pass 3 replaces `drops.rs` and `temporaries.rs`. *Gate: no leak and no double free in the test programs, the
    examples and the standard library's tests.*
 

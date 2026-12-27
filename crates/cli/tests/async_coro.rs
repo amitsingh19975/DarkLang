@@ -195,7 +195,7 @@ main :: fn() {
 }
 
 #[test]
-fn e176_loan_conflict_diagnostic_does_not_leak_ir() {
+fn a_loan_conflict_is_reported_in_source_terms() {
     let dir = std::env::temp_dir().join(format!(
         "dark_e176_diag_{}_{}",
         std::process::id(),
@@ -247,16 +247,17 @@ main :: fn() -> i32 {
         .expect("spawn dark");
     let _ = std::fs::remove_dir_all(&dir);
 
-    assert!(!out.status.success(), "expected E176 failure");
+    assert!(!out.status.success(), "expected the borrow to be refused");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("E176"), "expected E176 in stderr:\n{stderr}");
+    // (the front end says it first: the IR's `E176` check of the same borrow is not reached)
+    assert!(stderr.contains("E324"), "expected E324 in stderr:\n{stderr}");
     assert!(
-        stderr.contains("cannot call `clear` on `self`") && stderr.contains("self.ready.asSlice()"),
-        "expected the call and the borrow named in Dark source terms in stderr:\n{stderr}"
+        stderr.contains("cannot use borrowed view `rest` after `self` was mutated") && stderr.contains("self.ready.clear()"),
+        "expected the view, the owner and the call named in Dark source terms in stderr:\n{stderr}"
     );
     assert!(
         !stderr.contains("{borrow}") && !stderr.contains("@__$") && !stderr.contains("%"),
-        "IR leaked into E176 diagnostic:\n{stderr}"
+        "IR leaked into the diagnostic:\n{stderr}"
     );
 }
 

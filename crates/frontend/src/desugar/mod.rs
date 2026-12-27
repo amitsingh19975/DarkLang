@@ -175,11 +175,12 @@ fn unlowered(s: &Session, body: &Body, h: &FnHeader, linear: &[linear::Linear]) 
 
 /// The receiver `e` consumes, when it is a `@drop` or `@drop(.explicit)` method.
 fn consumer_of(s: &Session, e: EntityId, h: &FnHeader) -> Option<(DropTarget, TypeId)> {
+    let first = h.params.first().filter(|p| p.mode == Mode::Move)?;
     let entity = s.entities.get(e);
     let tree = s.sources.tree(entity.file);
-    let drops = tree.attr(s.sources.lexed(entity.file), tree.child(entity.node, 0), s.common.drop).is_some();
-    let first = h.params.first().filter(|p| p.mode == Mode::Move)?;
-    drops.then_some((DropTarget::Param(0), first.ty))
+    // (a `#run` body has no attributes to have it)
+    let attributes = tree.nodes(entity.node).next()?;
+    tree.attr(s.sources.lexed(entity.file), attributes, s.common.drop).map(|_| (DropTarget::Param(0), first.ty))
 }
 
 fn collect(

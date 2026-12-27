@@ -37,13 +37,14 @@ impl Checker<'_> {
             let at = self.tree.span(read.moved).start_index();
             match read.why {
                 Why::Moved | Why::Vacant | Why::Borrows => {}
-                Why::Dangling => {
+                Why::Dangling | Why::Stale => {
                     // (the syntax check follows a view a method returns, and may have said it)
                     if !self.said_at(read.read) {
                         let owner = read.owner_name.map_or("its owner".to_owned(), |n| format!("`{}`", idents.get(n)));
-                        let p = Problem::BadArgMode(format!("cannot use borrowed view `{name}` after {owner} was moved"))
-                            .note(at, format!("{owner} was moved here while `{name}` still borrows it"))
-                            .help(format!("finish using `{name}` before {owner} is moved, or clone {owner} first"));
+                        let done = if read.why == Why::Stale { "mutated" } else { "moved" };
+                        let p = Problem::BadArgMode(format!("cannot use borrowed view `{name}` after {owner} was {done}"))
+                            .note(at, format!("{owner} was {done} here while `{name}` still borrows it"))
+                            .help(format!("finish using `{name}` before {owner} is {done}, or clone {owner} first"));
                         self.mode_error(read.read, p);
                     }
                     continue;
@@ -112,7 +113,7 @@ impl Checker<'_> {
                     self.report_skippable_loop(read.read, decl, ty, droppers, moved);
                 }
             }
-            Why::Moved | Why::Unset | Why::UnsetAtExit | Why::Vacant | Why::Borrows | Why::Dangling => {}
+            Why::Moved | Why::Unset | Why::UnsetAtExit | Why::Vacant | Why::Borrows | Why::Dangling | Why::Stale => {}
         }
     }
 

@@ -3267,3 +3267,33 @@ f :: fn(c: bool) -> Option(i64) {
     );
     assert_eq!(diags, "");
 }
+
+/// Changing what a view is of ends the view, field by field: another field of the same value may be changed under it.
+/// A view returned through a function value may be of any argument.
+#[test]
+fn a_view_is_not_read_after_what_it_is_of_changes() {
+    let body = |stmts: &str| {
+        check_only(&format!(
+            "Own :: struct {{ n: i64 }}\n\
+             extend Own {{\n    @drop\n    bye :: fn(move self) {{}}\n    change :: fn(inout self) {{}}\n}}\n\
+             take :: fn(s: move Own) {{}}\n\
+             look :: fn(v: []i64) {{}}\n\
+             @borrows(s, v)\n\
+             first :: fn(s: in Own, v: []i64) -> []i64 = v\n\
+             B :: struct {{ a: Own, b: Own }}\n\
+             main :: fn(other: []i64) {{\n    {stmts}\n}}\n"
+        ))
+    };
+    let own = "s := Own.{ n = 1 }\n    v := first(s, other)\n    ";
+    for change in ["s.change()", "s = Own.{ n = 2 }"] {
+        let diags = body(&format!("{own}{change}\n    look(v)"));
+        assert!(diags.contains("cannot use borrowed view `v`") && diags.contains("`s` was mutated"), "{change}: {diags}");
+    }
+    let through = body("s := Own.{ n = 1 }\n    f := first\n    v := f(s, other)\n    take(move s)\n    look(v)");
+    assert!(through.contains("`s` was moved"), "{through}");
+    let fields = "x := B.{ a = Own.{ n = 1 }, b = Own.{ n = 2 } }\n    v := first(x.a, other)\n    ";
+    let diags = body(&format!("{fields}x.a.change()\n    look(v)"));
+    assert!(diags.contains("`x` was mutated"), "{diags}");
+    assert_eq!(body(&format!("{fields}x.b.change()\n    look(v)")), "");
+    assert_eq!(body(&format!("{own}look(v)\n    s.change()")), "");
+}
