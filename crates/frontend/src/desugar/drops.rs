@@ -546,7 +546,8 @@ impl<'a> DropPass<'a> {
             return;
         }
 
-        for _ in 0..8 {
+        // a chain assigned against the order it is written takes a round for each link; the sets only grow, so this ends
+        loop {
             let mut changed = false;
             for &idx_u32 in &dep_nodes {
                 let i = idx_u32 as usize;

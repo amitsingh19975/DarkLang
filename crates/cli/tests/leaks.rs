@@ -390,3 +390,63 @@ fn dyn_indirect_and_overwrite_drops_have_no_leaks_or_double_frees() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// each turn hands the view one local along, against the order the assignments are written
+const HANDED_ALONG: &str = r#"
+use std.io.{ println }
+
+main :: fn() {
+    owner := String.fromStr("viewed through a long chain")
+    empty := ""
+    a := empty
+    b := empty
+    c := empty
+    d := empty
+    e := empty
+    f := empty
+    g := empty
+    h := empty
+    j := empty
+    k := empty
+    l := empty
+    m := empty
+    turn := 0
+    while turn < 16 {
+        a = b
+        b = c
+        c = d
+        d = e
+        e = f
+        f = g
+        g = h
+        h = j
+        j = k
+        k = l
+        l = m
+        m = owner.view()
+        turn += 1
+    }
+    println(a)
+}
+"#;
+
+#[test]
+fn an_owner_lives_while_a_long_chain_of_views_of_it_does() {
+    let dir = std::env::temp_dir().join(format!("dark-chain-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("chain.dk");
+    std::fs::write(&file, HANDED_ALONG).unwrap();
+    let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
+    for mode in ["--no-jit", "--jit-eager", "--release"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dark"))
+            .arg(&file)
+            .args(["--lib-dir", lib, "--run", "main", mode, "--check-memory", "--fail-on-leaks"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && said.starts_with("viewed through a long chain\n"), "{mode}: {} {said} {errors}", out.status);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
