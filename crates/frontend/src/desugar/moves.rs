@@ -10,6 +10,7 @@ use super::place::{Base, Operand, Path, Step, operands};
 use crate::ids::TypeId;
 use crate::session::Session;
 use crate::syntax::NodeId;
+use super::borrow::{self, Borrower};
 use crate::types::header::{Header, Mode, ResultRegionResolution};
 use crate::types::layout::LinearFieldKey;
 
@@ -100,6 +101,89 @@ struct View {
     owner: DropTarget,
     of: Path,
     moves_only: bool,
+}
+
+impl Borrower for Moves<'_> {
+    type Out = Owners;
+
+    fn body(&self) -> &Body {
+        self.body
+    }
+
+    /// A view's type says so. A function value's says nothing of what it captured, so one that is read by name may.
+    fn carries(&self, id: CoreId) -> bool {
+        let node = self.body.node(id);
+        node.ty != TypeId::INVALID
+            && (crate::types::header::is_view_type(self.s, node.ty)
+                || matches!(node.kind, Kind::Local(_) | Kind::Param(_) | Kind::Field { .. } | Kind::Element { .. } | Kind::Payload { .. })
+                    && matches!(self.s.types.get(node.ty), crate::types::ty::Type::Fn { .. }))
+    }
+
+    /// (a part of a view is a view of the same, not of the holder)
+    fn named(&self, id: CoreId, out: &mut Owners) -> bool {
+        let Some((base, _)) = self.body.place_of(id) else { return false };
+        self.held(target_of(base), out);
+        true
+    }
+
+    fn lent(&self, arg: Arg, out: &mut Owners) {
+        self.source(arg, out);
+    }
+
+    fn call(&self, id: CoreId, out: &mut Owners) {
+        if !self.carries(id) {
+            return;
+        }
+        match self.body.node(id).kind {
+            Kind::Call { f, args } => {
+                let Some(Header::Function(h)) = self.s.entities.header(f) else { return };
+                if let ResultRegionResolution::Params(from) = h.resolve_result_regions(self.s, None, Some(self.body.node(id).ty)) {
+                    for i in from {
+                        if let Some(&arg) = self.body.args(args).get(i as usize) {
+                            self.source(arg, out);
+                        }
+                    }
+                }
+            }
+            // (nothing says what such a result views: any argument, and what the function value holds)
+            Kind::IndirectCall { callee, args } => {
+                self.views(callee, out);
+                for &arg in self.body.args(args) {
+                    self.source(arg, out);
+                }
+            }
+            Kind::CallClosure { args, .. } => {
+                for &arg in self.body.args(args) {
+                    self.source(arg, out);
+                }
+            }
+            // (the receiver, as a method's result is of its `self`)
+            Kind::DynCall { receiver, .. } => self.source(Arg::Value(receiver), out),
+            _ => {}
+        }
+    }
+
+    fn closure(&self, closure: u32, captures: CoreRange, out: &mut Owners) {
+        let by_ref = self.body.closures.get(closure as usize).map(|c| &c.captures);
+        for (i, &arg) in self.body.args(captures).iter().enumerate() {
+            match arg {
+                Arg::Value(v) => self.views(v, out),
+                _ if by_ref.and_then(|c| c.get(i)).is_some_and(|c| c.by_ref) => self.captured(arg, out),
+                _ => {}
+            }
+        }
+    }
+
+    fn exits(&self, id: super::core::LoopId) -> SmallVec<[CoreId; 4]> {
+        self.body
+            .nodes
+            .iter()
+            .filter_map(|n| match n.kind {
+                Kind::Break { to, value: Some(v) } if to == id => Some(v),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 fn add(owners: &mut Owners, view: View) {
@@ -571,7 +655,11 @@ impl Moves<'_> {
                     let target = target_of(base);
                     self.lends(target, self.root_type(target, self.body.node(v).ty), path, out);
                 }
-                None => self.views(v, out),
+                // (an element of an array is a part of it, whichever it is)
+                None => match self.body.node(v).kind {
+                    Kind::ArrayElem { base, .. } | Kind::ArrayIndex { base, .. } => self.source(Arg::Value(base), out),
+                    _ => self.views(v, out),
+                },
             },
             Arg::Place(p) => match p.root {
                 Root::Local(l) => self.lends(DropTarget::Local(l), self.body.local(l).ty, self.body.path_of(p), out),
@@ -590,82 +678,7 @@ impl Moves<'_> {
     }
 
     fn views(&self, id: CoreId, out: &mut Owners) {
-        let node = self.body.node(id);
-        let is_view = |ty: TypeId| ty != TypeId::INVALID && crate::types::header::is_view_type(self.s, ty);
-        match &node.kind {
-            // (a block's or a branch's value is where the views come from, whatever the node's type says)
-            Kind::Block { value: Some(value), .. } => self.views(*value, out),
-            Kind::If { then, otherwise, .. } => {
-                self.views(*then, out);
-                if let Some(e) = otherwise {
-                    self.views(*e, out);
-                }
-            }
-            Kind::Scope { id, .. } => {
-                for n in &self.body.nodes {
-                    if let Kind::Break { to, value: Some(v) } = n.kind
-                        && to == *id
-                    {
-                        self.views(v, out);
-                    }
-                }
-            }
-            // (a function value's type says nothing of what it captured)
-            Kind::MakeClosure { closure, captures } => {
-                let by_ref = self.body.closures.get(*closure as usize).map(|c| &c.captures);
-                for (i, &arg) in self.body.args(*captures).iter().enumerate() {
-                    match arg {
-                        Arg::Value(v) => self.views(v, out),
-                        _ if by_ref.and_then(|c| c.get(i)).is_some_and(|c| c.by_ref) => self.captured(arg, out),
-                        _ => {}
-                    }
-                }
-            }
-            // (a function value copied or moved on still holds what was captured)
-            Kind::Local(_) | Kind::Param(_) | Kind::Field { .. } | Kind::Element { .. } | Kind::Payload { .. }
-                if !is_view(node.ty) && node.ty != TypeId::INVALID && matches!(self.s.types.get(node.ty), crate::types::ty::Type::Fn { .. }) =>
-            {
-                if let Some((base, _)) = self.body.place_of(id) {
-                    self.held(target_of(base), out);
-                }
-            }
-            _ if !is_view(node.ty) => {}
-            Kind::Local(_) | Kind::Param(_) | Kind::Field { .. } | Kind::Element { .. } | Kind::Payload { .. } => {
-                if let Some((base, _)) = self.body.place_of(id) {
-                    // (a part of a view is a view of the same, not of the holder)
-                    self.held(target_of(base), out);
-                } else if let Kind::Field { base, .. } | Kind::Element { base, .. } | Kind::Payload { value: base, .. } = node.kind {
-                    self.views(base, out);
-                }
-            }
-            Kind::Call { f, args } => {
-                let Some(Header::Function(h)) = self.s.entities.header(*f) else { return };
-                if let ResultRegionResolution::Params(from) = h.resolve_result_regions(self.s, None, Some(node.ty)) {
-                    for i in from {
-                        if let Some(&arg) = self.body.args(*args).get(i as usize) {
-                            self.source(arg, out);
-                        }
-                    }
-                }
-            }
-            // (nothing says what such a result views: any argument, and what the function value holds)
-            Kind::IndirectCall { callee, args } => {
-                self.views(*callee, out);
-                for &arg in self.body.args(*args) {
-                    self.source(arg, out);
-                }
-            }
-            // (the receiver, as a method's result is of its `self`)
-            Kind::DynCall { receiver, .. } => self.source(Arg::Value(*receiver), out),
-            Kind::Struct(items) | Kind::Tuple(items) | Kind::Array(items) | Kind::Variant { payload: items, .. } => {
-                for &item in self.body.items(*items) {
-                    self.views(item, out);
-                }
-            }
-            Kind::Union { value, .. } => self.views(*value, out),
-            Kind::SliceFromArray { array: Some(array), .. } => self.source(Arg::Value(*array), out),
-            _ => {}
-        }
+        borrow::sources(self, id, out);
     }
 
     /// A call that is given a container to change and views to go with it keeps them: `xs.push(s.view())`.

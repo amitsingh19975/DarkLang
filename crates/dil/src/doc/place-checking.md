@@ -171,8 +171,9 @@ under `--check-memory`.
    Done in pieces that each leave the lowered IR of the examples and test programs unchanged, names and order of
    functions aside:
    1. **Built:** the drop pass reads a node's operands from `desugar/place.rs`, as the move and temporaries passes do.
-   2. One borrow walk. `drops.rs` has its own (`build_deps`), more cautious than the loan pass's: any call's result may
-      view any argument, whatever `@borrows` says. The loan pass is to give both answers.
+   2. **Built:** one walk of what a value may view (`desugar/borrow.rs`), which the loan and drop passes answer in their
+      own way: to the drop pass any call's result may view any argument, whatever `@borrows` says. The drop pass still
+      spreads this between locals itself (`build_deps`), which goes with the graph.
    3. The flat graph of section 5, with the drop pass's liveness on it.
    4. A value nothing names gets its local when it is lowered, and `temporaries.rs` goes.
 

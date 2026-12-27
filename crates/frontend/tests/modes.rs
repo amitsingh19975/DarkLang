@@ -3338,3 +3338,32 @@ fn a_closure_and_a_pattern_name_borrow_what_they_read() {
         assert!(found.is_empty(), "{body}:\n{found}");
     }
 }
+
+#[test]
+fn a_view_read_out_of_an_array_or_held_by_a_handle_borrows() {
+    let run = |body: &str| {
+        check_only(&format!(
+            "Own :: struct {{ n: [2]i64 }}\n\
+             extend Own {{\n    @drop\n    bye :: fn(move self) {{}}\n}}\n\
+             eat :: fn(s: move Own) {{}}\n\
+             look :: fn(v: []i64) {{}}\n\
+             Named :: trait {{ name :: fn(in self) -> i64 }}\n\
+             extend Own : Named {{ name :: fn(in self) -> i64 = self.n[0] }}\n\
+             @borrows(s, v)\n\
+             part :: fn(s: in Own, v: []i64) -> []i64 = v\n\
+             main :: fn(other: []i64) {{\n    s := Own.{{ n = [1, 2] }}\n{body}\n}}\n"
+        ))
+    };
+    for body in [
+        "a: [1][]i64 = [part(s, other)]\nv := a[0]\neat(move s)\nlook(v)",
+        "a: [1][]i64 = [part(s, other)]\neat(move s)\nlook(a[0])",
+        "d := s.asDyn(Named)\neat(move s)\n_ = d.name()",
+    ] {
+        let found = run(body);
+        assert!(found.contains("E324") && found.contains("after `s` was moved"), "{body}:\n{found}");
+    }
+    for body in ["a: [1][]i64 = [part(s, other)]\nlook(a[0])\neat(move s)", "d := s.asDyn(Named)\n_ = d.name()\neat(move s)"] {
+        let found = run(body);
+        assert!(found.is_empty(), "{body}:\n{found}");
+    }
+}

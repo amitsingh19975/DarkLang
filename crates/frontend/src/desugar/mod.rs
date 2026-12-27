@@ -9,6 +9,7 @@
 //! with their value. Each loop says whether control leaves it other than by its condition (`exits`): only a loop that
 //! doesn't can be a structured one. `defer`'s statements are written at each exit of their block.
 
+mod borrow;
 mod chain;
 mod control;
 pub mod core;

@@ -22,6 +22,8 @@
 use dark_lang_adt::map::FastMap;
 use smallvec::SmallVec;
 
+use super::borrow::{self, Borrower};
+use super::core::OutlinedLoop;
 use super::place::{Operand, operands};
 use super::core::{Arg, AssertLabel, Body, CoreId, CoreRange, DropTarget, DynSource, Kind, LocalId, LoopId, Node, OutlinedCol, OutlinedRoot, Place, Root, ClosureBody};
 use crate::ids::TypeId;
@@ -302,6 +304,84 @@ struct DropPass<'a> {
     exits: FastMap<LoopId, (TargetSet, TargetSet)>,
 }
 
+impl Borrower for DropPass<'_> {
+    type Out = TargetSet;
+
+    fn body(&self) -> &Body {
+        self.body
+    }
+
+    fn carries(&self, id: CoreId) -> bool {
+        self.is_borrow_carrying_ty(self.body.node(id).ty)
+    }
+
+    fn named(&self, id: CoreId, out: &mut TargetSet) -> bool {
+        match self.body.node(id).kind {
+            Kind::Local(l) => self.add_local_uses(l, out),
+            Kind::Param(p) => self.add_param_uses(p, out),
+            _ => return false,
+        }
+        true
+    }
+
+    fn lent(&self, arg: Arg, out: &mut TargetSet) {
+        match arg {
+            Arg::Value(v) => self.collect_any_target_refs(v, out),
+            Arg::Place(p) => self.place_target_refs(p, out),
+            _ => {}
+        }
+    }
+
+    fn call(&self, id: CoreId, out: &mut TargetSet) {
+        match self.body.node(id).kind {
+            Kind::CallClosure { args, .. } => {
+                for &arg in self.body.args(args) {
+                    self.lent(arg, out);
+                }
+            }
+            Kind::Call { args, .. } | Kind::IndirectCall { args, .. } if self.carries(id) => self.call_arg_sources(args, out),
+            Kind::DynCall { receiver, args, .. } if self.carries(id) => {
+                self.expr_borrow_sources(receiver, out);
+                self.call_arg_sources(args, out);
+            }
+            _ => {}
+        }
+    }
+
+    fn closure(&self, _closure: u32, captures: CoreRange, out: &mut TargetSet) {
+        for &arg in self.body.args(captures) {
+            self.lent(arg, out);
+        }
+    }
+
+    fn exits(&self, id: LoopId) -> SmallVec<[CoreId; 4]> {
+        self.breaks.iter().filter(|(to, _)| *to == id).map(|&(_, v)| v).collect()
+    }
+
+    fn address(&self, value: CoreId, out: &mut TargetSet) {
+        self.collect_any_target_refs(value, out);
+    }
+
+    fn outlined(&self, outlined: &OutlinedLoop, out: &mut TargetSet) {
+        for col in &outlined.cols {
+            match col {
+                OutlinedCol::Invariant(arg) => self.lent(*arg, out),
+                OutlinedCol::FieldOffset { root: OutlinedRoot::Local(l), .. } => {
+                    if let Some(ti) = self.target_idx(DropTarget::Local(*l)) {
+                        out.insert(ti);
+                    }
+                }
+                OutlinedCol::FieldOffset { root: OutlinedRoot::Param(p), .. } => {
+                    if let Some(ti) = self.target_idx(DropTarget::Param(*p)) {
+                        out.insert(ti);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 impl<'a> DropPass<'a> {
     #[inline]
     fn unit(&self) -> TypeId {
@@ -403,193 +483,21 @@ impl<'a> DropPass<'a> {
 
     /// Collects owned targets whose borrow/pointer/view/closure can flow out of expression `id`.
     fn expr_borrow_sources(&self, id: CoreId, out: &mut TargetSet) {
-        let node = self.body.node(id);
-        let ty = node.ty;
-        match &node.kind {
-            Kind::Local(l) => {
-                if self.is_borrow_carrying_ty(ty) {
-                    self.add_local_uses(*l, out);
-                }
-            }
-            Kind::Param(p) => {
-                if self.is_borrow_carrying_ty(ty) {
-                    self.add_param_uses(*p, out);
-                }
-            }
-            Kind::Global(_) => {}
-            Kind::AddrOf(inner) => {
-                self.collect_any_target_refs(*inner, out);
-            }
-            Kind::SliceFromArray { array: Some(a), .. } => {
-                self.collect_any_target_refs(*a, out);
-            }
-            Kind::VariadicSliceConcat { parts, .. } => {
-                let items: SmallVec<[CoreId; 8]> = self.body.items(*parts).iter().copied().collect();
-                for p in items {
-                    self.collect_any_target_refs(p, out);
-                }
-            }
-            Kind::MakeClosure { captures, .. } | Kind::CallClosure { args: captures, .. } => {
-                for a in self.body.args(*captures) {
-                    match a {
-                        Arg::Value(v) => self.collect_any_target_refs(*v, out),
-                        Arg::Place(p) => self.place_target_refs(*p, out),
-                        _ => {}
+        borrow::sources(self, id, out);
+    }
+
+    /// The arguments of a call, any of which its result may view: what keeps a value alive errs on the side of keeping.
+    fn call_arg_sources(&self, args: CoreRange, out: &mut TargetSet) {
+        for a in self.body.args(args) {
+            match a {
+                Arg::Place(p) => self.place_target_refs(*p, out),
+                Arg::Value(v) => {
+                    if self.is_borrow_carrying_ty(self.body.node(*v).ty) {
+                        self.expr_borrow_sources(*v, out);
                     }
                 }
+                _ => {}
             }
-            Kind::OutlinedLoop(ol) => {
-                for col in &ol.cols {
-                    match col {
-                        OutlinedCol::Invariant(Arg::Value(v)) => self.collect_any_target_refs(*v, out),
-                        OutlinedCol::Invariant(Arg::Place(p)) => self.place_target_refs(*p, out),
-                        OutlinedCol::FieldOffset { root: OutlinedRoot::Local(l), .. } => {
-                            if let Some(ti) = self.target_idx(DropTarget::Local(*l)) {
-                                out.insert(ti);
-                            }
-                        }
-                        OutlinedCol::FieldOffset { root: OutlinedRoot::Param(p), .. } => {
-                            if let Some(ti) = self.target_idx(DropTarget::Param(*p)) {
-                                out.insert(ti);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Kind::MakeDyn { source, owned: false, .. } => match source {
-                DynSource::Place(p) => self.place_target_refs(*p, out),
-                DynSource::Value(v) => self.collect_any_target_refs(*v, out),
-            },
-            Kind::MakeDyn { source, owned: true, .. } => match source {
-                DynSource::Place(p) => self.place_target_refs(*p, out),
-                DynSource::Value(v) => self.expr_borrow_sources(*v, out),
-            },
-            Kind::Call { args, .. } | Kind::IndirectCall { args, .. } => {
-                if self.is_borrow_carrying_ty(ty) {
-                    for a in self.body.args(*args) {
-                        match a {
-                            Arg::Place(p) => self.place_target_refs(*p, out),
-                            Arg::Value(v) => {
-                                if self.is_borrow_carrying_ty(self.body.node(*v).ty) {
-                                    self.expr_borrow_sources(*v, out);
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            }
-            Kind::DynCall { receiver, args, .. } => {
-                if self.is_borrow_carrying_ty(ty) {
-                    self.expr_borrow_sources(*receiver, out);
-                    for a in self.body.args(*args) {
-                        match a {
-                            Arg::Place(p) => self.place_target_refs(*p, out),
-                            Arg::Value(v) => {
-                                if self.is_borrow_carrying_ty(self.body.node(*v).ty) {
-                                    self.expr_borrow_sources(*v, out);
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            }
-            Kind::Struct(items)
-            | Kind::Tuple(items)
-            | Kind::Array(items)
-            | Kind::Variant { payload: items, .. } => {
-                for &it in self.body.items(*items) {
-                    self.expr_borrow_sources(it, out);
-                }
-            }
-            Kind::Union { value, .. }
-            | Kind::Field { base: value, .. }
-            | Kind::Element { base: value, .. }
-            | Kind::ArrayElem { base: value, .. }
-            | Kind::Payload { value, .. }
-            | Kind::Deref(value)
-            | Kind::DynField { receiver: value, .. } => {
-                if self.is_borrow_carrying_ty(ty) {
-                    self.expr_borrow_sources(*value, out);
-                }
-            }
-            Kind::ArrayIndex { base, .. } | Kind::KeyPathGet { base, .. } => {
-                if self.is_borrow_carrying_ty(ty) {
-                    self.expr_borrow_sources(*base, out);
-                }
-            }
-            Kind::Block { value: Some(v), .. } => self.expr_borrow_sources(*v, out),
-            Kind::If { then, otherwise, .. } => {
-                if self.is_borrow_carrying_ty(ty) {
-                    self.expr_borrow_sources(*then, out);
-                    if let Some(els) = otherwise {
-                        self.expr_borrow_sources(*els, out);
-                    }
-                }
-            }
-            Kind::Scope { id, body } => {
-                if self.is_borrow_carrying_ty(ty) {
-                    self.expr_borrow_sources(*body, out);
-                    for &(_, v) in self.breaks.iter().filter(|(to, _)| to == id) {
-                        self.expr_borrow_sources(v, out);
-                    }
-                }
-            }
-            Kind::Unit
-            | Kind::Int(_)
-            | Kind::BigInt(_)
-            | Kind::Real(_)
-            | Kind::Bool(_)
-            | Kind::Const(_)
-            | Kind::Fold { .. }
-            | Kind::TraitHolds { .. }
-            | Kind::TypeCmp { .. }
-            | Kind::CtBuiltin { .. }
-            | Kind::CtQuote(_)
-            | Kind::CtTokens(_)
-            | Kind::CtInterp(_)
-            | Kind::Bytes(_)
-            | Kind::SliceFromArray { array: None, .. }
-            | Kind::Is { .. }
-            | Kind::Compare { .. }
-            | Kind::GenOp { .. }
-            | Kind::Not(_)
-            | Kind::KeyPathOffset(_)
-            | Kind::KeyPathInfo(_)
-            | Kind::KeyPathSet { .. }
-            | Kind::WitnessVTable { .. }
-            | Kind::WitnessMethod { .. }
-            | Kind::WitnessFieldOffset { .. }
-            | Kind::WitnessLayout { .. }
-            | Kind::VTableMeta { .. }
-            | Kind::DynUpcast { .. }
-            | Kind::MemberDropThunk { .. }
-            | Kind::DropFn { .. }
-            | Kind::Ir { .. }
-            | Kind::Block { value: None, .. }
-            | Kind::Let { .. }
-            | Kind::Assign { .. }
-            | Kind::While { .. }
-            | Kind::Counted { .. }
-            | Kind::Parallel(_)
-            | Kind::Break { .. }
-            | Kind::Continue(_)
-            | Kind::Assert { .. }
-            | Kind::Panic { .. }
-            | Kind::Lifting { .. }
-            | Kind::IntAssume(_)
-            | Kind::IntBase(_)
-            | Kind::IntHolds { .. }
-            | Kind::TypeInfoField { .. }
-            | Kind::TypeInfo { .. }
-            | Kind::Drop { .. }
-            | Kind::IfAlive { .. }
-            | Kind::MarkMoved(_) | Kind::Undefined(_)
-            | Kind::Return(_)
-            | Kind::Yield(_)
-            | Kind::Unreachable => {}
         }
     }
 
