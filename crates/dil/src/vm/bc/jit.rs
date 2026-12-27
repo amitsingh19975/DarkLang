@@ -8,19 +8,38 @@
 use std::sync::Arc;
 
 use dark_lang_jit_asm::{
-    Cond, EdgeMoves, ExecMem, FCond, HostBackend, MacroAsm, ShiftDiv, as_entry, safe_stack_depth,
+    Cond, EdgeMoves, ExecMem, FCond, GiveUp, HostBackend, MacroAsm, ShiftDiv, as_entry, safe_stack_depth,
 };
 
 use super::{
     Bc, Callable, ExtraOp, NONE16, Op, Ty, Value, Vm,
     code::{Bin, Dv, FBin, FPred, Mem, Pred, Sh},
-    heap,
+    Frame, Stopped, heap,
 };
 use crate::vm::RuntimeFn;
 use crate::parser::ir::types::FloatKind;
 
 extern "C" fn jit_bump_alloc(bytes: usize) -> usize {
     crate::vm::bump_alloc(bytes)
+}
+
+thread_local! {
+    /// The compiled frames that have given up, the innermost first: the function, the op it stopped at, its registers.
+    static GIVEN_UP: std::cell::RefCell<Vec<(*const Bc, usize, *mut i64)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// What a host call of a compiled frame that gave up failed with: the call is not made again.
+    static HOST_FAILED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Called by compiled code as each frame gives up (see [`GiveUp`]).
+extern "C" fn jit_gave_up(bc: usize, op: usize, regs: *mut i64) {
+    GIVEN_UP.with(|g| g.borrow_mut().push((bc as *const Bc, op, regs)));
+}
+
+/// Notes why a host call failed, and makes its caller give up.
+fn host_failed(error: String, bail: *mut u8) {
+    HOST_FAILED.with(|h| *h.borrow_mut() = Some(error));
+    // SAFETY: `bail` is the flag of the running compiled code
+    unsafe { *bail = 1 };
 }
 
 thread_local! {
@@ -104,12 +123,12 @@ extern "C" fn jit_call_boxed_host(
                 if call.ret_lo != NONE16
                     && !bc.write(call.ret_lo as usize, v, r, &mut empty_bregs_mut)
                 {
-                    *bail = 1;
+                    host_failed("a result of another kind than its type".into(), bail);
                 }
                 0
             }
-            Err(_) => {
-                *bail = 1;
+            Err(e) => {
+                host_failed(e, bail);
                 0
             }
         }
@@ -267,107 +286,37 @@ fn edge_moves<'a>(bc: &'a Bc, edge_idx: u32) -> Option<EdgeMoves<'a>> {
 }
 
 /// Compiles `bc` into native machine code using any [`MacroAsm`] backend `B`.
-/// What an instruction, or a whole function, does that matters when compiled code is run again: it calls the host or the
-/// heap, it stores to memory, it can fail a check, it goes a call deeper into itself.
-const CALLS_OUT: u8 = 1;
-const STORES: u8 = 2;
-const FAILS: u8 = 4;
-const DEEPENS: u8 = 8;
-
-/// Whether `bc`'s compiled code may be run again from the start, which is what happens when it gives up. The interpreter
-/// runs it again and says why, or goes on. Where a check failed it fails again, so only what is seen outside the program
-/// (a host or heap call) must not have happened yet; where the recursion went deeper than the machine's stack takes, the
-/// second run goes on, so nothing may have been written at all. Notes on `bc` what it does, for its callers.
-///
-/// Not covered: memory written before a failing check is written again before the same failure. (A host function that
-/// itself fails is called a second time, by the interpreter, which reports it.)
-fn safe_to_rerun(bc: &Bc) -> bool {
-    use std::sync::atomic::Ordering::Relaxed;
-    let own = |pc: usize| -> u8 {
-        match bc.ops[pc] {
-            Op::Store8 { .. } | Op::Store64 { .. } | Op::StoreIdx1 { .. } | Op::StoreIdx8 { .. } | Op::StoreAgg2 { .. } => STORES,
-            Op::Extra(e) => match bc.extra[e as usize] {
-                ExtraOp::Store { .. } | ExtraOp::StoreAgg { .. } | ExtraOp::SimdStore { .. } | ExtraOp::MemOp { .. } => STORES,
-                ExtraOp::Runtime { which, .. } if matches!(which, RuntimeFn::Memcpy) => STORES,
-                ExtraOp::Runtime { .. } => CALLS_OUT,
+/// Whether `bc`'s compiled code never gives up: it calls nothing and checks nothing. (Only a call of such a function may
+/// be a tail call, which leaves no frame of the caller to go on in.)
+fn never_gives_up(bc: &Bc) -> bool {
+    bc.calls.is_empty()
+        && !bc.extra.iter().any(|e| {
+            matches!(
+                e,
                 ExtraOp::Assert { .. }
-                | ExtraOp::Panic { .. }
-                | ExtraOp::DivDyn { .. }
-                | ExtraOp::ShiftDyn { .. }
-                | ExtraOp::FToI { .. }
-                | ExtraOp::Alloca { .. }
-                | ExtraOp::SimdExtractDyn { .. }
-                | ExtraOp::SimdInsertDyn { .. } => FAILS,
-                _ => 0,
-            },
-            Op::Call(call) => {
-                let site = &bc.sites[bc.calls[call as usize].site as usize];
-                match &*site.callable {
-                    Callable::Ir { op, .. } if *op == bc.func => DEEPENS,
-                    Callable::Ir { .. } => site.bc.get().and_then(std::sync::Weak::upgrade).map_or(CALLS_OUT | FAILS, |callee| callee.jit_effects.load(Relaxed)),
-                    _ => CALLS_OUT,
-                }
-            }
-            _ => 0,
-        }
-    };
-    let all = (0..bc.ops.len()).fold(0, |all, pc| all | own(pc));
-    bc.jit_effects.store(all, Relaxed);
-    let unsafe_after = |done: u8, next: u8| (next & FAILS != 0 && done & CALLS_OUT != 0) || (next & DEEPENS != 0 && done != 0);
-    if !unsafe_after(all, all) {
-        return true;
-    }
-    // what may have been done on the way to each instruction, followed over the jumps
-    let mut before: Vec<Option<u8>> = vec![None; bc.ops.len()];
-    let mut open: Vec<(usize, u8)> = vec![(0, 0)];
-    while let Some((pc, done)) = open.pop() {
-        if pc >= bc.ops.len() || before[pc].is_some_and(|b| b | done == b) {
-            continue;
-        }
-        let done = done | before[pc].unwrap_or(0);
-        before[pc] = Some(done);
-        let mut does = own(pc);
-        // (a call of itself has done what the function does before it goes deeper still)
-        if does & DEEPENS != 0 {
-            does |= all;
-        }
-        if unsafe_after(done, does) {
-            return false;
-        }
-        let after = done | (does & (CALLS_OUT | STORES));
-        let edge = |e: u32| bc.edges[e as usize].pc as usize;
-        match bc.ops[pc] {
-            Op::Ret { .. } => {}
-            Op::JmpFast { pc, .. } | Op::Jmp1 { pc, .. } | Op::Jmp2 { pc, .. } => open.push((pc as usize, after)),
-            Op::Jmp(e) => open.push((edge(e), after)),
-            Op::JmpIf { then, otherwise, .. }
-            | Op::Cmp64JmpIf { then, otherwise, .. }
-            | Op::CmpEqJmpIf { then, otherwise, .. }
-            | Op::CmpSltJmpIf { then, otherwise, .. }
-            | Op::CmpSleJmpIf { then, otherwise, .. }
-            | Op::CmpSgeJmpIf { then, otherwise, .. } => open.extend([(edge(then), after), (edge(otherwise), after)]),
-            Op::Cmp64JmpIfFast { then_pc, else_pc, .. }
-            | Op::CmpEqJmpIfFast { then_pc, else_pc, .. }
-            | Op::CmpNeJmpIfFast { then_pc, else_pc, .. }
-            | Op::CmpSltJmpIfFast { then_pc, else_pc, .. }
-            | Op::CmpSleJmpIfFast { then_pc, else_pc, .. }
-            | Op::CmpSgtJmpIfFast { then_pc, else_pc, .. }
-            | Op::CmpSgeJmpIfFast { then_pc, else_pc, .. } => open.extend([(then_pc as usize, after), (else_pc as usize, after)]),
-            _ => open.push((pc + 1, after)),
-        }
-    }
-    true
+                    | ExtraOp::Panic { .. }
+                    | ExtraOp::DivDyn { .. }
+                    | ExtraOp::ShiftDyn { .. }
+                    | ExtraOp::FToI { .. }
+                    | ExtraOp::Alloca { .. }
+                    | ExtraOp::SimdExtractDyn { .. }
+                    | ExtraOp::SimdInsertDyn { .. }
+            )
+        })
 }
+
+/// The slots above its own that compiled code works in.
+const SCRATCH: usize = 4;
 
 pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
     thread_local! {
-        static COMPILING: std::cell::RefCell<Vec<crate::parser::ir::ids::OpId>> =
-            const { std::cell::RefCell::new(Vec::new()) };
+        static COMPILING: std::cell::RefCell<Vec<*const Bc>> = const { std::cell::RefCell::new(Vec::new()) };
     }
-    if COMPILING.with(|c| c.borrow().contains(&bc.func)) {
+    let this = std::ptr::from_ref(bc);
+    if COMPILING.with(|c| c.borrow().contains(&this)) {
         return None;
     }
-    COMPILING.with(|c| c.borrow_mut().push(bc.func));
+    COMPILING.with(|c| c.borrow_mut().push(this));
     struct Guard;
     impl Drop for Guard {
         fn drop(&mut self) {
@@ -401,7 +350,8 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
     let scratch0 = u16::try_from(bc.slots).ok()?;
     let scratch1 = u16::try_from(bc.slots + 1).ok()?;
     let scratch2 = u16::try_from(bc.slots + 2).ok()?;
-    let frame_slots = bc.slots + 3;
+    let scratch3 = u16::try_from(bc.slots + 3).ok()?;
+    let frame_slots = bc.slots + SCRATCH;
     let mut b = B::new(bc.ops.len(), is_leaf);
     let float_slots: Vec<u16> = bc
         .ty
@@ -410,6 +360,7 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
         .filter_map(|(i, ty)| (*ty == Ty::Float).then_some(i as u16))
         .collect();
     b.set_float_slots(&float_slots, bc.slots);
+    b.set_give_up(GiveUp { hook: jit_gave_up, context: bc as *const Bc as usize, slots: bc.slots });
     b.emit_prologue(&param_slots);
 
     for (idx, op) in bc.ops.iter().enumerate() {
@@ -549,9 +500,10 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                         let args: Vec<u16> = raw_args.iter().map(|&(lo, _)| lo).collect();
                         b.call_c(fast.addr(), &args, true, ret_slot)?;
                     }
-                    Callable::Ir { op: callee_op, .. } => {
+                    Callable::Ir { unit, op: callee_op, .. } => {
                         let args = expand_call_args(bc, raw_args)?;
-                        if *callee_op == bc.func {
+                        // (an op is one of its module: the same number in another one is another function)
+                        if *callee_op == bc.func && Arc::ptr_eq(unit, &bc.unit) {
                             if args.len() != param_slots.len() {
                                 return None;
                             }
@@ -583,7 +535,7 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                                     cb
                                 }
                             };
-                            if COMPILING.with(|c| c.borrow().contains(&callee_bc.func)) {
+                            if COMPILING.with(|c| c.borrow().contains(&Arc::as_ptr(&callee_bc))) {
                                 return None;
                             }
                             let callee_code = callee_bc
@@ -594,7 +546,7 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                             if args.len() != callee_params.len() {
                                 return None;
                             }
-                            let callee_frame = callee_bc.slots + 3;
+                            let callee_frame = callee_bc.slots + SCRATCH;
                             if callee_bc.jit_uses_heap.load(std::sync::atomic::Ordering::Relaxed) {
                                 bc.jit_uses_heap.store(true, std::sync::atomic::Ordering::Relaxed);
                             }
@@ -622,6 +574,7 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                                 }
                                 let is_tail = !bc.uses_stack
                                     && !callee_bc.uses_stack
+                                    && never_gives_up(&callee_bc)
                                     && multi_ret_leaves(bc).is_none()
                                     && matches!(
                                         bc.ops.get(idx + 1),
@@ -1139,21 +1092,22 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
                         // a remainder by -1 is that by 1, which a CPU does not trap on
                         b.const_i64(scratch2, -1);
                         b.cmp64(Cond::Eq, scratch2, src_b, scratch2);
-                        b.const_i64(d, 1);
-                        b.select64(scratch1, scratch2, d, src_b);
+                        b.add64(scratch2, scratch2, scratch2);
+                        b.add64(scratch1, src_b, scratch2);
                         scratch1
                     } else {
                         src_b
                     };
+                    // (nothing writes `d` before the division: where this gives up, the op is done again)
                     if matches!(op, Dv::SDiv) {
                         // Bail if a == MIN && b == -1 (the interpreter says it overflows, and a CPU may trap)
                         let min_val = -1i64 << (bits - 1);
                         b.const_i64(scratch2, min_val);
                         b.cmp64(Cond::Ne, scratch2, src_a, scratch2);
                         // Also check b != -1; ok = (a != MIN) | (b != -1)
-                        b.const_i64(d, -1);
-                        b.cmp64(Cond::Ne, d, src_b, d);
-                        b.or64(scratch2, scratch2, d);
+                        b.const_i64(scratch3, -1);
+                        b.cmp64(Cond::Ne, scratch3, src_b, scratch3);
+                        b.or64(scratch2, scratch2, scratch3);
                         b.bail_if_zero(scratch2);
                     }
                     b.div64(map_dv(op), d, src_a, src_b);
@@ -1256,15 +1210,12 @@ pub(super) fn compile_with<B: MacroAsm>(vm: &Vm, bc: &Bc) -> Option<ExecMem> {
         }
     }
 
-    if !safe_to_rerun(bc) {
-        return None;
-    }
     b.finish_exec()
 }
 
 impl Vm {
     /// Tries to run `top` via the baseline template JIT for the host ISA; returns `None` if
-    /// `top` does not qualify or bailed out (caller falls back to `direct_threaded`).
+    /// `top` does not qualify (caller falls back to `direct_threaded`).
     pub(super) fn try_exec_bc_jit(&self, top: &Arc<Bc>, args: &[Value]) -> Option<Result<Value, String>> {
         if self.inner.hook.read().expect("not poisoned").is_some()
             || self.inner.profiling.load(std::sync::atomic::Ordering::Relaxed)
@@ -1295,16 +1246,17 @@ impl Vm {
 
         let has_calls = !top.calls.is_empty();
         let ret_leaves = multi_ret_leaves(top).unwrap_or(0);
-        let needed = (top.slots + 3).max(ret_leaves); // +3 for `scratch0`/`scratch1`/`scratch2`
+        let needed = (top.slots + SCRATCH).max(ret_leaves);
         let depth = if has_calls {
             max.saturating_sub(1).min(safe_stack_depth(HostBackend::FRAME_BYTES))
         } else {
             0
         };
         let mut bail: u8 = 0;
+        let given_up = GIVEN_UP.with(|g| g.borrow().len());
         let entry = unsafe { as_entry(code) };
 
-        let result_val = if !has_calls && needed <= 128 {
+        let result = if !has_calls && needed <= 128 {
             let mut stack_regs = [0i64; 128];
             let mut bregs: Vec<Value> = Vec::new();
             for (p, v) in top.params.iter().zip(args) {
@@ -1313,16 +1265,15 @@ impl Vm {
             let limit = unsafe { stack_regs.as_ptr().add(stack_regs.len()) };
             let raw = entry(stack_regs.as_mut_ptr(), limit, 0, &mut bail as *mut u8);
             if bail != 0 {
-                return None;
-            }
-            match top.ret {
-                Some(Ty::Float) => Value::Float(f64::from_bits(raw as u64)),
-                Some(Ty::Int) | None => Value::Int(raw),
-                Some(Ty::Agg(n)) => {
-                    top.aggs[n as usize].unflatten(&mut stack_regs[..ret_leaves].iter().copied())
-                }
-                Some(Ty::Simd(k)) => super::simd_from_words(k, &stack_regs[..k.words()]),
-                _ => return None,
+                Err(stopped(given_up, stack_regs.as_mut_ptr()))
+            } else {
+                Ok(match top.ret {
+                    Some(Ty::Float) => Value::Float(f64::from_bits(raw as u64)),
+                    Some(Ty::Int) | None => Value::Int(raw),
+                    Some(Ty::Agg(n)) => top.aggs[n as usize].unflatten(&mut stack_regs[..ret_leaves].iter().copied()),
+                    Some(Ty::Simd(k)) => super::simd_from_words(k, &stack_regs[..k.words()]),
+                    _ => unreachable!("compiled code returns numbers"),
+                })
             }
         } else {
             let cap = if has_calls {
@@ -1333,7 +1284,7 @@ impl Vm {
             thread_local! {
                 static JIT_REGS: std::cell::RefCell<Vec<i64>> = const { std::cell::RefCell::new(Vec::new()) };
             }
-            let mut run_with = |regs: &mut Vec<i64>| -> Option<Value> {
+            let mut run_with = |regs: &mut Vec<i64>| -> Result<Value, Stopped> {
                 if regs.len() < cap {
                     regs.resize(cap, 0);
                 }
@@ -1344,27 +1295,76 @@ impl Vm {
                 let limit = unsafe { regs.as_ptr().add(regs.len()) };
                 let raw = entry(regs.as_mut_ptr(), limit, depth, &mut bail as *mut u8);
                 if bail != 0 {
-                    return None;
+                    return Err(stopped(given_up, regs.as_mut_ptr()));
                 }
-                Some(match top.ret {
+                Ok(match top.ret {
                     Some(Ty::Float) => Value::Float(f64::from_bits(raw as u64)),
                     Some(Ty::Int) | None => Value::Int(raw),
                     Some(Ty::Agg(n)) => {
                         top.aggs[n as usize].unflatten(&mut regs[..ret_leaves].iter().copied())
                     }
                     Some(Ty::Simd(k)) => super::simd_from_words(k, &regs[..k.words()]),
-                    _ => return None,
+                    _ => unreachable!("compiled code returns numbers"),
                 })
             };
-            let val = JIT_REGS.with(|cell| match cell.try_borrow_mut() {
+            JIT_REGS.with(|cell| match cell.try_borrow_mut() {
                 Ok(mut regs) => run_with(&mut regs),
                 Err(_) => {
                     let mut regs = vec![0i64; cap];
                     run_with(&mut regs)
                 }
-            });
-            val?
+            })
         };
-        Some(Ok(result_val))
+        // (the stack of the compiled frames is held until the interpreter is done with them)
+        Some(match result {
+            Ok(value) => Ok(value),
+            Err(stopped) => self.exec_bc_from(top, &[], Some(stopped)),
+        })
     }
+}
+
+/// The frames that gave up since there were `from` of them, as the interpreter goes on in them. `buffer` is where the
+/// registers of the outermost compiled function start.
+fn stopped(from: usize, buffer: *mut i64) -> Stopped {
+    let given_up = GIVEN_UP.with(|g| g.borrow_mut().split_off(from));
+    let mut error = HOST_FAILED.with(|h| h.borrow_mut().take());
+    let mut frames: Vec<Frame> = Vec::with_capacity(given_up.len());
+    let mut size = 0;
+    let (mut ret_lo, mut ret_hi) = (NONE16, NONE16);
+    for (depth, &(at, op, regs)) in given_up.iter().enumerate().rev() {
+        // SAFETY: a frame's `Bc` is alive, and its registers are in `buffer`
+        let (bc, base) = unsafe { (&*at, regs.offset_from(buffer) as usize) };
+        size = size.max(base + bc.slots);
+        let call = match bc.ops[op] {
+            Op::Call(call) => Some(bc.calls[call as usize]),
+            _ => None,
+        };
+        // a caller goes on after its call; the innermost frame does its op again, and says what is wrong with it
+        let mut pc = if depth > 0 || error.is_some() { op + 1 } else { op };
+        // a host function's short form that declines is followed by its long one, as in the interpreter
+        if depth == 0
+            && let Some(call) = call
+            && let Callable::FastHost { fallback, .. } = &*bc.sites[call.site as usize].callable
+        {
+            let args = &bc.call_args[call.args_start as usize..(call.args_start + call.args_len as u32) as usize];
+            let values: smallvec::SmallVec<[Value; 4]> = args.iter().map(|&(lo, _)| bc.read(lo as usize, regs, &[])).collect();
+            match fallback(&values) {
+                Ok(v) => {
+                    if call.ret_lo != NONE16 && !bc.write(call.ret_lo as usize, v, regs, &mut []) {
+                        error = Some("a result of another kind than its type".into());
+                    }
+                }
+                Err(e) => error = Some(e),
+            }
+            pc = op + 1;
+        }
+        frames.push(Frame { bc: at, pc, base, bbase: 0, ret_lo, ret_hi, back: None, hot: false, _allocas: None });
+        if depth > 0 {
+            let call = call.expect("a caller stopped at its call");
+            (ret_lo, ret_hi) = (call.ret_lo, call.ret_hi);
+        }
+    }
+    // SAFETY: every frame's registers are below `size`
+    let regs = unsafe { std::slice::from_raw_parts(buffer, size) }.to_vec();
+    (regs, frames, error)
 }

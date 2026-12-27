@@ -5353,25 +5353,117 @@ fn float_operations_and_casts_agree_with_the_plain_interpreter() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// What stops a function part of the way is reported once, and what the function had asked of the host is asked once:
-/// compiled code that gives up is not run again over a call it made.
+/// Compiled code that stops part of the way goes on in the interpreter where it stopped: what was done before is not done
+/// again. These hold on every build; a release build is where there is compiled code to stop.
+const COUNTED: &str = "llvm.mlir.global internal @count(dense<[0]> : tensor<1xi64>) : !llvm.array<1 x i64>\n\
+    func.func @count_one() {\n %p = llvm.mlir.addressof @count : !llvm.ptr\n %v = llvm.load %p : !llvm.ptr -> i64\n %one = arith.constant 1 : i64\n %n = arith.addi %v, %one : i64\n llvm.store %n, %p : i64, !llvm.ptr\n func.return\n}\n\
+    func.func @read() -> i64 {\n %p = llvm.mlir.addressof @count : !llvm.ptr\n %v = llvm.load %p : !llvm.ptr -> i64\n func.return %v : i64\n}\n";
+
+/// In a release build on a machine there is a compiler for, `names` run as compiled code.
+fn assert_compiled(vm: &Vm, names: &[&str]) {
+    #[cfg(all(not(debug_assertions), unix, any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "riscv64")))]
+    for name in names {
+        assert!(vm.runs_on_jit(name), "{name} is compiled");
+    }
+    let _ = (vm, names);
+}
+
 #[test]
-fn a_function_that_stops_part_of_the_way_does_not_call_the_host_again() {
+fn a_write_before_a_failed_check_is_made_once() {
+    let source = format!(
+        "{COUNTED}func.func @divide(%d: i64) -> i64 {{\n func.call @count_one() : () -> ()\n %one = arith.constant 1 : i64\n %q = arith.divsi %one, %d : i64\n func.return %q : i64\n}}\n\
+         func.func @outer(%d: i64) -> i64 {{\n func.call @count_one() : () -> ()\n %q = func.call @divide(%d) : (i64) -> i64\n %r = arith.addi %q, %d : i64\n func.return %r : i64\n}}"
+    );
+    let vm = Vm::new();
+    vm.add_source(&source).unwrap_or_else(|e| panic!("{e}"));
+    let plain = Vm::new();
+    plain.set_bytecode(false);
+    plain.add_source(&source).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(vm.call("outer", &[Value::Int(1)]), Ok(Value::Int(2)));
+    assert_compiled(&vm, &["outer", "divide"]);
+    assert_eq!(plain.call("outer", &[Value::Int(1)]), Ok(Value::Int(2)));
+    assert_eq!(vm.call("outer", &[Value::Int(0)]), plain.call("outer", &[Value::Int(0)]));
+    assert_eq!(vm.call("read", &[]), Ok(Value::Int(4)));
+}
+
+#[test]
+fn a_host_function_that_fails_is_called_once() {
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let vm = Vm::new();
     let count = calls.clone();
-    vm.add_host_function("tell", move |_| {
+    vm.add_host_function("tell", move |args| {
         count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Ok(Value::Int(0))
+        match args[0].int()? {
+            0 => Err("refused".into()),
+            n => Ok(Value::Int(n)),
+        }
     })
     .unwrap_or_else(|e| panic!("{e}"));
     vm.add_source(
         "func.func private @tell(i64) -> i64\n\
-         func.func @divide(%d: i64) -> i64 {\n %one = arith.constant 1 : i64\n %t = func.call @tell(%one) : (i64) -> i64\n %q = arith.divsi %one, %d : i64\n func.return %q : i64\n}",
+         func.func @ask(%d: i64) -> i64 {\n %t = func.call @tell(%d) : (i64) -> i64\n func.return %t : i64\n}\n\
+         func.func @outer(%d: i64) -> i64 {\n %t = func.call @ask(%d) : (i64) -> i64\n func.return %t : i64\n}",
     )
     .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(vm.call("divide", &[Value::Int(1)]), Ok(Value::Int(1)));
-    let error = vm.call("divide", &[Value::Int(0)]).unwrap_err();
-    assert!(error.contains("division by zero"), "{error}");
+    assert_eq!(vm.call("outer", &[Value::Int(7)]), Ok(Value::Int(7)));
+    assert_compiled(&vm, &["outer", "ask"]);
+    let error = vm.call("outer", &[Value::Int(0)]).unwrap_err();
+    assert!(error.contains("refused"), "{error}");
     assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+}
+
+#[test]
+fn a_recursion_deeper_than_the_machine_stack_takes_goes_on_where_it_was() {
+    let source = format!(
+        "{COUNTED}func.func @down(%n: i64) -> i64 {{\n func.call @count_one() : () -> ()\n %zero = arith.constant 0 : i64\n %done = arith.cmpi eq, %n, %zero : i64\n cf.cond_br %done, ^end, ^more\n^end:\n func.return %zero : i64\n^more:\n %one = arith.constant 1 : i64\n %m = arith.subi %n, %one : i64\n %r = func.call @down(%m) : (i64) -> i64\n %s = arith.addi %r, %n : i64\n func.return %s : i64\n}}"
+    );
+    let vm = Vm::new();
+    vm.add_source(&source).unwrap_or_else(|e| panic!("{e}"));
+    let n = 100_000i64;
+    assert_eq!(vm.call("down", &[Value::Int(n)]), Ok(Value::Int(n * (n + 1) / 2)));
+    assert_compiled(&vm, &["down"]);
+    assert_eq!(vm.call("read", &[]), Ok(Value::Int(n + 1)));
+    vm.set_max_depth(50);
+    let error = vm.call("down", &[Value::Int(n)]).unwrap_err();
+    assert!(error.contains("nested deeper than 50"), "{error}");
+    // (the fiftieth call cannot make the call that counts it)
+    assert_eq!(vm.call("read", &[]), Ok(Value::Int(n + 1 + 49)));
+}
+
+/// What compiled frames held in registers and on the stack is what the interpreter goes on with.
+#[test]
+fn what_compiled_frames_held_is_kept_as_the_interpreter_goes_on() {
+    let source = "func.func @down(%n: i64, %x: f64) -> !llvm.struct<(i64, f64)> {\n\
+        %zero = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n %half = arith.constant 0.5 : f64\n\
+        %p = llvm.alloca %one x i64 : (i64) -> !llvm.ptr\n llvm.store %n, %p : i64, !llvm.ptr\n\
+        %a = arith.muli %n, %n : i64\n %b = arith.addi %a, %one : i64\n %y = arith.addf %x, %half : f64\n %z = arith.mulf %y, %half : f64\n\
+        %done = arith.cmpi eq, %n, %zero : i64\n cf.cond_br %done, ^end, ^more\n\
+        ^end:\n %u = \"llvm.mlir.zero\"() : () -> !llvm.struct<(i64, f64)>\n %s0 = llvm.insertvalue %b, %u[0] : !llvm.struct<(i64, f64)>\n %s1 = llvm.insertvalue %z, %s0[1] : !llvm.struct<(i64, f64)>\n func.return %s1 : !llvm.struct<(i64, f64)>\n\
+        ^more:\n %m = arith.subi %n, %one : i64\n %r = func.call @down(%m, %x) : (i64, f64) -> !llvm.struct<(i64, f64)>\n\
+        %ri = llvm.extractvalue %r[0] : !llvm.struct<(i64, f64)>\n %rf = llvm.extractvalue %r[1] : !llvm.struct<(i64, f64)>\n\
+        %kept = llvm.load %p : !llvm.ptr -> i64\n %c = arith.addi %ri, %b : i64\n %d = arith.addi %c, %kept : i64\n %e = arith.addi %d, %a : i64\n\
+        %f = arith.addf %rf, %y : f64\n %g = arith.addf %f, %z : f64\n\
+        %v = \"llvm.mlir.zero\"() : () -> !llvm.struct<(i64, f64)>\n %t0 = llvm.insertvalue %e, %v[0] : !llvm.struct<(i64, f64)>\n %t1 = llvm.insertvalue %g, %t0[1] : !llvm.struct<(i64, f64)>\n func.return %t1 : !llvm.struct<(i64, f64)>\n}";
+    let vm = Vm::new();
+    vm.add_source(source).unwrap_or_else(|e| panic!("{e}"));
+    let plain = Vm::new();
+    plain.set_bytecode(false);
+    plain.add_source(source).unwrap_or_else(|e| panic!("{e}"));
+    for n in [3i64, 40_000] {
+        let args = [Value::Int(n), Value::Float(1.25)];
+        assert_eq!(vm.call("down", &args), plain.call("down", &args), "down({n})");
+    }
+    assert_compiled(&vm, &["down"]);
+}
+
+/// A function is one of one module: a callee that is the same op number in another module is not the caller.
+#[test]
+fn a_callee_in_another_module_is_not_taken_for_the_caller() {
+    let vm = Vm::new();
+    vm.add_source("func.func @next(%x: i64) -> i64 {\n %one = arith.constant 1 : i64\n %r = arith.addi %x, %one : i64\n func.return %r : i64\n}")
+        .unwrap_or_else(|e| panic!("{e}"));
+    vm.add_source("func.func @after(%x: i64) -> i64 {\n %one = arith.constant 1 : i64\n %n = func.call @next(%x) : (i64) -> i64\n %more = arith.constant 100 : i64\n %r = arith.addi %n, %more : i64\n func.return %r : i64\n}\nfunc.func private @next(i64) -> i64")
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(vm.call("after", &[Value::Int(5)]), Ok(Value::Int(106)));
+    assert_compiled(&vm, &["after"]);
 }

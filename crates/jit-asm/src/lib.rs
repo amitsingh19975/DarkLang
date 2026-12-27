@@ -16,6 +16,16 @@ pub mod x86_64;
 
 pub use exec_mem::{ExecMem, safe_stack_depth};
 
+/// What compiled code does where it gives up (a failed check, or a callee that gave up): it writes each slot below `slots`
+/// that it holds in a register back to `regs[slot]`, calls `hook(context, op, regs)` with the op it stopped at, raises the
+/// bail flag and returns. Its frame is then as an interpreter would have it before `op`.
+#[derive(Clone, Copy)]
+pub struct GiveUp {
+    pub hook: extern "C" fn(usize, usize, *mut i64),
+    pub context: usize,
+    pub slots: usize,
+}
+
 /// Uniform C-ABI entry signature for every JITted register-bytecode function:
 ///
 /// - `regs`: base pointer to the current frame's `[i64; slots]` register file
@@ -251,6 +261,9 @@ pub trait MacroAsm: Sized {
     /// `is_leaf` is true when the function performs no calls, allowing caller-saved
     /// registers to be pinned to bytecode slots (with `alloca` saving/restoring them).
     fn new(op_count: usize, is_leaf: bool) -> Self;
+
+    /// Sets what the code does where it gives up (see [`GiveUp`]). Without it, it only raises the bail flag.
+    fn set_give_up(&mut self, give_up: GiveUp);
 
     /// Hints which bytecode slots hold scalar floating-point (`f64`/`f32`) values so
     /// backends can pin them directly in native FP registers (e.g. `d8..d23` on AArch64)

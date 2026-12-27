@@ -10,7 +10,7 @@
 //! - `x9..x14`: scratch GPRs
 //! - `d0..d2`: scratch `f64` registers
 
-use crate::{Cond, EdgeMoves, FCond, MacroAsm, ShiftDiv, SimdBinOp, SimdKind};
+use crate::{GiveUp, Cond, EdgeMoves, FCond, MacroAsm, ShiftDiv, SimdBinOp, SimdKind};
 
 const COND_EQ: u32 = 0;
 const COND_NE: u32 = 1;
@@ -65,7 +65,10 @@ pub struct AArch64Backend {
     code: Vec<u32>,
     op_offsets: Vec<usize>,
     fixups: Vec<Fixup>,
-    bail_fixups: Vec<(usize, FixupKind)>,
+    /// Where the code leaves to give up, and the op each such place is in.
+    bail_fixups: Vec<(usize, FixupKind, usize)>,
+    current_op: usize,
+    give_up: Option<GiveUp>,
     entry_word: usize,
     pinned: &'static [u32],
     gpr_map: Vec<u8>,
@@ -361,13 +364,13 @@ impl AArch64Backend {
     fn b_cond_bail(&mut self, cond: u32) {
         let at = self.code.len();
         self.emit(0x5400_0000 | (cond & 0xF));
-        self.bail_fixups.push((at, FixupKind::BCond(cond)));
+        self.bail_fixups.push((at, FixupKind::BCond(cond), self.current_op));
     }
 
     fn cbz_bail(&mut self, xt: u32) {
         let at = self.code.len();
         self.emit(0xB400_0000 | xt);
-        self.bail_fixups.push((at, FixupKind::Cbz(xt)));
+        self.bail_fixups.push((at, FixupKind::Cbz(xt), self.current_op));
     }
 
     fn emit_restore_frame(&mut self) {
@@ -463,6 +466,8 @@ impl MacroAsm for AArch64Backend {
             op_offsets: vec![0; op_count],
             fixups: Vec::new(),
             bail_fixups: Vec::new(),
+            current_op: 0,
+            give_up: None,
             entry_word: 0,
             pinned: if is_leaf { &PINNED_LEAF } else { &PINNED_CALLEE },
             gpr_map: Vec::new(),
@@ -526,7 +531,12 @@ impl MacroAsm for AArch64Backend {
         }
     }
 
+    fn set_give_up(&mut self, give_up: GiveUp) {
+        self.give_up = Some(give_up);
+    }
+
     fn bind_op(&mut self, op_idx: usize) {
+        self.current_op = op_idx;
         self.op_offsets[op_idx] = self.code.len();
     }
 
@@ -1505,7 +1515,7 @@ impl MacroAsm for AArch64Backend {
         self.emit(0x3940_02C9); // ldrb w9, [x22]
         let bail_chk = self.code.len();
         self.emit(0xB500_0009);
-        self.bail_fixups.push((bail_chk, FixupKind::Cbnz(9)));
+        self.bail_fixups.push((bail_chk, FixupKind::Cbnz(9), self.current_op));
         if let Some(rslot) = ret_slot {
             self.write_slot(rslot, 0);
         }
@@ -1544,7 +1554,7 @@ impl MacroAsm for AArch64Backend {
         self.emit(0x3940_02C9); // ldrb w9, [x22]
         let bail_chk = self.code.len();
         self.emit(0xB500_0009);
-        self.bail_fixups.push((bail_chk, FixupKind::Cbnz(9)));
+        self.bail_fixups.push((bail_chk, FixupKind::Cbnz(9), self.current_op));
         if let Some(rslot) = ret_slot {
             self.write_slot(rslot, 0);
         }
@@ -1609,7 +1619,7 @@ impl MacroAsm for AArch64Backend {
             self.emit(0x3940_02C9); // ldrb w9, [x22]
             let bail_chk = self.code.len();
             self.emit(0xB500_0009); // cbnz x9, bail
-            self.bail_fixups.push((bail_chk, FixupKind::Cbnz(9)));
+            self.bail_fixups.push((bail_chk, FixupKind::Cbnz(9), self.current_op));
         }
         if let Some(rslot) = ret_slot {
             self.write_slot(rslot, 0);
@@ -1696,15 +1706,46 @@ impl MacroAsm for AArch64Backend {
 
     fn finish_bytes(mut self) -> Option<Vec<u8>> {
         if !self.bail_fixups.is_empty() {
-            let bail_word = self.code.len();
+            // one stub for each op that gives up: it names the op (`x1`) and goes to the part they share
+            let mut stubs: Vec<(usize, usize, usize)> = Vec::new();
+            for (at, kind, op) in std::mem::take(&mut self.bail_fixups) {
+                let stub = match stubs.iter().find(|&&(o, ..)| o == op) {
+                    Some(&(_, stub, _)) => stub,
+                    None => {
+                        let stub = self.code.len();
+                        self.mov_imm64(1, op as u64);
+                        stubs.push((op, stub, self.code.len()));
+                        self.emit(0); // b common
+                        stub
+                    }
+                };
+                let rel = (stub as i32) - (at as i32);
+                Self::patch_jump(&mut self.code[at], rel, &kind)?;
+            }
+            let common = self.code.len();
+            for (_, _, jump) in stubs {
+                let rel = (common as i32) - (jump as i32);
+                self.code[jump] = 0x1400_0000 | ((rel as u32) & 0x03FF_FFFF); // b common
+            }
+            // then the part they share, last: write the registers back, report, raise the flag, return
+            if let Some(give_up) = self.give_up {
+                for slot in 0..give_up.slots as u16 {
+                    if let Some(r) = self.reg_of(slot) {
+                        self.str_slot_mem(r, slot);
+                    } else if let Some(d) = self.fp_reg_of(slot) {
+                        self.emit(0x9E66_0000 | (d << 5) | 9); // fmov x9, d
+                        self.str_slot_mem(9, slot);
+                    }
+                }
+                self.mov_imm64(0, give_up.context as u64);
+                self.mov_reg(2, 19);
+                self.mov_imm64(16, give_up.hook as usize as u64);
+                self.emit(0xD63F_0200); // blr x16
+            }
             self.mov_imm64(9, 1);
             self.emit(0x3900_02C9);
             self.mov_imm64(0, 0);
             self.emit_epilogue();
-            for (at, kind) in &self.bail_fixups {
-                let rel = (bail_word as i32) - (*at as i32);
-                Self::patch_jump(&mut self.code[*at], rel, kind)?;
-            }
         }
         for f in &self.fixups {
             let target_word = *self.op_offsets.get(f.target_op)?;

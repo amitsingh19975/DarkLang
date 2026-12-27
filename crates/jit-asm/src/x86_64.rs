@@ -10,7 +10,7 @@
 //! - `rax` (0), `rcx` (1), `rdx` (2): scratch GPRs (`rax` also return value)
 //! - `xmm0..xmm2`: scratch `f64` registers
 
-use crate::{Cond, EdgeMoves, FCond, MacroAsm, ShiftDiv, SimdBinOp, SimdKind};
+use crate::{GiveUp, Cond, EdgeMoves, FCond, MacroAsm, ShiftDiv, SimdBinOp, SimdKind};
 
 const RAX: u8 = 0;
 const RCX: u8 = 1;
@@ -123,7 +123,10 @@ pub struct X86_64Backend {
     code: Vec<u8>,
     op_offsets: Vec<usize>,
     fixups: Vec<Rel32Fixup>,
-    bail_fixups: Vec<usize>,
+    /// Where the code leaves to give up, and the op each such place is in.
+    bail_fixups: Vec<(usize, usize)>,
+    current_op: usize,
+    give_up: Option<GiveUp>,
     entry_byte: usize,
     pinned: &'static [u8],
     features: X86Features,
@@ -138,6 +141,8 @@ impl X86_64Backend {
             op_offsets: vec![0; op_count],
             fixups: Vec::new(),
             bail_fixups: Vec::new(),
+            current_op: 0,
+            give_up: None,
             entry_byte: 0,
             pinned: if is_leaf { &PINNED_LEAF } else { &PINNED_CALLEE },
             features,
@@ -488,7 +493,7 @@ impl X86_64Backend {
         self.code.push(0x80 + cc_code(cond));
         let at = self.code.len();
         self.emit_i32(0);
-        self.bail_fixups.push(at);
+        self.bail_fixups.push((at, self.current_op));
     }
 
     fn emit_restore_frame(&mut self) {
@@ -578,7 +583,12 @@ impl MacroAsm for X86_64Backend {
         }
     }
 
+    fn set_give_up(&mut self, give_up: GiveUp) {
+        self.give_up = Some(give_up);
+    }
+
     fn bind_op(&mut self, op_idx: usize) {
+        self.current_op = op_idx;
         self.op_offsets[op_idx] = self.code.len();
     }
 
@@ -2024,14 +2034,45 @@ impl MacroAsm for X86_64Backend {
 
     fn finish_bytes(mut self) -> Option<Vec<u8>> {
         if !self.bail_fixups.is_empty() {
-            let bail_byte = self.code.len();
+            // one stub for each op that gives up: it names the op (`rax`) and goes to the part they share
+            let mut stubs: Vec<(usize, usize, usize)> = Vec::new();
+            for (at, op) in std::mem::take(&mut self.bail_fixups) {
+                let stub = match stubs.iter().find(|&&(o, ..)| o == op) {
+                    Some(&(_, stub, _)) => stub,
+                    None => {
+                        let stub = self.code.len();
+                        self.mov_ri64(RAX, op as u64);
+                        self.code.push(0xE9); // jmp common
+                        stubs.push((op, stub, self.code.len()));
+                        self.emit_i32(0);
+                        stub
+                    }
+                };
+                Self::patch_rel32(&mut self.code, at, stub)?;
+            }
+            let common = self.code.len();
+            for (_, _, jump) in stubs {
+                Self::patch_rel32(&mut self.code, jump, common)?;
+            }
+            // then the part they share, last: write the registers back, report, raise the flag, return
+            if let Some(give_up) = self.give_up {
+                for slot in 0..give_up.slots as u16 {
+                    if let Some(r) = self.reg_of(slot) {
+                        self.str_mem(r, slot);
+                    }
+                }
+                self.mov_ri64(RDI, give_up.context as u64);
+                self.mov_rr(RSI, RAX);
+                self.mov_rr(RDX, RBX);
+                self.mov_ri64(RAX, give_up.hook as usize as u64);
+                self.code.extend_from_slice(&[0x48, 0x83, 0xEC, 0x08]); // sub rsp, 8
+                self.code.extend_from_slice(&[0xFF, 0xD0]); // call rax
+                self.code.extend_from_slice(&[0x48, 0x83, 0xC4, 0x08]); // add rsp, 8
+            }
             // mov byte ptr [r14], 1; xor eax, eax; epilogue
             self.code.extend_from_slice(&[0x41, 0xC6, 0x06, 0x01]);
             self.mov_ri64(RAX, 0);
             self.emit_epilogue();
-            for at in &self.bail_fixups {
-                Self::patch_rel32(&mut self.code, *at, bail_byte)?;
-            }
         }
         for f in &self.fixups {
             let target_byte = *self.op_offsets.get(f.target_op)?;

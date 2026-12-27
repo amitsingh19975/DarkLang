@@ -1184,6 +1184,11 @@ impl Vm {
     }
 
     pub(super) fn exec_bc(&self, top: &Arc<Bc>, args: &[Value]) -> Result<Value, String> {
+        self.exec_bc_from(top, args, None)
+    }
+
+    /// Runs `top` with `args`, or goes on from where its compiled code gave up.
+    pub(super) fn exec_bc_from(&self, top: &Arc<Bc>, args: &[Value], stopped: Option<Stopped>) -> Result<Value, String> {
         #[cfg(not(debug_assertions))]
         let checking = self.inner.heap.checking();
         let osr = self.inner.osr.read().expect("not poisoned").clone();
@@ -1193,7 +1198,7 @@ impl Vm {
             .deopting
             .load(std::sync::atomic::Ordering::Relaxed);
         #[cfg(not(debug_assertions))]
-        if !checking && !has_osr && !deopting {
+        if stopped.is_none() && !checking && !has_osr && !deopting {
             #[cfg(all(
                 unix,
                 any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "riscv64")
@@ -1245,11 +1250,20 @@ impl Vm {
             _allocas: top.uses_stack.then(crate::vm::Frame::enter),
         });
 
-        let mut bc: &Bc = unsafe { &*frames[0].bc };
+        // what compiled code had got to takes the place of the start of `top`
+        let failed = stopped.and_then(|(words, stack, failed)| {
+            regs = words;
+            regs.resize(regs.len().max(64), 0);
+            frames.0 = stack;
+            failed
+        });
+        let running = frames.last().expect("running");
+        let mut bc: &Bc = unsafe { &*running.bc };
         let mut ops_ptr: *const Op = bc.ops.as_ptr();
-        let mut pc = 0usize;
-        let mut base = 0usize;
-        let mut r: *mut i64 = regs.as_mut_ptr();
+        let mut pc = running.pc;
+        let mut base = running.base;
+        // SAFETY: `regs` holds the registers of every frame
+        let mut r: *mut i64 = unsafe { regs.as_mut_ptr().add(base) };
         let slow_edge = has_osr || deopting;
 
         macro_rules! rd {
@@ -1274,6 +1288,9 @@ impl Vm {
                     fail!("a result of another kind than its type".into());
                 }
             }};
+        }
+        if let Some(e) = failed {
+            fail!(e);
         }
         macro_rules! try_osr {
             ($block:expr) => {{

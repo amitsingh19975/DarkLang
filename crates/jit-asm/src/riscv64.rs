@@ -9,7 +9,7 @@
 //! - `t0..t6` (x5, x6, x7, x28..x31): scratch GPRs
 //! - `fa0..fa2` (f10..f12): scratch `f64` registers
 
-use crate::{Cond, EdgeMoves, FCond, MacroAsm, ShiftDiv, SimdBinOp, SimdKind};
+use crate::{GiveUp, Cond, EdgeMoves, FCond, MacroAsm, ShiftDiv, SimdBinOp, SimdKind};
 
 const ZERO: u32 = 0;
 const RA: u32 = 1;
@@ -50,7 +50,10 @@ pub struct RiscV64Backend {
     code: Vec<u32>,
     op_offsets: Vec<usize>,
     fixups: Vec<RvFixup>,
-    bail_fixups: Vec<(usize, RvFixupKind)>,
+    /// Where the code leaves to give up, and the op each such place is in.
+    bail_fixups: Vec<(usize, RvFixupKind, usize)>,
+    current_op: usize,
+    give_up: Option<GiveUp>,
     entry_word: usize,
 }
 
@@ -369,7 +372,7 @@ impl RiscV64Backend {
         let (funct3, rs1, rs2) = Self::branch_pair(cond, ra, rb);
         let at = self.code.len();
         self.emit(0);
-        self.bail_fixups.push((at, RvFixupKind::Branch { funct3, rs1, rs2 }));
+        self.bail_fixups.push((at, RvFixupKind::Branch { funct3, rs1, rs2 }, self.current_op));
     }
 
     fn patch(slot: &mut u32, rel_bytes: i32, kind: &RvFixupKind) -> Option<()> {
@@ -391,6 +394,8 @@ impl MacroAsm for RiscV64Backend {
             op_offsets: vec![0; op_count],
             fixups: Vec::new(),
             bail_fixups: Vec::new(),
+            current_op: 0,
+            give_up: None,
             entry_word: 0,
         }
     }
@@ -417,7 +422,12 @@ impl MacroAsm for RiscV64Backend {
         }
     }
 
+    fn set_give_up(&mut self, give_up: GiveUp) {
+        self.give_up = Some(give_up);
+    }
+
     fn bind_op(&mut self, op_idx: usize) {
+        self.current_op = op_idx;
         self.op_offsets[op_idx] = self.code.len();
     }
 
@@ -1462,15 +1472,44 @@ impl MacroAsm for RiscV64Backend {
 
     fn finish_bytes(mut self) -> Option<Vec<u8>> {
         if !self.bail_fixups.is_empty() {
-            let bail_word = self.code.len();
+            // one stub for each op that gives up: it names the op (`t0`) and goes to the part they share
+            let mut stubs: Vec<(usize, usize, usize)> = Vec::new();
+            for (at, kind, op) in std::mem::take(&mut self.bail_fixups) {
+                let stub = match stubs.iter().find(|&&(o, ..)| o == op) {
+                    Some(&(_, stub, _)) => stub,
+                    None => {
+                        let stub = self.code.len();
+                        self.li(T0, op as i64);
+                        stubs.push((op, stub, self.code.len()));
+                        self.emit(0); // j common
+                        stub
+                    }
+                };
+                let rel = ((stub as i32) - (at as i32)) * 4;
+                Self::patch(&mut self.code[at], rel, &kind)?;
+            }
+            let common = self.code.len();
+            for (_, _, jump) in stubs {
+                let rel = ((common as i32) - (jump as i32)) * 4;
+                self.code[jump] = Self::encode_jal(rel, ZERO)?;
+            }
+            // then the part they share, last: write the registers back, report, raise the flag, return
+            if let Some(give_up) = self.give_up {
+                for slot in 0..give_up.slots as u16 {
+                    if let Some(r) = self.reg_of(slot) {
+                        self.str_mem(r, slot);
+                    }
+                }
+                self.li(A0, give_up.context as i64);
+                self.mv(A1, T0);
+                self.mv(A2, S0);
+                self.li(T6, give_up.hook as usize as i64);
+                self.i_type(0, T6, 0, RA, 0x67); // jalr ra, t6, 0
+            }
             self.li(T0, 1);
             self.s_type(0, T0, S3, 0, 0x23); // sb t0, 0(s3)
             self.li(A0, 0);
             self.emit_epilogue();
-            for (at, kind) in &self.bail_fixups {
-                let rel = ((bail_word as i32) - (*at as i32)) * 4;
-                Self::patch(&mut self.code[*at], rel, kind)?;
-            }
         }
         for f in &self.fixups {
             let target_word = *self.op_offsets.get(f.target_op)?;
