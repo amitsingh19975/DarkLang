@@ -8,7 +8,7 @@ use super::core::{Arg, Body, CoreId, CoreRange, DropTarget, Kind, LocalId, Place
 use super::flow::{self, Event, Graph};
 use super::linear::{Linear, Part};
 use super::place::{Base, Path, Step};
-use crate::ids::TypeId;
+use crate::ids::{EntityId, TypeId};
 use crate::session::Session;
 use crate::syntax::NodeId;
 use super::borrow::{self, Borrower};
@@ -136,16 +136,7 @@ impl Borrower for Moves<'_> {
             return;
         }
         match self.body.node(id).kind {
-            Kind::Call { f, args } => {
-                let Some(Header::Function(h)) = self.s.entities.header(f) else { return };
-                if let ResultRegionResolution::Params(from) = h.resolve_result_regions(self.s, None, Some(self.body.node(id).ty)) {
-                    for i in from {
-                        if let Some(&arg) = self.body.args(args).get(i as usize) {
-                            self.source(arg, out);
-                        }
-                    }
-                }
-            }
+            Kind::Call { f, args } => self.from_regions(id, f, args, out),
             // (nothing says what such a result views: any argument, and what the function value holds)
             Kind::IndirectCall { callee, args } => {
                 self.views(callee, out);
@@ -619,9 +610,10 @@ impl Moves<'_> {
                     let target = target_of(base);
                     self.lends(target, self.root_type(target, self.body.node(v).ty), path, out);
                 }
-                // (an element of an array is a part of it, whichever it is)
+                // (an element of an array is a part of it, whichever it is, and so is a place a call gives: `a[0]`)
                 None => match self.body.node(v).kind {
                     Kind::ArrayElem { base, .. } | Kind::ArrayIndex { base, .. } => self.source(Arg::Value(base), out),
+                    Kind::Call { f, args } if self.gives_a_place(f) => self.from_regions(v, f, args, out),
                     _ => self.views(v, out),
                 },
             },
@@ -631,6 +623,22 @@ impl Moves<'_> {
                 Root::Global(_) | Root::Expr(_) => {}
             },
             _ => {}
+        }
+    }
+
+    fn gives_a_place(&self, f: EntityId) -> bool {
+        matches!(self.s.entities.header(f), Some(Header::Function(h)) if matches!(h.result_mode, Mode::In | Mode::Inout))
+    }
+
+    /// Lends what the header of `f` says the result of the call `id` borrows from.
+    fn from_regions(&self, id: CoreId, f: EntityId, args: CoreRange, out: &mut Owners) {
+        let Some(Header::Function(h)) = self.s.entities.header(f) else { return };
+        if let ResultRegionResolution::Params(from) = h.resolve_result_regions(self.s, None, Some(self.body.node(id).ty)) {
+            for i in from {
+                if let Some(&arg) = self.body.args(args).get(i as usize) {
+                    self.source(arg, out);
+                }
+            }
         }
     }
 
@@ -645,19 +653,31 @@ impl Moves<'_> {
         borrow::sources(self, id, out);
     }
 
-    /// A call that is given a container to change and views to go with it keeps them: `xs.push(s.view())`.
+    /// A call that is given a container to change and views to go with it keeps them: `xs.push(s.view())`. So does one
+    /// that is moved a closure to go with it: `xs.push({ s.len() })`.
     fn kept(&mut self, id: CoreId) {
-        let Kind::Call { args, .. } = self.body.node(id).kind else { return };
+        let Kind::Call { f, args } = self.body.node(id).kind else { return };
+        let header = match self.s.entities.header(f) {
+            Some(Header::Function(h)) => Some(h),
+            _ => None,
+        };
+        // (only what is moved in may be kept: a closure that is lent is only called)
+        let closure = |i: usize, v: CoreId| {
+            let ty = self.body.node(v).ty;
+            ty != TypeId::INVALID
+                && matches!(self.s.types.get(ty), crate::types::ty::Type::Fn { .. })
+                && header.and_then(|h| h.params.get(i)).is_some_and(|p| p.mode == Mode::Move)
+        };
         let args = self.body.args(args);
         for &arg in args {
             let Arg::Place(p) = arg else { continue };
             let Root::Local(l) = p.root else { continue };
-            if !crate::types::header::is_view_type(self.s, self.body.local(l).ty) {
-                continue;
-            }
+            let views = crate::types::header::is_view_type(self.s, self.body.local(l).ty);
             let mut owners = Owners::new();
-            for &other in args {
-                if let Arg::Value(v) = other {
+            for (i, &other) in args.iter().enumerate() {
+                if let Arg::Value(v) = other
+                    && (views || closure(i, v))
+                {
                     self.views(v, &mut owners);
                 }
             }

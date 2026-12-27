@@ -261,8 +261,10 @@ under `--check-memory`.
    another view, a view pushed into a container, a pattern's name (a part of the value it was matched from) and a closure
    (what it captured by reference, which follows it when it is copied or moved on). Moving an overlapping part makes the
    holder unreadable; so does assigning it or passing it `inout`, except for a closure, which reads the variable itself
-   and sees the change. `modes.rs` tracks no views. Not built: a closure stored in a field or returned is not followed
-   beyond what the other rules of `modes.rs` refuse.
+   and sees the change. `modes.rs` tracks no views. A call that is given a container `inout` and is moved a closure keeps what
+   the closure borrows (`xs.push({ s.len() })`), as it does the views it is given when the container holds views. A closure
+   that leaves its function is refused (`E330`), also when it captures by value a view of a local. Not built: a closure
+   kept by a call that is not given the container as an argument it changes, such as one a function keeps in a global.
 5. **Drops.** The drop placer. *Gate: no leak and no double free in the test programs, the
    examples and the standard library's tests.*
    Done in pieces that each leave the lowered IR of the examples and test programs unchanged, names and order of

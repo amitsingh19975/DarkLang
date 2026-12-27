@@ -3,7 +3,7 @@
 //! After `lower` the ops that read or make a memref work on descriptor fields and are joined to
 //! the memrefs by `builtin.unrealized_conversion_cast`. This gives each value, block
 //! argument, function signature and type attribute that has a `memref` type the descriptor of its
-//! rank instead (a `memref` inside a struct, a tuple or a function type too), and then removes the
+//! rank instead (a `memref` inside a struct, an array or a function type too), and then removes the
 //! two bridges: both sides have the same type now.
 //!
 //! This is MLIR's type conversion for `memref`: the one place where a type is replaced across the
@@ -116,6 +116,7 @@ fn has_memref(ctx: &Context, ty: TypeId) -> bool {
             .chain(&sig.outputs)
             .any(|t| has_memref(ctx, *t)),
         Some(Type::Struct { fields, .. }) => fields.iter().any(|f| has_memref(ctx, f.ty)),
+        Some(Type::Array { elem, .. }) => has_memref(ctx, *elem),
         _ => false,
     }
 }
@@ -159,6 +160,9 @@ impl Converter {
                         .collect(),
                     layout,
                 }),
+            Some(Type::Array { elem, len }) if has_memref(ctx, base) => {
+                ctx.intern_type(Type::Array { elem: self.convert(ctx, module, elem), len })
+            }
             _ => base,
         };
         let new = if ty.is_const() { new.with_const() } else { new };

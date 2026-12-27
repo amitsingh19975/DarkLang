@@ -6489,3 +6489,14 @@ func.func @add_inplace(%dst: !llvm.ptr, %src: !llvm.ptr) {
         "expected `memory(argmem: readwrite)` for @add_inplace:\n{ir}"
     );
 }
+
+#[test]
+fn a_checked_access_inside_a_structured_loop_is_built_and_refused_when_wrong() {
+    const SOURCE: &str = "func.func @fill(%n: index) -> i64 {\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n \
+        %v = arith.constant 7 : i64\n %m = memref.alloc() : memref<4xi64>\n scf.for %i = %zero to %n step %one {\n memref.store %v, %m[%i] : memref<4xi64>\n }\n \
+        %r = memref.load %m[%zero] : memref<4xi64>\n memref.dealloc %m : memref<4xi64>\n func.return %r : i64\n}";
+    let checked = Checked::new(SOURCE, &["fill"]);
+    assert_eq!(checked.call("fill", &[4]), Ok(dark_lang_dil::vm::Value::Int(7)));
+    let error = checked.call("fill", &[5]).unwrap_err();
+    assert!(error.contains("out of bounds"), "{error}");
+}

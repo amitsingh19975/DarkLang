@@ -407,7 +407,8 @@ fn runs_clean(name: &str, source: &str, said: &str) {
             .unwrap();
         let printed = String::from_utf8_lossy(&out.stdout);
         let errors = String::from_utf8_lossy(&out.stderr);
-        assert!(out.status.success() && printed.starts_with(said), "{mode}: {} {printed} {errors}", out.status);
+        // (a native build that fails says so and runs the program all the same)
+        assert!(out.status.success() && printed.starts_with(said) && !errors.contains("error:"), "{mode}: {} {printed} {errors}", out.status);
     }
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -504,4 +505,77 @@ fn a_value_made_inside_a_yielded_branch_is_freed() {
 #[test]
 fn a_value_kept_to_the_end_of_its_block_is_freed_there() {
     runs_clean("pinned", PINNED, "25\n");
+}
+
+// the VM has to move an array whose elements hold a buffer
+const MOVED_ARRAY: &str = r#"
+use std.io.{ println }
+
+main :: fn() {
+    a: [2]String = [String.fromStr("first element"), String.fromStr("second element")]
+    b := a
+    println(b[0].view())
+}
+"#;
+
+#[test]
+fn an_array_of_strings_is_moved_and_freed_once() {
+    runs_clean("moved-array", MOVED_ARRAY, "first element\n");
+}
+
+/// `source` is not run: it is refused with `code`.
+fn refused(name: &str, source: &str, code: &str) {
+    let file = std::env::temp_dir().join(format!("dark-{name}-{}.dk", std::process::id()));
+    std::fs::write(&file, source).unwrap();
+    let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
+    let out = Command::new(env!("CARGO_BIN_EXE_dark")).arg(&file).args(["--lib-dir", lib, "--run", "main", "--no-jit"]).output().unwrap();
+    let errors = String::from_utf8_lossy(&out.stderr) + String::from_utf8_lossy(&out.stdout);
+    assert!(errors.contains(code), "{errors}");
+    std::fs::remove_file(&file).ok();
+}
+
+// `a[0]` is a place a call gives: a view through it is a view of `a`
+#[test]
+fn an_array_is_not_moved_while_an_element_of_it_is_viewed() {
+    let source = MOVED_ARRAY.replace("    b := a\n    println(b[0].view())", "    v := a[0].view()\n    b := a\n    println(v)");
+    refused("viewed-array", &source, "E324");
+}
+
+// a closure moved into a container keeps what it borrows borrowed
+const PUSHED: &str = r#"
+use std.io.{ println }
+use std.collections.{ Vec }
+
+main :: fn() {
+    owner := String.fromStr("closure pushed into a container")
+    all := Vec(fn() -> usize).new()
+    all.push({ println(owner.view()); owner.len() })
+    println(f"{(all[0])()}")
+}
+"#;
+
+#[test]
+fn what_a_closure_in_a_container_borrows_lives_on_and_is_not_moved() {
+    runs_clean("pushed-closure", PUSHED, "closure pushed into a container\n31\n");
+    let moved = PUSHED.replace("    println(f\"{(all[0])()}\")", "    other := owner\n    println(f\"{(all[0])()} {other.view()}\")");
+    refused("pushed-closure-moved", &moved, "E324");
+}
+
+// a view captured by value is still a view of what it was of
+#[test]
+fn a_returned_closure_does_not_capture_a_view_of_a_local() {
+    let source = r#"
+Holder :: struct { f: fn() -> usize }
+
+make :: fn() -> Holder {
+    owner := String.fromStr("a view captured by a move closure")
+    v := owner.view()
+    return Holder.{ f = move { v.len() } }
+}
+
+main :: fn() {
+    _ := make()
+}
+"#;
+    refused("captured-view", source, "E330");
 }

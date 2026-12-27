@@ -185,6 +185,8 @@ fn find_scf_for_accumulators(module: &Module, ctx: &Context, target: OpId) -> Ve
     }
     let ops = ops_under(module, target);
     let mut slot_defs: AHashMap<ValueId, (TypeId, RegionId)> = AHashMap::new();
+    // (the order they are declared in: only the first of a loop's slots is carried, so a hash order would change the program)
+    let mut declared: Vec<ValueId> = Vec::new();
     for &op in &ops {
         let d = module.op(op);
         if d.name != alloca_name || d.results.len() != 1 || !d.operands.is_empty() || !d.parent.is_valid() {
@@ -200,6 +202,7 @@ fn find_scf_for_accumulators(module: &Module, ctx: &Context, target: OpId) -> Ve
         let reg = module.block(d.parent).parent;
         if matches!(module.region(reg).kind, RegionKind::SsaCfg | RegionKind::Callable) {
             slot_defs.insert(res, (elem, reg));
+            declared.push(res);
         }
     }
     if slot_defs.is_empty() {
@@ -293,7 +296,8 @@ fn find_scf_for_accumulators(module: &Module, ctx: &Context, target: OpId) -> Ve
 
     let mut out = Vec::new();
     let mut used_fors: AHashSet<OpId> = AHashSet::new();
-    for (slot_val, (elem_ty, _)) in slot_defs {
+    for slot_val in declared {
+        let elem_ty = slot_defs[&slot_val].0;
         if disqualified.contains(&slot_val) || !slot_has_store_in_for.contains(&slot_val) {
             continue;
         }
@@ -804,10 +808,13 @@ impl Walk<'_> {
 
 fn plan_slot(module: &Module, edges: &AHashMap<BlockId, Vec<Edge>>, slot: Slot) -> Plan {
     // the accesses block by block, in program order
-    let blocks: AHashSet<BlockId> = slot
+    // (in the order they are first accessed: it is the order values and block arguments are made in)
+    let mut seen = AHashSet::new();
+    let blocks: Vec<BlockId> = slot
         .accesses
         .iter()
         .map(|(op, _)| module.op(*op).parent)
+        .filter(|&block| seen.insert(block))
         .collect();
     let kinds: AHashMap<OpId, &Kind> = slot.accesses.iter().map(|(op, k)| (*op, k)).collect();
     let mut walk = Walk {
@@ -1342,5 +1349,24 @@ func.func @diamond(%c: i1, %a: i64, %b: i64) -> i64 {
         assert!(!text.contains("llvm.alloca"), "scalar llvm.alloca must be promoted:\n{text}");
         assert!(!text.contains("llvm.load"), "scalar llvm.load must be promoted:\n{text}");
         assert!(!text.contains("llvm.store"), "scalar llvm.store must be promoted:\n{text}");
+    }
+
+    // a loop carries only one slot: which one is the program's order of declaration, not a hash's
+    #[test]
+    fn the_same_slot_is_carried_every_time() {
+        let mut src = String::from("func.func @f(%n: index) {\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %v = arith.constant 1 : i32\n");
+        for name in ["a", "b", "c", "d", "e", "f"] {
+            src.push_str(&format!(" %{name} = memref.alloca() : memref<i32>\n memref.store %v, %{name}[] : memref<i32>\n"));
+        }
+        src.push_str(" scf.for %i = %zero to %n step %one {\n");
+        for name in ["a", "b", "c", "d", "e", "f"] {
+            src.push_str(&format!("  %l{name} = memref.load %{name}[] : memref<i32>\n  %s{name} = arith.addi %l{name}, %v : i32\n  memref.store %s{name}, %{name}[] : memref<i32>\n"));
+        }
+        src.push_str(" }\n func.return\n}");
+        let (first, said, ok) = promoted(&src);
+        assert!(ok, "{said}");
+        for _ in 0..8 {
+            assert_eq!(promoted(&src).0, first);
+        }
     }
 }

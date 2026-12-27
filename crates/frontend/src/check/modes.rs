@@ -5233,7 +5233,23 @@ impl<'a> Checker<'a> {
                         had_capture_err = true;
                     }
                 }
-                CaptureKind::ByValue => {}
+                // a view captured by value still views what it did: one of a local may not leave with the closure either
+                CaptureKind::ByValue => {
+                    if is_view_type(self.s, cap.ty)
+                        && let Some(Some(owner)) = self.borrowed_view_origin(cap.at, 0)
+                        && t.kind(owner) == K::Var
+                        && self.side.ty(owner).is_some_and(|ty| !is_view_type(self.s, ty))
+                    {
+                        let name = self.decl_name(owner);
+                        self.mode_error(
+                            cur,
+                            Problem::ClosureEscape(format!("escaping closure captures a view of the local `{name}`"))
+                                .note(self.tree.span(cap.at).start_index(), format!("this views `{name}`"))
+                                .help(format!("capture a value of its own, such as `[v = {name}.clone()]`")),
+                        );
+                        had_capture_err = true;
+                    }
+                }
             }
         }
         if !had_capture_err {

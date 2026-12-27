@@ -146,15 +146,29 @@ pub(super) fn bounds_trap(
 /// ```
 ///
 /// `ok` is a plain comparison, so LLVM folds it away (and the block that cannot be reached with it) when it can show it is true.
+/// The body of a structured op (a loop) is one block and cannot be cut: there the branch is in an `scf.execute_region` before `op`.
 pub(super) fn trap_unless(
     rw: &mut Rw<'_, '_>,
     op: OpId,
     ok: ValueId,
     trap: impl FnOnce(&mut Rw<'_, '_>, crate::parser::ir::ids::BlockId),
 ) {
-    let entry = rw.module().op(op).parent;
-    let region = rw.module().block(entry).parent;
-    let go = rw.split_block(op);
+    let mut entry = rw.module().op(op).parent;
+    let mut region = rw.module().block(entry).parent;
+    let owner = rw.module().region(region).parent;
+    let name = rw.module().get_string(rw.module().op(owner).name);
+    let one_block = (name.starts_with("scf.") && name != "scf.execute_region") || name.starts_with("affine.");
+    let go = if one_block {
+        let wrap = rw.create_before(op, OpSpec::new("scf.execute_region"));
+        rw.editor.copy_name_span(wrap, op);
+        (region, entry) = rw.create_region(wrap, &[]);
+        let go = rw.create_block(region, Some(entry), &[]);
+        let done = rw.create_at_end(go, OpSpec::new("scf.yield"));
+        rw.editor.copy_name_span(done, op);
+        go
+    } else {
+        rw.split_block(op)
+    };
     let bad = rw.create_block(region, Some(entry), &[]);
     trap(rw, bad);
     let end = rw.create_at_end(bad, OpSpec::new("llvm.unreachable"));
