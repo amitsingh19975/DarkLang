@@ -239,13 +239,6 @@ struct ModeState {
     vars: SmallMap<NodeId, VarState>,
     /// Per-field moved state for wrapper structs/tuples and `self` inside `@drop` / `@drop(.explicit)`.
     moved_fields: SmallMap<(NodeId, LinearFieldKey), VarState>,
-    /// Active borrowed views (`view_decl -> owner_decl`, e.g. `v := s.view()` -> `v -> s`).
-    view_owners: SmallMap<NodeId, NodeId>,
-    /// Active borrowing closures (`closure_decl -> borrowed_decls`): invalidated only on move, not mutation.
-    closure_borrows: SmallMap<NodeId, SmallVec<[NodeId; 4]>>,
-    /// Borrowed views whose owning container was mutated or moved (`view_decl -> (owner_decl, at_node, is_move)`).
-    /// Checked lazily on read (NLL / last-use precise: mutating `s` after the last use of `v` is allowed).
-    invalidated_views: SmallMap<NodeId, (NodeId, NodeId, bool)>,
     /// True once control flow has unconditionally exited (`return`, `break`, `continue`, `panic`).
     diverged: bool,
 }
@@ -256,43 +249,6 @@ impl ModeState {
         self.vars.remove(&decl);
         if !self.moved_fields.is_empty() {
             self.moved_fields.retain(|&(d, _), _| d != decl);
-        }
-        if !self.view_owners.is_empty() {
-            self.view_owners.remove(&decl);
-        }
-        if !self.closure_borrows.is_empty() {
-            self.closure_borrows.remove(&decl);
-        }
-        if !self.invalidated_views.is_empty() {
-            self.invalidated_views.remove(&decl);
-        }
-    }
-
-    #[inline]
-    fn invalidate_views_of(&mut self, owner: NodeId, at: NodeId, is_move: bool) {
-        if !self.view_owners.is_empty() {
-            let to_inv: SmallVec<[NodeId; 4]> = self
-                .view_owners
-                .iter()
-                .filter_map(|(&v, &o)| (o == owner && v != owner).then_some(v))
-                .collect();
-            for v in to_inv {
-                if self.invalidated_views.get(&v).is_none() {
-                    self.invalidated_views.insert(v, (owner, at, is_move));
-                }
-            }
-        }
-        if is_move && !self.closure_borrows.is_empty() {
-            let to_inv: SmallVec<[NodeId; 4]> = self
-                .closure_borrows
-                .iter()
-                .filter_map(|(&v, owners)| (v != owner && owners.contains(&owner)).then_some(v))
-                .collect();
-            for v in to_inv {
-                if self.invalidated_views.get(&v).is_none() {
-                    self.invalidated_views.insert(v, (owner, at, true));
-                }
-            }
         }
     }
 
@@ -315,9 +271,6 @@ impl ModeState {
             (true, true) => ModeState {
                 vars: SmallMap::default(),
                 moved_fields: SmallMap::default(),
-                view_owners: SmallMap::default(),
-                closure_borrows: SmallMap::default(),
-                invalidated_views: SmallMap::default(),
                 diverged: true,
             },
             (true, false) => b.clone(),
@@ -327,12 +280,6 @@ impl ModeState {
                     && b.vars.is_empty()
                     && a.moved_fields.is_empty()
                     && b.moved_fields.is_empty()
-                    && a.view_owners.is_empty()
-                    && b.view_owners.is_empty()
-                    && a.closure_borrows.is_empty()
-                    && b.closure_borrows.is_empty()
-                    && a.invalidated_views.is_empty()
-                    && b.invalidated_views.is_empty()
                 {
                     return ModeState::default();
                 }
@@ -362,31 +309,7 @@ impl ModeState {
                         moved_fields.0.push((key, st));
                     }
                 }
-                let mut view_owners = a.view_owners.clone();
-                for (&v, &o) in b.view_owners.iter() {
-                    if view_owners.get(&v).is_none() {
-                        view_owners.0.push((v, o));
-                    }
-                }
-                let mut closure_borrows = a.closure_borrows.clone();
-                for (v, owners) in b.closure_borrows.iter() {
-                    if let Some((_, existing)) = closure_borrows.0.iter_mut().find(|(k, _)| k == v) {
-                        for &o in owners {
-                            if !existing.contains(&o) {
-                                existing.push(o);
-                            }
-                        }
-                    } else {
-                        closure_borrows.0.push((*v, owners.clone()));
-                    }
-                }
-                let mut invalidated_views = a.invalidated_views.clone();
-                for (&v, &info) in b.invalidated_views.iter() {
-                    if invalidated_views.get(&v).is_none() {
-                        invalidated_views.0.push((v, info));
-                    }
-                }
-                ModeState { vars, moved_fields, view_owners, closure_borrows, invalidated_views, diverged: false }
+                ModeState { vars, moved_fields, diverged: false }
             }
         }
     }
@@ -431,6 +354,9 @@ impl<'a> Checker<'a> {
             let has_any_exp = self.s.has_any_explicit_drop.load(std::sync::atomic::Ordering::Relaxed);
             let mut seen_tys: SmallVec<[TypeId; 16]> = SmallVec::new();
             let mut warm = |ty: TypeId| {
+                // whether a parameter or a result can borrow is asked of what its type holds, which is only known once
+                // the declarations in it are built
+                self.missing_headers(ty, &mut wait_keys);
                 if self.is_primitive_no_drop(ty) {
                     return;
                 }
@@ -1443,6 +1369,36 @@ impl<'a> Checker<'a> {
         self.walk.problems.push((at, p));
     }
 
+    /// The headers still to be built for what `ty` holds to be known, added to `keys`.
+    fn missing_headers(&self, ty: TypeId, keys: &mut SmallVec<[crate::units::Key; 4]>) {
+        if self.s.types.cached_prop(ty, crate::types::ty::PROP_HAS_MEMREF_OR_PTR).is_some() {
+            return;
+        }
+        let mut seen: SmallVec<[TypeId; 8]> = SmallVec::new();
+        let mut open: SmallVec<[TypeId; 8]> = smallvec::smallvec![ty];
+        while let Some(ty) = open.pop() {
+            if seen.contains(&ty) {
+                continue;
+            }
+            seen.push(ty);
+            match self.s.types.get(ty) {
+                Type::Array { elem, .. } => open.push(*elem),
+                Type::Tuple { elems, .. } => open.extend(elems.iter().copied()),
+                Type::Nominal { entity, args } => match self.header(*entity) {
+                    Ok(Header::Record(h)) => {
+                        open.extend(h.fields.iter().filter(|f| !f.compile_time).map(|f| crate::types::subst::subst(self.s, f.ty, *entity, args)));
+                    }
+                    Ok(Header::Enum(h)) => {
+                        open.extend(h.variants.iter().flat_map(|v| v.payload.iter()).map(|&p| crate::types::subst::subst(self.s, p, *entity, args)));
+                    }
+                    Err(super::Visit::Wait(key)) if !keys.contains(&key) => keys.push(key),
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+    }
+
     /// Whether something has been said of the node `n`.
     pub(super) fn said_at(&self, n: NodeId) -> bool {
         let at = self.tree.span(n).start_index();
@@ -1596,23 +1552,6 @@ impl<'a> Checker<'a> {
                 // (a use after a move, or of what has no value yet, is `check_moves`'s to report)
                 VarState::Uninit | VarState::Moved(_) | VarState::MaybeMoved(_) => {}
             }
-            return;
-        }
-        if let Some(&(owner, at_node, is_move)) = state.invalidated_views.get(&decl) {
-            let name = self.decl_name(decl);
-            let owner_name = self.decl_name(owner);
-            let action = if is_move { "moved" } else { "mutated" };
-            let p = Problem::BadArgMode(format!(
-                "cannot use borrowed view `{name}` after `{owner_name}` was {action}"
-            ))
-            .note(
-                self.tree.span(at_node).start_index(),
-                format!("`{owner_name}` was {action} here while `{name}` still borrows it"),
-            )
-            .help(format!(
-                "finish using `{name}` before `{owner_name}` is {action}, or clone `{owner_name}` first"
-            ));
-            self.mode_error(n, p);
             return;
         }
     }
@@ -2101,7 +2040,6 @@ impl<'a> Checker<'a> {
             }
             K::LetElse => {
                 self.mode_node(t.child(n, 1), state, closures, linear);
-                self.view_pattern(t.child(n, 1), t.child(n, 0), state);
                 // the block leaves: what it moves is not moved after the statement
                 let mut leaving = state.clone();
                 self.mode_node(t.child(n, 2), &mut leaving, closures, linear);
@@ -2218,24 +2156,8 @@ impl<'a> Checker<'a> {
                     }
                     // Re-executing a local declaration inside a loop freshly initializes it.
                     state.clear_decl(n);
-                    if self.side.ty(n).is_some_and(|ty| is_view_type(self.s, ty))
-                        && let Some(owner) = self.local_view_owner(value, state)
-                    {
-                        state.view_owners.insert(n, owner);
-                    }
                     if let Some(cl) = self.resolve_closure_node(value, closures) {
                         closures.var_closures.insert(n, cl);
-                        if let Some(sum) = closures.summaries.get(&cl) {
-                            let borrowed: SmallVec<[NodeId; 4]> = sum
-                                .captures
-                                .iter()
-                                .filter(|c| matches!(c.kind, CaptureKind::InBorrow | CaptureKind::InoutBorrow))
-                                .map(|c| c.outer_decl)
-                                .collect();
-                            if !borrowed.is_empty() {
-                                state.closure_borrows.insert(n, borrowed);
-                            }
-                        }
                     }
                 }
                 if let Some(ty) = self.side.ty(n) {
@@ -2311,15 +2233,6 @@ impl<'a> Checker<'a> {
                     self.check_viewed_temporary(rhs);
                 }
                 if let Some((decl, true, param_idx)) = self.root_decl(lhs) {
-                    state.invalidate_views_of(decl, n, false);
-                    if self.expr_type(lhs).is_some_and(|ty| is_view_type(self.s, ty)) {
-                        state.invalidated_views.remove(&decl);
-                        if let Some(owner) = self.local_view_owner(rhs, state) {
-                            state.view_owners.insert(decl, owner);
-                        } else {
-                            state.view_owners.remove(&decl);
-                        }
-                    }
                     self.mark_expr_moved(rhs, n, state, linear);
                     // Whole-variable assignment initializes an `out`/uninit variable and restores a moved variable.
                     state.clear_decl(decl);
@@ -2328,17 +2241,6 @@ impl<'a> Checker<'a> {
                         self.check_closure_escape(rhs, false, closures);
                     } else if let Some(cl) = self.resolve_closure_node(rhs, closures) {
                         closures.var_closures.insert(decl, cl);
-                        if let Some(sum) = closures.summaries.get(&cl) {
-                            let borrowed: SmallVec<[NodeId; 4]> = sum
-                                .captures
-                                .iter()
-                                .filter(|c| matches!(c.kind, CaptureKind::InBorrow | CaptureKind::InoutBorrow))
-                                .map(|c| c.outer_decl)
-                                .collect();
-                            if !borrowed.is_empty() {
-                                state.closure_borrows.insert(decl, borrowed);
-                            }
-                        }
                     } else {
                         closures.var_closures.remove(&decl);
                     }
@@ -2571,7 +2473,6 @@ impl<'a> Checker<'a> {
             K::Is | K::NotIs => {
                 let subject = t.child(n, 0);
                 self.mode_node(subject, state, closures, linear);
-                self.view_pattern(subject, t.child(n, 1), state);
             }
             // a clause is an expression like any other: what a `pre` moves is gone for the body
             K::Pre | K::Decreases => self.mode_node(t.child(n, 0), state, closures, linear),
@@ -2976,11 +2877,6 @@ impl<'a> Checker<'a> {
                     if !is_safe_out_slice_meta {
                         self.mode_node(inner, state, closures, linear);
                     }
-                    if mode == Mode::Inout
-                        && let Some((decl, true, _)) = self.root_decl(inner)
-                    {
-                        state.invalidate_views_of(decl, a, false);
-                    }
                 }
             }
             // Enforce closure capture mutability (`in` / `inout` / `move`) against the callee parameter's mode.
@@ -3061,7 +2957,6 @@ impl<'a> Checker<'a> {
             match fk {
                 None => {
                     state.vars.insert(decl, VarState::Moved(tok));
-                    state.invalidate_views_of(decl, n, true);
                 }
                 Some(k) => {
                     state.moved_fields.insert((decl, k), VarState::Moved(tok));
@@ -3069,7 +2964,6 @@ impl<'a> Checker<'a> {
             }
         }
         for decl in out_inits {
-            state.invalidate_views_of(decl, n, false);
             state.clear_decl(decl);
         }
         if f != self.s.well_known.mem_forget.unwrap_or(EntityId::new(-1))
@@ -3369,7 +3263,6 @@ impl<'a> Checker<'a> {
                         self.allow_pattern_field_moves(parts[0], linear);
                     }
                     linear.defers.push(SmallVec::new());
-                    self.view_pattern(captures[0], parts[0], &mut branch);
                     if t.kind(parts[1]) != K::None {
                         self.mode_node(parts[1], &mut branch, closures, linear);
                     }
@@ -5469,59 +5362,6 @@ impl<'a> Checker<'a> {
             let err = Problem::BadArgMode("cannot keep a borrowed view of temporary value".to_string())
                 .help("bind the value to a name first, so that it lives as long as the view");
             self.mode_error(temporary, err);
-        }
-    }
-
-    fn local_view_owner(&self, val_node: NodeId, state: &ModeState) -> Option<NodeId> {
-        let t = self.tree;
-        let mut cur = val_node;
-        loop {
-            match t.kind(cur) {
-                K::Paren | K::WithMode => cur = t.child(cur, 0),
-                _ => break,
-            }
-        }
-        if self.is_static_view_root(cur) {
-            return None;
-        }
-        if self.side.view_coerce(cur).is_some()
-            && let Some((decl, true, _)) = self.root_decl(cur)
-        {
-            return Some(state.view_owners.get(&decl).copied().unwrap_or(decl));
-        }
-        if t.kind(cur) == K::Call {
-            let callee = t.child(cur, 0);
-            if t.kind(callee) == K::Member {
-                let base = self.unwrap_call_arg(t.child(callee, 0));
-                if let Some((decl, true, _)) = self.root_decl(base) {
-                    let is_view_res = self.expr_type(cur).is_some_and(|ty| is_view_type(self.s, ty));
-                    let is_owner_container = self
-                        .expr_type(base)
-                        .is_some_and(|ty| !is_view_type(self.s, ty) && !self.is_copy_in_fn(ty));
-                    if is_view_res && (is_owner_container || state.view_owners.get(&decl).is_some()) {
-                        return Some(state.view_owners.get(&decl).copied().unwrap_or(decl));
-                    }
-                }
-            }
-        }
-        if let Some((decl, true, _)) = self.root_decl(cur) {
-            return state.view_owners.get(&decl).copied();
-        }
-        None
-    }
-
-    /// What `pattern` binds out of the named value `subject` is a view of it, where there is something to own: moving
-    /// or changing the value ends the view.
-    fn view_pattern(&mut self, subject: NodeId, pattern: NodeId, state: &mut ModeState) {
-        let Some((decl, _, _)) = self.root_decl(subject) else { return };
-        let owner = state.view_owners.get(&decl).copied().unwrap_or(decl);
-        let t = self.tree;
-        for i in super::first(t, pattern).index()..=pattern.index() {
-            let bind = NodeId::new(i as i32);
-            if t.kind(bind) == K::PatBind && self.side.ty(bind).is_some_and(|ty| self.needs_drop_of(ty)) {
-                state.clear_decl(bind);
-                state.view_owners.insert(bind, owner);
-            }
         }
     }
 

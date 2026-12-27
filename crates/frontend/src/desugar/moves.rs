@@ -27,6 +27,8 @@ struct Moved {
     owner: Option<DropTarget>,
     /// Of a borrow: the part of `owner` viewed, empty for the whole of it.
     of: Path,
+    /// Of a borrow: only moving `owner` ends it. A closure reads the variable itself, so it sees what it changes to.
+    moves_only: bool,
 }
 
 /// A read that some path reaches after what it reads was moved.
@@ -90,7 +92,21 @@ fn overlap(a: &[Step], b: &[Step]) -> bool {
 }
 
 /// What a view is of: each owner, and the part of it.
-type Owners = SmallVec<[(DropTarget, Path); 2]>;
+type Owners = SmallVec<[View; 2]>;
+
+/// One owner viewed: the fields of a borrow in [`Moved`].
+#[derive(Clone, PartialEq)]
+struct View {
+    owner: DropTarget,
+    of: Path,
+    moves_only: bool,
+}
+
+fn add(owners: &mut Owners, view: View) {
+    if !owners.contains(&view) {
+        owners.push(view);
+    }
+}
 
 /// The parts moved on some path to here. `None`: this point is not reached.
 type State = Option<SmallVec<[Moved; 4]>>;
@@ -144,7 +160,7 @@ pub(super) fn read_after_move(
 ) -> Vec<MovedRead> {
     let entry = unset
         .iter()
-        .map(|&p| Moved { why: Why::Unset, maybe: false, target: DropTarget::Param(p), path: Path::new(), ty: TypeId::INVALID, at: body.node(body.root).at, owner: None, of: Path::new() })
+        .map(|&p| Moved { why: Why::Unset, maybe: false, target: DropTarget::Param(p), path: Path::new(), ty: TypeId::INVALID, at: body.node(body.root).at, owner: None, of: Path::new(), moves_only: false })
         .collect();
     let mut pass = Moves {
         s,
@@ -188,7 +204,7 @@ fn join(into: &mut State, other: &State) {
         return;
     };
     let same = |a: &Moved, b: &Moved| {
-        a.target == b.target && a.path == b.path && (a.why == Why::Borrows) == (b.why == Why::Borrows) && (a.why != Why::Borrows || (a.owner == b.owner && a.of == b.of))
+        a.target == b.target && a.path == b.path && (a.why == Why::Borrows) == (b.why == Why::Borrows) && (a.why != Why::Borrows || (a.owner == b.owner && a.of == b.of && a.moves_only == b.moves_only))
     };
     for moved in into.iter_mut() {
         let there = other.iter().find(|m| same(m, moved));
@@ -420,7 +436,7 @@ impl Moves<'_> {
         if let Some(state) = &mut self.state {
             for (path, ty) in paths {
                 if !state.iter().any(|m| m.target == target && m.why != Why::Borrows && m.path == path) {
-                    state.push(Moved { why: Why::Moved, maybe: false, target, path: path.clone(), ty, at, owner: None, of: Path::new() });
+                    state.push(Moved { why: Why::Moved, maybe: false, target, path: path.clone(), ty, at, owner: None, of: Path::new(), moves_only: false });
                 }
                 ended.push(path);
             }
@@ -435,12 +451,12 @@ impl Moves<'_> {
         let Some(state) = &mut self.state else { return };
         let holders: SmallVec<[DropTarget; 2]> = state
             .iter()
-            .filter(|m| m.why == Why::Borrows && m.owner == Some(owner) && m.target != owner && overlap(&m.of, path))
+            .filter(|m| m.why == Why::Borrows && m.owner == Some(owner) && m.target != owner && overlap(&m.of, path) && (why == Why::Dangling || !m.moves_only))
             .map(|m| m.target)
             .collect();
         for holder in holders {
             if !state.iter().any(|m| m.target == holder && matches!(m.why, Why::Dangling | Why::Stale)) {
-                state.push(Moved { why, maybe: false, target: holder, path: Path::new(), ty: TypeId::INVALID, at, owner: Some(owner), of: Path::new() });
+                state.push(Moved { why, maybe: false, target: holder, path: Path::new(), ty: TypeId::INVALID, at, owner: Some(owner), of: Path::new(), moves_only: false });
             }
         }
     }
@@ -487,9 +503,10 @@ impl Moves<'_> {
     fn hold(&mut self, holder: DropTarget, owners: Owners) {
         let at = self.at;
         let Some(state) = &mut self.state else { return };
-        for (owner, of) in owners {
-            if owner != holder && !state.iter().any(|m| m.why == Why::Borrows && m.target == holder && m.owner == Some(owner) && m.of == of) {
-                state.push(Moved { why: Why::Borrows, maybe: false, target: holder, path: Path::new(), ty: TypeId::INVALID, at, owner: Some(owner), of });
+        for View { owner, of, moves_only } in owners {
+            let same = |m: &Moved| m.why == Why::Borrows && m.target == holder && m.owner == Some(owner) && m.of == of && m.moves_only == moves_only;
+            if owner != holder && !state.iter().any(same) {
+                state.push(Moved { why: Why::Borrows, maybe: false, target: holder, path: Path::new(), ty: TypeId::INVALID, at, owner: Some(owner), of, moves_only });
             }
         }
     }
@@ -497,10 +514,8 @@ impl Moves<'_> {
     /// The views `target` holds.
     fn held(&self, target: DropTarget, out: &mut Owners) {
         for m in self.state.iter().flatten().filter(|m| m.why == Why::Borrows && m.target == target) {
-            if let Some(owner) = m.owner
-                && !out.iter().any(|(o, of)| *o == owner && *of == m.of)
-            {
-                out.push((owner, m.of.clone()));
+            if let Some(owner) = m.owner {
+                add(out, View { owner, of: m.of.clone(), moves_only: m.moves_only });
             }
         }
     }
@@ -509,8 +524,35 @@ impl Moves<'_> {
     /// view of it would point into.
     fn lends(&self, target: DropTarget, ty: TypeId, path: Path, out: &mut Owners) {
         self.held(target, out);
-        if ty != TypeId::INVALID && !self.is_copy(ty) && !out.iter().any(|(o, of)| *o == target && *of == path) {
-            out.push((target, path));
+        if ty != TypeId::INVALID && !self.is_copy(ty) {
+            add(out, View { owner: target, of: path, moves_only: false });
+        }
+    }
+
+    /// What a closure that takes `arg` by reference borrows: the variable, and what that views.
+    fn captured(&self, arg: Arg, out: &mut Owners) {
+        let Arg::Place(p) = arg else { return };
+        let (target, ty) = match p.root {
+            Root::Local(l) => (DropTarget::Local(l), self.body.local(l).ty),
+            Root::Param(i) => (DropTarget::Param(i), p.ty),
+            Root::Global(_) | Root::Expr(_) => return,
+        };
+        self.held(target, out);
+        if !self.is_copy(ty) {
+            add(out, View { owner: target, of: self.body.path_of(p), moves_only: true });
+        }
+    }
+
+    /// What a pattern's name borrows: it is bound to a part of a value and does not own it.
+    fn bound(&self, local: LocalId, value: CoreId, out: &mut Owners) {
+        let (name, ty) = (self.body.local(local).name, self.body.local(local).ty);
+        if name.is_none() || self.is_copy(ty) || self.body.owned.iter().any(|&(t, _)| t == DropTarget::Local(local)) {
+            return;
+        }
+        if let Some((base, path)) = self.body.place_of(value)
+            && path.iter().any(|step| matches!(step, Step::Payload(..)))
+        {
+            add(out, View { owner: target_of(base), of: path, moves_only: false });
         }
     }
 
@@ -566,6 +608,25 @@ impl Moves<'_> {
                     {
                         self.views(v, out);
                     }
+                }
+            }
+            // (a function value's type says nothing of what it captured)
+            Kind::MakeClosure { closure, captures } => {
+                let by_ref = self.body.closures.get(*closure as usize).map(|c| &c.captures);
+                for (i, &arg) in self.body.args(*captures).iter().enumerate() {
+                    match arg {
+                        Arg::Value(v) => self.views(v, out),
+                        _ if by_ref.and_then(|c| c.get(i)).is_some_and(|c| c.by_ref) => self.captured(arg, out),
+                        _ => {}
+                    }
+                }
+            }
+            // (a function value copied or moved on still holds what was captured)
+            Kind::Local(_) | Kind::Param(_) | Kind::Field { .. } | Kind::Element { .. } | Kind::Payload { .. }
+                if !is_view(node.ty) && node.ty != TypeId::INVALID && matches!(self.s.types.get(node.ty), crate::types::ty::Type::Fn { .. }) =>
+            {
+                if let Some((base, _)) = self.body.place_of(id) {
+                    self.held(target_of(base), out);
                 }
             }
             _ if !is_view(node.ty) => {}
@@ -808,7 +869,7 @@ impl Moves<'_> {
                             if p.variants == 0 || index >= 64 || path.as_slice() != tested.as_slice() {
                                 continue;
                             }
-                            let vacant = Moved { why: Why::Vacant, maybe: false, target, path: path.clone(), ty: p.ty, at: self.at, owner: None, of: Path::new() };
+                            let vacant = Moved { why: Why::Vacant, maybe: false, target, path: path.clone(), ty: p.ty, at: self.at, owner: None, of: Path::new(), moves_only: false };
                             if p.variants & (1 << index) == 0
                                 && let Some(holds) = &mut holds
                                 && !consumed(holds, target, tested)
@@ -863,7 +924,8 @@ impl Moves<'_> {
                 {
                     scope.push(local);
                 }
-                let owners = self.borrows(value);
+                let mut owners = self.borrows(value);
+                self.bound(local, value, &mut owners);
                 self.assigned(DropTarget::Local(local), &[]);
                 self.hold(DropTarget::Local(local), owners);
                 // (a pattern's name is declared empty, and given its part next: that writes over nothing)
@@ -873,7 +935,7 @@ impl Moves<'_> {
                     && let Some(state) = &mut self.state
                 {
                     let (ty, at) = (self.body.local(local).ty, self.body.node(id).at);
-                    state.push(Moved { why: Why::Vacant, maybe: false, target, path: Path::new(), ty, at, owner: None, of: Path::new() });
+                    state.push(Moved { why: Why::Vacant, maybe: false, target, path: Path::new(), ty, at, owner: None, of: Path::new(), moves_only: false });
                 }
             }
             Kind::Assign { place, value } => {
@@ -1032,7 +1094,7 @@ impl Moves<'_> {
                 let (ty, at) = (self.body.local(*local).ty, self.body.node(id).at);
                 if let Some(state) = &mut self.state {
                     state.retain(|m| m.target != target);
-                    state.push(Moved { why: Why::Unset, maybe: false, target, path: Path::new(), ty, at, owner: None, of: Path::new() });
+                    state.push(Moved { why: Why::Unset, maybe: false, target, path: Path::new(), ty, at, owner: None, of: Path::new(), moves_only: false });
                 }
             }
             Kind::Drop { .. } | Kind::Lifting { .. } => {}

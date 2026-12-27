@@ -3278,7 +3278,6 @@ fn a_view_is_not_read_after_what_it_is_of_changes() {
              extend Own {{\n    @drop\n    bye :: fn(move self) {{}}\n    change :: fn(inout self) {{}}\n}}\n\
              take :: fn(s: move Own) {{}}\n\
              look :: fn(v: []i64) {{}}\n\
-             @borrows(s, v)\n\
              first :: fn(s: in Own, v: []i64) -> []i64 = v\n\
              B :: struct {{ a: Own, b: Own }}\n\
              main :: fn(other: []i64) {{\n    {stmts}\n}}\n"
@@ -3296,4 +3295,46 @@ fn a_view_is_not_read_after_what_it_is_of_changes() {
     assert!(diags.contains("`x` was mutated"), "{diags}");
     assert_eq!(body(&format!("{fields}x.b.change()\n    look(v)")), "");
     assert_eq!(body(&format!("{own}look(v)\n    s.change()")), "");
+}
+
+#[test]
+fn a_closure_and_a_pattern_name_borrow_what_they_read() {
+    let run = |body: &str| {
+        check_only(&format!(
+            "Own :: struct {{ n: i64 }}\n\
+             extend Own {{\n    @drop\n    bye :: fn(move self) {{}}\n    change :: fn(inout self) {{}}\n}}\n\
+             take :: fn(s: move Own) {{}}\n\
+             look :: fn(s: Own) {{}}\n\
+             E :: enum {{ a(Own), b }}\n\
+             eat :: fn(e: move E) {{}}\n\
+             main :: fn(c: bool) {{\n{body}\n}}\n"
+        ))
+    };
+    for (body, said) in [
+        // a closure reads the variable it captured, directly or once stored elsewhere
+        ("s := Own.{ n = 1 }\nf := fn() { look(s) }\ntake(move s)\nf()", "after `s` was moved"),
+        ("s := Own.{ n = 1 }\nf := fn() { look(s) }\ng := f\ntake(move s)\ng()", "after `s` was moved"),
+        // a pattern's name is a part of the value
+        // however the test is written, the name is of what was tested
+        ("e := E.a(Own.{ n = 1 })\nif e !is .a(x) { return }\neat(move e)\nlook(x)", "after `e` was moved"),
+        ("e := E.a(Own.{ n = 1 });\n.a(x) := e else { return }\neat(move e)\nlook(x)", "after `e` was moved"),
+        ("e := E.a(Own.{ n = 1 })\nif c && e is .a(x) && x.n > 0 {\n eat(move e)\n look(x)\n }", "after `e` was moved"),
+        ("e := E.a(Own.{ n = 1 })\nif e !is .a(x) {} else {\n eat(move e)\n look(x)\n }", "after `e` was moved"),
+        ("e := E.a(Own.{ n = 1 })\nif e is .a(x) {\n eat(move e)\n look(x)\n }", "after `e` was moved"),
+        ("e := E.a(Own.{ n = 1 })\nif e is .a(x) {\n e = .b\n look(x)\n }", "after `e` was mutated"),
+        ("e := E.a(Own.{ n = 1 })\nmatch e {\n .a(x) => {\n  e = .b\n  look(x)\n }\n .b => {}\n }", "after `e` was mutated"),
+    ] {
+        let found = run(body);
+        assert!(found.contains("E324") && found.contains(said), "{body}:\n{found}");
+    }
+    for body in [
+        // done with it before the owner goes
+        "s := Own.{ n = 1 }\nf := fn() { look(s) }\nf()\ntake(move s)",
+        // a closure sees what the variable is changed to
+        "s := Own.{ n = 1 }\nf := fn() { look(s) }\ns.change()\nf()",
+        "e := E.a(Own.{ n = 1 })\nif e is .a(x) {\n look(x)\n }\ne = .b",
+    ] {
+        let found = run(body);
+        assert!(found.is_empty(), "{body}:\n{found}");
+    }
 }

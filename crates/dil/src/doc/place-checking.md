@@ -158,12 +158,14 @@ under `--check-memory`.
    closure and `defer` rules read are still in `modes.rs` (they go with step 4), and a discarded linear value is seen
    from the syntax alone there. Function types keep no `out`/`inout`, so a value of one cannot be given an unset place;
    a closure's `out` parameters are not checked.
-4. **Loans.** Pass 2 replaces the view and closure-borrow tracking of `modes.rs`.
-   **In part:** the lowered pass records what each local holds a view of, field by field: from a call (by the header's
-   `@borrows` rules), a call through a function value (any argument) or a `dyn` call (the receiver), a struct, tuple,
-   variant, array, `if` or block value, another view, and a view pushed into a container. Moving, assigning or passing
-   `inout` an overlapping part makes the holder unreadable. Not built: closure borrows and bindings of patterns are
-   still `modes.rs`, whose view tracking is not yet removed.
+4. **Loans.** Pass 2 replaces the view and closure-borrow tracking of `modes.rs`. **Built:** the lowered pass records
+   what each local holds a view of, field by field: from a call (by the header's `@borrows` rules), a call through a
+   function value (any argument) or a `dyn` call (the receiver), a struct, tuple, variant, array, `if` or block value,
+   another view, a view pushed into a container, a pattern's name (a part of the value it was matched from) and a closure
+   (what it captured by reference, which follows it when it is copied or moved on). Moving an overlapping part makes the
+   holder unreadable; so does assigning it or passing it `inout`, except for a closure, which reads the variable itself
+   and sees the change. `modes.rs` tracks no views. Not built: a closure stored in a field or returned is not followed
+   beyond what the other rules of `modes.rs` refuse.
 5. **Drops.** Pass 3 replaces `drops.rs` and `temporaries.rs`. *Gate: no leak and no double free in the test programs, the
    examples and the standard library's tests.*
 

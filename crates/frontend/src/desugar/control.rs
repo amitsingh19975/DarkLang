@@ -39,6 +39,13 @@ struct CountedBounds {
     access: CountedAccess,
 }
 
+/// The condition of an `if`'s arm, lowered.
+enum Arm {
+    Test(CoreId),
+    /// Binds names, where it holds or (the flag) where it does not.
+    Binding(super::chain::Levels, bool),
+}
+
 impl<'a> Desugarer<'a> {
     /// `if c { } else if d { } else { }`: nested `If`s, each `else if` the `else` of the one before.
     /// Value-returning `if` without `else` wraps branch values in `Option.some(...)` and synthesizes an implicit
@@ -60,6 +67,22 @@ impl<'a> Desugarer<'a> {
                 let parts: SmallVec<[NodeId; 2]> = t.nodes(arm).collect();
                 arms.push((arm, parts[0], parts[1]));
             }
+        }
+        // `if x !is .some(v) { return }`: nothing else to it, so the names are bound for what follows
+        let guard = (ty == unit && !has_else && arms.len() == 1 && self.context_statement.contains(&Some(n))
+            && self.side.ty(captures[1]) == Some(never) && self.side.known(captures[0]).is_none())
+        .then(|| self.binding_links(captures[0]))
+        .flatten()
+        .filter(|&(_, negated)| negated);
+        if let Some((links, _)) = guard {
+            for link in links {
+                let level = self.lower_links(&smallvec::smallvec![link])?.pop().expect("a link has a level");
+                // (lowered for each link: each leaves by itself, and runs what is deferred)
+                let leave = self.expr(captures[1])?;
+                let leave = self.discard(leave, n);
+                self.guard(level, leave, n);
+            }
+            return Ok(self.node(Kind::Unit, unit, n));
         }
         let id = self.enter_frame(false, false, Some(self.s.common.if_), opt_ty, value_target);
         let built_res: Result<CoreId, String> = (|| {
@@ -83,12 +106,11 @@ impl<'a> Desugarer<'a> {
                 match self.side.known(arm.1) {
                     Some(false) => {}
                     Some(true) => {
-                        // a condition that binds names (`x is .some(a)`) is still desugared and still guards the body: the body reads what it
-                        // binds, and the names are set only where the test holds (a statement `if`; one with a value keeps the plain body)
+                        // a condition that binds names (`x is .some(a)`) still guards the body: the body reads what it
+                        // binds, which is declared only where the test holds (a statement `if`; one with a value keeps
+                        // the plain body)
                         if ty == unit && has_binding(t, arm.1) {
-                            let cond = self.expr(arm.1)?;
-                            let then = wrap_arm(self, arm.2, arm.0)?;
-                            otherwise = Some(self.node(Kind::If { cond, then, otherwise: None }, ty, arm.0));
+                            kept.push(arm);
                         } else {
                             otherwise = Some(wrap_arm(self, arm.2, arm.0)?);
                         }
@@ -98,6 +120,16 @@ impl<'a> Desugarer<'a> {
                     None => kept.push(arm),
                 }
             }
+            // in the order written: each arm declares what its condition binds before its body, and the `else` comes last
+            let mut built: SmallVec<[(NodeId, Arm, CoreId); 4]> = SmallVec::with_capacity(kept.len());
+            for &(at, c, body) in &kept {
+                let cond = match self.binding_links(c) {
+                    Some((links, negated)) => Arm::Binding(self.lower_links(&links)?, negated),
+                    None => Arm::Test(self.expr(c)?),
+                };
+                let then = wrap_arm(self, body, at)?;
+                built.push((at, cond, then));
+            }
             if !decided && has_else {
                 let v = self.expr(captures[3])?;
                 otherwise = Some(if ty == unit { self.discard(v, n) } else { v });
@@ -105,20 +137,19 @@ impl<'a> Desugarer<'a> {
                 let none = self.variant_index(ty, self.s.common.none).unwrap_or(1);
                 otherwise = Some(self.node(Kind::Variant { index: none, payload: CoreRange::EMPTY }, ty, n));
             }
-            if kept.is_empty() {
-                return Ok(otherwise.unwrap_or_else(|| self.node(Kind::Unit, ty, n)));
-            }
             // built from the last arm out, so each `else if` is the `else` of the arm before it
-            let mut built: SmallVec<[(NodeId, CoreId, CoreId); 4]> = SmallVec::with_capacity(kept.len());
-            for &(at, c, body) in &kept {
-                let cond = self.expr(c)?;
-                let then = wrap_arm(self, body, at)?;
-                built.push((at, cond, then));
-            }
             for (at, cond, then) in built.into_iter().rev() {
-                otherwise = Some(self.node(Kind::If { cond, then, otherwise }, ty, at));
+                otherwise = Some(match cond {
+                    Arm::Test(cond) => self.node(Kind::If { cond, then, otherwise }, ty, at),
+                    Arm::Binding(levels, false) => self.chain(levels, then, otherwise, ty, at),
+                    // (`!is`: the names are of the `else`)
+                    Arm::Binding(levels, true) => {
+                        let success = otherwise.unwrap_or_else(|| self.node(Kind::Unit, unit, at));
+                        self.chain(levels, success, Some(then), ty, at)
+                    }
+                });
             }
-            Ok(otherwise.expect("an `if` has an arm"))
+            Ok(otherwise.unwrap_or_else(|| self.node(Kind::Unit, ty, n)))
         })();
         let exits = self.leave();
         let res = built_res?;
@@ -228,8 +259,17 @@ impl<'a> Desugarer<'a> {
         let hints = opts.map(|o| self.extract_loop_hints(o)).unwrap_or_default();
         let body = self.unwrap_loop_body(body);
         let id = self.enter_loop(true, true, Some(kw), opt_ty);
+        // `while x is .some(v)`: a loop that is left where the test fails, with the names declared in what it guards
+        let tested = cond.is_some();
+        let mut levels = None;
         let cond = match cond {
-            Some(c) => Some(self.expr(c)?),
+            Some(c) => match self.binding_links(c) {
+                Some((links, false)) => {
+                    levels = Some(self.lower_links(&links)?);
+                    None
+                }
+                _ => Some(self.expr(c)?),
+            },
             None => None,
         };
         // (checked in the order they are run: what the header says, then the body)
@@ -243,7 +283,16 @@ impl<'a> Desugarer<'a> {
             body = self.node(Kind::Block { stmts, value: None }, unit, n);
             exits = true;
         }
-        exits |= self.proved() && cond.is_some();
+        if let Some(levels) = levels {
+            let value = opt_ty.map(|opt| {
+                let none = self.variant_index(opt, self.s.common.none).unwrap_or(1);
+                self.node(Kind::Variant { index: none, payload: CoreRange::EMPTY }, opt, n)
+            });
+            let leave = self.node(Kind::Break { to: id, value }, self.s.types.never(), n);
+            body = self.chain(levels, body, Some(leave), unit, n);
+            exits = true;
+        }
+        exits |= self.proved() && tested;
         // a loop with a value (`break v`) is left by its `break`s
         let node = self.node(Kind::While { id, cond, body, exits: exits || ty != unit }, ty, n);
         if !hints.is_empty() {
@@ -1101,6 +1150,6 @@ impl<'a> Desugarer<'a> {
 }
 
 /// Whether `n` declares a name in a pattern (`x is .some(a)`).
-fn has_binding(t: &crate::syntax::Tree, n: NodeId) -> bool {
+pub(super) fn has_binding(t: &crate::syntax::Tree, n: NodeId) -> bool {
     t.kind(n) == K::PatBind || t.nodes(n).any(|c| has_binding(t, c))
 }

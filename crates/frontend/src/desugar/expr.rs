@@ -1335,6 +1335,10 @@ impl<'a> Desugarer<'a> {
         }
         if (id == Some(c.and_and) || id == Some(c.or_or)) && operands.len() == 2 {
             let ty = self.ty(n)?;
+            if let Some((links, negated)) = self.binding_links(n) {
+                return self.bool_chain(&links, negated, n);
+            }
+            let c = &self.s.common;
             let (a, b) = (self.expr(operands[0])?, self.expr(operands[1])?);
             let and = id == Some(c.and_and);
             let fixed = self.node(Kind::Bool(!and), ty, n);
@@ -4798,6 +4802,7 @@ impl<'a> Desugarer<'a> {
             block_depth: 0,
             defers: SmallVec::new(),
             context_statement: [None; 2],
+            spliced: Vec::new(),
             contextless,
             owned_targets: SmallVec::new(),
             drop_facts: Default::default(),
@@ -5594,6 +5599,7 @@ impl<'a> Desugarer<'a> {
             block_depth: 0,
             defers: SmallVec::new(),
             context_statement: [None; 2],
+            spliced: Vec::new(),
             contextless: false,
             owned_targets: SmallVec::new(),
             drop_facts: Default::default(),

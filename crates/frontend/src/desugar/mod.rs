@@ -9,6 +9,7 @@
 //! with their value. Each loop says whether control leaves it other than by its condition (`exits`): only a loop that
 //! doesn't can be a structured one. `defer`'s statements are written at each exit of their block.
 
+mod chain;
 mod control;
 pub mod core;
 mod drops;
@@ -278,6 +279,7 @@ fn run(
         block_depth: 0,
         defers: SmallVec::new(),
         context_statement: [None; 2],
+        spliced: Vec::new(),
         contextless: h.contextless || h.export.as_ref().is_some_and(|e| e.cc != "dark"),
         owned_targets: SmallVec::new(),
         drop_facts: Default::default(),
@@ -1367,6 +1369,8 @@ pub(super) struct Desugarer<'a> {
     /// The statement of the innermost block being desugared (and the assignment it discards, if it is one), for telling an
     /// assignment of `context` that is a statement from one that isn't.
     context_statement: [Option<NodeId>; 2],
+    /// Statements a statement being lowered adds to its block: a guard binds names for the rest of it.
+    spliced: Vec<CoreId>,
     /// Owned droppable targets (`move` params and owned locals) in creation order; consumed by `drops::insert_last_use_drops`.
     pub(super) owned_targets: SmallVec<[(DropTarget, TypeId); 8]>,
     pub(super) drop_facts: drops::DropFacts,
@@ -2389,6 +2393,7 @@ impl<'a> Desugarer<'a> {
                     None => self.stmt(st)?,
                 };
                 self.context_statement = outer_statement;
+                out.append(&mut self.spliced);
                 let last = i + 1 == stmts.len();
                 if last && is_expression(t.kind(st)) && self.ty(st).is_ok_and(|ty| ty != self.unit()) {
                     value = Some(c);

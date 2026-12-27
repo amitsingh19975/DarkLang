@@ -6,7 +6,7 @@ use crate::types::header::Header;
 use crate::check::side::Resolution;
 use smallvec::SmallVec;
 
-use super::core::{Cmp, CoreId, CoreRange, DropTarget, Kind, Place, Root};
+use super::core::{Cmp, CoreId, DropTarget, Kind};
 use super::{Desugarer, Tests, strip_parens};
 use crate::ids::TypeId;
 use crate::syntax::{NodeId, NodeKind as K, Tok};
@@ -307,7 +307,7 @@ impl<'a> Desugarer<'a> {
     /// The local a subject is read from: a local or a parameter as it is, anything else bound once.
     /// `written is pattern` as `path.extract(root) is .some(inner)` of a case path known here, whose variant holds one
     /// value: the root, the variant's place and `inner`.
-    fn extracted(&self, written: NodeId, pattern: NodeId) -> Option<(NodeId, u32, NodeId)> {
+    pub(super) fn extracted(&self, written: NodeId, pattern: NodeId) -> Option<(NodeId, u32, NodeId)> {
         let t = self.tree;
         let call = self.unwrap_parens(written);
         if t.kind(call) != K::Call || t.kind(pattern) != K::PatVariant {
@@ -339,7 +339,7 @@ impl<'a> Desugarer<'a> {
         (named_some && more.is_none()).then_some((root, *index, inner))
     }
 
-    fn subject(&mut self, n: NodeId, stmts: &mut Vec<CoreId>) -> Result<(CoreId, TypeId), String> {
+    pub(super) fn subject(&mut self, n: NodeId, stmts: &mut Vec<CoreId>) -> Result<(CoreId, TypeId), String> {
         let ty = self.ty(n)?;
         let v = self.expr(n)?;
         if matches!(self.nodes[v.0 as usize].kind, Kind::Local(_) | Kind::Param(_)) {
@@ -411,7 +411,7 @@ impl<'a> Desugarer<'a> {
 
     /// A value made only to be matched has no other owner: it is dropped here, or, where a name takes a part of it
     /// that needs dropping, that name owns it. Gives what to add where the pattern matched.
-    fn own_temporary(
+    pub(super) fn own_temporary(
         &mut self,
         written: NodeId,
         subject: CoreId,
@@ -444,100 +444,17 @@ impl<'a> Desugarer<'a> {
         Some(mark)
     }
 
-    /// `x is p`, `x !is p`: whether it matches; the bindings are set where it does.
-    pub(super) fn is(&mut self, n: NodeId) -> Result<CoreId, String> {
-        let t = self.tree;
-        let bool_ty = self.ty(n)?;
-        let mut stmts = Vec::new();
-        let mut tests = Tests::default();
-        // `path.extract(x) is .some(p)` is `x` being that variant and `p` its payload: no `Option` is made, which for a
-        // payload that is a view (a `str`) would be a borrowed buffer stored where it may not be
-        let (subject, subject_ty) = match self.extracted(t.child(n, 0), t.child(n, 1)) {
-            Some((root, index, inner)) => {
-                let (subject, ty) = self.subject(root, &mut stmts)?;
-                tests.conds.push(self.node(Kind::Is { value: subject, index }, bool_ty, n));
-                let held = self.payload_type(ty, index, 0).ok_or_else(|| self.not_yet(n, "a payload pattern beyond the payload"))?;
-                let value = self.node(Kind::Payload { value: subject, index, field: 0 }, held, inner);
-                self.pattern(inner, value, held, &mut tests)?;
-                (subject, ty)
-            }
-            None => {
-                let (subject, ty) = self.subject(t.child(n, 0), &mut stmts)?;
-                self.pattern(t.child(n, 1), subject, ty, &mut tests)?;
-                (subject, ty)
-            }
-        };
-        let moved = self.own_temporary(t.child(n, 0), subject, subject_ty, &tests.binds, n);
-        // Fast path: when `x is p` / `x !is p` introduces no bindings, emit the predicate directly
-        // without a redundant 3-block `if cond { true } else { false }` branch.
-        if tests.binds.is_empty() {
-            let cond = self.all(&tests.conds, n);
-            let test = if t.kind(n) == K::Is {
-                cond
-            } else {
-                self.node(Kind::Not(cond), bool_ty, n)
-            };
-            if stmts.is_empty() {
-                return Ok(test);
-            }
-            let stmts = self.push_items(&stmts);
-            return Ok(self.node(Kind::Block { stmts, value: Some(test) }, bool_ty, n));
-        }
-        // the names are new at each test, matched or not: none is what a turn before moved out of it
-        if self.lenient {
-            for &(local, _) in &tests.binds {
-                let unit = self.node(Kind::Unit, self.unit(), n);
-                stmts.push(self.node(Kind::Let { local, value: unit }, self.unit(), n));
-            }
-        }
-        // the bindings are set when it matches: they live in slots read where the test holds
-        let mut then = SmallVec::<[CoreId; 4]>::new();
-        for &(local, v) in &tests.binds {
-            self.locals[local.0 as usize].assigned = true;
-            let ty = self.locals[local.0 as usize].ty;
-            then.push(self.node(
-                Kind::Assign { place: Place { root: Root::Local(local), fields: CoreRange::EMPTY, ty }, value: v },
-                self.unit(),
-                n,
-            ));
-        }
-        then.extend(moved);
-        let matched = self.node(Kind::Bool(t.kind(n) == K::Is), bool_ty, n);
-        let then_stmts = self.push_items(&then);
-        let then = self.node(Kind::Block { stmts: then_stmts, value: Some(matched) }, bool_ty, n);
-        let missed = self.node(Kind::Bool(t.kind(n) != K::Is), bool_ty, n);
-        let cond = self.all(&tests.conds, n);
-        let test = self.node(Kind::If { cond, then, otherwise: Some(missed) }, bool_ty, n);
-        if stmts.is_empty() {
-            return Ok(test);
-        }
-        let stmts = self.push_items(&stmts);
-        Ok(self.node(Kind::Block { stmts, value: Some(test) }, bool_ty, n))
-    }
-
-    /// `.some(x) := value else { ... }`: the names are set where the value matches, and the block runs where it does not.
+    /// `.some(x) := value else { ... }`: the block runs where the value does not match, and the names are bound after.
     pub(super) fn let_else(&mut self, n: NodeId) -> Result<CoreId, String> {
         let t = self.tree;
-        let unit = self.unit();
-        let mut stmts = Vec::new();
+        let mut pre = Vec::new();
         let mut tests = Tests::default();
-        let (subject, ty) = self.subject(t.child(n, 1), &mut stmts)?;
+        let (subject, ty) = self.subject(t.child(n, 1), &mut pre)?;
         self.pattern(t.child(n, 0), subject, ty, &mut tests)?;
-        let mut then = SmallVec::<[CoreId; 4]>::new();
-        for &(local, v) in &tests.binds {
-            self.locals[local.0 as usize].assigned = true;
-            let ty = self.locals[local.0 as usize].ty;
-            let place = Place { root: Root::Local(local), fields: CoreRange::EMPTY, ty };
-            then.push(self.node(Kind::Assign { place, value: v }, unit, n));
-        }
-        then.extend(self.own_temporary(t.child(n, 1), subject, ty, &tests.binds, n));
-        let then = self.push_items(&then);
-        let then = self.node(Kind::Block { stmts: then, value: None }, unit, n);
-        let otherwise = self.expr(t.child(n, 2))?;
-        let cond = self.all(&tests.conds, n);
-        stmts.push(self.node(Kind::If { cond, then, otherwise: Some(otherwise) }, unit, n));
-        let stmts = self.push_items(&stmts);
-        Ok(self.node(Kind::Block { stmts, value: None }, unit, n))
+        let level = self.level(t.child(n, 1), subject, ty, pre, tests, n)?;
+        let leave = self.expr(t.child(n, 2))?;
+        self.guard(level, leave, n);
+        Ok(self.node(Kind::Unit, self.unit(), n))
     }
 
     /// `a ?? b`: `if a holds a value { it } else { b }`, so `b` runs only without one (for `{ |err| ... }`, with the error

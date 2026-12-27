@@ -3249,8 +3249,11 @@ return w * h
 ```
 
   - Not in the other branch, and not through `||` (for `is`), `&&` (for `!is`) or `!`. Using it there is an error that says where it is bound.
-- Lowering: `if o is .some(v) { A } else { B }` is `match o { .some(v) => A, _ => B }`, with the branches swapped for `!is`. A `&&` chain
-  nests, and the `else` is one shared block (a join point in the IR), not a copy.
+- Lowering (`desugar/chain.rs`): a test that binds is a test followed by a `let` in what it guards, so a name is declared
+  exactly where it lives. `if o is .some(v) { A } else { B }` is `if o is .some { let v = payload; A } else { B }`, with the
+  blocks swapped for `!is`. A `&&` chain nests in one labeled block, which its body leaves, so the `else` is written once. A
+  `while` with such a test is a loop left where it fails. After a guard (and a declaration with `else`) the `let`s are in the
+  enclosing block; a guard of several `!is` joined by `||` lowers its block once for each.
 
 ### Compile-time `#if`
 

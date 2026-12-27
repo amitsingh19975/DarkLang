@@ -255,7 +255,12 @@ pub(super) fn own_temporaries(
         .collect();
     let moved_into = facts.moved.iter().map(|&(l, _)| l).collect();
     // what is read again after it was moved out is still its owner's to the program: what took it must not free it
-    let read_again: SmallVec<[DropTarget; 4]> = super::moves::read_after_move(s, body, &[], &[], false, None).iter().map(|r| r.target).collect();
+    // (a borrow that outlives what it views is an error, which says nothing of who frees what)
+    let read_again: SmallVec<[DropTarget; 4]> = super::moves::read_after_move(s, body, &[], &[], false, None)
+        .iter()
+        .filter(|r| !matches!(r.why, super::moves::Why::Dangling | super::moves::Why::Stale))
+        .map(|r| r.target)
+        .collect();
     // and only an owner hands a value on: a move out of a name that borrows is still a borrow (in the order the
     // moves were made, so a chain of them is followed)
     let mut taken_over = FastSet::<LocalId>::default();
