@@ -168,6 +168,13 @@ under `--check-memory`.
    beyond what the other rules of `modes.rs` refuse.
 5. **Drops.** Pass 3 replaces `drops.rs` and `temporaries.rs`. *Gate: no leak and no double free in the test programs, the
    examples and the standard library's tests.*
+   Done in pieces that each leave the lowered IR of the examples and test programs unchanged, names and order of
+   functions aside:
+   1. **Built:** the drop pass reads a node's operands from `desugar/place.rs`, as the move and temporaries passes do.
+   2. One borrow walk. `drops.rs` has its own (`build_deps`), more cautious than the loan pass's: any call's result may
+      view any argument, whatever `@borrows` says. The loan pass is to give both answers.
+   3. The flat graph of section 5, with the drop pass's liveness on it.
+   4. A value nothing names gets its local when it is lowered, and `temporaries.rs` goes.
 
 Steps 1 and 2 already fix the memory errors. Steps 3 to 5 are where the old code is deleted; stopping in between leaves two
 checkers, so they are one piece of work.

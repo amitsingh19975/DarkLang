@@ -22,6 +22,7 @@
 use dark_lang_adt::map::FastMap;
 use smallvec::SmallVec;
 
+use super::place::{Operand, operands};
 use super::core::{Arg, AssertLabel, Body, CoreId, CoreRange, DropTarget, DynSource, Kind, LocalId, LoopId, Node, OutlinedCol, OutlinedRoot, Place, Root, ClosureBody};
 use crate::ids::TypeId;
 use crate::session::Session;
@@ -902,22 +903,6 @@ impl<'a> DropPass<'a> {
                 }
                 uses.union_with(&bu);
             }
-            Kind::Call { args, .. }
-            | Kind::IndirectCall { args, .. }
-            | Kind::MakeClosure { captures: args, .. }
-            | Kind::CallClosure { args, .. } => {
-                // the function value that is called is used by the call, as its arguments are: it is not dropped before it
-                if let Kind::IndirectCall { callee, .. } = &self.body.node(id).kind {
-                    self.collect_uses_and_moves(*callee, uses, moves, has_cf);
-                }
-                for a in self.body.args(*args) {
-                    match a {
-                        Arg::Value(v) => self.collect_uses_and_moves(*v, uses, moves, has_cf),
-                        Arg::Place(p) => self.place_uses(*p, uses, moves, has_cf),
-                        _ => {}
-                    }
-                }
-            }
             Kind::OutlinedLoop(ol) => {
                 if !matches!(ol.ret, super::core::OutlinedReturn::None) {
                     *has_cf = true;
@@ -944,72 +929,10 @@ impl<'a> DropPass<'a> {
                     }
                 }
             }
-            Kind::DynCall { receiver, args, .. } => {
-                self.collect_uses_and_moves(*receiver, uses, moves, has_cf);
-                for a in self.body.args(*args) {
-                    match a {
-                        Arg::Value(v) => self.collect_uses_and_moves(*v, uses, moves, has_cf),
-                        Arg::Place(p) => self.place_uses(*p, uses, moves, has_cf),
-                        _ => {}
-                    }
-                }
-            }
-            Kind::Struct(items)
-            | Kind::Tuple(items)
-            | Kind::Array(items)
-            | Kind::Variant { payload: items, .. }
-            | Kind::CtBuiltin { args: items, .. } => {
-                for &it in self.body.items(*items) {
-                    self.collect_uses_and_moves(it, uses, moves, has_cf);
-                }
-            }
-            Kind::Union { value: e, .. }
-            | Kind::ArrayElem { base: e, .. }
-            | Kind::Field { base: e, .. }
-            | Kind::Deref(e)
-            | Kind::AddrOf(e)
-            | Kind::Element { base: e, .. }
-            | Kind::Is { value: e, .. }
-            | Kind::Payload { value: e, .. }
-            | Kind::Not(e)
-            | Kind::DynField { receiver: e, .. }
-            | Kind::VTableMeta { vtable: e, .. }
-            | Kind::DynUpcast { source: e, .. }
-            | Kind::IntAssume(e)
-            | Kind::IntBase(e)
-            | Kind::IntHolds { val: e, .. } => {
-                self.collect_uses_and_moves(*e, uses, moves, has_cf);
-            }
-            Kind::ArrayIndex { base: a, index: b }
-            | Kind::Compare { a, b, .. }
-            | Kind::GenOp { lhs: a, rhs: b, .. }
-            | Kind::TypeCmp { lhs: a, rhs: b, .. }
-            | Kind::KeyPathGet { base: a, kp: b } => {
-                self.collect_uses_and_moves(*a, uses, moves, has_cf);
-                self.collect_uses_and_moves(*b, uses, moves, has_cf);
-            }
             Kind::KeyPathSet { place, kp, value } => {
                 self.place_uses(*place, uses, moves, has_cf);
                 self.collect_uses_and_moves(*kp, uses, moves, has_cf);
                 self.collect_uses_and_moves(*value, uses, moves, has_cf);
-            }
-            Kind::SliceFromArray { array: Some(a), .. } => {
-                self.collect_uses_and_moves(*a, uses, moves, has_cf);
-            }
-            Kind::VariadicSliceConcat { parts, .. } => {
-                let items: SmallVec<[CoreId; 8]> = self.body.items(*parts).iter().copied().collect();
-                for p in items {
-                    self.collect_uses_and_moves(p, uses, moves, has_cf);
-                }
-            }
-            Kind::MakeDyn { source, .. } => match source {
-                DynSource::Place(p) => self.place_uses(*p, uses, moves, has_cf),
-                DynSource::Value(v) => self.collect_uses_and_moves(*v, uses, moves, has_cf),
-            },
-            Kind::Ir { values, .. } => {
-                for &(_, v) in values.iter() {
-                    self.collect_uses_and_moves(v, uses, moves, has_cf);
-                }
             }
             Kind::Assert { cond, msg, labels, .. } => {
                 self.collect_uses_and_moves(*cond, uses, moves, has_cf);
@@ -1046,9 +969,6 @@ impl<'a> DropPass<'a> {
             Kind::Continue(_) | Kind::Unreachable => {
                 *has_cf = true;
             }
-            Kind::TypeInfoField { ty_expr: Some(e), .. } => {
-                self.collect_uses_and_moves(*e, uses, moves, has_cf);
-            }
             Kind::CtQuote(idx) => {
                 for &(_, c, _) in &self.body.ct_quotes[*idx as usize].splices {
                     self.collect_uses_and_moves(c, uses, moves, has_cf);
@@ -1064,28 +984,19 @@ impl<'a> DropPass<'a> {
                     self.collect_uses_and_moves(c, uses, moves, has_cf);
                 }
             }
-            Kind::Unit
-            | Kind::Int(_)
-            | Kind::BigInt(_)
-            | Kind::Real(_)
-            | Kind::Bool(_)
-            | Kind::Const(_)
-            | Kind::Fold { .. }
-            | Kind::TraitHolds { .. }
-            | Kind::Bytes(_)
-            | Kind::SliceFromArray { array: None, .. }
-            | Kind::KeyPathOffset(_)
-            | Kind::KeyPathInfo(_)
-            | Kind::WitnessVTable { .. }
-            | Kind::WitnessMethod { .. }
-            | Kind::WitnessFieldOffset { .. }
-            | Kind::WitnessLayout { .. }
-            | Kind::MemberDropThunk { .. }
-            | Kind::DropFn { .. }
-            | Kind::Panic { msg: None }
-            | Kind::Lifting { .. }
-            | Kind::TypeInfoField { ty_expr: None, .. }
-            | Kind::TypeInfo { .. } => {}
+            // (every other node only reads its operands)
+            _ => {
+                let mut list = SmallVec::new();
+                operands(self.s, self.body, id, &mut list);
+                for operand in list {
+                    match operand {
+                        Operand::Value(v, _) | Operand::Part(v) | Operand::Receiver(v) | Operand::Filled(v) => {
+                            self.collect_uses_and_moves(v, uses, moves, has_cf);
+                        }
+                        Operand::Place(p) | Operand::Written(p) | Operand::Lent(p) => self.place_uses(p, uses, moves, has_cf),
+                    }
+                }
+            }
         }
     }
 
