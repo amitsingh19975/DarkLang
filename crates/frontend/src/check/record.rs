@@ -1698,6 +1698,15 @@ impl<'a> Checker<'a> {
         let t = self.tree;
         match t.kind(n) {
             K::Paren => self.place_rec(t.child(n, 0), ctx),
+            // `$0` is a place where the closure's type says it is changed
+            K::PositionalParam if let Some(&super::PosOwner::Block { owner, index }) = self.walk.pos_owners.get(&n)
+                && matches!(self.walk.closure_modes.get(&owner).map(|m| m.get(index)), Some(Mode::Inout | Mode::Out)) =>
+            {
+                match self.value(n)? {
+                    Val::Typed(ty) => Ok(ty),
+                    _ => Err(Visit::Error),
+                }
+            }
             K::WithMode
                 if self
                     .arg_mode_marker(n)
@@ -1738,11 +1747,12 @@ impl<'a> Checker<'a> {
                             }
                         }
                         K::PatBind
-                            if t.kind(t.child(decl, 0)) == K::Mode
-                                && t.token(t.child(decl, 0)).is_some_and(|at| {
-                                    let id = self.tokens.get_identifier(at);
-                                    id == self.s.common.inout || id == self.s.common.amp
-                                }) =>
+                            if matches!(self.expected_param_mode(decl), Mode::Inout | Mode::Out)
+                                || t.kind(t.child(decl, 0)) == K::Mode
+                                    && t.token(t.child(decl, 0)).is_some_and(|at| {
+                                        let id = self.tokens.get_identifier(at);
+                                        id == self.s.common.inout || id == self.s.common.amp || id == self.s.common.out
+                                    }) =>
                         {
                             match self.value(n)? {
                                 Val::Typed(ty) => Ok(ty),
@@ -2260,6 +2270,19 @@ impl<'a> Checker<'a> {
         false
     }
 
+    /// The mode the function type a closure literal is written for gives the parameter `decl`, or the one it binds.
+    pub(super) fn expected_param_mode(&self, decl: NodeId) -> Mode {
+        let t = self.tree;
+        let is = |p: NodeId| p == decl || t.nodes(p).any(|c| c == decl);
+        self.walk
+            .closure_modes
+            .iter()
+            // (a `{ $0 .. }` block has no list of parameters: its own are found by their position)
+            .filter(|&(&closure, _)| matches!(t.kind(closure), K::Closure | K::Fn))
+            .find_map(|(&closure, modes)| Some(modes.get(t.nodes(t.child(closure, 1)).position(is)?)))
+            .unwrap_or_default()
+    }
+
     /// Mode written on a `K::Param` or `K::VariadicParam` CST node (used for nested `fn(...)` literals).
     fn param_decl_mode(&self, decl: NodeId) -> Mode {
         let t = self.tree;
@@ -2276,7 +2299,7 @@ impl<'a> Checker<'a> {
         } else {
             None
         };
-        let Some(tok) = tok else { return Mode::Default };
+        let Some(tok) = tok else { return self.expected_param_mode(decl) };
         let id = self.tokens.get_identifier(tok);
         let c = &self.s.common;
         if id == c.inout || id == c.amp {

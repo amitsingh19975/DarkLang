@@ -820,3 +820,139 @@ main :: fn() -> i64 {
     );
     assert_eq!(value, Value::Int(11), "{said}");
 }
+
+/// A function type keeps each parameter's mode: a closure's `out` is written on every way out, a call through a value
+/// marks its arguments, and a function goes only where its own modes are written.
+#[test]
+fn a_function_type_keeps_the_modes_of_its_parameters() {
+    let (value, said) = run(
+        r#"
+fill :: fn(x: out i64) { x = 7 }
+bump :: fn(x: inout i64) { x += 1 }
+
+main :: fn() -> i64 {
+    f: fn(out i64) = fill
+    x: i64 = _
+    f(out x)
+    g: fn(inout i64) = bump
+    g(&x)
+    h: fn(inout i64) = { |v| v += 1 }
+    h(&x)
+    k: fn(inout i64) = { $0 += 1 }
+    k(&x)
+    return x
+}
+"#,
+        &[],
+    );
+    assert_eq!(value, Value::Int(10), "{said}");
+
+    let unwritten = check_only(
+        r#"
+main :: fn() {
+    f: fn(out i64) = fn(v: out i64) {}
+    x: i64 = _
+    f(out x)
+}
+"#,
+    );
+    assert!(unwritten.contains("must be initialized before returning"), "{unwritten}");
+    let written_on_one_way = check_only(
+        r#"
+main :: fn() {
+    yes := false
+    f: fn(out i64) = { |out v: i64| if true { v = 1 } }
+    g: fn(out i64) = fn(v: out i64) { if false { v = 1 } }
+    x: i64 = _
+    f(out x)
+    g(out x)
+}
+"#,
+    );
+    assert!(written_on_one_way.contains("must be initialized before returning"), "{written_on_one_way}");
+
+    let unset = check_only(
+        r#"
+bump :: fn(x: inout i64) { x += 1 }
+main :: fn() {
+    f: fn(inout i64) = bump
+    x: i64 = _
+    f(&x)
+}
+"#,
+    );
+    assert!(unset.contains("cannot read uninitialized `x`"), "{unset}");
+
+    let mismatch = check_only(
+        r#"
+take :: fn(f: fn(i64)) { f(1) }
+bump :: fn(x: inout i64) { x += 1 }
+main :: fn() { take(bump) }
+"#,
+    );
+    assert!(mismatch.contains("found fn(inout i64)"), "{mismatch}");
+}
+
+/// A `{ $0 .. }` block given modes by its type has no list of parameters to look for a binding in.
+#[test]
+fn a_block_closure_with_modes_leaves_other_bindings_alone() {
+    let said = check_only(
+        r#"
+main :: fn() {
+    f: fn(inout i64) = { $0 += 1 }
+    o: Option(i64) = .some(1)
+    if o is .some(inout v) {
+        v += 1
+    }
+}
+"#,
+    );
+    // (the write is looked up and refused; it used to panic on the block)
+    assert!(said.contains("would be lost"), "{said}");
+}
+
+/// A closure that moves a capture is followed wherever it goes: it is not kept where it could be called again.
+#[test]
+fn a_closure_that_moves_a_capture_is_called_once_wherever_it_goes() {
+    let prelude = r#"
+Text :: struct: ~Copy { n: usize }
+take :: fn(s: move Text) -> usize { return s.n }
+Holder :: struct { f: fn() -> usize }
+Once :: struct { f: fn.once() -> usize }
+"#;
+    let check = |body: &str| {
+        check_only(&format!(
+            "{prelude}\nmain :: fn() {{\n    s := Text.{{ n = 5 }}\n    f := move {{ take(s) }}\n    {body}\n}}\n"
+        ))
+    };
+    for body in [
+        "_ = Holder.{ f = f }",
+        "_ = Holder.{ f }",
+        "a: fn() -> usize = f",
+        "a := [f]",
+        "a: fn() -> usize = if true { f } else { f }",
+    ] {
+        let said = check(body);
+        assert!(said.contains("can only be called once"), "{body}:\n{said}");
+    }
+    for body in [
+        "_ = f()\n    _ = f()",
+        "for i in 0..2 { _ = f() }",
+        "if true { _ = f() }\n    _ = f()",
+        "defer { _ = f() }\n    _ = f()",
+        "g := f\n    _ = g()\n    _ = g()",
+    ] {
+        let said = check(body);
+        assert!(said.contains("moves a captured value and can only be called once"), "{body}:\n{said}");
+    }
+    let said = check("h := Once.{ f = f }\n    _ = h.f()\n    _ = h.f()");
+    assert!(said.contains("use of moved value `h`"), "{said}");
+
+    let (value, said) = run(
+        &format!(
+            "{prelude}\nmain :: fn() -> usize {{\n    s := Text.{{ n = 5 }}\n    f := move {{ take(s) }}\n    h := Once.{{ f = f }}\n    return h.f()\n}}\n"
+        ),
+        &[],
+    );
+    assert!(matches!(value, Value::Int(5)), "{value:?}\n{said}");
+}

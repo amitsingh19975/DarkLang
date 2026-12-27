@@ -47,6 +47,27 @@ pub struct RawValue {
 /// A boxed entry.
 pub type BoxedFn = unsafe extern "C" fn(*mut RawValue, *mut RawValue);
 
+/// `arith.maximumf`: a NaN if either is one, and `-0.0` is below `+0.0`. (Rust's `max` leaves the sign of a zero
+/// to the target.)
+pub(crate) fn float_maximum(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() { f64::NAN } else { float_maxnum(a, b) }
+}
+
+/// `arith.minimumf`, as [`float_maximum`].
+pub(crate) fn float_minimum(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() { f64::NAN } else { float_minnum(a, b) }
+}
+
+/// `arith.maxnumf`: the number where one is a NaN, and `-0.0` below `+0.0`.
+pub(crate) fn float_maxnum(a: f64, b: f64) -> f64 {
+    if a == b { if a.is_sign_positive() { a } else { b } } else { a.max(b) }
+}
+
+/// `arith.minnumf`, as [`float_maxnum`].
+pub(crate) fn float_minnum(a: f64, b: f64) -> f64 {
+    if a == b { if a.is_sign_negative() { a } else { b } } else { a.min(b) }
+}
+
 /// `x` (an `f64` holding a value of `f16`) as the 16 IEEE bits.
 pub fn f16_bits(x: f64) -> u16 {
     let sign = if x.is_sign_negative() { 0x8000u16 } else { 0 };

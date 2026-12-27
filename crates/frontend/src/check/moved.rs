@@ -24,7 +24,9 @@ impl Checker<'_> {
         for (name, read) in found {
             // (a temporary of the lowering's has no name, but a closure's parameter is named where it is read; a value the
             // bounds make `Copy` is only copied)
-            let Some(name) = name.or_else(|| self.name_at(read.target, read.read)) else { continue };
+            let Some(name) = name.or_else(|| self.name_at(read.target, read.read)).or_else(|| self.closure_param_name(read.declared)) else {
+                continue;
+            };
             // (a generic type may be given one that drops: it is moved unless the bounds make it `Copy`)
             if read.why == Why::Moved && read.ty.is_valid() && !self.needs_owned_move(read.ty) && !self.is_moved_generic(read.ty) {
                 continue;
@@ -57,6 +59,13 @@ impl Checker<'_> {
                     self.linear_error(&read);
                     continue;
                 }
+            }
+            if read.why == Why::Moved && self.side.consuming_calls.contains(&read.read) {
+                let p = Problem::BadArgMode(format!("closure `{name}` moves a captured value and can only be called once"))
+                    .note(at, format!("`{name}` was called here"))
+                    .help("capture a copy (`.clone()`), or make the closure again before calling it");
+                self.mode_error(read.read, p);
+                continue;
             }
             let p = match read.field {
                 Some(field) => partial_move(&name, idents.get(field), read.whole, at),
@@ -122,17 +131,21 @@ impl Checker<'_> {
         let tree = self.tree;
         let out = matches!(read.target, DropTarget::Param(_));
         // where it is declared: the name in the declaration
-        let declared = match read.target {
-            DropTarget::Param(p) => self.param_nodes.get(p as usize).and_then(|&n| tree.nodes(n).nth(2)),
-            DropTarget::Local(_) => tree.nodes(read.moved).nth(1),
+        // (of a closure's parameter, `declared` is the parameter itself)
+        let closure_param = matches!(tree.kind(read.declared), K::ClosureParam | K::Param).then_some(read.declared);
+        let param = match read.target {
+            DropTarget::Param(p) => closure_param.or_else(|| self.param_nodes.get(p as usize).copied()),
+            DropTarget::Local(_) => None,
+        };
+        let declared = match param {
+            Some(n) if tree.kind(n) == K::ClosureParam => tree.nodes(n).next().and_then(|bind| tree.nodes(bind).nth(1)),
+            Some(n) => tree.nodes(n).nth(2),
+            None => tree.nodes(read.moved).nth(1),
         }
         .and_then(|n| tree.token(n));
         if read.why == Why::UnsetAtExit {
             let mut p = Problem::BadArgMode(format!("`out` parameter `{name}` must be initialized before returning"));
-            if let Some(&pnode) = match read.target {
-                DropTarget::Param(i) => self.param_nodes.get(i as usize),
-                DropTarget::Local(_) => None,
-            } {
+            if let Some(pnode) = param {
                 p = p.note(tree.span(pnode).start_index(), format!("`{name}` is declared `out` here"));
             }
             let p = p.help(format!("assign `{name} = ...` or pass `&{name}` to an `out` parameter on all return paths"));
@@ -152,6 +165,17 @@ impl Checker<'_> {
             "give `{name}` a value before this read: initialize it where it is declared, assign `{name} = ...`, or pass `&{name}` to an `out` parameter"
         ));
         self.mode_error(read.read, p);
+    }
+
+    /// The name a parameter binds: of a closure (`|x|`), or of an inline `fn`.
+    fn closure_param_name(&self, param: NodeId) -> Option<IdentifierId> {
+        let t = self.tree;
+        let name = match t.kind(param) {
+            K::ClosureParam => t.nodes(param).next().and_then(|bind| t.nodes(bind).nth(1))?,
+            K::Param => t.child(param, 2),
+            _ => return None,
+        };
+        t.token(name).map(|at| self.tokens.get_identifier(at))
     }
 
     /// The name of the parameter `target`, as the read of it at `n` writes it.

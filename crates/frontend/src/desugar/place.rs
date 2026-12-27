@@ -133,15 +133,21 @@ pub(super) fn operands(s: &Session, body: &Body, id: CoreId, out: &mut SmallVec<
     match &body.node(id).kind {
         Kind::Call { f, args: a } => args(out, *a, &|i| takes(s, *f, i), &|i| writes(s, *f, i)),
         Kind::IndirectCall { callee, args: a } => {
-            let moves = match s.types.get(body.node(*callee).ty) {
-                Type::Fn { moves, .. } | Type::SomeFn { moves, .. } => Some(*moves),
+            let modes = match s.types.get(body.node(*callee).ty) {
+                Type::Fn { modes, .. } | Type::SomeFn { modes, .. } => Some(*modes),
                 _ => None,
             };
             out.push(Operand::Value(*callee, Use::Borrow));
-            args(out, *a, &|i| match moves {
-                Some(moves) if i < 64 && moves & (1 << i) == 0 => Use::Borrow,
-                _ => Use::Take,
-            }, &|_| None);
+            let list = body.args(*a);
+            args(out, *a, &|i| match modes.map(|modes| modes.get(i)) {
+                Some(Mode::Move) | None => Use::Take,
+                Some(_) => Use::Borrow,
+            }, &|i| {
+                (modes?.get(i) == Mode::Out).then(|| match list.get(i) {
+                    Some(Arg::Place(p)) if crate::check::Checker::is_slice_ty(s, p.ty) => Out::Elements,
+                    _ => Out::Value,
+                })
+            });
         }
         Kind::DynCall { receiver, args: a, outs, .. } => {
             out.push(Operand::Receiver(*receiver));

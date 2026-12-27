@@ -488,22 +488,10 @@ fn float_binary(name: &str, kind: FloatKind, a: &Value, b: &Value) -> Result<Val
             "arith.divf" => x / y,
             "arith.remf" => x % y,
             // `maximum`/`minimum` propagate NaN; `maxnum`/`minnum` return the number
-            "arith.maximumf" => {
-                if x.is_nan() || y.is_nan() {
-                    f64::NAN
-                } else {
-                    x.max(y)
-                }
-            }
-            "arith.minimumf" => {
-                if x.is_nan() || y.is_nan() {
-                    f64::NAN
-                } else {
-                    x.min(y)
-                }
-            }
-            "arith.maxnumf" => x.max(y),
-            _ => x.min(y),
+            "arith.maximumf" => crate::vm::boxed::float_maximum(x, y),
+            "arith.minimumf" => crate::vm::boxed::float_minimum(x, y),
+            "arith.maxnumf" => crate::vm::boxed::float_maxnum(x, y),
+            _ => crate::vm::boxed::float_minnum(x, y),
         };
         return Ok(Value::Float(round(kind, r)));
     }

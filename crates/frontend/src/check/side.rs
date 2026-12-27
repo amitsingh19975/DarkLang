@@ -427,6 +427,8 @@ pub struct Side {
     /// An `if`/`#if` arm's condition known at compile time (`if T == i32`, `#if`): only the arm it picks is checked.
     pub known: Vec<(NodeId, bool)>,
     known_sorted: bool,
+    /// Callees that name a closure which moves a value it captured: the call uses the closure up.
+    pub consuming_calls: Vec<NodeId>,
     /// The generic parameters the bounds make `Copy` (`where Copy(T)`): their values are copied, never moved or dropped.
     pub copies: Vec<(EntityId, u16)>,
     /// Resolved key path metadata (`\Point.y`, `\.name`, `\Writer.write`, `\Option(i32).some`).
@@ -504,6 +506,7 @@ impl Side {
             iterations: Vec::new(),
             iterations_sorted: true,
             known: Vec::new(),
+            consuming_calls: Vec::new(),
             copies: Vec::new(),
             known_sorted: true,
             keypaths: Vec::new(),

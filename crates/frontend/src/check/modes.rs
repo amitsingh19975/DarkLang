@@ -99,17 +99,13 @@ enum VarState {
     Uninit,
     /// An `out []T` slice parameter whose header `(ptr, len)` is initialized while its elements are uninitialized.
     OutSlice,
-    Moved(TokenIndex),
-    /// Moved on *some* paths and still live on others (e.g. after `if cond { tx.commit() }` with `defer tx.rollback()`).
-    /// Reading/moving again is still an error, while a move-aware deferred drop runs conditionally via a drop flag.
-    MaybeMoved(TokenIndex),
 }
 
 #[derive(Clone, Copy, Debug)]
 struct DeferEntry {
     inner: NodeId,
-    /// Present when `defer` is a direct single call to a `@drop(.explicit)` method on `(decl, field_opt)`.
-    /// Move-aware deferred drops auto-disarm on paths where the target was already moved (replacing `errdefer`).
+    /// Present when `defer` is a direct single call to a `@drop(.explicit)` method on `(decl, field_opt)`: one
+    /// such `defer` is registered for it at a time.
     drop_target: Option<(NodeId, Option<LinearFieldKey>)>,
 }
 
@@ -218,27 +214,16 @@ impl<K: PartialEq, V> SmallMap<K, V> {
     }
 
     #[inline]
-    fn retain(&mut self, mut f: impl FnMut(&K, &mut V) -> bool) {
-        self.0.retain(|(k, v)| f(k, v));
-    }
-
-    #[inline]
     fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
         self.0.iter().map(|(k, v)| (k, v))
     }
 
-    #[inline]
-    fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
 }
 
 #[derive(Clone, Default)]
 struct ModeState {
-    /// Only non-`Init` variables (`Uninit`, `Moved`, or `MaybeMoved`) are stored; absent means initialized and live.
+    /// The variables with no value yet (what was moved is the move check's, on the lowered body).
     vars: SmallMap<NodeId, VarState>,
-    /// Per-field moved state for wrapper structs/tuples and `self` inside `@drop` / `@drop(.explicit)`.
-    moved_fields: SmallMap<(NodeId, LinearFieldKey), VarState>,
     /// True once control flow has unconditionally exited (`return`, `break`, `continue`, `panic`).
     diverged: bool,
 }
@@ -247,69 +232,24 @@ impl ModeState {
     #[inline]
     fn clear_decl(&mut self, decl: NodeId) {
         self.vars.remove(&decl);
-        if !self.moved_fields.is_empty() {
-            self.moved_fields.retain(|&(d, _), _| d != decl);
-        }
-    }
-
-    #[inline]
-    fn merge_var_state(a: Option<VarState>, b: Option<VarState>) -> Option<VarState> {
-        match (a, b) {
-            (None, None) => None,
-            (Some(VarState::Uninit), _) | (_, Some(VarState::Uninit)) => Some(VarState::Uninit),
-            (Some(VarState::OutSlice), _) | (_, Some(VarState::OutSlice)) => Some(VarState::OutSlice),
-            (Some(VarState::Moved(t)), Some(VarState::Moved(_))) => Some(VarState::Moved(t)),
-            (Some(VarState::Moved(t) | VarState::MaybeMoved(t)), None)
-            | (None, Some(VarState::Moved(t) | VarState::MaybeMoved(t)))
-            | (Some(VarState::MaybeMoved(t)), Some(VarState::Moved(_) | VarState::MaybeMoved(_)))
-            | (Some(VarState::Moved(t)), Some(VarState::MaybeMoved(_))) => Some(VarState::MaybeMoved(t)),
-        }
     }
 
     fn merge(a: &ModeState, b: &ModeState) -> ModeState {
         match (a.diverged, b.diverged) {
-            (true, true) => ModeState {
-                vars: SmallMap::default(),
-                moved_fields: SmallMap::default(),
-                diverged: true,
-            },
+            (true, true) => ModeState { vars: SmallMap::default(), diverged: true },
             (true, false) => b.clone(),
             (false, true) => a.clone(),
             (false, false) => {
-                if a.vars.is_empty()
-                    && b.vars.is_empty()
-                    && a.moved_fields.is_empty()
-                    && b.moved_fields.is_empty()
-                {
-                    return ModeState::default();
-                }
-                let mut vars = SmallMap::default();
-                for (&decl, &st_a) in a.vars.iter() {
-                    if let Some(st) = Self::merge_var_state(Some(st_a), b.vars.get(&decl).copied()) {
-                        vars.0.push((decl, st));
+                // without a value on either path is without one; `Uninit` says more than `OutSlice`
+                let mut vars = a.vars.clone();
+                for (&decl, &st) in b.vars.iter() {
+                    if st == VarState::Uninit {
+                        vars.insert(decl, st);
+                    } else {
+                        vars.insert_if_absent(decl, st);
                     }
                 }
-                for (&decl, &st_b) in b.vars.iter() {
-                    if a.vars.get(&decl).is_none()
-                        && let Some(st) = Self::merge_var_state(None, Some(st_b))
-                    {
-                        vars.0.push((decl, st));
-                    }
-                }
-                let mut moved_fields = SmallMap::default();
-                for (&key, &st_a) in a.moved_fields.iter() {
-                    if let Some(st) = Self::merge_var_state(Some(st_a), b.moved_fields.get(&key).copied()) {
-                        moved_fields.0.push((key, st));
-                    }
-                }
-                for (&key, &st_b) in b.moved_fields.iter() {
-                    if a.moved_fields.get(&key).is_none()
-                        && let Some(st) = Self::merge_var_state(None, Some(st_b))
-                    {
-                        moved_fields.0.push((key, st));
-                    }
-                }
-                ModeState { vars, moved_fields, diverged: false }
+                ModeState { vars, diverged: false }
             }
         }
     }
@@ -434,6 +374,7 @@ impl<'a> Checker<'a> {
         linear.defers.push(SmallVec::new());
         self.mode_node(body, &mut state, &mut closures, &mut linear);
         linear.defers.pop();
+        self.check_once_closures(&closures);
         if !self.is_generic_fn() && !linear.generic_linear_calls.is_empty() {
             let mut visited: FastSet<(EntityId, LinearSubst)> = FastSet::default();
             for (call_node, callee, sub) in &linear.generic_linear_calls {
@@ -832,27 +773,6 @@ impl<'a> Checker<'a> {
         linear: &mut LinearTracker,
     ) {
         let inner = entry.inner;
-        if let Some((decl, field_opt)) = entry.drop_target {
-            let cur_state = match field_opt {
-                None => state.vars.get(&decl).copied(),
-                Some(fk) => state.vars.get(&decl).copied().or_else(|| state.moved_fields.get(&(decl, fk)).copied()),
-            };
-            match cur_state {
-                // Definitely moved (e.g. returned in `.ok(...)` or already `.commit()`ed) or uninit -> auto-disarm!
-                Some(VarState::Moved(_) | VarState::Uninit | VarState::OutSlice) => return,
-                // Conditionally moved -> clear `MaybeMoved` temporarily so the deferred call's other args
-                // (`inout alloc`, etc.) are checked cleanly, then mark definitely moved below.
-                Some(VarState::MaybeMoved(_)) => match field_opt {
-                    None => {
-                        state.vars.remove(&decl);
-                    }
-                    Some(fk) => {
-                        state.moved_fields.remove(&(decl, fk));
-                    }
-                },
-                None => {}
-            }
-        }
         let before = self.walk.problems.len();
         let saved_diverged = state.diverged;
         state.diverged = false;
@@ -1093,10 +1013,7 @@ impl<'a> Checker<'a> {
         match t.kind(decl) {
             K::Param | K::VariadicParam if !self.param_nodes.contains(&decl) => {
                 // (`move` written on it, or taken because the function type the closure is written for takes it)
-                !t.nodes(decl).any(owns)
-                    && !self.walk.closure_moves.iter().any(|(&closure, &moves)| {
-                        t.nodes(t.child(closure, 1)).position(|p| p == decl).is_some_and(|i| i < 64 && moves & (1 << i) != 0)
-                    })
+                !t.nodes(decl).any(owns) && !matches!(self.expected_param_mode(decl), Mode::Move | Mode::Out)
             }
             K::PatBind => {
                 // a binding of the pattern in `|...|`, not one a `match` or a `:=` makes
@@ -1115,7 +1032,7 @@ impl<'a> Checker<'a> {
                         _ => {}
                     }
                 }
-                in_closure_params && !owns(t.child(decl, 0))
+                in_closure_params && !owns(t.child(decl, 0)) && !matches!(self.expected_param_mode(decl), Mode::Move | Mode::Out)
             }
             _ => false,
         }
@@ -1267,7 +1184,7 @@ impl<'a> Checker<'a> {
         self.mode_error(at, err);
     }
 
-    fn mark_expr_moved(&mut self, expr: NodeId, at_node: NodeId, state: &mut ModeState, linear: &LinearTracker) {
+    fn mark_expr_moved(&mut self, expr: NodeId, at_node: NodeId, linear: &LinearTracker) {
         let t = self.tree;
         let mut inner = expr;
         loop {
@@ -1279,7 +1196,7 @@ impl<'a> Checker<'a> {
         // what a block gives is its last expression
         if t.kind(inner) == K::Block {
             if let Some(last) = t.nodes(inner).last() {
-                self.mark_expr_moved(last, last, state, linear);
+                self.mark_expr_moved(last, last, linear);
             }
             return;
         }
@@ -1291,7 +1208,7 @@ impl<'a> Checker<'a> {
                 _ => None,
             };
             if let Some(given) = given {
-                return self.mark_expr_moved(given, at_node, state, linear);
+                return self.mark_expr_moved(given, at_node, linear);
             }
         }
         if self.side.view_coerce(expr).is_some()
@@ -1327,14 +1244,9 @@ impl<'a> Checker<'a> {
             self.borrowed_move(from, at_node);
             return;
         }
-        let tok = t.span(at_node).start_index();
-        if is_whole {
-            state.vars.insert(decl, VarState::Moved(tok));
-        } else if let Some((fdecl, fk, _)) = self.direct_field_place(inner)
-            && (linear.allows_field_move(fdecl, fk) || param_idx.is_some_and(|pi| self.is_ext_move_self_param(pi)))
-        {
-            state.moved_fields.insert((fdecl, fk), VarState::Moved(tok));
-        } else if !param_idx.is_some_and(|pi| self.is_ext_move_self_param(pi)) {
+        let extracted = param_idx.is_some_and(|pi| self.is_ext_move_self_param(pi));
+        let allowed = || self.direct_field_place(inner).is_some_and(|(fdecl, fk, _)| linear.allows_field_move(fdecl, fk));
+        if !is_whole && !extracted && !allowed() {
             let name = self.decl_name(decl);
             let err = Problem::BadArgMode(format!("cannot move out of field of `{name}`"))
                 .help(format!("move `{name}` as a whole, or add a `move self` method to extract the field"));
@@ -1557,7 +1469,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 // (a use after a move, or of what has no value yet, is `check_moves`'s to report)
-                VarState::Uninit | VarState::Moved(_) | VarState::MaybeMoved(_) => {}
+                VarState::Uninit => {}
             }
             return;
         }
@@ -1578,7 +1490,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 // (a use after a move, or of what has no value yet, is `check_moves`'s to report)
-                VarState::Uninit | VarState::Moved(_) | VarState::MaybeMoved(_) => {}
+                VarState::Uninit => {}
             }
             return;
         }
@@ -1937,7 +1849,7 @@ impl<'a> Checker<'a> {
             let is_trailing = yields_value && si + 1 == count;
             if is_trailing {
                 if !is_root_body || self.returns_by_value() {
-                    self.mark_expr_moved(s, s, state, linear);
+                    self.mark_expr_moved(s, s, linear);
                 }
             } else if !matches!(
                 t.kind(s),
@@ -2029,7 +1941,7 @@ impl<'a> Checker<'a> {
                 let inner = t.child(n, 0);
                 self.mode_node(inner, state, closures, linear);
                 if self.returns_by_value() {
-                    self.mark_expr_moved(inner, n, state, linear);
+                    self.mark_expr_moved(inner, n, linear);
                 }
                 self.check_projection_return(inner);
                 self.check_closure_escape(inner, true, closures);
@@ -2071,11 +1983,6 @@ impl<'a> Checker<'a> {
                             (None, None) => (None, None),
                         };
                         self.report_unconsumed_linear(n, rdecl, rfield, ty, "cannot be discarded");
-                        if let Some(d) = decl_opt {
-                            state.vars.insert(d, VarState::Moved(t.span(n).start_index()));
-                        } else if let Some((d, fk)) = field_opt {
-                            state.moved_fields.insert((d, fk), VarState::Moved(t.span(n).start_index()));
-                        }
                     }
                 }
             }
@@ -2157,7 +2064,7 @@ impl<'a> Checker<'a> {
                     state.vars.insert(n, VarState::Uninit);
                 } else {
                     self.mode_node(value, state, closures, linear);
-                    self.mark_expr_moved(value, n, state, linear);
+                    self.mark_expr_moved(value, n, linear);
                     if self.side.ty(n).is_some_and(|ty| is_view_type(self.s, ty)) {
                         self.check_viewed_temporary(value);
                     }
@@ -2228,11 +2135,6 @@ impl<'a> Checker<'a> {
                             (None, None) => (None, None),
                         };
                         self.report_unconsumed_linear(n, rdecl, rfield, ty, "cannot be discarded with `_ = ...`");
-                        if let Some(d) = decl_opt {
-                            state.vars.insert(d, VarState::Moved(t.span(n).start_index()));
-                        } else if let Some((d, fk)) = field_opt {
-                            state.moved_fields.insert((d, fk), VarState::Moved(t.span(n).start_index()));
-                        }
                     }
                     return;
                 }
@@ -2249,7 +2151,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 if let Some((decl, true, param_idx)) = self.root_decl(lhs) {
-                    self.mark_expr_moved(rhs, n, state, linear);
+                    self.mark_expr_moved(rhs, n, linear);
                     // Whole-variable assignment initializes an `out`/uninit variable and restores a moved variable.
                     state.clear_decl(decl);
                     if param_idx.is_some() {
@@ -2260,9 +2162,8 @@ impl<'a> Checker<'a> {
                     } else {
                         closures.var_closures.remove(&decl);
                     }
-                } else if let Some((decl, fk, _)) = self.direct_field_place(lhs) {
-                    self.mark_expr_moved(rhs, n, state, linear);
-                    state.moved_fields.remove(&(decl, fk));
+                } else if let Some((decl, _, _)) = self.direct_field_place(lhs) {
+                    self.mark_expr_moved(rhs, n, linear);
                     let escapes = self.place_escapes_function(lhs);
                     if escapes {
                         self.check_closure_escape(rhs, false, closures);
@@ -2276,12 +2177,11 @@ impl<'a> Checker<'a> {
                                     .help(format!("initialize `{name}` before assigning to its fields"));
                                 self.mode_error(lhs, p);
                             }
-                            VarState::Moved(_) | VarState::MaybeMoved(_) => {}
                         }
                     }
                 } else {
                     // Partial place assignment (`s.x.y = v`, `m[r, c] = v`, `p.* = v`): check base and index expressions.
-                    self.mark_expr_moved(rhs, n, state, linear);
+                    self.mark_expr_moved(rhs, n, linear);
                     if let Some(ty) = self.expr_type(lhs)
                         && self.explicit_drop_of(ty).is_some()
                     {
@@ -2321,7 +2221,7 @@ impl<'a> Checker<'a> {
                 let val = t.yield_value(n);
                 if t.kind(val) != K::None {
                     self.mode_node(val, state, closures, linear);
-                    self.mark_expr_moved(val, n, state, linear);
+                    self.mark_expr_moved(val, n, linear);
                 }
             }
             K::Return => {
@@ -2330,7 +2230,7 @@ impl<'a> Checker<'a> {
                 if t.kind(value) != K::None {
                     self.mode_node(value, state, closures, linear);
                     if is_caller_ret || self.returns_by_value() {
-                        self.mark_expr_moved(value, n, state, linear);
+                        self.mark_expr_moved(value, n, linear);
                     }
                     if !is_caller_ret {
                         self.check_projection_return(value);
@@ -2344,7 +2244,7 @@ impl<'a> Checker<'a> {
                 let value = t.child(n, 1);
                 if t.kind(value) != K::None {
                     self.mode_node(value, state, closures, linear);
-                    self.mark_expr_moved(value, n, state, linear);
+                    self.mark_expr_moved(value, n, linear);
                 }
                 let depth = self.resolve_exit_depth(n, true, linear);
                 self.run_defers_from(depth, state, closures, linear);
@@ -2375,7 +2275,7 @@ impl<'a> Checker<'a> {
                     }
                     if !self.is_borrowed_coalesce(n) {
                         // the value is taken out of `a`, which no longer has it
-                        self.mark_expr_moved(ops[0], n, state, linear);
+                        self.mark_expr_moved(ops[0], n, linear);
                     } else if !without.diverged {
                         // a borrowed `a` keeps its value, so a new one made here would have no owner to drop it
                         let err = match self.root_decl(ops[0]) {
@@ -2421,9 +2321,7 @@ impl<'a> Checker<'a> {
                                 );
                             }
                             Some(Borrowed::Part) => self.part_move(n),
-                            None => {
-                                state.vars.insert(decl, VarState::Moved(t.span(n).start_index()));
-                            }
+                            None => {}
                         }
                     }
                 } else if let Resolution::Entity(f) = self.side.res(n)
@@ -2434,7 +2332,7 @@ impl<'a> Checker<'a> {
                     if let Some(p0) = h.params.first()
                         && p0.mode == Mode::Move
                     {
-                        self.mark_expr_moved(op, n, state, linear);
+                        self.mark_expr_moved(op, n, linear);
                     }
                     if self.side.caller_call(n).is_some() {
                         self.check_caller_early_return(state, closures, linear);
@@ -2464,7 +2362,7 @@ impl<'a> Checker<'a> {
                     self.mode_node(c, state, closures, linear);
                     // (`(name = value)` moves the value)
                     let value = if t.kind(c) == K::NamedArg { t.child(c, 1) } else { c };
-                    self.mark_expr_moved(value, value, state, linear);
+                    self.mark_expr_moved(value, value, linear);
                 }
             }
             K::Interp | K::Placeholder | K::FormatSpec => {
@@ -2480,7 +2378,7 @@ impl<'a> Checker<'a> {
                         let val = t.child(c, 1);
                         self.mode_node(val, state, closures, linear);
                         if !self.is_borrowed_struct_field(n, c) {
-                            self.mark_expr_moved(val, val, state, linear);
+                            self.mark_expr_moved(val, val, linear);
                         }
                     } else if t.kind(c) == K::StructBase {
                         let base = t.child(c, 0);
@@ -2580,7 +2478,7 @@ impl<'a> Checker<'a> {
                     (SpliceUse::Write, Some((decl, true, _))) => state.clear_decl(decl),
                     (SpliceUse::Move, _) => {
                         self.mode_node(e.node, state, closures, linear);
-                        self.mark_expr_moved(e.node, e.node, state, linear);
+                        self.mark_expr_moved(e.node, e.node, linear);
                     }
                     _ => self.mode_node(e.node, state, closures, linear),
                 }
@@ -2594,7 +2492,7 @@ impl<'a> Checker<'a> {
             if marked {
                 let value = t.child(arg, 0);
                 if self.root_decl(value).is_some_and(|(decl, _, _)| state.vars.get(&decl).is_none()) {
-                    self.mark_expr_moved(value, a, state, linear);
+                    self.mark_expr_moved(value, a, linear);
                 }
             }
         }
@@ -2620,6 +2518,16 @@ impl<'a> Checker<'a> {
         };
         let raw_args: SmallVec<[NodeId; 6]> = t.nodes(n).skip(1).collect();
         let mut all_args: SmallVec<[NodeId; 6]> = SmallVec::new();
+        // a call of a `fn.once` uses the value up, and what holds it where it is a field or an element
+        let once = !matches!(res, Resolution::Entity(_))
+            && self.expr_type(callee).is_some_and(|ty| matches!(self.s.types.get(ty), Type::Fn { once: true, .. }));
+        if once {
+            let mut held = callee;
+            while matches!(t.kind(held), K::Paren | K::Member | K::Index) {
+                held = t.child(held, 0);
+            }
+            self.mark_expr_moved(held, n, linear);
+        }
         if t.kind(callee) == K::Member {
             let base = t.child(callee, 0);
             let named_trait = t.kind(base) == K::Name && self.side.res(base) == Resolution::None;
@@ -2645,14 +2553,8 @@ impl<'a> Checker<'a> {
         } else if !matches!(res, Resolution::Entity(_)) {
             // Indirect call through function value: check callee expression itself.
             self.mode_node(callee, state, closures, linear);
-            // Calling a `fn.once(...)` consumes the closure value so it cannot be called twice.
-            if self
-                .expr_type(callee)
-                .is_some_and(|ty| matches!(self.s.types.get(ty), Type::Fn { once: true, .. }))
-            {
-                self.mark_expr_moved(callee, n, state, linear);
-            } else {
-                self.call_consuming_closure(callee, n, state, closures);
+            if !once {
+                self.call_consuming_closure(callee, closures);
             }
         }
         all_args.extend_from_slice(&raw_args);
@@ -2695,7 +2597,7 @@ impl<'a> Checker<'a> {
                 let inner = self.unwrap_call_arg(a);
                 self.mode_node(inner, state, closures, linear);
                 if is_data_ctor {
-                    self.mark_expr_moved(inner, a, state, linear);
+                    self.mark_expr_moved(inner, a, linear);
                 }
             }
             return;
@@ -2706,7 +2608,7 @@ impl<'a> Checker<'a> {
                 let inner = self.unwrap_call_arg(a);
                 self.mode_node(inner, state, closures, linear);
                 if is_data_ctor {
-                    self.mark_expr_moved(inner, a, state, linear);
+                    self.mark_expr_moved(inner, a, linear);
                 }
             }
             return;
@@ -2725,7 +2627,6 @@ impl<'a> Checker<'a> {
 
         // Align arguments with `h.params` (matching positional + named args, including named variadic packs).
         let mut out_inits: SmallVec<[NodeId; 2]> = SmallVec::new();
-        let mut moves: SmallVec<[(NodeId, Option<LinearFieldKey>, TokenIndex); 2]> = SmallVec::new();
         let variadic_idx = h.variadic_index();
         let named_v_pos = variadic_idx.and_then(|vi| {
             let v_name = h.params[vi].name;
@@ -2852,13 +2753,11 @@ impl<'a> Checker<'a> {
                                 self.borrowed_move(from, a);
                             } else if is_whole {
                                 self.check_readable(inner, decl, state);
-                                moves.push((decl, None, t.span(a).start_index()));
                             } else if let Some((fdecl, fk, _)) = self.direct_field_place(inner)
                                 && (linear.allows_field_move(fdecl, fk)
                                     || param_idx.is_some_and(|pi| self.is_ext_move_self_param(pi)))
                             {
                                 self.check_field_readable(inner, fdecl, state);
-                                moves.push((fdecl, Some(fk), t.span(a).start_index()));
                             } else {
                                 self.mode_node(inner, state, closures, linear);
                                 if self.needs_owned_move(ty) {
@@ -2968,16 +2867,6 @@ impl<'a> Checker<'a> {
                         )
                         .help("pass a captureless `{ [] ... }` closure or a plain function instead"),
                     );
-                }
-            }
-        }
-        for (decl, fk, tok) in moves {
-            match fk {
-                None => {
-                    state.vars.insert(decl, VarState::Moved(tok));
-                }
-                Some(k) => {
-                    state.moved_fields.insert((decl, k), VarState::Moved(tok));
                 }
             }
         }
@@ -3191,11 +3080,11 @@ impl<'a> Checker<'a> {
                         if let Some(subj_ty) = self.expr_type(subj)
                             && self.explicit_drop_of(subj_ty).is_some()
                         {
-                            self.mark_expr_moved(subj, cond, &mut branch, linear);
+                            self.mark_expr_moved(subj, cond, linear);
                             self.allow_pattern_field_moves(pat, linear);
                             binds_linear = true;
                             if self.non_matching_variants_are_non_linear(subj_ty, pat) {
-                                self.mark_expr_moved(subj, cond, &mut fallthrough, linear);
+                                self.mark_expr_moved(subj, cond, linear);
                             }
                         }
                     }
@@ -3203,7 +3092,7 @@ impl<'a> Checker<'a> {
                         linear.defers.push(SmallVec::new());
                         self.mode_node(body, &mut branch, closures, linear);
                         if form_yields_value && !branch.diverged {
-                            self.mark_expr_moved(body, body, &mut branch, linear);
+                            self.mark_expr_moved(body, body, linear);
                         }
                         let arm_defers = linear.defers.pop().unwrap_or_default();
                         if !branch.diverged {
@@ -3214,7 +3103,7 @@ impl<'a> Checker<'a> {
                     } else {
                         self.mode_node(body, &mut branch, closures, linear);
                         if form_yields_value && !branch.diverged {
-                            self.mark_expr_moved(body, body, &mut branch, linear);
+                            self.mark_expr_moved(body, body, linear);
                         }
                     }
                     merged = Some(match merged {
@@ -3233,7 +3122,7 @@ impl<'a> Checker<'a> {
                         let mut branch = fallthrough;
                         self.mode_node(els, &mut branch, closures, linear);
                         if form_yields_value && !branch.diverged {
-                            self.mark_expr_moved(els, els, &mut branch, linear);
+                            self.mark_expr_moved(els, els, linear);
                         }
                         merged = Some(match merged {
                             None => branch,
@@ -3266,7 +3155,7 @@ impl<'a> Checker<'a> {
                     .expr_type(captures[0])
                     .is_some_and(|ty| self.explicit_drop_of(ty).is_some());
                 if scrutinee_linear {
-                    self.mark_expr_moved(captures[0], n, state, linear);
+                    self.mark_expr_moved(captures[0], n, linear);
                 }
                 let base = state.clone();
                 let mut merged: Option<ModeState> = None;
@@ -3287,7 +3176,7 @@ impl<'a> Checker<'a> {
                     self.mode_node(parts[2], &mut branch, closures, linear);
                     // (a `match` that is a part of a borrowed value moves nothing: what takes its result is checked there)
                     if form_yields_value && !branch.diverged && !self.is_borrowed_match(n) {
-                        self.mark_expr_moved(parts[2], parts[2], &mut branch, linear);
+                        self.mark_expr_moved(parts[2], parts[2], linear);
                     }
                     let arm_defers = linear.defers.pop().unwrap_or_default();
                     if !branch.diverged {
@@ -3314,7 +3203,7 @@ impl<'a> Checker<'a> {
                 }
                 self.mode_node(captures[0], state, closures, linear);
                 self.mode_node(captures[2], state, closures, linear);
-                self.mode_loop_body(n, captures[3], true, state, closures, linear);
+                self.mode_loop_body(captures[3], state, closures, linear);
             }
             Some(BuiltinForm::For) => {
                 let captures: SmallVec<[NodeId; 4]> = t.nodes(n).collect();
@@ -3328,11 +3217,11 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-                self.mode_loop_body(n, body, true, state, closures, linear);
+                self.mode_loop_body(body, state, closures, linear);
             }
             Some(BuiltinForm::Loop) => {
                 let Some(body) = t.nodes(n).last() else { return };
-                self.mode_loop_body(n, body, false, state, closures, linear);
+                self.mode_loop_body(body, state, closures, linear);
             }
             _ => {}
         }
@@ -3340,76 +3229,21 @@ impl<'a> Checker<'a> {
 
     fn mode_loop_body(
         &mut self,
-        loop_node: NodeId,
         body: NodeId,
-        may_skip_zero: bool,
-        state: &mut ModeState,
+        state: &ModeState,
         closures: &mut ClosureTracker,
         linear: &mut LinearTracker,
     ) {
-        let before = state.clone();
-        let mut iter1 = before.clone();
-        let body_label = if self.tree.kind(body) == K::Labeled {
+        let labeled = self.tree.kind(body) == K::Labeled;
+        let label = if labeled {
             self.tree.token(self.tree.child(body, 0)).map(|at| self.tokens.get_identifier(at))
         } else {
             None
         };
-        let loop_inner = if self.tree.kind(body) == K::Labeled {
-            self.tree.child(body, 1)
-        } else {
-            body
-        };
-        linear.exits.push((linear.defers.len(), body_label, true));
-        self.mode_node(loop_inner, &mut iter1, closures, linear);
-        // If an outer variable that was live before the loop became moved on iteration 1 and wasn't
-        // reinitialized before the end of the body, check iteration 2 so repeated moves in loops are caught.
-        let newly_moved = !iter1.diverged
-            && iter1.vars.iter().any(|(d, st)| {
-                matches!(st, VarState::Moved(_)) && !matches!(before.vars.get(d), Some(VarState::Moved(_)))
-            });
-        if newly_moved {
-            let mut iter2 = iter1.clone();
-            // what the loop declares (a local, a pattern's name) is new on every iteration
-            let span = self.tree.span(loop_node);
-            let inside = |decl: NodeId| {
-                let at = self.tree.span(decl).start_index();
-                at >= span.start_index() && at <= span.end_index()
-            };
-            let fresh: SmallVec<[NodeId; 8]> = iter1
-                .vars
-                .iter()
-                .map(|(&d, _)| d)
-                .chain(iter1.moved_fields.iter().map(|(&(d, _), _)| d))
-                .filter(|&d| inside(d))
-                .collect();
-            for decl in fresh {
-                iter2.clear_decl(decl);
-            }
-            self.mode_node(loop_inner, &mut iter2, closures, linear);
-        }
+        let inner = if labeled { self.tree.child(body, 1) } else { body };
+        linear.exits.push((linear.defers.len(), label, true));
+        self.mode_node(inner, &mut state.clone(), closures, linear);
         linear.exits.pop();
-        // Conservative loop exit: `Uninit` from before persists (loop may run 0 times); any move in body persists
-        // (as `MaybeMoved` if the loop may run 0 times, so a move-aware `defer` still runs if skipped).
-        for (&decl, &st) in iter1.vars.iter() {
-            if let VarState::Moved(tok) | VarState::MaybeMoved(tok) = st {
-                let exit_st = if may_skip_zero && before.vars.get(&decl).is_none() {
-                    VarState::MaybeMoved(tok)
-                } else {
-                    st
-                };
-                state.vars.insert_if_absent(decl, exit_st);
-            }
-        }
-        for (&key, &st) in iter1.moved_fields.iter() {
-            if let VarState::Moved(tok) | VarState::MaybeMoved(tok) = st {
-                let exit_st = if may_skip_zero && before.moved_fields.get(&key).is_none() {
-                    VarState::MaybeMoved(tok)
-                } else {
-                    st
-                };
-                state.moved_fields.insert_if_absent(key, exit_st);
-            }
-        }
     }
 
     /// True if `subj_ty` is an enum and every variant OTHER than the one matched by `pat` has no linear payload
@@ -3549,7 +3383,7 @@ impl<'a> Checker<'a> {
                         if t.kind(init_node) != K::None {
                             let mut cap_linear = LinearTracker::default();
                             self.mode_node(init_node, outer_state, closures, &mut cap_linear);
-                            self.mark_expr_moved(init_node, item, outer_state, &cap_linear);
+                            self.mark_expr_moved(init_node, item, &cap_linear);
                             summary.has_any_capture = true;
                             summary.captures.push(CaptureFact {
                                 outer_decl: item,
@@ -3585,10 +3419,6 @@ impl<'a> Checker<'a> {
                                                 );
                                             } else if is_whole {
                                                 self.check_readable(name_node, decl, outer_state);
-                                                outer_state.vars.insert(
-                                                    decl,
-                                                    VarState::Moved(t.span(item).start_index()),
-                                                );
                                             }
                                         } else {
                                             self.check_readable(name_node, decl, outer_state);
@@ -4863,10 +4693,6 @@ impl<'a> Checker<'a> {
                         ))
                         .help(format!("change parameter `{name}` to `move`, or call `.clone()` if its type implements `Clone`")),
                     );
-                } else {
-                    outer_state
-                        .vars
-                        .insert(decl, VarState::Moved(self.tree.span(use_node).start_index()));
                 }
             }
             if mutated {
@@ -4881,9 +4707,6 @@ impl<'a> Checker<'a> {
             CaptureKind::InoutBorrow
         } else if moved_non_copy {
             summary.bump_mode(ClosureReqMode::Move, use_node);
-            outer_state
-                .vars
-                .insert(decl, VarState::Moved(self.tree.span(use_node).start_index()));
             CaptureKind::ByValue
         } else {
             CaptureKind::InBorrow
@@ -4911,22 +4734,51 @@ impl<'a> Checker<'a> {
             .is_some_and(|sum| sum.req() == ClosureReqMode::Move)
     }
 
-    /// A call of a named closure that moves a capture, made a second time: what it would move is gone.
-    fn call_consuming_closure(&mut self, callee: NodeId, at: NodeId, state: &mut ModeState, closures: &ClosureTracker) {
-        if !self.consumes_capture(callee, closures) {
+    /// A call of a named closure that moves a capture uses it up: the move check says where it is used again.
+    fn call_consuming_closure(&mut self, callee: NodeId, closures: &ClosureTracker) {
+        if self.consumes_capture(callee, closures) && !self.side.consuming_calls.contains(&callee) {
+            self.side.consuming_calls.push(callee);
+        }
+    }
+
+    /// A closure that moves a capture has it once. It may be called, named by a local, or given where a `fn.once` is
+    /// wanted; anywhere else takes it for one that can be called again, so is refused.
+    fn check_once_closures(&mut self, closures: &ClosureTracker) {
+        if !closures.summaries.values().any(|sum| sum.req() == ClosureReqMode::Move) {
             return;
         }
-        let Some((decl, true, _)) = self.root_decl(callee) else {
-            return;
-        };
-        if let Some(&(VarState::Moved(first) | VarState::MaybeMoved(first))) = state.vars.get(&decl) {
-            let name = self.decl_name(decl);
-            let err = Problem::BadArgMode(format!("closure `{name}` moves a captured value and can only be called once"))
-                .note(first, format!("`{name}` was called here"))
-                .help("capture a copy (`.clone()`), or make the closure again before calling it");
-            self.mode_error(at, err);
+        let t = self.tree;
+        for n in (self.walk.start..=self.walk.end).map(|i| NodeId::new(i as i32)) {
+            // (these only wrap what their own parent is asked about)
+            if matches!(t.kind(n), K::Paren | K::WithMode | K::Labeled | K::NamedArg | K::MoveClosure) {
+                continue;
+            }
+            for (i, child) in t.nodes(n).enumerate() {
+                let value = if t.kind(child) == K::NamedArg { t.child(child, 1) } else { child };
+                let allowed = match t.kind(n) {
+                    K::Call => i == 0,
+                    // (only what a declaration is given is a use; a field or member's name is none)
+                    K::Var => i != 3 || t.kind(t.child(n, 2)) == K::None,
+                    K::Member => i != 0,
+                    // (in the shorthand `.{ f }` the name is the value too)
+                    K::FieldInit => i == 0 && t.kind(t.child(n, 1)) != K::None,
+                    _ => false,
+                };
+                if allowed
+                    || !self.consumes_capture(value, closures)
+                    || self.walk.once_fits.contains(&value)
+                    || self.expr_type(value).is_some_and(|ty| matches!(self.s.types.get(ty), Type::Fn { once: true, .. }))
+                    || self.said_at(value)
+                {
+                    continue;
+                }
+                let err = Problem::ClosureModeViolation(
+                    "closure moves a captured value and can only be called once, so it can't be used as a `fn()`".into(),
+                )
+                .help("declare where it goes `fn.once()`, or capture a copy (`.clone()`) instead of moving");
+                self.mode_error(value, err);
+            }
         }
-        state.vars.insert(decl, VarState::Moved(self.tree.span(at).start_index()));
     }
 
     fn check_closure_arg_mode(

@@ -98,7 +98,7 @@ impl<'a> Checker<'a> {
             return;
         }
         let params = Box::new([root]);
-        let ty = self.s.types.intern(Type::Fn { params, result, moves: 0, thin: false, contextless: false, once: false });
+        let ty = self.s.types.intern(Type::Fn { params, result, modes: Default::default(), thin: false, contextless: false, once: false });
         self.side.set(n, NodeState::Done, Some(ty));
     }
 
@@ -648,7 +648,7 @@ impl<'a> Checker<'a> {
         } else {
             result
         };
-        let sig = self.s.types.intern(Type::Fn { params, result, moves: 0, thin: false, contextless: false, once: false });
+        let sig = self.s.types.intern(Type::Fn { params, result, modes: Default::default(), thin: false, contextless: false, once: false });
         Ok(Some((sig, m.f)))
     }
 
@@ -699,7 +699,7 @@ impl<'a> Checker<'a> {
                     return Ok(self.s.types.intern(Type::Fn {
                         params: params.into_boxed_slice(),
                         result,
-                        moves: 0,
+                        modes: Default::default(),
                         thin: false,
                         contextless: false,
                         once: false,
@@ -707,7 +707,7 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        Ok(self.s.types.intern(Type::Fn { params: Box::new([]), result: self.unit(), moves: 0, thin: false, contextless: false, once: false }))
+        Ok(self.s.types.intern(Type::Fn { params: Box::new([]), result: self.unit(), modes: Default::default(), thin: false, contextless: false, once: false }))
     }
 
     /// Checks that a runtime `KeyPath(Root, Value)` doesn't cross a `@repr(packed)` bitfield.

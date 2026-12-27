@@ -48,6 +48,7 @@ impl Drop for ExecMem {
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
+    #[cfg(target_arch = "aarch64")]
     fn pthread_jit_write_protect_np(enabled: libc::c_int);
     fn sys_icache_invalidate(start: *mut libc::c_void, len: usize);
     fn pthread_self() -> libc::pthread_t;
@@ -143,6 +144,10 @@ fn alloc_exec(_bytes: &[u8]) -> Option<ExecMem> {
 #[cfg(unix)]
 fn free_exec(ptr: *mut u8, len: usize) {
     unsafe {
+        // Rosetta keeps what it translated at an address when the pages are only unmapped, and runs it again for the
+        // code mapped there next. Taking all access away first makes it let go.
+        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+        libc::mprotect(ptr.cast(), len, libc::PROT_NONE);
         libc::munmap(ptr as *mut libc::c_void, len);
     }
 }
@@ -171,5 +176,59 @@ pub fn safe_stack_depth(frame_bytes: usize) -> usize {
     {
         let _ = frame_bytes;
         512
+    }
+}
+
+#[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod tests {
+    use super::ExecMem;
+
+    /// A function that returns `n`, long enough that a translator keeps what it made of it.
+    fn returning(n: u32) -> Vec<u8> {
+        #[cfg(target_arch = "x86_64")]
+        {
+            // xor eax, eax; add eax, n (a different number of times each time); ret
+            let mut code = vec![0x31, 0xC0];
+            // (each in a block of its own, at places that differ with `n`: a jump over `n % 7` bytes leads to the next)
+            for _ in 0..1 + n % 97 {
+                code.push(0x05);
+                code.extend_from_slice(&n.to_le_bytes());
+                code.extend_from_slice(&[0xEB, (n % 7) as u8]);
+                code.extend(std::iter::repeat_n(0xCC, (n % 7) as usize));
+            }
+            code.push(0xC3);
+            code
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            // movz w0, #n; nops; ret
+            let mut words = vec![0x5280_0000 | ((n & 0xFFFF) << 5)];
+            words.extend(std::iter::repeat_n(0xD503_201F, n as usize % 97));
+            words.push(0xD65F_03C0);
+            words.iter().flat_map(|w: &u32| w.to_le_bytes()).collect()
+        }
+    }
+
+    fn expected(n: u32) -> u32 {
+        if cfg!(target_arch = "x86_64") { n.wrapping_mul(1 + n % 97) } else { n }
+    }
+
+    /// Code made where freed code was is what runs there, with many threads making and freeing it.
+    #[test]
+    #[cfg(unix)]
+    fn a_freed_address_runs_its_new_code() {
+        std::thread::scope(|s| {
+            for t in 0..8u32 {
+                s.spawn(move || {
+                    for i in 0..3000u32 {
+                        let n = (t * 3000 + i) & 0xFFFF;
+                        let Some(code) = ExecMem::from_bytes(&returning(n)) else { return };
+                        // SAFETY: a whole function that takes nothing and returns a 32-bit number
+                        let f: extern "C" fn() -> u32 = unsafe { std::mem::transmute(code.as_ptr()) };
+                        assert_eq!(f(), expected(n));
+                    }
+                });
+            }
+        });
     }
 }

@@ -166,11 +166,14 @@ impl<'a> Desugarer<'a> {
         let t = self.tree;
         let callee = t.child(n, 0);
         let mut written = SmallVec::<[NodeId; 2]>::new();
-        if self.side.contains(callee)
-            && let Ok(ty) = self.ty(callee)
-            && matches!(self.s.types.get(ty), Type::Fn { once: true, .. })
-        {
-            written.push(callee);
+        let once = self.side.contains(callee) && self.ty(callee).is_ok_and(|ty| matches!(self.s.types.get(ty), Type::Fn { once: true, .. }));
+        if once || self.side.consuming_calls.contains(&callee) {
+            // one held in a field or an element is used up with what holds it
+            let mut held = callee;
+            while matches!(t.kind(held), K::Paren | K::Member | K::Index) {
+                held = t.child(held, 0);
+            }
+            written.push(held);
         }
         if self.side.expansion(n).is_some() {
             written.extend(t.nodes(n).skip(1).filter(|&a| {
@@ -1064,12 +1067,7 @@ impl<'a> Desugarer<'a> {
             }
             K::Closure | K::MoveClosure | K::Fn => self.desugar_closure(n),
             K::PositionalParam => {
-                let idx = t
-                    .tokens(n)
-                    .nth(1)
-                    .and_then(|tok| self.tokens.value_store.get_int(&self.tokens.get_int_literal(tok)).to_i128())
-                    .and_then(|v| u16::try_from(v).ok())
-                    .unwrap_or(0);
+                let idx = self.positional_index(n);
                 let ty = self.ty(n)?;
                 // Param 0 of every closure is `%env: !llvm.ptr`, so `$0` is Param(1), `$1` is Param(2), ...
                 Ok(self.node(Kind::Param(1 + idx), ty, n))
@@ -1873,7 +1871,7 @@ impl<'a> Desugarer<'a> {
         if (self.side.res(n) == Resolution::None || is_constant(self.side.res(n)))
             && (!matches!(self.side.res(callee), Resolution::Entity(_)) || is_constant(self.side.res(callee)))
             && let Ok(callee_ty) = self.ty(callee)
-            && let Type::Fn { params: fn_params, moves, .. } | Type::SomeFn { params: fn_params, moves, .. } =
+            && let Type::Fn { params: fn_params, modes, .. } | Type::SomeFn { params: fn_params, modes, .. } =
                 self.s.types.get(callee_ty).clone()
         {
             let callee_val = self.expr(callee)?;
@@ -1887,10 +1885,10 @@ impl<'a> Desugarer<'a> {
                 let arg_ty = self.ty(inner).ok();
                 let is_pinned = pty.is_some_and(|pt| crate::types::header::is_pinned(self.s, pt))
                     || arg_ty.is_some_and(|at| crate::types::header::is_pinned(self.s, at));
-                if idx < 64 && moves & (1 << idx) != 0 && !is_pinned {
+                if modes.get(idx) == Mode::Move && !is_pinned {
                     let val = self.expr(inner)?;
                     out.push(Arg::Value(self.consume_moved(val, a)));
-                } else if inner != a {
+                } else if matches!(modes.get(idx), Mode::Inout | Mode::Out) {
                     out.push(Arg::Place(self.place(inner)?));
                 } else if is_pinned {
                     if let Some(place) = self.place_for_pinned(inner) {
@@ -4726,8 +4724,8 @@ impl<'a> Desugarer<'a> {
         let fn_ty = self.ty(n)?;
         let is_thin = matches!(self.s.types.get(fn_ty), Type::Fn { thin: true, .. });
         let contextless = matches!(self.s.types.get(fn_ty), Type::Fn { contextless: true, .. });
-        let (params, result, moves) = match self.s.types.get(fn_ty).clone() {
-            Type::Fn { params, result, moves, .. } | Type::SomeFn { params, result, moves, .. } => (params, result, moves),
+        let (params, result, modes) = match self.s.types.get(fn_ty).clone() {
+            Type::Fn { params, result, modes, .. } | Type::SomeFn { params, result, modes, .. } => (params, result, modes),
             _ => return Err(self.not_yet(n, "a closure with non-function type")),
         };
         let mut available_outer = if is_thin { SmallVec::new() } else { self.snapshot_outer() };
@@ -5038,8 +5036,8 @@ impl<'a> Desugarer<'a> {
 
         // what the closure's type says it takes is its own to free, written `move` or not
         for (i, (&pty, mode)) in params.iter().zip(param_modes.iter_mut()).enumerate() {
-            if i < 64 && moves & (1 << i) != 0 && *mode == Mode::Default {
-                *mode = Mode::Move;
+            if *mode == Mode::Default {
+                *mode = modes.get(i);
             }
             if *mode == Mode::Move {
                 child.register_owned(super::DropTarget::Param(1 + i as u16), pty);
@@ -5075,6 +5073,13 @@ impl<'a> Desugarer<'a> {
                         } else {
                             child.node(Kind::Return(Some(v)), unit, body_node)
                         }
+                    }
+                    K::Block if result == unit => {
+                        // (the way out at its end, where the `out` parameters are checked)
+                        let v = child.block(body_node)?;
+                        let ret = child.node(Kind::Return(None), unit, body_node);
+                        let stmts = child.push_items(&[v, ret]);
+                        child.node(Kind::Block { stmts, value: None }, unit, body_node)
                     }
                     K::Block => child.block(body_node)?,
                     _ => return Err(self.not_yet(body_node, "an inline function body")),
@@ -5536,7 +5541,7 @@ impl<'a> Desugarer<'a> {
         let render_fn_ty = self.s.types.intern(Type::Fn {
             params: Box::new([dyn_writer_ty]),
             result: unit,
-            moves: 0,
+            modes: Default::default(),
             thin: false,
             contextless: false,
             once: false,

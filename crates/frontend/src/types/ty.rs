@@ -9,6 +9,52 @@ use dark_lang_common::value_store::IdentifierId;
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, TypeId};
 use crate::syntax::NodeId;
+use crate::types::header::Mode;
+
+/// How a function type passes each of its first 64 arguments, two bits for each. A function value is called without
+/// its header, so this is all a call through it has to go by.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug)]
+pub struct FnModes(u128);
+
+impl FnModes {
+    /// `In` is the plain mode here.
+    const ORDER: [Mode; 4] = [Mode::Default, Mode::Move, Mode::Inout, Mode::Out];
+
+    pub fn get(self, i: usize) -> Mode {
+        if i < 64 { Self::ORDER[(self.0 >> (2 * i)) as usize & 3] } else { Mode::Default }
+    }
+
+    pub fn set(&mut self, i: usize, mode: Mode) {
+        if i < 64 {
+            let bits = Self::ORDER.iter().position(|&m| m == mode).unwrap_or(0) as u128;
+            self.0 = self.0 & !(3 << (2 * i)) | bits << (2 * i);
+        }
+    }
+
+    pub fn is_plain(self) -> bool {
+        self.0 == 0
+    }
+
+    /// These, with `over` in place of each one it says something about.
+    pub fn with(mut self, over: FnModes) -> FnModes {
+        for i in 0..64 {
+            if over.get(i) != Mode::Default {
+                self.set(i, over.get(i));
+            }
+        }
+        self
+    }
+}
+
+impl FromIterator<Mode> for FnModes {
+    fn from_iter<T: IntoIterator<Item = Mode>>(modes: T) -> Self {
+        let mut all = FnModes::default();
+        for (i, mode) in modes.into_iter().take(64).enumerate() {
+            all.set(i, mode);
+        }
+        all
+    }
+}
 
 /// A float's format (the library's `FloatFormat`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -55,13 +101,13 @@ pub enum Type {
     MemRef { elem: TypeId, dims: Option<CtValue> },
     /// `fn(A, B) -> R` (`thin: false`, 16B `{ fn_ptr, env_ptr }`), `fn.thin(A, B) -> R` (`thin: true`, 8B `!llvm.ptr`),
     /// or `fn.once(A, B) -> R` (`once: true`, 16B `{ fn_ptr, env_ptr }`, consumed on call).
-    /// Bit `i` of `moves`: the function takes its `i`-th argument (`fn(move String)`); it borrows the others.
-    Fn { params: Box<[TypeId]>, result: TypeId, moves: u64, thin: bool, contextless: bool, once: bool },
+    /// `modes` says how each argument is passed (`fn(move String)`, `fn(inout i64)`, `fn(out Buf)`).
+    Fn { params: Box<[TypeId]>, result: TypeId, modes: FnModes, thin: bool, contextless: bool, once: bool },
     /// `some fn(A, B) -> R`: concrete value-closure opaque return/parameter type owned by `owner`.
     /// Stored inline by value (0 bytes if captureless, inline env struct if capturing); escapes safely by value
     /// and coerces to a non-escaping 16-byte `Type::Fn` view.
     /// `closure` is `None` for `-> some fn(...)` return types and `Some(node)` for an inline closure passed to a `some fn(...)` parameter.
-    SomeFn { owner: EntityId, args: Box<[CtValue]>, closure: Option<NodeId>, quote_id: u32, params: Box<[TypeId]>, result: TypeId, moves: u64 },
+    SomeFn { owner: EntityId, args: Box<[CtValue]>, closure: Option<NodeId>, quote_id: u32, params: Box<[TypeId]>, result: TypeId, modes: FnModes },
     /// A declared struct, enum, union or trait, with its parameters' arguments (none for one with no parameters).
     Nominal { entity: EntityId, args: Box<[CtValue]> },
     /// The `index`-th parameter of the generic declaration `owner` (`$T`), inside its own declaration: a function's

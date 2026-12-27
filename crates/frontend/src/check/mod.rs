@@ -583,10 +583,12 @@ pub struct Walk {
     pub(super) closure_some_fn: FastMap<NodeId, TypeId>,
     /// Closures fitted to a thin function pointer type (`fn.thin(...) -> ...`).
     /// The parameters a closure is wanted to take, from the function type it is fitted to.
-    pub(super) closure_moves: dark_lang_adt::map::FastMap<NodeId, u64>,
+    pub(super) closure_modes: dark_lang_adt::map::FastMap<NodeId, crate::types::ty::FnModes>,
     pub(super) closure_thin: dark_lang_adt::map::FastSet<NodeId>,
     /// Closures fitted to a once function type (`fn.once(...) -> ...`).
     pub(super) closure_once: dark_lang_adt::map::FastSet<NodeId>,
+    /// The values taken where a `fn.once` is wanted, though they are not of that type themselves.
+    pub(super) once_fits: dark_lang_adt::map::FastSet<NodeId>,
     /// Closures wanted as a `@contextless fn(...)`.
     pub(super) closure_contextless: dark_lang_adt::map::FastSet<NodeId>,
     /// Candidates whose `where` was false, and why, for reporting a call nothing fits.
@@ -725,9 +727,10 @@ impl Walk {
             value_block_outer_owner: FastMap::default(),
             closure_ret: FastMap::default(),
             closure_some_fn: FastMap::default(),
-            closure_moves: Default::default(),
+            closure_modes: Default::default(),
             closure_thin: dark_lang_adt::map::FastSet::default(),
             closure_once: dark_lang_adt::map::FastSet::default(),
+            once_fits: Default::default(),
             closure_contextless: dark_lang_adt::map::FastSet::default(),
             where_rejections: Vec::new(),
             eager_blocks: dark_lang_adt::map::FastSet::default(),
@@ -798,9 +801,10 @@ impl Walk {
         self.finished.clear();
         self.closure_ret.clear();
         self.closure_some_fn.clear();
-        self.closure_moves.clear();
+        self.closure_modes.clear();
         self.closure_thin.clear();
         self.closure_once.clear();
+        self.once_fits.clear();
         self.closure_contextless.clear();
         self.where_rejections.clear();
         self.eager_blocks.clear();
@@ -930,9 +934,10 @@ impl Walk {
         self.value_block_outer_owner.clear();
         self.closure_ret.clear();
         self.closure_some_fn.clear();
-        self.closure_moves.clear();
+        self.closure_modes.clear();
         self.closure_thin.clear();
         self.closure_once.clear();
+        self.once_fits.clear();
         self.closure_contextless.clear();
         self.where_rejections.clear();
         self.eager_blocks.clear();

@@ -4,7 +4,8 @@
 use crate::comptime::value::CtValue;
 use crate::ids::TypeId;
 use crate::session::Session;
-use crate::types::ty::{FloatFormat, Type};
+use crate::types::header::Mode;
+use crate::types::ty::{FloatFormat, FnModes, Type};
 
 /// Formats a `type` value as its Dark declaration (`Point :: struct { x: i32, y: i32 }`,
 /// `Color :: enum { red, green, rgb(u8, u8, u8) }`, `Val :: union { a: i32, b: f32 }`, or the Dark
@@ -129,10 +130,15 @@ fn type_decl_inner(
     }
 }
 
-/// A function type's parameters as written: `move` on the ones it takes.
-fn param_names_of(params: &[TypeId], moves: u64, name: impl Fn(TypeId) -> String) -> Vec<String> {
-    let taken = |i: usize| i < 64 && moves & (1 << i) != 0;
-    params.iter().enumerate().map(|(i, &p)| format!("{}{}", if taken(i) { "move " } else { "" }, name(p))).collect()
+/// A function type's parameters as written, with their modes.
+fn param_names_of(params: &[TypeId], modes: FnModes, name: impl Fn(TypeId) -> String) -> Vec<String> {
+    let written = |i: usize| match modes.get(i) {
+        Mode::Move => "move ",
+        Mode::Inout => "inout ",
+        Mode::Out => "out ",
+        Mode::Default | Mode::In => "",
+    };
+    params.iter().enumerate().map(|(i, &p)| format!("{}{}", written(i), name(p))).collect()
 }
 
 pub fn name(s: &Session, t: TypeId) -> String {
@@ -245,7 +251,7 @@ pub fn name(s: &Session, t: TypeId) -> String {
             }
             Some(_) => format!("memref({}, ?)", name(s, *elem)),
         },
-        Type::Fn { params, result, moves, thin, contextless, once } => {
+        Type::Fn { params, result, modes, thin, contextless, once } => {
             let kw = match (*thin, *once, *contextless) {
                 (true, _, true) => "@contextless fn.thin",
                 (true, _, false) => "fn.thin",
@@ -254,14 +260,14 @@ pub fn name(s: &Session, t: TypeId) -> String {
                 (false, false, true) => "@contextless fn",
                 (false, false, false) => "fn",
             };
-            let params = param_names_of(params, *moves, |p| name(s, p));
+            let params = param_names_of(params, *modes, |p| name(s, p));
             match s.types.get(*result) {
                 Type::Unit => format!("{kw}({})", params.join(", ")),
                 _ => format!("{kw}({}) -> {}", params.join(", "), name(s, *result)),
             }
         }
-        Type::SomeFn { params, result, moves, .. } => {
-            let params = param_names_of(params, *moves, |p| name(s, p));
+        Type::SomeFn { params, result, modes, .. } => {
+            let params = param_names_of(params, *modes, |p| name(s, p));
             match s.types.get(*result) {
                 Type::Unit => format!("some fn({})", params.join(", ")),
                 _ => format!("some fn({}) -> {}", params.join(", "), name(s, *result)),

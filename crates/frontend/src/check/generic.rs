@@ -154,7 +154,7 @@ impl<'a> Checker<'a> {
                     .zip(te.iter())
                     .all(|(&p, &t)| self.bind_structural_with_consts(p, t, owner, binders, const_binders))
             }
-            (Type::Fn { params: pp, result: pr, moves: pm, thin: _, contextless: pc, once: po }, Type::Fn { params: tp, result: tr, moves: tm, thin: _, contextless: tc, once: to })
+            (Type::Fn { params: pp, result: pr, modes: pm, thin: _, contextless: pc, once: po }, Type::Fn { params: tp, result: tr, modes: tm, thin: _, contextless: tc, once: to })
                 if pm == tm && pc == tc && (*po || !*to) && pp.len() == tp.len() =>
             {
                 pp.iter()

@@ -122,8 +122,10 @@ bound's requirement fixes them. Where candidates disagree, the argument counts a
 
 ### Closures and `once`
 
-A closure whose body moves a capture is callable once. That is a property of its type, so a second call is an ordinary use
-after move. (Today the body moves the capture and the second call frees it again.)
+A closure whose body moves a capture is callable once. It may be called, bound to a local, or given where a `fn.once` is
+wanted; a field, result, element or parameter typed `fn()` is refused (`E329`), since a `fn()` may be called again.
+A second call of the local it is bound to is a use after move. So is a second call of a `fn.once`, and a call of one held
+in a field or an element uses up the variable that holds it, which a borrowed one refuses.
 
 ### The algorithm as built
 
@@ -247,7 +249,8 @@ limit any path-insensitive check has, and already applies to concrete types toda
 
 ## 7. What stays where it is
 
-- `check/modes.rs`: mode markers at call sites, mutability, `unsafe`, `Send`. Its move, view and borrow tracking goes.
+- `check/modes.rs`: mode markers at call sites, mutability, `unsafe`, `Send`, what a closure's captures allow, and what
+  has no value yet in an `out []T` slice. It tracks no moves or views.
 - The IR: allocator regions, scratch memory, `E178`, loans a summary carries across functions.
 - `lower/`: reads core as now; a use says whether it takes an address or a value, and drops arrive as core nodes.
 
@@ -264,17 +267,16 @@ under `--check-memory`.
 2. **Constructs.** Patterns, `??`, value-giving `if` and `match`, and captures emit the forms of section 4. Their
    ownership special cases go. *Gate: the probe programs run without a memory error.* **In part:** patterns borrow until
    a binding is consumed, `??` is an `if`, a global is never moved from, and a named closure that moves a capture is
-   called once and given only to a `fn.once` parameter (`check/modes.rs`; one stored or returned is not followed). Not
+   called once and goes only where a `fn.once` is wanted (section 5, *Closures and `once`*). Not
    built: captures have no inference of their own, and the special cases remain.
 3. **Initialised places.** Pass 1 replaces `moves.rs` and the move states of `modes.rs`.
    Built: use after move; a value declared without one (reads of it, and an `out` parameter on every return), for
    values of every type, with `dyn` calls and elements of fixed arrays; and linear values (left unconsumed at a scope
    end, return, `break` or `continue`, overwritten, consumed on one branch only or only in a loop that may not run),
    with `defer`, in plain functions and in instances of generic ones. A part of a generic body that is not typed until
-   an instance is made is taken to consume the values its source names. `out` slices and the move states the view,
-   closure and `defer` rules read are still in `modes.rs` (they go with step 4), and a discarded linear value is seen
-   from the syntax alone there. Function types keep no `out`/`inout`, so a value of one cannot be given an unset place;
-   a closure's `out` parameters are not checked.
+   an instance is made is taken to consume the values its source names. Function types keep each parameter's mode, so a
+   call through a value marks its arguments as a direct call does, and `out` parameters of closures are checked like a
+   function's. The move states are gone from `modes.rs`; the unwritten elements of `out` slices are still followed there.
 4. **Loans.** Pass 2 replaces the view and closure-borrow tracking of `modes.rs`. **Built:** the lowered pass records
    what each local holds a view of, field by field: from a call (by the header's `@borrows` rules), a call through a
    function value (any argument) or a `dyn` call (the receiver), a struct, tuple, variant, array, `if` or block value,
@@ -310,15 +312,3 @@ checkers, so they are one piece of work.
   way to say `move a ?? b`?
 - A fallback that is a new value next to a borrowed one needs a flag for who frees it. Worth it, or an error as now?
 - Globals: never moved from (rule 2). Is `mem.take(G)` enough for the code that wants to?
-
-## 10. Interim fixes in the tree
-
-Made while probing, uncommitted, and superseded by the steps above except for the first two, which stay as rules:
-
-- `move self` through `Dyn` is refused, and the vtable layout records a `move` receiver.
-- A `move` parameter of a closure literal is owned by its body.
-- The move analysis keeps the two outcomes of a condition apart.
-- Pattern bindings of a named value are views that take it only if consumed, registered as views with the old checker
-  (replaced by section 4).
-- A copy of a global or a capture is not owned by a `match`; what a call gives, `@unsafe` included, is.
-- A value of an open type does not count as moved yet (section 6; undecided).

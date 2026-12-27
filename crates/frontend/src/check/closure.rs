@@ -1,5 +1,6 @@
 //! Closures, shorthand `{ $0 }` / `{ ... }` blocks, `move { ... }`, inline `fn(...)` expressions, and function values.
 
+use crate::types::ty::FnModes;
 use dark_lang_common::index::Index;
 use smallvec::SmallVec;
 
@@ -105,36 +106,41 @@ impl<'a> Checker<'a> {
             return some_ty;
         }
         // what it is wanted to take, and what it says it does
-        let moves = self.walk.closure_moves.get(&owner).copied().unwrap_or(0) | self.written_moves(owner);
+        let modes = self.walk.closure_modes.get(&owner).copied().unwrap_or_default().with(self.written_modes(owner));
         let thin = self.walk.closure_thin.contains(&owner);
         let once = self.walk.closure_once.contains(&owner);
-        if self.walk.closure_contextless.contains(&owner) || once || moves != 0 {
+        if self.walk.closure_contextless.contains(&owner) || once || !modes.is_plain() {
             let contextless = self.walk.closure_contextless.contains(&owner);
-            return self.s.types.intern(Type::Fn { params: tys.into_iter().collect(), result, moves, thin, contextless, once });
+            return self.s.types.intern(Type::Fn { params: tys.into_iter().collect(), result, modes, thin, contextless, once });
         }
         self.intern_fn_type_with_thin(tys, result, thin)
     }
 
-    /// The parameters a closure literal writes `move` on.
-    fn written_moves(&self, owner: NodeId) -> u64 {
+    /// The modes a closure literal writes on its parameters.
+    fn written_modes(&self, owner: NodeId) -> FnModes {
         let t = self.tree;
         if !matches!(t.kind(owner), K::Closure | K::Fn) {
-            return 0;
+            return FnModes::default();
         }
         let params = t.child(owner, 1);
         if t.kind(params) == K::None {
-            return 0;
+            return FnModes::default();
         }
-        let is_move = |c: NodeId| {
-            matches!(t.kind(c), K::Mode | K::WithMode)
-                && t.token(c).is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.move_)
+        let mode_of = |c: NodeId| {
+            let word = matches!(t.kind(c), K::Mode | K::WithMode).then(|| t.token(c)).flatten()?;
+            let word = self.tokens.get_identifier(word);
+            [(self.s.common.move_, Mode::Move), (self.s.common.inout, Mode::Inout), (self.s.common.out, Mode::Out)]
+                .into_iter()
+                .find_map(|(name, mode)| (word == name).then_some(mode))
         };
         t.nodes(params)
             .filter(|&p| !matches!(t.kind(params), K::Params) || matches!(t.kind(p), K::Param | K::VariadicParam))
-            .take(64)
-            .enumerate()
-            .filter(|&(_, p)| t.nodes(p).any(|c| is_move(c) || (t.kind(c) == K::PatBind && is_move(t.child(c, 0)))))
-            .fold(0, |moves, (i, _)| moves | 1 << i)
+            .map(|p| {
+                t.nodes(p)
+                    .find_map(|c| mode_of(c).or_else(|| (t.kind(c) == K::PatBind).then(|| mode_of(t.child(c, 0))).flatten()))
+                    .unwrap_or_default()
+            })
+            .collect()
     }
 
     /// Interns `fn(tys...) -> result` (fat closure), using the fast 0-/1-arg cache.
@@ -146,12 +152,12 @@ impl<'a> Checker<'a> {
     fn intern_fn_type_with_thin(&mut self, tys: SmallVec<[TypeId; 4]>, result: TypeId, thin: bool) -> TypeId {
         match tys.as_slice() {
             [] => *self.caches.fn1_types.entry((TypeId::INVALID, result, thin)).or_insert_with(|| {
-                self.s.types.intern(Type::Fn { params: Box::new([]), result, moves: 0, thin, contextless: false, once: false })
+                self.s.types.intern(Type::Fn { params: Box::new([]), result, modes: Default::default(), thin, contextless: false, once: false })
             }),
             [p0] => *self.caches.fn1_types.entry((*p0, result, thin)).or_insert_with(|| {
-                self.s.types.intern(Type::Fn { params: Box::new([*p0]), result, moves: 0, thin, contextless: false, once: false })
+                self.s.types.intern(Type::Fn { params: Box::new([*p0]), result, modes: Default::default(), thin, contextless: false, once: false })
             }),
-            _ => self.s.types.intern(Type::Fn { params: tys.into_iter().collect(), result, moves: 0, thin, contextless: false, once: false }),
+            _ => self.s.types.intern(Type::Fn { params: tys.into_iter().collect(), result, modes: Default::default(), thin, contextless: false, once: false }),
         }
     }
 
@@ -1541,10 +1547,10 @@ impl<'a> Checker<'a> {
         if matches!(self.s.types.get(expected), Type::SomeFn { .. }) {
             self.walk.closure_some_fn.insert(inner, expected);
         } else {
-            if let Type::Fn { moves, .. } = *self.s.types.get(expected)
-                && moves != 0
+            if let Type::Fn { modes, .. } = *self.s.types.get(expected)
+                && !modes.is_plain()
             {
-                self.walk.closure_moves.insert(inner, moves);
+                self.walk.closure_modes.insert(inner, modes);
             }
             if matches!(self.s.types.get(expected), Type::Fn { thin: true, .. }) {
                 self.walk.closure_thin.insert(inner);
@@ -2118,14 +2124,8 @@ impl<'a> Checker<'a> {
         } else {
             h.result.unwrap_or_else(|| self.unit())
         };
-        let moves = h
-            .params
-            .iter()
-            .take(64)
-            .enumerate()
-            .filter(|(_, p)| p.mode == Mode::Move)
-            .fold(0u64, |moves, (i, _)| moves | 1 << i);
-        Ok(Some(self.s.types.intern(Type::Fn { params, result, moves, thin: false, contextless: h.contextless, once: false })))
+        let modes = h.params.iter().map(|p| p.mode).collect();
+        Ok(Some(self.s.types.intern(Type::Fn { params, result, modes, thin: false, contextless: h.contextless, once: false })))
     }
 
     /// A call of a value of function type (a local, a parameter, a call's result): its arguments by position.
@@ -2152,8 +2152,8 @@ impl<'a> Checker<'a> {
                 .unwrap_or(ty),
             _ => ty,
         };
-        let (params, result): (&'a [TypeId], TypeId) = match self.s.types.get(eff_ty) {
-            Type::Fn { params, result, .. } | Type::SomeFn { params, result, .. } => (params, *result),
+        let (params, result, modes): (&'a [TypeId], TypeId, FnModes) = match self.s.types.get(eff_ty) {
+            Type::Fn { params, result, modes, .. } | Type::SomeFn { params, result, modes, .. } => (params, *result, *modes),
             Type::Param { .. } => return Visit::Done(self.s.types.deferred()),
             _ => {
                 if ty == self.s.types.error() {
@@ -2180,8 +2180,10 @@ impl<'a> Checker<'a> {
             return self.report(n, Problem::Arguments(what).help(help));
         }
         let mut failed = false;
-        for (&(a, v), &p) in vals.iter().zip(params.iter()) {
-            match self.fit_call_arg(a, v, p) {
+        for (i, (&(a, v), &p)) in vals.iter().zip(params.iter()).enumerate() {
+            // (marked as a direct call's argument is: the type is all there is to say how it is passed)
+            let mode = modes.get(i);
+            match self.fit_call_arg_with_mode(a, v, p, mode).and_then(|()| self.check_call_arg_mode(n, a, mode, p, false)) {
                 Ok(()) => {}
                 // a wait (a header not made yet) or a node not checked yet: resumed, not failed
                 Err(v @ (Visit::Wait(_) | Visit::Blocked)) => return v,

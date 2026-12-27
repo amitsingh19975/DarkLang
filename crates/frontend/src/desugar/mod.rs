@@ -110,7 +110,8 @@ pub fn moved_reads(
     }
     let consumer = consumer_of(s, e, h).filter(|_| s.entities.instance_of(e).is_none());
     let ends = s.fn_result(e, h) == s.types.unit();
-    collect(s, stages, &body, Some(h), &unset, consumer, ends, &mut found);
+    let tree = s.sources.tree(s.entities.get(e).file);
+    collect(s, stages, tree, &body, Some(h), &unset, consumer, ends, &mut found);
     Ok(found)
 }
 
@@ -210,6 +211,7 @@ fn consumer_of(s: &Session, e: EntityId, h: &FnHeader) -> Option<(DropTarget, Ty
 fn collect(
     s: &Session,
     stages: &crate::units::Stages,
+    tree: &crate::syntax::Tree,
     body: &Body,
     h: Option<&FnHeader>,
     unset: &[u16],
@@ -228,7 +230,26 @@ fn collect(
         found.push((name, read));
     }
     for closure in &body.closures {
-        collect(s, stages, &closure.body, None, &[], None, closure.result == s.types.unit(), found);
+        // its `out` parameters, after the environment in `Param(0)`
+        let unset: SmallVec<[u16; 4]> = closure
+            .param_modes
+            .iter()
+            .zip(closure.params.iter())
+            .enumerate()
+            .filter(|&(_, (&mode, &ty))| mode == crate::types::header::Mode::Out && !crate::check::Checker::is_slice_ty(s, ty))
+            .map(|(i, _)| 1 + i as u16)
+            .collect();
+        let from = found.len();
+        collect(s, stages, tree, &closure.body, None, &unset, None, closure.result == s.types.unit(), found);
+        // (the closure's header is not at hand: what is said of one of them is said where it is written)
+        for (_, read) in &mut found[from..] {
+            let DropTarget::Param(p) = read.target else { continue };
+            if unset.contains(&p)
+                && let Some(param) = tree.nodes(tree.child(closure.at, 1)).nth(p as usize - 1)
+            {
+                read.declared = param;
+            }
+        }
     }
 }
 
@@ -3258,6 +3279,16 @@ impl<'a> Desugarer<'a> {
             && self.ty(t.child(n, 1)).is_ok_and(|ty| matches!(self.s.types.get(ty), Type::Int { .. } | Type::Index { .. }))
     }
 
+    /// Which parameter `$0`, `$1`, ... at `n` names.
+    pub(super) fn positional_index(&self, n: NodeId) -> u16 {
+        self.tree
+            .tokens(n)
+            .nth(1)
+            .and_then(|tok| self.tokens.value_store.get_int(&self.tokens.get_int_literal(tok)).to_i128())
+            .and_then(|v| u16::try_from(v).ok())
+            .unwrap_or(0)
+    }
+
     pub(super) fn place(&mut self, n: NodeId) -> Result<Place, String> {
         let mut fields = SmallVec::<[IdentifierId; 4]>::new();
         let mut cur = n;
@@ -3323,6 +3354,8 @@ impl<'a> Desugarer<'a> {
             (Root::Expr(derefed), dty)
         } else if let Some(idx) = self.side.hole_index(cur) {
             (Root::Param(1 + idx), self.ty(cur)?)
+        } else if self.tree.kind(cur) == K::PositionalParam {
+            (Root::Param(1 + self.positional_index(cur)), self.ty(cur)?)
         } else {
             match self.tree.kind(cur) {
             // for the check an element of a fixed array is itself, not what `indexMut` gives: writing it reads no array

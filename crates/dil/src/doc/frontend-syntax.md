@@ -4432,9 +4432,16 @@ f := fn(x: i32) -> i32 { return x * 2 }   // inline anonymous `fn` (multi-statem
 task := move { send(buf, count) }         // owns its captures
 ```
 
-**A closure that moves a captured value has it once.** A named one is called once (a second call is a use after move), and
-it is given only to a `fn.once` parameter, which is called at most once; a plain `fn()` could be called again. One stored
-in a field or returned is not followed yet.
+**A closure that moves a captured value has it once.** It may be called, bound to a local, or given where a `fn.once() -> R`
+is wanted (a parameter written `move f: fn.once()`, a field, a result). Where a plain `fn()` is wanted it is refused
+(`E329`): that could be called again. A second call is a use after move. A call of a `fn.once` held in a field or an
+element uses up the variable that holds it.
+
+**A function type keeps each parameter's mode**: `fn(inout T)`, `fn(out T)` and `fn(move T)` are three different types,
+and none is `fn(T)`. A function or closure goes only where its own modes are written, and a call through a value marks
+its arguments as a direct call does (`f(&x)`). A closure literal takes the modes of the type it is written for, so
+`{ |v| v += 1 }` and `{ $0 += 1 }` may assign where `fn(inout i64)` is wanted. An `out` parameter of a closure has to be
+written on every way out of its body.
 
 ### Syntax
 

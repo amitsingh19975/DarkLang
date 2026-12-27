@@ -1213,24 +1213,16 @@ mod num_like {
                 }
                 // a NaN in either wins for maximum/minimum, and loses for maxnum/minnum
                 fn maximum(self, o: Self) -> Self {
-                    if self.is_nan() || o.is_nan() {
-                        <$t>::NAN
-                    } else {
-                        <$t>::max(self, o)
-                    }
+                    crate::vm::boxed::float_maximum(self.into(), o.into()) as $t
                 }
                 fn minimum(self, o: Self) -> Self {
-                    if self.is_nan() || o.is_nan() {
-                        <$t>::NAN
-                    } else {
-                        <$t>::min(self, o)
-                    }
+                    crate::vm::boxed::float_minimum(self.into(), o.into()) as $t
                 }
                 fn maxnum(self, o: Self) -> Self {
-                    <$t>::max(self, o)
+                    crate::vm::boxed::float_maxnum(self.into(), o.into()) as $t
                 }
                 fn minnum(self, o: Self) -> Self {
-                    <$t>::min(self, o)
+                    crate::vm::boxed::float_minnum(self.into(), o.into()) as $t
                 }
             }
         };

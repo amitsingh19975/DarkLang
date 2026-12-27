@@ -145,30 +145,10 @@ pub(super) extern "C" fn vm_math_binary(a_bits: i64, b_bits: i64, op_tag: i64, i
         1 => a.copysign(b),
         2 => a.powf(b),
         3 => a % b,
-        4 => {
-            if a.is_nan() || b.is_nan() {
-                f64::NAN
-            } else if a == 0.0 && b == 0.0 {
-                if a.is_sign_positive() { a } else { b }
-            } else if a > b {
-                a
-            } else {
-                b
-            }
-        }
-        5 => {
-            if a.is_nan() || b.is_nan() {
-                f64::NAN
-            } else if a == 0.0 && b == 0.0 {
-                if a.is_sign_negative() { a } else { b }
-            } else if a < b {
-                a
-            } else {
-                b
-            }
-        }
-        6 => a.max(b),
-        _ => a.min(b),
+        4 => crate::vm::boxed::float_maximum(a, b),
+        5 => crate::vm::boxed::float_minimum(a, b),
+        6 => crate::vm::boxed::float_maxnum(a, b),
+        _ => crate::vm::boxed::float_minnum(a, b),
     };
     let out = if is_f32 != 0 { out as f32 as f64 } else { out };
     out.to_bits() as i64

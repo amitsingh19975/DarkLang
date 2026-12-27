@@ -965,7 +965,7 @@ impl<'a> Folder<'a> {
     ) -> Result<CtValue, Stop> {
         let tree = self.tree(env.file);
         let mut params = Vec::new();
-        let mut moves = 0u64;
+        let mut modes = crate::types::ty::FnModes::default();
         for p in tree.nodes(tree.child(n, params_slot)) {
             if tree.kind(p) != K::Param {
                 return self.fail(env, p, Problem::NotAType);
@@ -983,11 +983,10 @@ impl<'a> Folder<'a> {
                 }
                 name
             };
-            if crate::types::header::mode_spec(self, env.file, tree.child(p, 1))
-                == crate::types::header::ModeSpec::Fixed(crate::types::header::Mode::Move)
-                && params.len() < 64
-            {
-                moves |= 1 << params.len();
+            // (written before the name, or before the type: `self: inout T`)
+            let written = if tree.kind(tree.child(p, 1)) == K::None { ty } else { tree.child(p, 1) };
+            if let crate::types::header::ModeSpec::Fixed(mode) = crate::types::header::mode_spec(self, env.file, written) {
+                modes.set(params.len(), mode);
             }
             params.push(self.ty(env, ty)?);
         }
@@ -998,7 +997,7 @@ impl<'a> Folder<'a> {
             self.ty(env, result)?
         };
         if params.len() <= 1
-            && moves == 0
+            && modes.is_plain()
             && !contextless
             && !once
             && let Some(caches) = self.caches.as_deref_mut()
@@ -1008,7 +1007,7 @@ impl<'a> Folder<'a> {
                 self.s.types.intern(Type::Fn {
                     params: params.into(),
                     result,
-                    moves: 0,
+                    modes: Default::default(),
                     thin,
                     contextless: false,
                     once: false,
@@ -1019,7 +1018,7 @@ impl<'a> Folder<'a> {
         Ok(CtValue::Type(self.s.types.intern(Type::Fn {
             params: params.into(),
             result,
-            moves,
+            modes,
             thin,
             contextless,
             once,
