@@ -14,6 +14,7 @@ mod chain;
 mod control;
 pub mod core;
 mod drops;
+mod flow;
 pub(crate) mod outline;
 mod linear;
 mod moves;

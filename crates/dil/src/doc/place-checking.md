@@ -83,6 +83,12 @@ Binding modes and capture modes are one inference: collect what is done with the
 Core is a tree. The analysis reads a flat control-flow graph built from it, whose entries are uses, initialisations and
 scope ends, each pointing back at its core node. Lowering keeps reading the tree.
 
+**Built** (`desugar/flow.rs`; the algorithm is described below): the graph, and passes 1 and 2 on it (`desugar/moves.rs`), which run together as one forward
+transfer over the events of a block. An edge stands for every branch, loop, `break`, `continue` and `return`, so a pass
+has no control flow of its own: it says what an event does to its state, and how two states join. Blocks are numbered in
+the order the source runs and only a loop's back edge goes down, so the blocks are swept in order until what reaches each
+loop header stops growing, then once more to report.
+
 Three passes over the graph:
 
 1. **Initialised places** (forward). For each place: initialised, moved, or either. Gives use after move, partial moves,
@@ -118,6 +124,96 @@ bound's requirement fixes them. Where candidates disagree, the argument counts a
 
 A closure whose body moves a capture is callable once. That is a property of its type, so a second call is an ordinary use
 after move. (Today the body moves the capture and the second call frees it again.)
+
+### The algorithm as built
+
+#### The graph (`desugar/flow.rs`)
+
+The builder walks the core tree once, in the order it runs, and emits *events* into *blocks*. It knows nothing of moves
+or drops. A block is a list of events with no branch between them, plus its predecessors. Block 0 is the entry; any other
+block without a predecessor is never reached.
+
+| Construct | Blocks |
+|---|---|
+| `if c { a } else { b }` | `c` ends in a *holds* and a *fails* block; `a` and `b` each run from one; a join block follows, with a `Sides` event |
+| `&&`, `\|\|`, `!` in a condition | edges of their own, so only the side taken moves what it moves |
+| `value is .variant` | each side starts with a `Refine` event |
+| `while`, `for` | a header, then the turn; the end of the turn and each `continue` go back to the header. After it: the header (unless endless), the end of the turn and each `break` |
+| `Scope` | the block after it is reached by falling through and by each `break` |
+| `return` | `Return`, a `Leave` for every local in scope, `LeaveParams`, then an unreached block |
+| `panic`, `unreachable` | an unreached block |
+
+The builder also says statically what a walk would otherwise have to track: which locals a `break` or a block end leaves
+(`Leave`, `Forget`), and what each turn of a loop declares (`Turn`).
+
+#### Moves and loans (`desugar/moves.rs`)
+
+The state at a point is a list of entries, or nothing where the point is not reached. An entry is about one *target* (a
+local or a parameter) and a *path* into it (fields and payloads), and says one of:
+
+- it was **moved**, or never given a value, and where;
+- it **borrows**: it holds a view of an owner, or of a part of it (`moves only`: a closure's capture, which a change to
+  the variable does not end);
+- its view **dangles** or is **stale**: the owner was since moved or changed.
+
+Each entry also has `maybe`: it holds on some paths only.
+
+**Transfer.** Each event changes the state:
+
+| Event | Effect |
+|---|---|
+| read | error if a moved or unset entry of the target overlaps the path read |
+| move | add an entry for the place, unless its type is `Copy`; everything that views it now dangles |
+| `let` | the local starts clean, then borrows whatever its value may view (`desugar/borrow.rs`) |
+| assignment, `out` argument | drop the entries inside the place written; views of the place go stale; the holder borrows what the value views |
+| call | each `inout` place is changed; a container given `inout` keeps the views passed with it |
+
+Two paths *overlap* when one is a prefix of the other. A read of only the variant (`is`) is an error only if the value
+itself, or what holds it, was moved.
+
+A loan needs no liveness pass of its own here: moving or changing an owner only marks the holder, and the error is raised
+if the holder is read afterwards. A view that is never used again is never reported.
+
+**Join.** Where paths meet, the state is the union of the entries of the predecessors. Entries are the same if they agree
+on target, path, and whether they borrow (for a borrow also on the owner and the part). An entry that one side lacks, or
+has as `maybe`, is `maybe` in the result.
+
+**Fixed point.** Only a loop's back edge goes from a later block to an earlier one, so one sweep in block order settles a
+body without loops. With loops:
+
+    report = off
+    repeat
+        for each block in order:
+            state = join of the predecessors' out-states (the entry state for block 0)
+            apply its events to state
+            out[block] = state
+    until the number of entries reaching each loop header is what it was in the last sweep
+    report = on
+    sweep once more
+
+It ends because entries are drawn from a finite set (the targets and places of the body) and a header only gains them.
+Errors are raised in the last sweep only, once for each target and place read.
+
+**Linear values** are checked with the same state: at each `Leave` every linear part must be consumed (moved on all
+paths), at `Sides` both arms must agree, at a write the old value must be gone, and `Skippable` rejects a value that only
+a loop's turn consumes where the loop may not run.
+
+#### Drop placement (`desugar/drops.rs`, not yet on the graph)
+
+A backward pass over the core tree, with a bit set of the targets that are live.
+
+1. **Borrow dependencies.** For each local, the targets its value views, spread along `let`, assignment and calls until
+   nothing changes (at most eight rounds). A use of the local is a use of them too.
+2. **Statements**, last to first: `dying = uses - live after - moved`; drop `dying` after the statement, then add the
+   uses to the live set.
+3. **Branches**: a value live into one arm only is dropped at the start of the other (adding an `else` if needed). One
+   whose last use is the condition is dropped once the condition is in a temporary.
+4. **Loops**: what the loop uses from outside stays live for every turn and is dropped after it. `break` and `continue`
+   take the live set of where they go.
+5. Values that die at one point are dropped in reverse order of creation.
+
+Before it, `desugar/temporaries.rs` gives a local to every new value that is only borrowed where it is made, so that the
+pass above frees it like any other.
 
 ## 6. Generics
 
@@ -174,7 +270,8 @@ under `--check-memory`.
    2. **Built:** one walk of what a value may view (`desugar/borrow.rs`), which the loan and drop passes answer in their
       own way: to the drop pass any call's result may view any argument, whatever `@borrows` says. The drop pass still
       spreads this between locals itself (`build_deps`), which goes with the graph.
-   3. The flat graph of section 5, with the drop pass's liveness on it.
+   3. The flat graph of section 5, with the drop pass's liveness on it. **The graph is built** and the move pass runs on
+      it; the drop pass still walks the tree.
    4. A value nothing names gets its local when it is lowered, and `temporaries.rs` goes.
 
 Steps 1 and 2 already fix the memory errors. Steps 3 to 5 are where the old code is deleted; stopping in between leaves two

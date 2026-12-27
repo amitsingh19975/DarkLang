@@ -1002,437 +1002,123 @@ impl<'a> DropPass<'a> {
     /// preserving outer targets in `keep_live` so sub-expressions never drop values still needed
     /// by sibling operands of `id`.
     fn process_nested_in_flat(&mut self, id: CoreId, keep_live: &TargetSet) {
-        let kind = self.body.node(id).kind.clone();
-        match kind {
-            Kind::Call { f, args } => {
-                let mut new_args: SmallVec<[Arg; 6]> = self.body.args(args).iter().copied().collect();
-                let mut changed = false;
-                for a in &mut new_args {
-                    if let Arg::Value(v) = a {
-                        let v2 = self.process_subexpr(*v, keep_live);
-                        if v2 != *v {
-                            *v = v2;
-                            changed = true;
-                        }
-                    } else if let Arg::Place(p) = a
-                        && let Root::Expr(e) = p.root
-                    {
-                        let e2 = self.process_subexpr(e, keep_live);
-                        if e2 != e {
-                            p.root = Root::Expr(e2);
-                            changed = true;
-                        }
+        let mut kind = self.body.node(id).kind.clone();
+        let mut changed = false;
+        macro_rules! one {
+            ($value:expr) => {{
+                let new = self.process_subexpr(*$value, keep_live);
+                changed |= new != *$value;
+                *$value = new;
+            }};
+        }
+        macro_rules! place {
+            ($place:expr) => {
+                if let Root::Expr(e) = &mut $place.root {
+                    one!(e);
+                }
+            };
+        }
+        macro_rules! items {
+            ($range:expr) => {{
+                let mut list: SmallVec<[CoreId; 8]> = self.body.items(*$range).iter().copied().collect();
+                let before = changed;
+                changed = false;
+                for item in &mut list {
+                    one!(item);
+                }
+                if changed {
+                    *$range = self.push_items(&list);
+                }
+                changed |= before;
+            }};
+        }
+        macro_rules! args {
+            ($range:expr) => {{
+                let mut list: SmallVec<[Arg; 6]> = self.body.args(*$range).iter().copied().collect();
+                let before = changed;
+                changed = false;
+                for arg in &mut list {
+                    match arg {
+                        Arg::Value(v) => one!(v),
+                        Arg::Place(p) => place!(p),
+                        _ => {}
                     }
                 }
                 if changed {
                     let start = self.body.args.len() as u32;
-                    self.body.args.extend_from_slice(&new_args);
-                    let range = CoreRange { start, len: new_args.len() as u32 };
-                    self.body.nodes[id.0 as usize].kind = Kind::Call { f, args: range };
+                    self.body.args.extend_from_slice(&list);
+                    *$range = CoreRange { start, len: list.len() as u32 };
                 }
-            }
+                changed |= before;
+            }};
+        }
+        match &mut kind {
+            Kind::Call { args, .. } | Kind::CallClosure { args, .. } | Kind::MakeClosure { captures: args, .. } => args!(args),
             Kind::IndirectCall { callee, args } => {
-                let c2 = self.process_subexpr(callee, keep_live);
-                let mut new_args: SmallVec<[Arg; 6]> = self.body.args(args).iter().copied().collect();
-                let mut changed = c2 != callee;
-                for a in &mut new_args {
-                    if let Arg::Value(v) = a {
-                        let v2 = self.process_subexpr(*v, keep_live);
-                        if v2 != *v {
-                            *v = v2;
-                            changed = true;
-                        }
-                    } else if let Arg::Place(p) = a
-                        && let Root::Expr(e) = p.root
-                    {
-                        let e2 = self.process_subexpr(e, keep_live);
-                        if e2 != e {
-                            p.root = Root::Expr(e2);
-                            changed = true;
-                        }
-                    }
-                }
-                if changed {
-                    let start = self.body.args.len() as u32;
-                    self.body.args.extend_from_slice(&new_args);
-                    let range = CoreRange { start, len: new_args.len() as u32 };
-                    self.body.nodes[id.0 as usize].kind = Kind::IndirectCall { callee: c2, args: range };
+                one!(callee);
+                args!(args);
+            }
+            Kind::DynCall { receiver, args, .. } => {
+                one!(receiver);
+                args!(args);
+            }
+            Kind::Struct(items)
+            | Kind::Tuple(items)
+            | Kind::Array(items)
+            | Kind::Variant { payload: items, .. }
+            | Kind::CtBuiltin { args: items, .. }
+            | Kind::VariadicSliceConcat { parts: items, .. } => items!(items),
+            Kind::Union { value: child, .. }
+            | Kind::Field { base: child, .. }
+            | Kind::Element { base: child, .. }
+            | Kind::ArrayElem { base: child, .. }
+            | Kind::Deref(child)
+            | Kind::AddrOf(child)
+            | Kind::Is { value: child, .. }
+            | Kind::Payload { value: child, .. }
+            | Kind::Not(child)
+            | Kind::SliceFromArray { array: Some(child), .. }
+            | Kind::DynField { receiver: child, .. }
+            | Kind::VTableMeta { vtable: child, .. }
+            | Kind::DynUpcast { source: child, .. }
+            | Kind::Panic { msg: Some(child) }
+            | Kind::IntAssume(child)
+            | Kind::IntBase(child)
+            | Kind::IntHolds { val: child, .. }
+            | Kind::TypeInfoField { ty_expr: Some(child), .. } => one!(child),
+            Kind::ArrayIndex { base: a, index: b }
+            | Kind::Compare { a, b, .. }
+            | Kind::GenOp { lhs: a, rhs: b, .. }
+            | Kind::TypeCmp { lhs: a, rhs: b, .. }
+            | Kind::KeyPathGet { base: a, kp: b } => {
+                one!(a);
+                one!(b);
+            }
+            Kind::Assign { place, value } => {
+                one!(value);
+                place!(place);
+            }
+            Kind::KeyPathSet { place, kp, value } => {
+                one!(kp);
+                one!(value);
+                place!(place);
+            }
+            Kind::Assert { cond, msg, .. } => {
+                one!(cond);
+                if let Some(msg) = msg {
+                    one!(msg);
                 }
             }
-            Kind::DynCall { receiver, trait_entity, slot, args, outs } => {
-                let r2 = self.process_subexpr(receiver, keep_live);
-                let mut new_args: SmallVec<[Arg; 6]> = self.body.args(args).iter().copied().collect();
-                let mut changed = r2 != receiver;
-                for a in &mut new_args {
-                    if let Arg::Value(v) = a {
-                        let v2 = self.process_subexpr(*v, keep_live);
-                        if v2 != *v {
-                            *v = v2;
-                            changed = true;
-                        }
-                    } else if let Arg::Place(p) = a
-                        && let Root::Expr(e) = p.root
-                    {
-                        let e2 = self.process_subexpr(e, keep_live);
-                        if e2 != e {
-                            p.root = Root::Expr(e2);
-                            changed = true;
-                        }
-                    }
-                }
-                if changed {
-                    let start = self.body.args.len() as u32;
-                    self.body.args.extend_from_slice(&new_args);
-                    let range = CoreRange { start, len: new_args.len() as u32 };
-                    self.body.nodes[id.0 as usize].kind =
-                        Kind::DynCall { receiver: r2, trait_entity, slot, args: range, outs };
-                }
-            }
-            Kind::MakeClosure { closure, captures } | Kind::CallClosure { closure, args: captures } => {
-                let is_call = matches!(kind, Kind::CallClosure { .. });
-                let mut new_caps: SmallVec<[Arg; 6]> = self.body.args(captures).iter().copied().collect();
-                let mut changed = false;
-                for a in &mut new_caps {
-                    if let Arg::Value(v) = a {
-                        let v2 = self.process_subexpr(*v, keep_live);
-                        if v2 != *v {
-                            *v = v2;
-                            changed = true;
-                        }
-                    } else if let Arg::Place(p) = a
-                        && let Root::Expr(e) = p.root
-                    {
-                        let e2 = self.process_subexpr(e, keep_live);
-                        if e2 != e {
-                            p.root = Root::Expr(e2);
-                            changed = true;
-                        }
-                    }
-                }
-                if changed {
-                    let start = self.body.args.len() as u32;
-                    self.body.args.extend_from_slice(&new_caps);
-                    let range = CoreRange { start, len: new_caps.len() as u32 };
-                    self.body.nodes[id.0 as usize].kind = if is_call {
-                        Kind::CallClosure { closure, args: range }
-                    } else {
-                        Kind::MakeClosure { closure, captures: range }
-                    };
-                }
-            }
-            Kind::Struct(items) => {
-                let mut list: SmallVec<[CoreId; 6]> = self.body.items(items).iter().copied().collect();
-                let mut changed = false;
-                for it in &mut list {
-                    let it2 = self.process_subexpr(*it, keep_live);
-                    if it2 != *it {
-                        *it = it2;
-                        changed = true;
-                    }
-                }
-                if changed {
-                    let range = self.push_items(&list);
-                    self.body.nodes[id.0 as usize].kind = Kind::Struct(range);
-                }
-            }
-            Kind::Tuple(items) => {
-                let mut list: SmallVec<[CoreId; 6]> = self.body.items(items).iter().copied().collect();
-                let mut changed = false;
-                for it in &mut list {
-                    let it2 = self.process_subexpr(*it, keep_live);
-                    if it2 != *it {
-                        *it = it2;
-                        changed = true;
-                    }
-                }
-                if changed {
-                    let range = self.push_items(&list);
-                    self.body.nodes[id.0 as usize].kind = Kind::Tuple(range);
-                }
-            }
-            Kind::Array(items) => {
-                let mut list: SmallVec<[CoreId; 6]> = self.body.items(items).iter().copied().collect();
-                let mut changed = false;
-                for it in &mut list {
-                    let it2 = self.process_subexpr(*it, keep_live);
-                    if it2 != *it {
-                        *it = it2;
-                        changed = true;
-                    }
-                }
-                if changed {
-                    let range = self.push_items(&list);
-                    self.body.nodes[id.0 as usize].kind = Kind::Array(range);
-                }
-            }
-            Kind::Variant { index, payload } => {
-                let mut list: SmallVec<[CoreId; 6]> = self.body.items(payload).iter().copied().collect();
-                let mut changed = false;
-                for it in &mut list {
-                    let it2 = self.process_subexpr(*it, keep_live);
-                    if it2 != *it {
-                        *it = it2;
-                        changed = true;
-                    }
-                }
-                if changed {
-                    let range = self.push_items(&list);
-                    self.body.nodes[id.0 as usize].kind = Kind::Variant { index, payload: range };
-                }
-            }
-            Kind::Assign { mut place, value } => {
-                let v2 = self.process_subexpr(value, keep_live);
-                let mut changed = v2 != value;
-                if let Root::Expr(e) = place.root {
-                    let e2 = self.process_subexpr(e, keep_live);
-                    if e2 != e {
-                        place.root = Root::Expr(e2);
-                        changed = true;
-                    }
-                }
-                if changed {
-                    self.body.nodes[id.0 as usize].kind = Kind::Assign { place, value: v2 };
-                }
-            }
-            Kind::Union { field, value } => {
-                let v2 = self.process_subexpr(value, keep_live);
-                if v2 != value {
-                    self.body.nodes[id.0 as usize].kind = Kind::Union { field, value: v2 };
-                }
-            }
-            Kind::Field { base, name } => {
-                let b2 = self.process_subexpr(base, keep_live);
-                if b2 != base {
-                    self.body.nodes[id.0 as usize].kind = Kind::Field { base: b2, name };
-                }
-            }
-            Kind::Element { base, index } => {
-                let b2 = self.process_subexpr(base, keep_live);
-                if b2 != base {
-                    self.body.nodes[id.0 as usize].kind = Kind::Element { base: b2, index };
-                }
-            }
-            Kind::ArrayElem { base, index } => {
-                let b2 = self.process_subexpr(base, keep_live);
-                if b2 != base {
-                    self.body.nodes[id.0 as usize].kind = Kind::ArrayElem { base: b2, index };
-                }
-            }
-            Kind::ArrayIndex { base, index } => {
-                let b2 = self.process_subexpr(base, keep_live);
-                let i2 = self.process_subexpr(index, keep_live);
-                if b2 != base || i2 != index {
-                    self.body.nodes[id.0 as usize].kind = Kind::ArrayIndex { base: b2, index: i2 };
-                }
-            }
-            Kind::Deref(e) => {
-                let e2 = self.process_subexpr(e, keep_live);
-                if e2 != e {
-                    self.body.nodes[id.0 as usize].kind = Kind::Deref(e2);
-                }
-            }
-            Kind::AddrOf(e) => {
-                let e2 = self.process_subexpr(e, keep_live);
-                if e2 != e {
-                    self.body.nodes[id.0 as usize].kind = Kind::AddrOf(e2);
-                }
-            }
-            Kind::Is { value, index } => {
-                let v2 = self.process_subexpr(value, keep_live);
-                if v2 != value {
-                    self.body.nodes[id.0 as usize].kind = Kind::Is { value: v2, index };
-                }
-            }
-            Kind::Payload { value, index, field } => {
-                let v2 = self.process_subexpr(value, keep_live);
-                if v2 != value {
-                    self.body.nodes[id.0 as usize].kind = Kind::Payload { value: v2, index, field };
-                }
-            }
-            Kind::Not(e) => {
-                let e2 = self.process_subexpr(e, keep_live);
-                if e2 != e {
-                    self.body.nodes[id.0 as usize].kind = Kind::Not(e2);
-                }
-            }
-            Kind::Compare { op, a, b } => {
-                let a2 = self.process_subexpr(a, keep_live);
-                let b2 = self.process_subexpr(b, keep_live);
-                if a2 != a || b2 != b {
-                    self.body.nodes[id.0 as usize].kind = Kind::Compare { op, a: a2, b: b2 };
-                }
-            }
-            Kind::GenOp { op, lhs, rhs } => {
-                let l2 = self.process_subexpr(lhs, keep_live);
-                let r2 = self.process_subexpr(rhs, keep_live);
-                if l2 != lhs || r2 != rhs {
-                    self.body.nodes[id.0 as usize].kind = Kind::GenOp { op, lhs: l2, rhs: r2 };
-                }
-            }
-            Kind::Assert { cond, msg, loc, labels, clause, stripped } => {
-                let c2 = self.process_subexpr(cond, keep_live);
-                let m2 = msg.map(|m| self.process_subexpr(m, keep_live));
-                if c2 != cond || m2 != msg {
-                    self.body.nodes[id.0 as usize].kind = Kind::Assert { cond: c2, msg: m2, loc, labels, clause, stripped };
-                }
-            }
-            Kind::MakeDyn { source, concrete, trait_entity, owned } => match source {
-                DynSource::Value(v) => {
-                    let v2 = self.process_subexpr(v, keep_live);
-                    if v2 != v {
-                        self.body.nodes[id.0 as usize].kind = Kind::MakeDyn {
-                            source: DynSource::Value(v2),
-                            concrete,
-                            trait_entity,
-                            owned,
-                        };
-                    }
-                }
-                DynSource::Place(mut p) => {
-                    if let Root::Expr(e) = p.root {
-                        let e2 = self.process_subexpr(e, keep_live);
-                        if e2 != e {
-                            p.root = Root::Expr(e2);
-                            self.body.nodes[id.0 as usize].kind = Kind::MakeDyn {
-                                source: DynSource::Place(p),
-                                concrete,
-                                trait_entity,
-                                owned,
-                            };
-                        }
-                    }
-                }
+            Kind::MakeDyn { source, .. } => match source {
+                DynSource::Value(v) => one!(v),
+                DynSource::Place(p) => place!(p),
             },
-            Kind::SliceFromArray { array: Some(a), elem_ty, len } => {
-                let a2 = self.process_subexpr(a, keep_live);
-                if a2 != a {
-                    self.body.nodes[id.0 as usize].kind =
-                        Kind::SliceFromArray { array: Some(a2), elem_ty, len };
+            Kind::Ir { values, .. } => {
+                for (_, value) in values.iter_mut() {
+                    one!(value);
                 }
             }
-            Kind::VariadicSliceConcat { parts, elem_ty } => {
-                let old: SmallVec<[CoreId; 8]> = self.body.items(parts).iter().copied().collect();
-                let mut changed = false;
-                let mut new_items: SmallVec<[CoreId; 8]> = SmallVec::with_capacity(old.len());
-                for p in old {
-                    let p2 = self.process_subexpr(p, keep_live);
-                    if p2 != p {
-                        changed = true;
-                    }
-                    new_items.push(p2);
-                }
-                if changed {
-                    let range = self.push_items(&new_items);
-                    self.body.nodes[id.0 as usize].kind = Kind::VariadicSliceConcat { parts: range, elem_ty };
-                }
-            }
-            Kind::KeyPathGet { base, kp } => {
-                let b2 = self.process_subexpr(base, keep_live);
-                let k2 = self.process_subexpr(kp, keep_live);
-                if b2 != base || k2 != kp {
-                    self.body.nodes[id.0 as usize].kind = Kind::KeyPathGet { base: b2, kp: k2 };
-                }
-            }
-            Kind::KeyPathSet { mut place, kp, value } => {
-                let k2 = self.process_subexpr(kp, keep_live);
-                let v2 = self.process_subexpr(value, keep_live);
-                let mut changed = k2 != kp || v2 != value;
-                if let Root::Expr(e) = place.root {
-                    let e2 = self.process_subexpr(e, keep_live);
-                    if e2 != e {
-                        place.root = Root::Expr(e2);
-                        changed = true;
-                    }
-                }
-                if changed {
-                    self.body.nodes[id.0 as usize].kind = Kind::KeyPathSet { place, kp: k2, value: v2 };
-                }
-            }
-            Kind::DynField { receiver, trait_entity, slot } => {
-                let r2 = self.process_subexpr(receiver, keep_live);
-                if r2 != receiver {
-                    self.body.nodes[id.0 as usize].kind = Kind::DynField { receiver: r2, trait_entity, slot };
-                }
-            }
-            Kind::VTableMeta { vtable, slot } => {
-                let v2 = self.process_subexpr(vtable, keep_live);
-                if v2 != vtable {
-                    self.body.nodes[id.0 as usize].kind = Kind::VTableMeta { vtable: v2, slot };
-                }
-            }
-            Kind::DynUpcast { source, sub_trait, super_trait, slot } => {
-                let s2 = self.process_subexpr(source, keep_live);
-                if s2 != source {
-                    self.body.nodes[id.0 as usize].kind = Kind::DynUpcast { source: s2, sub_trait, super_trait, slot };
-                }
-            }
-            Kind::Panic { msg: Some(m) } => {
-                let m2 = self.process_subexpr(m, keep_live);
-                if m2 != m {
-                    self.body.nodes[id.0 as usize].kind = Kind::Panic { msg: Some(m2) };
-                }
-            }
-            Kind::IntAssume(e) => {
-                let e2 = self.process_subexpr(e, keep_live);
-                if e2 != e {
-                    self.body.nodes[id.0 as usize].kind = Kind::IntAssume(e2);
-                }
-            }
-            Kind::IntBase(e) => {
-                let e2 = self.process_subexpr(e, keep_live);
-                if e2 != e {
-                    self.body.nodes[id.0 as usize].kind = Kind::IntBase(e2);
-                }
-            }
-            Kind::IntHolds { ty_node, val } => {
-                let v2 = self.process_subexpr(val, keep_live);
-                if v2 != val {
-                    self.body.nodes[id.0 as usize].kind = Kind::IntHolds { ty_node, val: v2 };
-                }
-            }
-            Kind::TypeCmp { lhs, rhs, eq } => {
-                let l2 = self.process_subexpr(lhs, keep_live);
-                let r2 = self.process_subexpr(rhs, keep_live);
-                if l2 != lhs || r2 != rhs {
-                    self.body.nodes[id.0 as usize].kind = Kind::TypeCmp { lhs: l2, rhs: r2, eq };
-                }
-            }
-            Kind::CtBuiltin { op, args } => {
-                let mut list: SmallVec<[CoreId; 6]> = self.body.items(args).iter().copied().collect();
-                let mut changed = false;
-                for it in &mut list {
-                    let it2 = self.process_subexpr(*it, keep_live);
-                    if it2 != *it {
-                        *it = it2;
-                        changed = true;
-                    }
-                }
-                if changed {
-                    let range = self.push_items(&list);
-                    self.body.nodes[id.0 as usize].kind = Kind::CtBuiltin { op, args: range };
-                }
-            }
-            Kind::TypeInfoField { ty_node, ty_expr: Some(e), field } => {
-                let e2 = self.process_subexpr(e, keep_live);
-                if e2 != e {
-                    self.body.nodes[id.0 as usize].kind =
-                        Kind::TypeInfoField { ty_node, ty_expr: Some(e2), field };
-                }
-            }
-            Kind::Ir { file, form, mut values, types, attrs, spreads, strict } => {
-                let mut changed = false;
-                for (_, v) in values.iter_mut() {
-                    let v2 = self.process_subexpr(*v, keep_live);
-                    if v2 != *v {
-                        *v = v2;
-                        changed = true;
-                    }
-                }
-                if changed {
-                    self.body.nodes[id.0 as usize].kind =
-                        Kind::Ir { file, form, values, types, attrs, spreads, strict };
-                }
-            }
+            // no operand can hold control flow of its own, or the node is control flow itself (`process_node`)
             Kind::Unit
             | Kind::Int(_)
             | Kind::BigInt(_)
@@ -1462,7 +1148,8 @@ impl<'a> DropPass<'a> {
             | Kind::TypeInfoField { ty_expr: None, .. }
             | Kind::TypeInfo { .. }
             | Kind::Drop { .. }
-            | Kind::MarkMoved(_) | Kind::Undefined(_)
+            | Kind::MarkMoved(_)
+            | Kind::Undefined(_)
             | Kind::Let { .. }
             | Kind::Block { .. }
             | Kind::Scope { .. }
@@ -1477,6 +1164,9 @@ impl<'a> DropPass<'a> {
             | Kind::Yield(_)
             | Kind::OutlinedLoop(_)
             | Kind::Unreachable => {}
+        }
+        if changed {
+            self.body.nodes[id.0 as usize].kind = kind;
         }
     }
 

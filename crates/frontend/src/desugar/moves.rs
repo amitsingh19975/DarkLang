@@ -1,12 +1,13 @@
 //! What is read after it was moved, on the core: the lowering says where ownership is transferred (`MarkMoved`), so a
-//! forward walk that follows the control flow finds every read that can come after it.
+//! forward pass over the flow graph finds every read that can come after it.
 
 use dark_lang_common::value_store::IdentifierId;
 use smallvec::SmallVec;
 
-use super::core::{Arg, AssertLabel, Body, CoreId, CoreRange, DropTarget, Kind, LocalId, LoopId, Place, Root};
+use super::core::{Arg, Body, CoreId, CoreRange, DropTarget, Kind, LocalId, Place, Root};
+use super::flow::{self, Event, Graph};
 use super::linear::{Linear, Part};
-use super::place::{Base, Operand, Path, Step, operands};
+use super::place::{Base, Path, Step};
 use crate::ids::TypeId;
 use crate::session::Session;
 use crate::syntax::NodeId;
@@ -201,25 +202,13 @@ struct Moves<'a> {
     /// What has to be consumed by hand.
     linear: &'a [Linear],
     instance: Option<&'a Instance>,
-    /// Per enclosing block: the named locals declared in it.
-    scopes: Vec<SmallVec<[LocalId; 4]>>,
-    /// Every local declared in the blocks being walked, the lowering's own too.
-    lets: Vec<LocalId>,
-    /// Per enclosing loop or scope: how many of `lets` were there before it.
-    exit_lets: SmallVec<[(LoopId, usize); 4]>,
-    /// Per enclosing loop: how many scopes were around it.
-    loop_scopes: SmallVec<[(LoopId, usize); 2]>,
     /// The targets a deferred consumer takes where nothing else did.
     guarded: SmallVec<[DropTarget; 2]>,
-    /// Per enclosing loop: the locals declared in it, which each turn starts without.
-    declared: SmallVec<[SmallVec<[LocalId; 8]>; 2]>,
     state: State,
-    /// Per enclosing loop or scope: what reaches its end by `break`, and its next turn by `continue`.
-    exits: SmallVec<[(LoopId, State, State); 4]>,
     found: Vec<MovedRead>,
     /// Where the node walked is written.
     at: NodeId,
-    /// Off while a loop is walked to learn what a turn moves.
+    /// Off while the loops are run to learn what a turn moves.
     report: bool,
 }
 
@@ -242,25 +231,19 @@ pub(super) fn read_after_move(
     ends: bool,
     instance: Option<&Instance>,
 ) -> Vec<MovedRead> {
-    let entry = unset
+    let entry: SmallVec<[Moved; 4]> = unset
         .iter()
         .map(|&p| Moved { why: Why::Unset, maybe: false, target: DropTarget::Param(p), path: Path::new(), ty: TypeId::INVALID, at: body.node(body.root).at, owner: None, of: Path::new(), moves_only: false })
         .collect();
     let mut pass = Moves {
         s,
         body,
-        declared: SmallVec::new(),
-        state: Some(entry),
-        exits: SmallVec::new(),
+        state: None,
         found: Vec::new(),
         at: body.node(body.root).at,
         report: true,
         linear,
         instance,
-        scopes: Vec::new(),
-        lets: Vec::new(),
-        exit_lets: SmallVec::new(),
-        loop_scopes: SmallVec::new(),
         guarded: body
             .nodes
             .iter()
@@ -270,13 +253,13 @@ pub(super) fn read_after_move(
             })
             .collect(),
     };
-    pass.walk(body.root);
-    pass.at = body.node(body.root).at;
-    pass.returns();
+    let mut graph = flow::build(s, body);
+    graph.push_end(Event::Return);
     // (what is left of the parameters goes where the body ends)
     if ends {
-        pass.leave_params("goes out of scope");
+        graph.push_end(Event::LeaveParams("goes out of scope"));
     }
+    pass.solve(&graph, entry);
     pass.found
 }
 
@@ -390,19 +373,9 @@ impl Moves<'_> {
         }
     }
 
-    /// What the scopes from `depth` on declare goes away at `at`.
-    fn leave_scopes(&mut self, depth: usize, at: NodeId, reason: &'static str) {
-        let locals: SmallVec<[LocalId; 8]> =
-            self.scopes.iter().skip(depth).rev().flat_map(|scope| scope.iter().rev().copied()).collect();
-        for local in locals {
-            self.leaves(DropTarget::Local(local), Some(at), reason);
-        }
-    }
-
-    /// The locals of `lets` from `from` on are gone, and say nothing where this path meets another (what they viewed
-    /// stays: a block's value may still be it).
-    fn forget(&mut self, from: usize) {
-        let gone = self.lets.get(from..).unwrap_or_default();
+    /// These locals are gone, and say nothing where this path meets another (what they viewed stays: a block's value may
+    /// still be it).
+    fn forget(&mut self, gone: &[LocalId]) {
         if let Some(state) = &mut self.state {
             state.retain(|m| m.why == Why::Borrows || !matches!(m.target, DropTarget::Local(l) if gone.contains(&l)));
         }
@@ -478,15 +451,6 @@ impl Moves<'_> {
                     owner_name: None,
                 });
             }
-        }
-    }
-
-    /// Reads `id` as the part of a value it names, or walks it.
-    fn part(&mut self, id: CoreId, tag: bool) {
-        self.at = self.body.node(id).at;
-        match self.body.place_of(id) {
-            Some((base, path)) => self.read(target_of(base), &path, tag),
-            None => self.walk_operands(id),
         }
     }
 
@@ -708,443 +672,227 @@ impl Moves<'_> {
         }
     }
 
-    /// A view handed to what writes its elements: an array with no value yet may be viewed for that.
-    fn filled(&mut self, view: CoreId) {
-        if let Kind::SliceFromArray { array: Some(array), .. } = self.body.node(view).kind
-            && let Some((root, path)) = self.body.place_of(array)
-            && self.unset(target_of(root), &path)
-        {
-            return;
-        }
-        self.walk(view);
-    }
-
     fn unset(&self, target: DropTarget, path: &[Step]) -> bool {
         self.state.as_ref().is_some_and(|s| s.iter().any(|m| m.why == Why::Unset && m.target == target && overlap(&m.path, path)))
     }
 
-    /// `place` is given a value, whole.
-    fn write(&mut self, place: Place) {
-        // an element of an array with no value yet is written without the array being read
-        if let Root::Expr(e) = place.root
-            && place.fields.as_usize_range().is_empty()
-            && let Kind::ArrayIndex { base, index } = self.body.node(e).kind
-            && let Some((root, path)) = self.body.place_of(base)
-            && self.unset(target_of(root), &path)
-        {
-            return self.walk(index);
-        }
-        let path = self.body.path_of(place);
-        match place.root {
-            Root::Local(l) => self.assigned(DropTarget::Local(l), &path),
-            Root::Param(p) => self.assigned(DropTarget::Param(p), &path),
-            _ => self.place(place),
-        }
-    }
-
-    fn place(&mut self, place: Place) {
+    fn read_place(&mut self, place: Place) {
         let path = self.body.path_of(place);
         match place.root {
             Root::Local(l) => self.read(DropTarget::Local(l), &path, false),
             Root::Param(p) => self.read(DropTarget::Param(p), &path, false),
-            Root::Expr(e) => self.walk(e),
-            Root::Global(_) => {}
+            Root::Global(_) | Root::Expr(_) => {}
         }
     }
 
-    /// Walks a path of its own from `from`, and gives where it ends.
-    fn branch(&mut self, from: &State, walk: impl FnOnce(&mut Self)) -> State {
-        self.state = from.clone();
-        walk(self);
-        self.state.take()
-    }
-
-    /// A loop: walked until what a turn moves is known at its start, then once more to report.
-    fn repeat(&mut self, id: LoopId, endless: bool, turn: impl Fn(&mut Self)) {
-        let mut entry = self.state.take();
-        let before_loop = entry.clone();
-        self.declared.push(SmallVec::new());
-        self.loop_scopes.push((id, self.scopes.len()));
-        let report = std::mem::replace(&mut self.report, false);
-        self.exit_lets.push((id, self.lets.len()));
-        // each turn can only add to the finite set of targets, so this ends
-        loop {
-            self.exits.push((id, None, None));
-            let mut end = self.branch(&entry, &turn);
-            let Some((_, _, next)) = self.exits.pop() else { break };
-            join(&mut end, &next);
-            let before = entry.as_ref().map_or(0, |s| s.len());
-            join(&mut entry, &end);
-            if entry.as_ref().map_or(0, |s| s.len()) == before {
-                break;
-            }
-        }
-        self.report = report;
-        // what a turn declares is not there at the start of the next
-        if let (Some(state), Some(declared)) = (&mut entry, self.declared.last()) {
-            state.retain(|m| !matches!(m.target, DropTarget::Local(l) if declared.contains(&l)));
-        }
-        self.exits.push((id, None, None));
-        let end = self.branch(&entry, &turn);
-        let mut after = if endless { None } else { entry };
-        if !endless {
-            join(&mut after, &end);
-        }
-        if let Some((_, broke, _)) = self.exits.pop() {
-            join(&mut after, &broke);
-        }
-        self.loop_scopes.pop();
-        self.exit_lets.pop();
-        let declared = self.declared.pop().unwrap_or_default();
-        // what only a turn consumes is left where the loop does not run
-        if !endless && let (Some(before), Some(after)) = (&before_loop, &mut after) {
-            let linear = self.linear;
-            for l in linear {
-                if self.guarded.contains(&l.target) || matches!(l.target, DropTarget::Local(x) if declared.contains(&x)) {
-                    continue;
-                }
-                for &Part { key, ty, .. } in &l.parts {
-                    let step = Linear::path(key);
-                    let turn = after.iter().find(|m| m.target == l.target && m.maybe && m.why == Why::Moved);
-                    let Some(moved) = turn.map(|m| m.at) else { continue };
-                    if consumed(before, l.target, step) {
-                        continue;
-                    }
-                    let at = self.at;
-                    self.linear_problem(l.target, key, ty, at, moved, Why::SkippableLoop);
-                    for m in after.iter_mut().filter(|m| m.target == l.target) {
-                        m.maybe = false;
-                    }
-                }
-            }
-        }
-        self.state = after;
-    }
-
-    fn stmts(&mut self, stmts: CoreRange) {
-        // what the lets just before a move bound says which part moved
-        let mut bound: SmallVec<[CoreId; 4]> = SmallVec::new();
-        for i in stmts.as_usize_range() {
-            let stmt = self.body.items[i];
-            match self.body.node(stmt).kind {
-                Kind::Let { value, .. } => {
-                    bound.push(value);
-                    self.walk(stmt);
-                }
-                Kind::MarkMoved(target) => {
-                    if self.state.is_some() {
-                        self.moved(target, &bound, self.body.node(stmt).at);
-                    }
-                }
-                _ => {
-                    bound.clear();
-                    self.walk(stmt);
-                }
-            }
+    fn place_unset(&self, place: Place) -> bool {
+        match place.root {
+            Root::Local(l) => self.unset(DropTarget::Local(l), &self.body.path_of(place)),
+            Root::Param(p) => self.unset(DropTarget::Param(p), &self.body.path_of(place)),
+            Root::Global(_) | Root::Expr(_) => false,
         }
     }
 
-    /// Walks a condition: what is moved where it holds, and where it does not. A test that binds, `&&` and `||` are
-    /// branches of their own, and only the side taken moves what it moves.
-    fn cond(&mut self, id: CoreId) -> (State, State) {
-        if self.state.is_none() {
-            return (None, None);
+    /// `place` is given a value, whole.
+    fn write(&mut self, place: Place) {
+        let path = self.body.path_of(place);
+        match place.root {
+            Root::Local(l) => self.assigned(DropTarget::Local(l), &path),
+            Root::Param(p) => self.assigned(DropTarget::Param(p), &path),
+            Root::Global(_) | Root::Expr(_) => {}
         }
-        match self.body.node(id).kind {
-            Kind::Bool(true) => (self.state.take(), None),
-            Kind::Bool(false) => (None, self.state.take()),
-            Kind::Not(v) => {
-                let (holds, fails) = self.cond(v);
-                (fails, holds)
-            }
-            Kind::Block { stmts, value: Some(value) } => {
-                self.stmts(stmts);
-                self.cond(value)
-            }
-            Kind::If { cond, then, otherwise: Some(otherwise) } => {
-                let (holds, fails) = self.cond(cond);
-                self.state = holds;
-                let (mut on, mut off) = self.cond(then);
-                self.state = fails;
-                let (other_on, other_off) = self.cond(otherwise);
-                join(&mut on, &other_on);
-                join(&mut off, &other_off);
-                (on, off)
-            }
-            Kind::Is { value, index } => {
-                self.walk(id);
-                let (mut holds, mut fails) = (self.state.clone(), self.state.take());
-                if let Some((base, path)) = self.body.place_of(value) {
-                    let target = target_of(base);
-                    if let Some(l) = self.linear.iter().find(|l| l.target == target) {
-                        for p in &l.parts {
-                            let tested = Linear::path(p.key);
-                            if p.variants == 0 || index >= 64 || path.as_slice() != tested.as_slice() {
-                                continue;
-                            }
-                            let vacant = Moved { why: Why::Vacant, maybe: false, target, path: path.clone(), ty: p.ty, at: self.at, owner: None, of: Path::new(), moves_only: false };
-                            if p.variants & (1 << index) == 0
-                                && let Some(holds) = &mut holds
-                                && !consumed(holds, target, tested)
-                            {
-                                holds.push(vacant.clone());
-                            }
-                            if p.variants & !(1 << index) == 0
-                                && let Some(fails) = &mut fails
-                                && !consumed(fails, target, tested)
-                            {
-                                fails.push(vacant);
-                            }
-                        }
-                    }
+    }
+
+    /// Runs the loops until what a turn moves is known at their headers, then everything once more to report.
+    fn solve(&mut self, graph: &Graph, entry: SmallVec<[Moved; 4]>) {
+        let mut outs: Vec<State> = vec![None; graph.blocks.len()];
+        if !graph.headers.is_empty() {
+            self.report = false;
+            // each turn can only add to the finite set of targets, so this ends
+            let mut known = SmallVec::new();
+            loop {
+                let next = self.sweep(graph, &entry, &mut outs);
+                if next == known {
+                    break;
                 }
-                (holds, fails)
-            }
-            _ => {
-                self.walk(id);
-                (self.state.clone(), self.state.take())
+                known = next;
             }
         }
+        self.report = true;
+        self.sweep(graph, &entry, &mut outs);
     }
 
-    fn walk(&mut self, id: CoreId) {
-        if self.state.is_none() {
-            return;
+    /// One pass over the blocks in order, giving how much reaches each loop header.
+    fn sweep(&mut self, graph: &Graph, entry: &SmallVec<[Moved; 4]>, outs: &mut [State]) -> SmallVec<[Option<usize>; 4]> {
+        let mut headers = SmallVec::new();
+        for (i, block) in graph.blocks.iter().enumerate() {
+            let mut state = (i == 0).then(|| entry.clone());
+            for &pred in &block.preds {
+                join(&mut state, &outs[pred]);
+            }
+            if graph.headers.contains(&i) {
+                headers.push(state.as_ref().map(|s| s.len()));
+            }
+            self.state = state;
+            for (at, event) in &block.events {
+                if self.state.is_none() {
+                    break;
+                }
+                self.at = *at;
+                self.apply(event, outs);
+            }
+            outs[i] = self.state.take();
         }
-        self.part(id, false);
+        headers
     }
 
-    fn walk_operands(&mut self, id: CoreId) {
-        match &self.body.node(id).kind {
-            Kind::Local(_) | Kind::Param(_) => {}
-            Kind::Fold { .. } => {
+    fn apply(&mut self, event: &Event, outs: &[State]) {
+        match *event {
+            Event::Read { id, tag } => {
+                if let Some((base, path)) = self.body.place_of(id) {
+                    self.read(target_of(base), &path, tag);
+                }
+            }
+            Event::ReadUnlessUnset(id) => {
+                if let Some((base, path)) = self.body.place_of(id)
+                    && !self.unset(target_of(base), &path)
+                {
+                    self.read(target_of(base), &path, false);
+                }
+            }
+            Event::Place(p) => self.read_place(p),
+            Event::PlaceUnlessUnset(p) => {
+                if !self.place_unset(p) {
+                    self.read_place(p);
+                }
+            }
+            Event::Move { target, ref from, at } => self.moved(target, from, at),
+            Event::Fold(id) => {
                 for &(fold, target) in self.instance.map_or(&[][..], |i| &i.named) {
                     if fold == id {
                         self.moved(target, &[], self.body.node(id).at);
                     }
                 }
             }
-            Kind::MarkMoved(target) => self.moved(*target, &[], self.body.node(id).at),
-            Kind::Let { local, value } => {
-                let (local, value) = (*local, *value);
-                self.walk(value);
-                self.lets.push(local);
-                for declared in &mut self.declared {
-                    declared.push(local);
+            Event::Let(id) => self.bind(id),
+            Event::Assign(id) => {
+                let Kind::Assign { place, value } = self.body.node(id).kind else { return };
+                let target = match place.root {
+                    Root::Local(l) => Some(DropTarget::Local(l)),
+                    Root::Param(p) => Some(DropTarget::Param(p)),
+                    Root::Global(_) | Root::Expr(_) => None,
+                };
+                if let Some(target) = target {
+                    self.overwrites(target, &self.body.path_of(place), "is overwritten");
                 }
-                if let Some(scope) = self.scopes.last_mut()
-                    && (self.instance.is_some() || self.body.local(local).name.is_some())
-                {
-                    scope.push(local);
-                }
-                let mut owners = self.borrows(value);
-                self.bound(local, value, &mut owners);
-                self.assigned(DropTarget::Local(local), &[]);
-                self.hold(DropTarget::Local(local), owners);
-                // (a pattern's name is declared empty, and given its part next: that writes over nothing)
-                let target = DropTarget::Local(local);
-                if matches!(self.body.node(value).kind, Kind::Unit)
-                    && self.linear.iter().any(|l| l.target == target)
-                    && let Some(state) = &mut self.state
-                {
-                    let (ty, at) = (self.body.local(local).ty, self.body.node(id).at);
-                    state.push(Moved { why: Why::Vacant, maybe: false, target, path: Path::new(), ty, at, owner: None, of: Path::new(), moves_only: false });
-                }
-            }
-            Kind::Assign { place, value } => {
-                let place = *place;
-                self.walk(*value);
-                self.at = self.body.node(id).at;
-                match place.root {
-                    Root::Local(l) => self.overwrites(DropTarget::Local(l), &self.body.path_of(place), "is overwritten"),
-                    Root::Param(p) => self.overwrites(DropTarget::Param(p), &self.body.path_of(place), "is overwritten"),
-                    Root::Global(_) | Root::Expr(_) => {}
-                }
-                let owners = self.borrows(*value);
+                let owners = self.borrows(value);
                 self.write(place);
                 self.changed(place);
-                match place.root {
-                    Root::Local(l) => self.hold(DropTarget::Local(l), owners),
-                    Root::Param(p) => self.hold(DropTarget::Param(p), owners),
+                if let Some(target) = target {
+                    self.hold(target, owners);
+                }
+            }
+            Event::Call(id) => {
+                self.changes(id);
+                self.kept(id);
+            }
+            Event::Written(p) => {
+                self.changed(p);
+                let reason = "is overwritten by `out` parameter";
+                match p.root {
+                    Root::Local(l) => self.overwrites(DropTarget::Local(l), &self.body.path_of(p), reason),
+                    Root::Param(i) => self.overwrites(DropTarget::Param(i), &self.body.path_of(p), reason),
                     Root::Global(_) | Root::Expr(_) => {}
                 }
+                self.write(p);
             }
-            Kind::If { cond, then, otherwise } => {
-                let (then, otherwise) = (*then, *otherwise);
-                let (holds, fails) = self.cond(*cond);
-                let mut after = self.branch(&holds, |this| this.walk(then));
-                let other = self.branch(&fails, |this| {
-                    if let Some(e) = otherwise {
-                        this.walk(e);
-                    }
-                });
-                self.sides(self.body.node(id).at, &after, &other);
-                join(&mut after, &other);
-                self.state = after;
-            }
-            Kind::Scope { id, body } => {
-                let (id, body) = (*id, *body);
-                self.exits.push((id, None, None));
-                self.exit_lets.push((id, self.lets.len()));
-                self.walk(body);
-                self.exit_lets.pop();
-                if let Some((_, broke, _)) = self.exits.pop() {
-                    join(&mut self.state, &broke);
-                }
-            }
-            Kind::While { id, cond, body, exits } => {
-                let (id, cond, body, endless) = (*id, *cond, *body, cond.is_none() && *exits);
-                self.repeat(id, endless, |this| {
-                    if let Some(c) = cond {
-                        this.walk(c);
-                    }
-                    this.walk(body);
-                });
-            }
-            Kind::Counted { id, start, end, body, .. } => {
-                let (id, body) = (*id, *body);
-                self.walk(*start);
-                self.walk(*end);
-                self.repeat(id, false, |this| this.walk(body));
-            }
-            Kind::Parallel(p) => {
-                for axis in p.axes.iter() {
-                    self.walk(axis.start);
-                    self.walk(axis.end);
-                }
-                self.walk(p.body);
-            }
-            Kind::Break { to, value } => {
-                if let Some(v) = value {
-                    self.walk(*v);
-                }
-                if let Some(&(_, depth)) = self.loop_scopes.iter().rev().find(|(loop_, _)| loop_ == to) {
-                    self.leave_scopes(depth, self.body.node(id).at, "is not consumed before `break`");
-                }
-                // (the blocks left here end without coming back to their ends)
-                if let Some(&(_, depth)) = self.exit_lets.iter().rev().find(|(scope, _)| scope == to) {
-                    self.forget(depth);
-                }
-                let state = self.state.take();
-                if let Some((_, broke, _)) = self.exits.iter_mut().rev().find(|(id, ..)| id == to) {
-                    join(broke, &state);
-                }
-            }
-            Kind::Continue(to) => {
-                if let Some(&(_, depth)) = self.loop_scopes.iter().rev().find(|(loop_, _)| loop_ == to) {
-                    self.leave_scopes(depth, self.body.node(id).at, "is not consumed before `continue`");
-                }
-                let state = self.state.take();
-                if let Some((_, _, next)) = self.exits.iter_mut().rev().find(|(id, ..)| id == to) {
-                    join(next, &state);
-                }
-            }
-            Kind::Return(value) => {
-                if let Some(v) = value {
-                    self.walk(*v);
-                }
-                self.at = self.body.node(id).at;
-                self.returns();
-                self.leave_scopes(0, self.at, "is not consumed before returning");
-                self.leave_params("is not consumed before returning");
-                self.state = None;
-            }
-            Kind::Yield(value) => {
-                if let Some(v) = value {
-                    self.walk(*v);
-                }
-            }
-            Kind::Unreachable => self.state = None,
-            Kind::Panic { msg } => {
-                if let Some(m) = msg {
-                    self.walk(*m);
-                }
-                self.state = None;
-            }
-            Kind::Block { stmts, value } => {
-                let (stmts, value) = (*stmts, *value);
-                self.scopes.push(SmallVec::new());
-                let outer = self.lets.len();
-                self.stmts(stmts);
-                if let Some(v) = value {
-                    self.walk(v);
-                }
-                let scope = self.scopes.pop().unwrap_or_default();
-                for local in scope.into_iter().rev() {
-                    let reason = self.going(local);
-                    self.leaves(DropTarget::Local(local), None, reason);
-                }
-                self.forget(outer);
-                self.lets.truncate(outer);
-            }
-            Kind::Is { value, .. } => self.part(*value, true),
-            Kind::KeyPathSet { place, kp, value } => {
-                let (place, value) = (*place, *value);
-                self.walk(*kp);
-                self.walk(value);
-                self.place(place);
-            }
-            Kind::Assert { cond, msg, labels, .. } => {
-                self.walk(*cond);
-                if let Some(m) = msg {
-                    self.walk(*m);
-                }
-                for label in labels.iter() {
-                    if let AssertLabel::Value { val, .. } = label {
-                        self.walk(*val);
-                    }
-                }
-            }
-            // runs only where the value was not moved, and takes it
-            Kind::IfAlive { target, body } => {
-                let (target, body) = (*target, *body);
-                self.assigned(target, &[]);
-                self.walk(body);
-                self.moved(target, &[], self.body.node(id).at);
-            }
-            Kind::Undefined(local) => {
-                let target = DropTarget::Local(*local);
-                let (ty, at) = (self.body.local(*local).ty, self.body.node(id).at);
+            Event::Undefined(id) => {
+                let Kind::Undefined(local) = self.body.node(id).kind else { return };
+                let target = DropTarget::Local(local);
+                let (ty, at) = (self.body.local(local).ty, self.body.node(id).at);
                 if let Some(state) = &mut self.state {
                     state.retain(|m| m.target != target);
                     state.push(Moved { why: Why::Unset, maybe: false, target, path: Path::new(), ty, at, owner: None, of: Path::new(), moves_only: false });
                 }
             }
-            Kind::Drop { .. } | Kind::Lifting { .. } => {}
-            _ => {
-                let mut list = SmallVec::new();
-                operands(self.s, self.body, id, &mut list);
-                for operand in &list {
-                    match *operand {
-                        Operand::Value(v, _) | Operand::Part(v) | Operand::Receiver(v) => self.walk(v),
-                        Operand::Place(p) => self.place(p),
-                        Operand::Written(_) => {}
-                        Operand::Filled(v) => self.filled(v),
-                        Operand::Lent(p) => {
-                            let unset = match p.root {
-                                Root::Local(l) => self.unset(DropTarget::Local(l), &self.body.path_of(p)),
-                                Root::Param(i) => self.unset(DropTarget::Param(i), &self.body.path_of(p)),
-                                Root::Global(_) | Root::Expr(_) => false,
-                            };
-                            if !unset {
-                                self.place(p);
-                            }
-                        }
-                    }
+            Event::Rearm(target) => self.assigned(target, &[]),
+            Event::Refine { value, index, holds } => self.refine(value, index, holds),
+            Event::Leave { local, at, reason } => {
+                // (the lowering's own locals say nothing, but in an instance's check)
+                if self.instance.is_some() || self.body.local(local).name.is_some() {
+                    let reason = reason.unwrap_or_else(|| self.going(local));
+                    self.leaves(DropTarget::Local(local), at, reason);
                 }
-                self.changes(id);
-                self.kept(id);
-                // (written by the call, once its arguments are read)
-                for operand in list {
-                    if let Operand::Written(p) = operand {
-                        self.changed(p);
-                        match p.root {
-                            Root::Local(l) => self.overwrites(DropTarget::Local(l), &self.body.path_of(p), "is overwritten by `out` parameter"),
-                            Root::Param(i) => self.overwrites(DropTarget::Param(i), &self.body.path_of(p), "is overwritten by `out` parameter"),
-                            Root::Global(_) | Root::Expr(_) => {}
-                        }
-                        self.write(p);
-                    }
+            }
+            Event::LeaveParams(reason) => self.leave_params(reason),
+            Event::Forget(ref locals) => self.forget(locals),
+            Event::Return => self.returns(),
+            Event::Sides { a, b, at } => self.sides(at, &outs[a], &outs[b]),
+            Event::Turn(ref declared) => {
+                if let Some(state) = &mut self.state {
+                    state.retain(|m| !matches!(m.target, DropTarget::Local(l) if declared.contains(&l)));
+                }
+            }
+            Event::Skippable { before, ref declared } => self.skippable(&outs[before], declared),
+        }
+    }
+
+    fn bind(&mut self, id: CoreId) {
+        let Kind::Let { local, value } = self.body.node(id).kind else { return };
+        let mut owners = self.borrows(value);
+        self.bound(local, value, &mut owners);
+        self.assigned(DropTarget::Local(local), &[]);
+        self.hold(DropTarget::Local(local), owners);
+        // (a pattern's name is declared empty, and given its part next: that writes over nothing)
+        let target = DropTarget::Local(local);
+        if matches!(self.body.node(value).kind, Kind::Unit)
+            && self.linear.iter().any(|l| l.target == target)
+            && let Some(state) = &mut self.state
+        {
+            let (ty, at) = (self.body.local(local).ty, self.body.node(id).at);
+            state.push(Moved { why: Why::Vacant, maybe: false, target, path: Path::new(), ty, at, owner: None, of: Path::new(), moves_only: false });
+        }
+    }
+
+    /// Past `value is .variant`: on a side where the variant holds nothing linear, there is nothing to consume.
+    fn refine(&mut self, value: CoreId, index: u32, holds: bool) {
+        let Some((base, path)) = self.body.place_of(value) else { return };
+        let target = target_of(base);
+        let at = self.at;
+        let linear = self.linear;
+        let (Some(l), Some(state)) = (linear.iter().find(|l| l.target == target), &mut self.state) else { return };
+        for p in &l.parts {
+            let tested = Linear::path(p.key);
+            if p.variants == 0 || index >= 64 || path.as_slice() != tested.as_slice() {
+                continue;
+            }
+            let others = if holds { p.variants & (1 << index) } else { p.variants & !(1 << index) };
+            if others == 0 && !consumed(state, target, tested) {
+                state.push(Moved { why: Why::Vacant, maybe: false, target, path: path.clone(), ty: p.ty, at, owner: None, of: Path::new(), moves_only: false });
+            }
+        }
+    }
+
+    /// What only a turn consumes is left where the loop does not run.
+    fn skippable(&mut self, before: &State, declared: &[LocalId]) {
+        let Some(before) = before else { return };
+        let linear = self.linear;
+        let at = self.at;
+        for l in linear {
+            if self.guarded.contains(&l.target) || matches!(l.target, DropTarget::Local(x) if declared.contains(&x)) {
+                continue;
+            }
+            for &Part { key, ty, .. } in &l.parts {
+                let step = Linear::path(key);
+                let Some(after) = &self.state else { return };
+                let turn = after.iter().find(|m| m.target == l.target && m.maybe && m.why == Why::Moved);
+                let Some(moved) = turn.map(|m| m.at) else { continue };
+                if consumed(before, l.target, step) {
+                    continue;
+                }
+                self.linear_problem(l.target, key, ty, at, moved, Why::SkippableLoop);
+                for m in self.state.iter_mut().flatten().filter(|m| m.target == l.target) {
+                    m.maybe = false;
                 }
             }
         }
