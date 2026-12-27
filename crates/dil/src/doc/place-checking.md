@@ -203,7 +203,7 @@ a loop's turn consumes where the loop may not run.
 A backward pass over the core tree, with a bit set of the targets that are live.
 
 1. **Borrow dependencies.** For each local, the targets its value views, spread along `let`, assignment and calls until
-   nothing changes (at most eight rounds). A use of the local is a use of them too.
+   nothing changes. A use of the local is a use of them too.
 2. **Statements**, last to first: `dying = uses - live after - moved`; drop `dying` after the statement, then add the
    uses to the live set.
 3. **Branches**: a value live into one arm only is dropped at the start of the other (adding an `else` if needed). One
