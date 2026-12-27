@@ -1503,8 +1503,13 @@ impl MacroAsm for X86_64Backend {
                 self.code.extend_from_slice(&[0x66, 0x0F, 0x70, 0xC8, 0xB1]); // pshufd xmm1, xmm0, 0xB1
                 self.code.extend_from_slice(&[0x66, 0x0F, 0xFC, 0xC1]); // paddb xmm0, xmm1
                 self.code.extend_from_slice(&[0x66, 0x0F, 0x7E, 0xC0]); // movd eax, xmm0
-                self.code.extend_from_slice(&[0x89, 0xC1, 0xC1, 0xE9, 0x10, 0x01, 0xC8]); // mov ecx, eax; shr ecx, 16; add eax, ecx
-                self.code.extend_from_slice(&[0x89, 0xC1, 0xC1, 0xE9, 0x08, 0x01, 0xC8]); // mov ecx, eax; shr ecx, 8; add eax, ecx
+                // Sum the 4 bytes of eax using 8-bit `add al, ...` so low-byte carries never pollute higher bytes.
+                self.code.extend_from_slice(&[0x89, 0xC1, 0xC1, 0xE9, 0x10]); // mov ecx, eax; shr ecx, 16 (cl=b2, ch=b3)
+                self.code.extend_from_slice(&[0x89, 0xC2, 0xC1, 0xEA, 0x08]); // mov edx, eax; shr edx, 8  (dl=b1)
+                self.code.extend_from_slice(&[0x00, 0xC8]); // add al, cl
+                self.code.extend_from_slice(&[0x00, 0xD0]); // add al, dl
+                self.code.extend_from_slice(&[0xC1, 0xE9, 0x08]); // shr ecx, 8 (cl=b3)
+                self.code.extend_from_slice(&[0x00, 0xC8]); // add al, cl
                 self.code.extend_from_slice(&[0x48, 0x0F, 0xB6, 0xC0]); // movzx rax, al
             }
             SimdKind::I16x8 => {

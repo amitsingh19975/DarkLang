@@ -1039,4 +1039,202 @@ mod tests {
         assert_eq!(output, [20, 30, 20, 10]);
         assert_eq!(sum, 80);
     }
+
+    #[cfg(any(
+        all(target_arch = "aarch64", unix),
+        all(target_arch = "x86_64", unix),
+        all(target_arch = "riscv64", unix),
+    ))]
+    #[test]
+    fn host_backend_executes_all_18_simd_shapes_and_scalar_ops() {
+        // 1. Scalar dynamic shifts, mulh, and bail_if_zero
+        {
+            let mut b = HostBackend::new(10, true);
+            b.emit_prologue(&[0, 1, 2]);
+            b.bind_op(0);
+            b.bail_if_zero(2);
+            b.shl64(3, 0, 1);
+            b.lshr64(4, 3, 1);
+            b.ashr64(5, 0, 1);
+            b.smulh64(6, 0, 2);
+            b.umulh64(7, 0, 2);
+            b.add64(8, 4, 5);
+            b.add64(8, 8, 6);
+            b.add64(8, 8, 7);
+            b.ret(Some(8));
+            let mem = b.finish_exec().expect("scalar exec mem");
+            let entry = unsafe { as_entry(&mem) };
+
+            let mut regs = [-16i64, 2, 1i64 << 62, 0, 0, 0, 0, 0, 0, 0];
+            let limit = unsafe { regs.as_ptr().add(regs.len()) };
+            let mut bail = 0u8;
+            let out = entry(regs.as_mut_ptr(), limit, 0, &mut bail as *mut u8);
+            assert_eq!(bail, 0);
+            let a = -16i64;
+            let sh = 2u32;
+            let c = 1i64 << 62;
+            let shl = a.wrapping_shl(sh);
+            let lshr = ((shl as u64).wrapping_shr(sh)) as i64;
+            let ashr = a.wrapping_shr(sh);
+            let smulh = (((a as i128) * (c as i128)) >> 64) as i64;
+            let umulh = (((a as u64 as u128) * (c as u64 as u128)) >> 64) as i64;
+            let expected = lshr.wrapping_add(ashr).wrapping_add(smulh).wrapping_add(umulh);
+            assert_eq!(out, expected);
+
+            // bail_if_zero triggers when slot 2 == 0
+            regs[2] = 0;
+            bail = 0;
+            let _ = entry(regs.as_mut_ptr(), limit, 0, &mut bail as *mut u8);
+            assert_eq!(bail, 1);
+        }
+
+        // 2. Execute all 18 SimdKind shapes (128 / 256 / 512-bit):
+        //    load, splat, add, sub, mul, (shifts/bitops for int, fma/div for float),
+        //    extract_const, insert_const, extract_dyn, insert_dyn, shuffle, store, reduce_add.
+        let all_kinds = [
+            SimdKind::I8x16,
+            SimdKind::I16x8,
+            SimdKind::I32x4,
+            SimdKind::I64x2,
+            SimdKind::F32x4,
+            SimdKind::F64x2,
+            SimdKind::I8x32,
+            SimdKind::I16x16,
+            SimdKind::I32x8,
+            SimdKind::I64x4,
+            SimdKind::F32x8,
+            SimdKind::F64x4,
+            SimdKind::I8x64,
+            SimdKind::I16x32,
+            SimdKind::I32x16,
+            SimdKind::I64x8,
+            SimdKind::F32x16,
+            SimdKind::F64x8,
+        ];
+
+        for kind in all_kinds {
+            let mut b = HostBackend::new(4, true);
+            // slots: 0=in_ptr, 1=scalar, 2=out_ptr, 3=dyn_idx, 4=ext0, 5=ext_dyn, 6=sum
+            // vectors: v_a=8..16, v_b=16..24, v_r=24..32, v_s=32..40
+            b.emit_prologue(&[0, 1, 2, 3]);
+            b.bind_op(0);
+            b.simd_load(kind, 8, 0);
+            b.simd_splat(kind, 16, 1);
+            b.simd_binop(kind, SimdBinOp::Add, 24, 8, 16).unwrap();
+            b.simd_binop(kind, SimdBinOp::Sub, 24, 24, 16).unwrap();
+            b.simd_binop(kind, SimdBinOp::Mul, 24, 24, 16).unwrap();
+            if kind.is_float() {
+                b.simd_fma(kind, 24, 8, 16, 24).unwrap(); // a * s + (a * s) = 2 * a * s
+                b.simd_binop(kind, SimdBinOp::Div, 24, 24, 16).unwrap(); // 2 * a
+            } else {
+                // a * 2 -> shl 1 -> lshr 1 -> a * 2
+                b.const_i64(4, 1);
+                b.simd_splat(kind, 32, 4);
+                b.simd_binop(kind, SimdBinOp::Shl, 24, 24, 32).unwrap();
+                b.simd_binop(kind, SimdBinOp::LShr, 24, 24, 32).unwrap();
+                b.simd_binop(kind, SimdBinOp::And, 24, 24, 24).unwrap();
+                b.simd_binop(kind, SimdBinOp::Or, 24, 24, 24).unwrap();
+            }
+            // Extract lane 0, insert into lane 1 (const), extract dyn_idx, insert at dyn_idx (no-op)
+            b.simd_extract_const(kind, 4, 24, 0);
+            b.simd_insert_const(kind, 24, 24, 4, 1);
+            b.simd_extract_dyn(kind, 5, 24, 3);
+            b.simd_insert_dyn(kind, 24, 24, 5, 3);
+            // Identity-with-swap-first-two shuffle: [1, 0, 2, 3, ...]
+            let mut mask: Vec<u32> = (0..kind.lanes() as u32).collect();
+            mask.swap(0, 1);
+            b.simd_shuffle(kind, kind, 32, 24, 24, &mask).unwrap();
+            b.simd_store(kind, 32, 2);
+            b.simd_reduce_add(kind, 6, 32).unwrap();
+            b.ret(Some(6));
+
+            let mem = b.finish_exec().unwrap_or_else(|| panic!("finish_exec failed for {kind:?}"));
+            let entry = unsafe { as_entry(&mem) };
+
+            let mut in_buf = [0u8; 64];
+            let mut out_buf = [0u8; 64];
+            let lanes = kind.lanes();
+            let scalar_bits: i64 = match kind.elem_bytes() {
+                1 => 2,
+                2 => 2,
+                4 if !kind.is_float() => 2,
+                8 if !kind.is_float() => 2,
+                4 => 2.0f32.to_bits() as i64,
+                8 => 2.0f64.to_bits() as i64,
+                _ => unreachable!(),
+            };
+            for i in 0..lanes {
+                let v = ((i % 31) as i64) + 1;
+                match (kind.is_float(), kind.elem_bytes()) {
+                    (false, 1) => in_buf[i] = v as u8,
+                    (false, 2) => in_buf[i * 2..(i + 1) * 2].copy_from_slice(&(v as i16).to_le_bytes()),
+                    (false, 4) => in_buf[i * 4..(i + 1) * 4].copy_from_slice(&(v as i32).to_le_bytes()),
+                    (false, 8) => in_buf[i * 8..(i + 1) * 8].copy_from_slice(&v.to_le_bytes()),
+                    (true, 4) => in_buf[i * 4..(i + 1) * 4].copy_from_slice(&(v as f32).to_le_bytes()),
+                    (true, 8) => in_buf[i * 8..(i + 1) * 8].copy_from_slice(&(v as f64).to_le_bytes()),
+                    _ => unreachable!(),
+                }
+            }
+
+            let mut regs = [0i64; 48];
+            regs[0] = in_buf.as_ptr() as usize as i64;
+            regs[1] = scalar_bits;
+            regs[2] = out_buf.as_mut_ptr() as usize as i64;
+            regs[3] = (lanes - 1) as i64;
+            let limit = unsafe { regs.as_ptr().add(regs.len()) };
+            let mut bail = 0u8;
+            let raw = entry(regs.as_mut_ptr(), limit, 0, &mut bail as *mut u8);
+            assert_eq!(bail, 0, "unexpected bail for {kind:?}");
+
+            // Expected lanes after 2*v, setting lane 1 = lane 0 (=2), swapping 0 and 1 (both = 2):
+            // lane 0 = 2, lane 1 = 2, lane i (i>=2) = 2*(i+1).
+            let mut expected_sum_i = 0u64;
+            let mut expected_sum_f = 0.0f64;
+            for i in 0..lanes {
+                let exp = if i <= 1 { 2 } else { 2 * (((i % 31) as u64) + 1) };
+                match (kind.is_float(), kind.elem_bytes()) {
+                    (false, 1) => {
+                        let got = out_buf[i];
+                        assert_eq!(got, exp as u8, "{kind:?} lane {i}");
+                        expected_sum_i = expected_sum_i.wrapping_add(got as u64);
+                    }
+                    (false, 2) => {
+                        let got = u16::from_le_bytes(out_buf[i * 2..(i + 1) * 2].try_into().unwrap());
+                        assert_eq!(got, exp as u16, "{kind:?} lane {i}");
+                        expected_sum_i = expected_sum_i.wrapping_add(got as u64);
+                    }
+                    (false, 4) => {
+                        let got = u32::from_le_bytes(out_buf[i * 4..(i + 1) * 4].try_into().unwrap());
+                        assert_eq!(got, exp as u32, "{kind:?} lane {i}");
+                        expected_sum_i = expected_sum_i.wrapping_add(got as u64);
+                    }
+                    (false, 8) => {
+                        let got = u64::from_le_bytes(out_buf[i * 8..(i + 1) * 8].try_into().unwrap());
+                        assert_eq!(got, exp, "{kind:?} lane {i}");
+                        expected_sum_i = expected_sum_i.wrapping_add(got);
+                    }
+                    (true, 4) => {
+                        let got = f32::from_le_bytes(out_buf[i * 4..(i + 1) * 4].try_into().unwrap());
+                        assert_eq!(got, exp as f32, "{kind:?} lane {i}");
+                        expected_sum_f += got as f64;
+                    }
+                    (true, 8) => {
+                        let got = f64::from_le_bytes(out_buf[i * 8..(i + 1) * 8].try_into().unwrap());
+                        assert_eq!(got, exp as f64, "{kind:?} lane {i}");
+                        expected_sum_f += got;
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            match (kind.is_float(), kind.elem_bytes()) {
+                (false, 1) => assert_eq!(raw as u8, expected_sum_i as u8, "{kind:?} reduce"),
+                (false, 2) => assert_eq!(raw as u16, expected_sum_i as u16, "{kind:?} reduce"),
+                (false, 4) => assert_eq!(raw as u32, expected_sum_i as u32, "{kind:?} reduce"),
+                (false, 8) => assert_eq!(raw as u64, expected_sum_i, "{kind:?} reduce"),
+                (true, 4) => assert_eq!(f32::from_bits(raw as u32), expected_sum_f as f32, "{kind:?} reduce"),
+                (true, 8) => assert_eq!(f64::from_bits(raw as u64), expected_sum_f, "{kind:?} reduce"),
+                _ => unreachable!(),
+            }
+        }
+    }
 }

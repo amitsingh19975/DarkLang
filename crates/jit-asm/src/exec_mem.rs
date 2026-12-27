@@ -109,12 +109,24 @@ fn alloc_exec(bytes: &[u8]) -> Option<ExecMem> {
             libc::munmap(ptr, map_len);
             return None;
         }
-        #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+        #[cfg(target_arch = "aarch64")]
         {
             unsafe extern "C" {
                 fn __clear_cache(start: *mut libc::c_void, end: *mut libc::c_void);
             }
             __clear_cache(ptr, (ptr as *mut u8).add(bytes.len()) as *mut libc::c_void);
+        }
+        #[cfg(all(target_arch = "riscv64", target_os = "linux"))]
+        {
+            // SYS_riscv_flush_icache = 259 (arch-specific Linux syscall; avoids libgcc `__clear_cache` on musl).
+            const SYS_RISCV_FLUSH_ICACHE: libc::c_long = 259;
+            let end = (ptr as *mut u8).add(bytes.len()) as *mut libc::c_void;
+            libc::syscall(SYS_RISCV_FLUSH_ICACHE, ptr, end, 0usize);
+            core::arch::asm!("fence.i", options(nostack, preserves_flags));
+        }
+        #[cfg(all(target_arch = "riscv64", not(target_os = "linux")))]
+        {
+            core::arch::asm!("fence.i", options(nostack, preserves_flags));
         }
     }
     Some(ExecMem {
