@@ -2926,9 +2926,12 @@ impl<'a> FnCx<'a> {
         val: Value,
     ) -> Result<Option<(dark_lang_dil::parser::ir::template::Spec, bool, SmallVec<[Value; 2]>)>, String> {
         use dark_lang_dil::parser::ir::template::Spec;
-        if let Some((_, _, signed)) = crate::types::ty::int_base_info(self.s, ty) {
-            let spec = if signed { Spec::Default } else { Spec::Unsigned };
-            return Ok(Some((spec, false, smallvec::smallvec![val])));
+        if let Some((_, bits, signed)) = crate::types::ty::int_base_info(self.s, ty) {
+            if bits <= 128 {
+                let spec = if signed { Spec::Default } else { Spec::Unsigned };
+                return Ok(Some((spec, false, smallvec::smallvec![val])));
+            }
+            return Ok(None);
         }
         match self.s.types.get(ty).clone() {
             Type::Mask { lanes: 1, scalable: false } => Ok(Some((Spec::Default, false, smallvec::smallvec![val]))),
@@ -4097,8 +4100,8 @@ impl<'a> FnCx<'a> {
                                 Type::SomeFn { result, .. } => *result,
                                 _ => unreachable!(),
                             },
-                            moves: match self.s.types.get(target_ty) {
-                                Type::SomeFn { moves, .. } => *moves,
+                            modes: match self.s.types.get(target_ty) {
+                                Type::SomeFn { modes, .. } => *modes,
                                 _ => unreachable!(),
                             },
                             thin: false,

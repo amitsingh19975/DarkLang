@@ -265,27 +265,6 @@ impl Vm {
                 set_word(r, $i as usize, $v)
             };
         }
-        macro_rules! rdw {
-            ($p:expr) => {{
-                let p: (u16, u16) = $p;
-                let high = if p.1 != NONE16 {
-                    rd!(p.1) as u64 as u128
-                } else {
-                    0
-                };
-                (high << 64) | (rd!(p.0) as u64 as u128)
-            }};
-        }
-        macro_rules! wrw {
-            ($p:expr, $v:expr) => {{
-                let p: (u16, u16) = $p;
-                let v: u128 = $v;
-                wr!(p.0, v as u64 as i64);
-                if p.1 != NONE16 {
-                    wr!(p.1, (v >> 64) as u64 as i64);
-                }
-            }};
-        }
 
         match extra {
             ExtraOp::BinN { op, d, a, b, bits } => {
@@ -562,74 +541,6 @@ impl Vm {
                         ));
                     }
                 }
-            }
-            ExtraOp::WConst { d, v } => {
-                wr!(d.0, *v as u64 as i64);
-                wr!(d.1, (*v >> 64) as u64 as i64);
-            }
-            ExtraOp::WBin { op, d, a, b, bits } => {
-                let (x, y) = (rdw!(*a), rdw!(*b));
-                let v = match op {
-                    Bin::Add => x.wrapping_add(y),
-                    Bin::Sub => x.wrapping_sub(y),
-                    Bin::Mul => x.wrapping_mul(y),
-                    Bin::And => x & y,
-                    Bin::Or => x | y,
-                    Bin::Xor => x ^ y,
-                } & mask128(*bits);
-                wrw!(*d, v);
-            }
-            ExtraOp::WCmp {
-                pred,
-                d,
-                a,
-                b,
-                bits,
-            } => {
-                let m = mask128(*bits);
-                let (x, y) = (rdw!(*a) & m, rdw!(*b) & m);
-                let t = pred.test(x, y, sext128(x, *bits), sext128(y, *bits));
-                wr!(*d, t as i64);
-            }
-            ExtraOp::WCast {
-                signed,
-                d,
-                s,
-                from,
-                to,
-            } => {
-                let pattern = rdw!(*s) & mask128(*from);
-                let wide = if *signed {
-                    sext128(pattern, *from) as u128
-                } else {
-                    pattern
-                };
-                wrw!(*d, wide & mask128(*to));
-            }
-            ExtraOp::WShift {
-                op,
-                d,
-                a,
-                by,
-                bits,
-            } => {
-                let x = rdw!(*a) & mask128(*bits);
-                let v = match op {
-                    Sh::Left => x << by,
-                    Sh::RightLogical => x >> by,
-                    Sh::RightArith => (sext128(x, *bits) >> by) as u128,
-                } & mask128(*bits);
-                wrw!(*d, v);
-            }
-            ExtraOp::WDiv { op, d, a, y, bits } => {
-                let x = rdw!(*a) & mask128(*bits);
-                let v = match op {
-                    Dv::UDiv => x / *y,
-                    Dv::URem => x % *y,
-                    Dv::SDiv => (sext128(x, *bits) / sext128(*y, *bits)) as u128,
-                    Dv::SRem => (sext128(x, *bits) % sext128(*y, *bits)) as u128,
-                } & mask128(*bits);
-                wrw!(*d, v);
             }
             ExtraOp::FloatK {
                 op,

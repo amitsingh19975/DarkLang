@@ -4862,19 +4862,24 @@ module {
 }
 
 #[test]
-fn bytecode_jit_runs_heap_runtime_and_i128_ops() {
+fn bytecode_jit_runs_heap_runtime_and_wide_fallback() {
     let src = r#"
 module {
   func.func private @malloc(i64) -> !llvm.ptr attributes {lib = "c", cc = "c"}
   func.func private @free(!llvm.ptr) -> () attributes {lib = "c", cc = "c"}
 
-  func.func @heap_and_wide(%x: i64, %y: i64) -> i64 {
+  func.func @heap_ops(%x: i64, %y: i64) -> i64 {
     %c16 = arith.constant 16 : i64
     %buf = func.call @malloc(%c16) : (i64) -> !llvm.ptr
     llvm.store %x, %buf : i64, !llvm.ptr
     %ld = llvm.load %buf : !llvm.ptr -> i64
     func.call @free(%buf) : (!llvm.ptr) -> ()
-    %wx = arith.extsi %ld : i64 to i128
+    %sum = arith.addi %ld, %y : i64
+    func.return %sum : i64
+  }
+
+  func.func @wide_fallback(%x: i64, %y: i64) -> i64 {
+    %wx = arith.extsi %x : i64 to i128
     %wy = arith.extsi %y : i64 to i128
     %wsum = arith.addi %wx, %wy : i128
     %wdiff = arith.subi %wsum, %wy : i128
@@ -4890,9 +4895,14 @@ module {
 "#;
     let vm = Vm::new();
     vm.add_source(src).unwrap();
-    assert!(vm.runs_on_bytecode("heap_and_wide"));
+    assert!(vm.runs_on_bytecode("heap_ops"));
     assert_eq!(
-        vm.call("heap_and_wide", &[Value::Int(100), Value::Int(23)]),
+        vm.call("heap_ops", &[Value::Int(100), Value::Int(23)]),
+        Ok(Value::Int(123))
+    );
+    assert!(vm.runs_on_bytecode("wide_fallback"));
+    assert_eq!(
+        vm.call("wide_fallback", &[Value::Int(100), Value::Int(23)]),
         Ok(Value::Int(124))
     );
     #[cfg(all(
@@ -4904,8 +4914,8 @@ module {
         )
     ))]
     assert!(
-        vm.runs_on_jit("heap_and_wide"),
-        "heap_and_wide with malloc/free + i128 add/sub/eq/extsi/trunci should JIT"
+        vm.runs_on_jit("heap_ops"),
+        "heap_ops with malloc/free should JIT"
     );
 }
 

@@ -5,6 +5,7 @@
 
 builtin :: use @compiler(builtin)
 use .base
+bigint :: use .bigint
 use .compiler.{ info, target }
 use .ops
 use .option.{ Option }
@@ -1921,9 +1922,13 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 /// ```
 @inline
 +% :: fn.op(a: some Integer, b: Base(a.Type)) -> Base(a.Type) {
-    return #ir(!T = Base(a.Type)) {
-        %r = arith.addi %a, %b : T
-        scf.yield %r : T
+    #if a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable && a.Type.Info.bits > 64 {
+        return bigint.wideWrappingAdd(a.to(Base(a.Type)), b)
+    } else {
+        return #ir(!T = Base(a.Type)) {
+            %r = arith.addi %a, %b : T
+            scf.yield %r : T
+        }
     }
 }
 
@@ -1937,9 +1942,13 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 /// ```
 @inline
 -% :: fn.op(a: some Integer, b: Base(a.Type)) -> Base(a.Type) {
-    return #ir(!T = Base(a.Type)) {
-        %r = arith.subi %a, %b : T
-        scf.yield %r : T
+    #if a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable && a.Type.Info.bits > 64 {
+        return bigint.wideWrappingSub(a.to(Base(a.Type)), b)
+    } else {
+        return #ir(!T = Base(a.Type)) {
+            %r = arith.subi %a, %b : T
+            scf.yield %r : T
+        }
     }
 }
 
@@ -1953,9 +1962,13 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 /// ```
 @inline
 *% :: fn.op(a: some Integer, b: Base(a.Type)) -> Base(a.Type) {
-    return #ir(!T = Base(a.Type)) {
-        %r = arith.muli %a, %b : T
-        scf.yield %r : T
+    #if a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable && a.Type.Info.bits > 64 {
+        return bigint.wideWrappingMul(a.to(Base(a.Type)), b)
+    } else {
+        return #ir(!T = Base(a.Type)) {
+            %r = arith.muli %a, %b : T
+            scf.yield %r : T
+        }
     }
 }
 
@@ -1974,7 +1987,7 @@ extend $T: Add where Unsigned(T) {
     @inline
     add :: fn(in self, rhs: in Self) -> Base(Self) {
         #if Self.Info.lanes == 1 && !Self.Info.flags.scalable {
-            #if Self.Info.bits <= 128 {
+            #if Self.Info.bits <= 64 {
                 return unsafe { #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
                     %p = llvm.intr.uadd.with.overflow %a, %b : T
                     %v = llvm.extractvalue %p[0] : !llvm.struct<(T, i1)>
@@ -1985,14 +1998,11 @@ extend $T: Add where Unsigned(T) {
                     scf.yield %r : T
                 } }
             } else {
-                return unsafe { #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
-                    %p = llvm.intr.uadd.with.overflow %a, %b : T
-                    %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
-                    %ok = arith.xori %o, %t : i1
+                p := bigint.wideUAddOverflow(self.to(Base(Self)), rhs.to(Base(Self)))
+                return #ir(!T = Base(Self), %v = p.0, %ok = !p.1) {
                     cf.assert %ok, "integer overflow" {debugCheck}
-                    %r = arith.addi %a, %b {overflowFlags = "nuw", debugCheck} : T
-                    scf.yield %r : T
-                } }
+                    scf.yield %v : T
+                }
             }
         } else {
             return #ir(!T = Base(Self), %a = self, %b = rhs) {
@@ -2022,7 +2032,7 @@ extend $T: Add where Signed(T) {
     @inline
     add :: fn(in self, rhs: in Self) -> Base(Self) {
         #if Self.Info.lanes == 1 && !Self.Info.flags.scalable {
-            #if Self.Info.bits <= 128 {
+            #if Self.Info.bits <= 64 {
                 return unsafe { #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
                     %p = llvm.intr.sadd.with.overflow %a, %b : T
                     %v = llvm.extractvalue %p[0] : !llvm.struct<(T, i1)>
@@ -2033,14 +2043,11 @@ extend $T: Add where Signed(T) {
                     scf.yield %r : T
                 } }
             } else {
-                return unsafe { #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
-                    %p = llvm.intr.sadd.with.overflow %a, %b : T
-                    %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
-                    %ok = arith.xori %o, %t : i1
+                p := bigint.wideSAddOverflow(self.to(Base(Self)), rhs.to(Base(Self)))
+                return #ir(!T = Base(Self), %v = p.0, %ok = !p.1) {
                     cf.assert %ok, "integer overflow" {debugCheck}
-                    %r = arith.addi %a, %b {overflowFlags = "nsw", debugCheck} : T
-                    scf.yield %r : T
-                } }
+                    scf.yield %v : T
+                }
             }
         } else {
             return #ir(!T = Base(Self), %a = self, %b = rhs) {
@@ -2057,7 +2064,7 @@ extend $T: Sub where Unsigned(T) {
     @inline
     sub :: fn(in self, rhs: in Self) -> Base(Self) {
         #if Self.Info.lanes == 1 && !Self.Info.flags.scalable {
-            #if Self.Info.bits <= 128 {
+            #if Self.Info.bits <= 64 {
                 return unsafe { #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
                     %p = llvm.intr.usub.with.overflow %a, %b : T
                     %v = llvm.extractvalue %p[0] : !llvm.struct<(T, i1)>
@@ -2068,14 +2075,11 @@ extend $T: Sub where Unsigned(T) {
                     scf.yield %r : T
                 } }
             } else {
-                return unsafe { #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
-                    %p = llvm.intr.usub.with.overflow %a, %b : T
-                    %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
-                    %ok = arith.xori %o, %t : i1
+                p := bigint.wideUSubOverflow(self.to(Base(Self)), rhs.to(Base(Self)))
+                return #ir(!T = Base(Self), %v = p.0, %ok = !p.1) {
                     cf.assert %ok, "integer overflow" {debugCheck}
-                    %r = arith.subi %a, %b {overflowFlags = "nuw", debugCheck} : T
-                    scf.yield %r : T
-                } }
+                    scf.yield %v : T
+                }
             }
         } else {
             return #ir(!T = Base(Self), %a = self, %b = rhs) {
@@ -2092,7 +2096,7 @@ extend $T: Sub where Signed(T) {
     @inline
     sub :: fn(in self, rhs: in Self) -> Base(Self) {
         #if Self.Info.lanes == 1 && !Self.Info.flags.scalable {
-            #if Self.Info.bits <= 128 {
+            #if Self.Info.bits <= 64 {
                 return unsafe { #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
                     %p = llvm.intr.ssub.with.overflow %a, %b : T
                     %v = llvm.extractvalue %p[0] : !llvm.struct<(T, i1)>
@@ -2103,14 +2107,11 @@ extend $T: Sub where Signed(T) {
                     scf.yield %r : T
                 } }
             } else {
-                return unsafe { #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
-                    %p = llvm.intr.ssub.with.overflow %a, %b : T
-                    %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
-                    %ok = arith.xori %o, %t : i1
+                p := bigint.wideSSubOverflow(self.to(Base(Self)), rhs.to(Base(Self)))
+                return #ir(!T = Base(Self), %v = p.0, %ok = !p.1) {
                     cf.assert %ok, "integer overflow" {debugCheck}
-                    %r = arith.subi %a, %b {overflowFlags = "nsw", debugCheck} : T
-                    scf.yield %r : T
-                } }
+                    scf.yield %v : T
+                }
             }
         } else {
             return #ir(!T = Base(Self), %a = self, %b = rhs) {
@@ -2127,7 +2128,7 @@ extend $T: Mul where Unsigned(T) {
     @inline
     mul :: fn(in self, rhs: in Self) -> Base(Self) {
         #if Self.Info.lanes == 1 && !Self.Info.flags.scalable {
-            #if Self.Info.bits <= 128 {
+            #if Self.Info.bits <= 64 {
                 return unsafe { #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
                     %p = llvm.intr.umul.with.overflow %a, %b : T
                     %v = llvm.extractvalue %p[0] : !llvm.struct<(T, i1)>
@@ -2138,14 +2139,11 @@ extend $T: Mul where Unsigned(T) {
                     scf.yield %r : T
                 } }
             } else {
-                return unsafe { #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
-                    %p = llvm.intr.umul.with.overflow %a, %b : T
-                    %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
-                    %ok = arith.xori %o, %t : i1
+                p := bigint.wideUMulOverflow(self.to(Base(Self)), rhs.to(Base(Self)))
+                return #ir(!T = Base(Self), %v = p.0, %ok = !p.1) {
                     cf.assert %ok, "integer overflow" {debugCheck}
-                    %r = arith.muli %a, %b {overflowFlags = "nuw", debugCheck} : T
-                    scf.yield %r : T
-                } }
+                    scf.yield %v : T
+                }
             }
         } else {
             return #ir(!T = Base(Self), %a = self, %b = rhs) {
@@ -2162,7 +2160,7 @@ extend $T: Mul where Signed(T) {
     @inline
     mul :: fn(in self, rhs: in Self) -> Base(Self) {
         #if Self.Info.lanes == 1 && !Self.Info.flags.scalable {
-            #if Self.Info.bits <= 128 {
+            #if Self.Info.bits <= 64 {
                 return unsafe { #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
                     %p = llvm.intr.smul.with.overflow %a, %b : T
                     %v = llvm.extractvalue %p[0] : !llvm.struct<(T, i1)>
@@ -2173,14 +2171,11 @@ extend $T: Mul where Signed(T) {
                     scf.yield %r : T
                 } }
             } else {
-                return unsafe { #ir(!T = Base(Self), %a = self, %b = rhs, %t = true) {
-                    %p = llvm.intr.smul.with.overflow %a, %b : T
-                    %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
-                    %ok = arith.xori %o, %t : i1
+                p := bigint.wideSMulOverflow(self.to(Base(Self)), rhs.to(Base(Self)))
+                return #ir(!T = Base(Self), %v = p.0, %ok = !p.1) {
                     cf.assert %ok, "integer overflow" {debugCheck}
-                    %r = arith.muli %a, %b {overflowFlags = "nsw", debugCheck} : T
-                    scf.yield %r : T
-                } }
+                    scf.yield %v : T
+                }
             }
         } else {
             return #ir(!T = Base(Self), %a = self, %b = rhs) {
@@ -2312,7 +2307,7 @@ extend $T: Div where Unsigned(T) {
     @inline
     div :: fn(in self, rhs: in Self) -> Base(Self) {
         #if Self.Info.lanes == 1 && !Self.Info.flags.scalable {
-            #if Self.Info.bits <= 128 {
+            #if Self.Info.bits <= 64 {
                 return #ir(!T = Base(Self), %a = self, %b = rhs) {
                     %zero = arith.constant 0 : T
                     %nz = arith.cmpi ne, %b, %zero : T
@@ -2321,13 +2316,13 @@ extend $T: Div where Unsigned(T) {
                     scf.yield %r : T
                 }
             } else {
-                return #ir(!T = Base(Self), %a = self, %b = rhs) {
+                _: bool = #ir(!T = Base(Self), %b = rhs) {
                     %zero = arith.constant 0 : T
                     %nz = arith.cmpi ne, %b, %zero : T
                     cf.assert %nz, "division by zero" {debugCheck}
-                    %r = arith.divui %a, %b : T
-                    scf.yield %r : T
+                    scf.yield %nz : i1
                 }
+                return bigint.wideUDiv(self.to(Base(Self)), rhs.to(Base(Self)))
             }
         } else {
             return #ir(!T = Base(Self), %a = self, %b = rhs) {
@@ -2344,7 +2339,7 @@ extend $T: Div where Signed(T) {
     @inline
     div :: fn(in self, rhs: in Self) -> Base(Self) {
         #if Self.Info.lanes == 1 && !Self.Info.flags.scalable {
-            #if Self.Info.bits <= 128 {
+            #if Self.Info.bits <= 64 {
                 return #ir(!T = Base(Self), %a = self, %b = rhs, #top = (Self.Info.bits - 1).to(Base(Self), .wrap), %t = true) {
                     %bm1 = "arith.constant"() {value = #top} : () -> T
                     %zero = arith.constant 0 : T
@@ -2362,7 +2357,7 @@ extend $T: Div where Signed(T) {
                     scf.yield %r : T
                 }
             } else {
-                return #ir(!T = Base(Self), %a = self, %b = rhs, #top = (Self.Info.bits - 1).to(Base(Self), .wrap), %t = true) {
+                _: bool = #ir(!T = Base(Self), %a = self, %b = rhs, #top = (Self.Info.bits - 1).to(Base(Self), .wrap), %t = true) {
                     %bm1 = "arith.constant"() {value = #top} : () -> T
                     %zero = arith.constant 0 : T
                     %one = arith.constant 1 : T
@@ -2375,9 +2370,9 @@ extend $T: Div where Signed(T) {
                     %bad = arith.andi %is_min, %is_m1 : i1
                     %ok = arith.xori %bad, %t : i1
                     cf.assert %ok, "integer overflow" {debugCheck}
-                    %r = arith.divsi %a, %b : T
-                    scf.yield %r : T
+                    scf.yield %ok : i1
                 }
+                return bigint.wideSDiv(self.to(Base(Self)), rhs.to(Base(Self)))
             }
         } else {
             return #ir(!T = Base(Self), %a = self, %b = rhs) {
@@ -2394,7 +2389,7 @@ extend $T: Rem where Unsigned(T) {
     @inline
     rem :: fn(in self, rhs: in Self) -> Base(Self) {
         #if Self.Info.lanes == 1 && !Self.Info.flags.scalable {
-            #if Self.Info.bits <= 128 {
+            #if Self.Info.bits <= 64 {
                 return #ir(!T = Base(Self), %a = self, %b = rhs) {
                     %zero = arith.constant 0 : T
                     %nz = arith.cmpi ne, %b, %zero : T
@@ -2403,13 +2398,13 @@ extend $T: Rem where Unsigned(T) {
                     scf.yield %r : T
                 }
             } else {
-                return #ir(!T = Base(Self), %a = self, %b = rhs) {
+                _: bool = #ir(!T = Base(Self), %b = rhs) {
                     %zero = arith.constant 0 : T
                     %nz = arith.cmpi ne, %b, %zero : T
                     cf.assert %nz, "remainder by zero" {debugCheck}
-                    %r = arith.remui %a, %b : T
-                    scf.yield %r : T
+                    scf.yield %nz : i1
                 }
+                return bigint.wideURem(self.to(Base(Self)), rhs.to(Base(Self)))
             }
         } else {
             return #ir(!T = Base(Self), %a = self, %b = rhs) {
@@ -2426,7 +2421,7 @@ extend $T: Rem where Signed(T) {
     @inline
     rem :: fn(in self, rhs: in Self) -> Base(Self) {
         #if Self.Info.lanes == 1 && !Self.Info.flags.scalable {
-            #if Self.Info.bits <= 128 {
+            #if Self.Info.bits <= 64 {
                 return #ir(!T = Base(Self), %a = self, %b = rhs, #top = (Self.Info.bits - 1).to(Base(Self), .wrap), %t = true) {
                     %bm1 = "arith.constant"() {value = #top} : () -> T
                     %zero = arith.constant 0 : T
@@ -2444,7 +2439,7 @@ extend $T: Rem where Signed(T) {
                     scf.yield %r : T
                 }
             } else {
-                return #ir(!T = Base(Self), %a = self, %b = rhs, #top = (Self.Info.bits - 1).to(Base(Self), .wrap), %t = true) {
+                _: bool = #ir(!T = Base(Self), %a = self, %b = rhs, #top = (Self.Info.bits - 1).to(Base(Self), .wrap), %t = true) {
                     %bm1 = "arith.constant"() {value = #top} : () -> T
                     %zero = arith.constant 0 : T
                     %one = arith.constant 1 : T
@@ -2457,9 +2452,9 @@ extend $T: Rem where Signed(T) {
                     %bad = arith.andi %is_min, %is_m1 : i1
                     %ok = arith.xori %bad, %t : i1
                     cf.assert %ok, "integer overflow" {debugCheck}
-                    %r = arith.remsi %a, %b : T
-                    scf.yield %r : T
+                    scf.yield %ok : i1
                 }
+                return bigint.wideSRem(self.to(Base(Self)), rhs.to(Base(Self)))
             }
         } else {
             return #ir(!T = Base(Self), %a = self, %b = rhs) {

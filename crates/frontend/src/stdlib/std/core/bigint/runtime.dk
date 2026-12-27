@@ -13,15 +13,19 @@ use std.core.bigint.limbs.{
     bitOrLimbs,
     bitXorLimbs,
     cmpLimbs,
+    copyLimbs,
     defaultLimbType,
+    limbsForBits,
     lshrLimbs,
+    maskTopLimb,
     negLimbs,
     shlLimbs,
     subLimbs,
 }
-use std.core.bigint.mul.{ mulLimbs }
-use std.core.mem.{ sizeOf }
+use std.core.bigint.mul.{ mulLimbs, mulSchoolbook }
+use std.core.mem.{ sizeOf, zeroed }
 use std.core.ptr.{ Ptr }
+use std.core.range
 use.syntax std.core.syntax
 
 // =====================================================================================================================
@@ -248,4 +252,332 @@ __dark_int_not_n :: fn(dst: Ptr(u8), a: Ptr(u8), limbs: usize, bits: usize) {
 __dark_int_neg_n :: fn(dst: Ptr(u8), a: Ptr(u8), limbs: usize, bits: usize) {
     W :: defaultLimbType()
     unsafe { negLimbs(dst.cast(W), a.cast(W), limbs, bits) }
+}
+
+// =====================================================================================================================
+// MARK: Typed wide-integer entrypoints for std.core.int (scalar > 64-bit)
+// =====================================================================================================================
+
+/// Unpacks a wide scalar integer (`bits > 64`) into `[K]W` little-endian limbs (top-masked).
+@private(file)
+@inline(.always)
+@unsafe
+wideToLimbs :: fn(v: $T, $W: type, $K: usize) -> [K]W {
+    limbs := zeroed([K]W)
+    limbs.asPtr().cast(T).write(v)
+    maskTopLimb(limbs.asPtr(), K, T.Info.bits)
+    return limbs
+}
+
+/// Wrapping addition for scalar integers wider than 64 bits.
+@inline
+wideWrappingAdd :: fn(a: $T, b: T) -> T {
+    W :: defaultLimbType()
+    wBits :: sizeOf(W) * 8usize
+    K :: limbsForBits(T.Info.bits, W)
+    #if T.Info.bits == 128 && sizeOf(W) == 8usize {
+        return unsafe {
+            al := wideToLimbs(a, u64, 2usize)
+            bl := wideToLimbs(b, u64, 2usize)
+            r := wrappingAdd128(al, bl)
+            r.asPtr().cast(T).read()
+        }
+    } else {
+        return unsafe {
+            al := wideToLimbs(a, W, K)
+            bl := wideToLimbs(b, W, K)
+            dst := zeroed([K]W)
+            _ := addLimbs(dst.asPtr(), al.asPtr(), bl.asPtr(), K, T.Info.bits)
+            dst.asPtr().cast(T).read()
+        }
+    }
+}
+
+/// Wrapping subtraction for scalar integers wider than 64 bits.
+@inline
+wideWrappingSub :: fn(a: $T, b: T) -> T {
+    W :: defaultLimbType()
+    wBits :: sizeOf(W) * 8usize
+    K :: limbsForBits(T.Info.bits, W)
+    #if T.Info.bits == 128 && sizeOf(W) == 8usize {
+        return unsafe {
+            al := wideToLimbs(a, u64, 2usize)
+            bl := wideToLimbs(b, u64, 2usize)
+            r := wrappingSub128(al, bl)
+            r.asPtr().cast(T).read()
+        }
+    } else {
+        return unsafe {
+            al := wideToLimbs(a, W, K)
+            bl := wideToLimbs(b, W, K)
+            dst := zeroed([K]W)
+            _ := subLimbs(dst.asPtr(), al.asPtr(), bl.asPtr(), K, T.Info.bits)
+            dst.asPtr().cast(T).read()
+        }
+    }
+}
+
+/// Wrapping multiplication for scalar integers wider than 64 bits.
+@inline
+wideWrappingMul :: fn(a: $T, b: T) -> T {
+    W :: defaultLimbType()
+    wBits :: sizeOf(W) * 8usize
+    K :: limbsForBits(T.Info.bits, W)
+    #if T.Info.bits == 128 && sizeOf(W) == 8usize {
+        return unsafe {
+            al := wideToLimbs(a, u64, 2usize)
+            bl := wideToLimbs(b, u64, 2usize)
+            r := wrappingMul128(al, bl)
+            r.asPtr().cast(T).read()
+        }
+    } else {
+        return unsafe {
+            al := wideToLimbs(a, W, K)
+            bl := wideToLimbs(b, W, K)
+            dst := zeroed([K]W)
+            mulLimbs(dst.asPtr(), al.asPtr(), bl.asPtr(), K, T.Info.bits)
+            dst.asPtr().cast(T).read()
+        }
+    }
+}
+
+/// Unsigned addition with overflow flag for scalar integers wider than 64 bits.
+@inline
+wideUAddOverflow :: fn(a: $T, b: T) -> (T, bool) {
+    W :: defaultLimbType()
+    wBits :: sizeOf(W) * 8usize
+    K :: limbsForBits(T.Info.bits, W)
+    #if T.Info.bits == 128 && sizeOf(W) == 8usize {
+        return unsafe {
+            al := wideToLimbs(a, u64, 2usize)
+            bl := wideToLimbs(b, u64, 2usize)
+            p := add128Val(al, bl)
+            (p.0.asPtr().cast(T).read(), p.1)
+        }
+    } else {
+        return unsafe {
+            al := wideToLimbs(a, W, K)
+            bl := wideToLimbs(b, W, K)
+            dst := zeroed([K]W)
+            carry := addLimbs(dst.asPtr(), al.asPtr(), bl.asPtr(), K, 0usize)
+            #if (T.Info.bits % wBits) != 0 {
+                remBits :: (T.Info.bits % wBits).to(W)
+                ovf := carry || ((dst[K - 1usize] >> remBits) != 0)
+                maskTopLimb(dst.asPtr(), K, T.Info.bits)
+                (dst.asPtr().cast(T).read(), ovf)
+            } else {
+                (dst.asPtr().cast(T).read(), carry)
+            }
+        }
+    }
+}
+
+/// Signed addition with overflow flag for scalar integers wider than 64 bits.
+@inline
+wideSAddOverflow :: fn(a: $T, b: T) -> (T, bool) {
+    W :: defaultLimbType()
+    wBits :: sizeOf(W) * 8usize
+    K :: limbsForBits(T.Info.bits, W)
+    signShift :: ((T.Info.bits - 1usize) % wBits).to(W)
+    return unsafe {
+        al := wideToLimbs(a, W, K)
+        bl := wideToLimbs(b, W, K)
+        dst := zeroed([K]W)
+        _ := addLimbs(dst.asPtr(), al.asPtr(), bl.asPtr(), K, T.Info.bits)
+        aNeg := ((al[K - 1usize] >> signShift) & 1) != 0
+        bNeg := ((bl[K - 1usize] >> signShift) & 1) != 0
+        rNeg := ((dst[K - 1usize] >> signShift) & 1) != 0
+        sameSign := (aNeg && bNeg) || (!aNeg && !bNeg)
+        diffRes := (aNeg && !rNeg) || (!aNeg && rNeg)
+        (dst.asPtr().cast(T).read(), sameSign && diffRes)
+    }
+}
+
+/// Unsigned subtraction with overflow (underflow) flag for scalar integers wider than 64 bits.
+@inline
+wideUSubOverflow :: fn(a: $T, b: T) -> (T, bool) {
+    W :: defaultLimbType()
+    wBits :: sizeOf(W) * 8usize
+    K :: limbsForBits(T.Info.bits, W)
+    #if T.Info.bits == 128 && sizeOf(W) == 8usize {
+        return unsafe {
+            al := wideToLimbs(a, u64, 2usize)
+            bl := wideToLimbs(b, u64, 2usize)
+            p := sub128Val(al, bl)
+            (p.0.asPtr().cast(T).read(), p.1)
+        }
+    } else {
+        return unsafe {
+            al := wideToLimbs(a, W, K)
+            bl := wideToLimbs(b, W, K)
+            dst := zeroed([K]W)
+            borrow := subLimbs(dst.asPtr(), al.asPtr(), bl.asPtr(), K, T.Info.bits)
+            (dst.asPtr().cast(T).read(), borrow)
+        }
+    }
+}
+
+/// Signed subtraction with overflow flag for scalar integers wider than 64 bits.
+@inline
+wideSSubOverflow :: fn(a: $T, b: T) -> (T, bool) {
+    W :: defaultLimbType()
+    wBits :: sizeOf(W) * 8usize
+    K :: limbsForBits(T.Info.bits, W)
+    signShift :: ((T.Info.bits - 1usize) % wBits).to(W)
+    return unsafe {
+        al := wideToLimbs(a, W, K)
+        bl := wideToLimbs(b, W, K)
+        dst := zeroed([K]W)
+        _ := subLimbs(dst.asPtr(), al.asPtr(), bl.asPtr(), K, T.Info.bits)
+        aNeg := ((al[K - 1usize] >> signShift) & 1) != 0
+        bNeg := ((bl[K - 1usize] >> signShift) & 1) != 0
+        rNeg := ((dst[K - 1usize] >> signShift) & 1) != 0
+        diffSign := (aNeg && !bNeg) || (!aNeg && bNeg)
+        diffRes := (aNeg && !rNeg) || (!aNeg && rNeg)
+        (dst.asPtr().cast(T).read(), diffSign && diffRes)
+    }
+}
+
+/// Unsigned multiplication with overflow flag for scalar integers wider than 64 bits.
+@inline
+wideUMulOverflow :: fn(a: $T, b: T) -> (T, bool) {
+    W :: defaultLimbType()
+    wBits :: sizeOf(W) * 8usize
+    K :: limbsForBits(T.Info.bits, W)
+    return unsafe {
+        al := wideToLimbs(a, W, K)
+        bl := wideToLimbs(b, W, K)
+        prod := zeroed([2usize * K]W)
+        mulSchoolbook(prod.asPtr(), al.asPtr(), K, bl.asPtr(), K)
+        ovf := false
+        for i in K..(2usize * K) {
+            if prod[i] != 0 {
+                ovf = true
+            }
+        }
+        #if (T.Info.bits % wBits) != 0 {
+            remBits :: (T.Info.bits % wBits).to(W)
+            if (prod[K - 1usize] >> remBits) != 0 {
+                ovf = true
+            }
+            maskTopLimb(prod.asPtr(), K, T.Info.bits)
+        }
+        (prod.asPtr().cast(T).read(), ovf)
+    }
+}
+
+/// Signed multiplication with overflow flag for scalar integers wider than 64 bits.
+@inline
+wideSMulOverflow :: fn(a: $T, b: T) -> (T, bool) {
+    W :: defaultLimbType()
+    wBits :: sizeOf(W) * 8usize
+    K :: limbsForBits(T.Info.bits, W)
+    signShift :: ((T.Info.bits - 1usize) % wBits).to(W)
+    return unsafe {
+        al := wideToLimbs(a, W, K)
+        bl := wideToLimbs(b, W, K)
+        aNeg := ((al[K - 1usize] >> signShift) & 1) != 0
+        bNeg := ((bl[K - 1usize] >> signShift) & 1) != 0
+        absA := zeroed([K]W)
+        absB := zeroed([K]W)
+        if aNeg {
+            negLimbs(absA.asPtr(), al.asPtr(), K, T.Info.bits)
+        } else {
+            copyLimbs(absA.asPtr(), al.asPtr(), K)
+        }
+        if bNeg {
+            negLimbs(absB.asPtr(), bl.asPtr(), K, T.Info.bits)
+        } else {
+            copyLimbs(absB.asPtr(), bl.asPtr(), K)
+        }
+        prod := zeroed([2usize * K]W)
+        mulSchoolbook(prod.asPtr(), absA.asPtr(), K, absB.asPtr(), K)
+        if (aNeg && !bNeg) || (!aNeg && bNeg) {
+            negLimbs(prod.asPtr(), prod.asPtr(), 2usize * K, 0usize)
+        }
+        rNeg := ((prod[K - 1usize] >> signShift) & 1) != 0
+        ext: W = if rNeg { W.MAX } else { 0 }
+        ovf := false
+        for i in K..(2usize * K) {
+            if prod[i] != ext {
+                ovf = true
+            }
+        }
+        #if (T.Info.bits % wBits) != 0 {
+            highShift :: ((T.Info.bits % wBits)).to(W)
+            if (prod[K - 1usize] >> highShift) != (ext >> highShift) {
+                ovf = true
+            }
+            maskTopLimb(prod.asPtr(), K, T.Info.bits)
+        }
+        (prod.asPtr().cast(T).read(), ovf)
+    }
+}
+
+/// Unsigned division for scalar integers wider than 64 bits (caller guarantees `b != 0`).
+@inline
+wideUDiv :: fn(a: $T, b: T) -> T {
+    W :: defaultLimbType()
+    wBits :: sizeOf(W) * 8usize
+    K :: limbsForBits(T.Info.bits, W)
+    return unsafe {
+        al := wideToLimbs(a, W, K)
+        bl := wideToLimbs(b, W, K)
+        q := zeroed([K]W)
+        r := zeroed([K]W)
+        scratch := zeroed([2usize * K + 1usize]W)
+        udivRemLimbs(q.asPtr(), r.asPtr(), al.asPtr(), bl.asPtr(), scratch.asPtr(), K)
+        q.asPtr().cast(T).read()
+    }
+}
+
+/// Unsigned remainder for scalar integers wider than 64 bits (caller guarantees `b != 0`).
+@inline
+wideURem :: fn(a: $T, b: T) -> T {
+    W :: defaultLimbType()
+    wBits :: sizeOf(W) * 8usize
+    K :: limbsForBits(T.Info.bits, W)
+    return unsafe {
+        al := wideToLimbs(a, W, K)
+        bl := wideToLimbs(b, W, K)
+        q := zeroed([K]W)
+        r := zeroed([K]W)
+        scratch := zeroed([2usize * K + 1usize]W)
+        udivRemLimbs(q.asPtr(), r.asPtr(), al.asPtr(), bl.asPtr(), scratch.asPtr(), K)
+        r.asPtr().cast(T).read()
+    }
+}
+
+/// Signed division for scalar integers wider than 64 bits (caller guarantees `b != 0` and not `MIN / -1`).
+@inline
+wideSDiv :: fn(a: $T, b: T) -> T {
+    W :: defaultLimbType()
+    wBits :: sizeOf(W) * 8usize
+    K :: limbsForBits(T.Info.bits, W)
+    return unsafe {
+        al := wideToLimbs(a, W, K)
+        bl := wideToLimbs(b, W, K)
+        q := zeroed([K]W)
+        r := zeroed([K]W)
+        scratch := zeroed([4usize * K + 1usize]W)
+        sdivRemLimbs(q.asPtr(), r.asPtr(), al.asPtr(), bl.asPtr(), scratch.asPtr(), K, T.Info.bits)
+        q.asPtr().cast(T).read()
+    }
+}
+
+/// Signed remainder for scalar integers wider than 64 bits (caller guarantees `b != 0` and not `MIN % -1`).
+@inline
+wideSRem :: fn(a: $T, b: T) -> T {
+    W :: defaultLimbType()
+    wBits :: sizeOf(W) * 8usize
+    K :: limbsForBits(T.Info.bits, W)
+    return unsafe {
+        al := wideToLimbs(a, W, K)
+        bl := wideToLimbs(b, W, K)
+        q := zeroed([K]W)
+        r := zeroed([K]W)
+        scratch := zeroed([4usize * K + 1usize]W)
+        sdivRemLimbs(q.asPtr(), r.asPtr(), al.asPtr(), bl.asPtr(), scratch.asPtr(), K, T.Info.bits)
+        r.asPtr().cast(T).read()
+    }
 }

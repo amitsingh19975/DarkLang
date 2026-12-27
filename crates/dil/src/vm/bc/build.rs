@@ -352,12 +352,7 @@ impl Vm {
         for &(v, slot) in &fc.defined {
             ty[slot] = match ctx.get_type(module.value(v).ty.base())? {
                 Type::Integer(1..=64) | Type::Index | Type::Ptr => Ty::Int,
-                Type::Integer(bits @ 65..=128) => {
-                    hi[slot] = total as u32;
-                    total += 1;
-                    Ty::Wide(*bits)
-                }
-                Type::Integer(129..) | Type::Float(FloatKind::F80 | FloatKind::F128) => {
+                Type::Integer(65..) | Type::Float(FloatKind::F80 | FloatKind::F128) => {
                     hi[slot] = nboxed;
                     nboxed += 1;
                     Ty::Boxed
@@ -390,24 +385,6 @@ impl Vm {
         // Compact `u16` slot indices cap a function at 65,534 register words.
         if total >= NONE16 as usize || nboxed as usize >= NONE16 as usize {
             return None;
-        }
-
-        let mut wconsts: FastMap<usize, u128> = FastMap::default();
-        for b in &fc.blocks {
-            for i in &b.instrs {
-                let data = module.op(i.op);
-                if i.fast.is_none() && module.get_string(data.name) == "arith.constant" {
-                    if let Some(&(r, _)) = data.results.first() {
-                        if let (Some(slot), Some(n)) =
-                            (fc.slot(r), code::attr_integer(ctx, module, i.op, "value"))
-                        {
-                            if matches!(ty[slot], Ty::Wide(_)) {
-                                wconsts.insert(slot, n.to_u128_wrapping());
-                            }
-                        }
-                    }
-                }
-            }
         }
 
         let (uses, escapes) = analyze_uses(&fc, module);
@@ -606,7 +583,7 @@ impl Vm {
                             }
                         }
                     }
-                    let made = match Self::extra_op(unit, instr.op, &fc, &hi, &consts, &wconsts) {
+                    let made = match Self::extra_op(unit, instr.op, &fc, &hi, &consts) {
                         Some(op) => op,
                         None => slow_op(&fc, module, instr, bi, ii, &mut slow)?,
                     };
@@ -1523,7 +1500,6 @@ impl Vm {
         fc: &code::FuncCode,
         hi: &[u32],
         consts: &[Option<i64>],
-        wconsts: &FastMap<usize, u128>,
     ) -> Option<ExtraOp> {
         use crate::parser::ir::ids::ValueId;
         let (module, ctx) = (&unit.module, &unit.ctx);
@@ -1535,9 +1511,8 @@ impl Vm {
             let h = hi[s];
             if h == NONE { NONE16 } else { h as u16 }
         };
-        let pair = |v: ValueId| slot(v).map(|s| (s as u16, hi16(s)));
         let width = |v: ValueId| match ctx.get_type(module.value(v).ty.base())? {
-            Type::Integer(b) if *b <= 128 => Some(*b),
+            Type::Integer(b) if *b <= 64 => Some(*b),
             Type::Index => Some(64),
             _ => None,
         };
@@ -2021,104 +1996,6 @@ impl Vm {
                     d_hi,
                     a: slot(a)? as u16,
                     b: slot(b)? as u16,
-                    bits,
-                })
-            }
-            "arith.constant" => {
-                let r = result?;
-                let bits = width(r).filter(|b| *b > 64)?;
-                let n = code::attr_integer(ctx, module, op, "value")?.keep_bits(bits);
-                Some(ExtraOp::WConst {
-                    d: pair(r)?,
-                    v: n.to_u128_wrapping(),
-                })
-            }
-            "arith.addi" | "arith.subi" | "arith.muli" | "arith.andi" | "arith.ori"
-            | "arith.xori" => {
-                let r = result?;
-                let bits = width(r).filter(|b| *b > 64)?;
-                let [a, b] = operands[..] else { return None };
-                let o = match name {
-                    "arith.addi" => Bin::Add,
-                    "arith.subi" => Bin::Sub,
-                    "arith.muli" => Bin::Mul,
-                    "arith.andi" => Bin::And,
-                    "arith.ori" => Bin::Or,
-                    _ => Bin::Xor,
-                };
-                Some(ExtraOp::WBin {
-                    op: o,
-                    d: pair(r)?,
-                    a: pair(a)?,
-                    b: pair(b)?,
-                    bits,
-                })
-            }
-            "arith.cmpi" => {
-                let [a, b] = operands[..] else { return None };
-                let bits = width(a).filter(|b| *b > 64)?;
-                let pred = code::cmpi_predicate(ctx, module, op)?;
-                Some(ExtraOp::WCmp {
-                    pred,
-                    d: slot(result?)? as u16,
-                    a: pair(a)?,
-                    b: pair(b)?,
-                    bits,
-                })
-            }
-            "arith.extsi" | "arith.extui" | "arith.trunci" | "arith.index_cast" | "arith.index_castui" => {
-                let r = result?;
-                let [a] = operands[..] else { return None };
-                let (from, to) = (width(a)?, width(r)?);
-                (from > 64 || to > 64).then_some(())?;
-                Some(ExtraOp::WCast {
-                    signed: matches!(name, "arith.extsi" | "arith.index_cast"),
-                    d: pair(r)?,
-                    s: pair(a)?,
-                    from,
-                    to,
-                })
-            }
-            "arith.shli" | "arith.shrui" | "arith.shrsi" => {
-                let r = result?;
-                let bits = width(r).filter(|b| *b > 64)?;
-                let [a, b] = operands[..] else { return None };
-                let by = *wconsts.get(&slot(b)?)? & mask128(bits);
-                if by >= u128::from(bits) {
-                    return None;
-                }
-                let o = match name {
-                    "arith.shli" => Sh::Left,
-                    "arith.shrui" => Sh::RightLogical,
-                    _ => Sh::RightArith,
-                };
-                Some(ExtraOp::WShift {
-                    op: o,
-                    d: pair(r)?,
-                    a: pair(a)?,
-                    by: by as u32,
-                    bits,
-                })
-            }
-            "arith.divsi" | "arith.divui" | "arith.remsi" | "arith.remui" => {
-                let r = result?;
-                let bits = width(r).filter(|b| *b > 64)?;
-                let [a, b] = operands[..] else { return None };
-                let y = *wconsts.get(&slot(b)?)? & mask128(bits);
-                let o = match name {
-                    "arith.divsi" => Dv::SDiv,
-                    "arith.divui" => Dv::UDiv,
-                    "arith.remsi" => Dv::SRem,
-                    _ => Dv::URem,
-                };
-                if y == 0 || (matches!(o, Dv::SDiv | Dv::SRem) && sext128(y, bits) == -1) {
-                    return None;
-                }
-                Some(ExtraOp::WDiv {
-                    op: o,
-                    d: pair(r)?,
-                    a: pair(a)?,
-                    y,
                     bits,
                 })
             }

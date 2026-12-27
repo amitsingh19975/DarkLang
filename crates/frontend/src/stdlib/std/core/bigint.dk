@@ -68,6 +68,19 @@ use.export std.core.bigint.runtime.{
     add256Val,
     sub128Val,
     sub256Val,
+    wideSAddOverflow,
+    wideSDiv,
+    wideSMulOverflow,
+    wideSRem,
+    wideSSubOverflow,
+    wideUAddOverflow,
+    wideUDiv,
+    wideUMulOverflow,
+    wideURem,
+    wideUSubOverflow,
+    wideWrappingAdd,
+    wideWrappingMul,
+    wideWrappingSub,
     wrappingAdd128,
     wrappingAdd256,
     wrappingMul128,
@@ -440,4 +453,62 @@ mulFullLimbs :: fn(
         assert(cmpLimbs(qk32.asPtr(), qb32.asPtr(), 20usize) == 0i8)
         assert(cmpLimbs(rk32.asPtr(), rb32.asPtr(), 20usize) == 0i8)
     }
+}
+
+#[test]
+`std.core.int >64-bit scalar operators dispatch through std.core.bigint` :: fn() {
+    // u128 checked & wrapping arithmetic + div/rem
+    a128: u128 = (0x1234_5678_9ABC_DEF0u128 << 64u128) | 0xFEDC_BA98_7654_3210u128
+    b128: u128 = (0x0000_0001_0000_0002u128 << 64u128) | 0x0000_0003_0000_0004u128
+    sum128 := a128 + b128
+    assert(sum128 - b128 == a128)
+    assert((u128.MAX +% 1u128) == 0u128)
+    assert((0u128 -% 1u128) == u128.MAX)
+
+    q128 := a128 / b128
+    r128 := a128 % b128
+    assert(q128 * b128 + r128 == a128)
+    assert(r128 < b128)
+
+    // i128 signed arithmetic + negative div/rem
+    sa: i128 = -1_000_000_000_000_000_000_000_000i128
+    sb: i128 = 333_333_333_333i128
+    assert((sa + sb) - sb == sa)
+    sq := sa / sb
+    sr := sa % sb
+    assert(sq * sb + sr == sa)
+    assert(sr <= 0i128 && sr > -sb)
+
+    // Odd bit width: u96 & i96
+    a96: u96 = (1u96 << 80u96) + 123456789u96
+    b96: u96 = (1u96 << 40u96) + 98765u96
+    q96 := a96 / b96
+    r96 := a96 % b96
+    assert(q96 * b96 + r96 == a96)
+    assert(r96 < b96)
+    assert((u96.MAX +% 1u96) == 0u96)
+
+    // u256 & i256
+    a256: u256 = (1u256 << 200u256) + (0xDEAD_BEEFu256 << 64u256) + 42u256
+    b256: u256 = (1u256 << 100u256) + 77777u256
+    q256 := a256 / b256
+    r256 := a256 % b256
+    assert(q256 * b256 + r256 == a256)
+    assert(r256 < b256)
+    assert((u256.MAX +% 1u256) == 0u256)
+
+    s256a: i256 = -((1i256 << 190i256) + 99999i256)
+    s256b: i256 = (1i256 << 90i256) + 12345i256
+    sq256 := s256a / s256b
+    sr256 := s256a % s256b
+    assert(sq256 * s256b + sr256 == s256a)
+
+    // u512
+    a512: u512 = (1u512 << 400u512) + (1u512 << 130u512) + 999u512
+    b512: u512 = (1u512 << 200u512) + 1234567u512
+    q512 := a512 / b512
+    r512 := a512 % b512
+    assert(q512 * b512 + r512 == a512)
+    assert(r512 < b512)
+    assert((u512.MAX +% 1u512) == 0u512)
 }

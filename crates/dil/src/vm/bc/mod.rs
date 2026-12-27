@@ -3,8 +3,8 @@
 //! Functions whose ops are plain scalar/memory/aggregate operations (plus dialect fallbacks via
 //! [`ExtraOp::Slow`]) are compiled once into a flat `Vec<Op>` where every instruction is 16 bytes
 //! (4 instructions per cache line). Register slots live in a single contiguous `Vec<i64>` stack
-//! across calls, with wide (`i65..=i128`) and aggregate values flattened into adjacent words and
-//! rare boxed values (`>i128`, `f80`, `f128`, vectors, unions) kept in a side stack.
+//! across calls, with aggregate and SIMD values flattened into adjacent words and
+//! rare boxed values (`>i64`, `f80`, `f128`, non-SIMD vectors, unions) kept in a side stack.
 
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -33,7 +33,6 @@ const NONE16: u16 = u16::MAX;
 enum Ty {
     Int,
     Float,
-    Wide(u32),
     /// Stored in the frame's boxed register slice; `hi` is its index.
     Boxed,
     /// Flattened aggregate of numbers; `hi` is the first leaf slot and `aggs[n]` gives its shape.
@@ -94,30 +93,10 @@ struct Param {
     ty: Ty,
 }
 
-fn mask128(bits: u32) -> u128 {
-    if bits >= 128 {
-        u128::MAX
-    } else {
-        (1u128 << bits) - 1
-    }
-}
-
-fn sext128(x: u128, bits: u32) -> i128 {
-    if bits == 0 || bits >= 128 {
-        x as i128
-    } else {
-        ((x << (128 - bits)) as i128) >> (128 - bits)
-    }
-}
-
 fn words_of(v: &Value, ty: Ty) -> Option<(i64, i64)> {
     match (v, ty) {
         (Value::Int(n), Ty::Int) => Some((*n, 0)),
         (Value::Float(f), Ty::Float) => Some((f.to_bits() as i64, 0)),
-        (Value::Wide(n), Ty::Wide(_)) => {
-            let x = n.to_u128_wrapping();
-            Some((x as u64 as i64, (x >> 64) as u64 as i64))
-        }
         (
             Value::Wide(_) | Value::BigFloat(_) | Value::Vector(_) | Value::Simd(_),
             Ty::Boxed,
@@ -127,13 +106,10 @@ fn words_of(v: &Value, ty: Ty) -> Option<(i64, i64)> {
     }
 }
 
-fn value_from(lo: i64, hi: i64, ty: Ty) -> Value {
+fn value_from(lo: i64, _hi: i64, ty: Ty) -> Value {
     match ty {
         Ty::Int => Value::Int(lo),
         Ty::Float => Value::Float(f64::from_bits(lo as u64)),
-        Ty::Wide(_) => Value::Wide(Arc::new(rug::Integer::from(
-            ((hi as u64 as u128) << 64) | (lo as u64 as u128),
-        ))),
         Ty::Boxed | Ty::Agg(_) | Ty::Simd(_) => Value::Int(0),
     }
 }
@@ -413,12 +389,6 @@ enum ExtraOp {
     StoreAgg { v: u16, addr: u16, items: Box<[(u32, Mem)]>, extent: usize },
     BSelect { d: u16, c: u16, a: u16, b: u16 },
     Slow { site: u32 },
-    WConst { d: (u16, u16), v: u128 },
-    WBin { op: Bin, d: (u16, u16), a: (u16, u16), b: (u16, u16), bits: u32 },
-    WCmp { pred: Pred, d: u16, a: (u16, u16), b: (u16, u16), bits: u32 },
-    WCast { signed: bool, d: (u16, u16), s: (u16, u16), from: u32, to: u32 },
-    WShift { op: Sh, d: (u16, u16), a: (u16, u16), by: u32, bits: u32 },
-    WDiv { op: Dv, d: (u16, u16), a: (u16, u16), y: u128, bits: u32 },
     FloatK { op: FBin, d: u16, a: u16, b: u16, kind: FloatKind },
     FRound { d: u16, s: u16, kind: FloatKind },
     IToF { signed: bool, d: u16, s: u16, bits: u32, kind: FloatKind },

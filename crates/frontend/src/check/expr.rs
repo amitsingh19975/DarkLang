@@ -758,7 +758,11 @@ impl<'a> Checker<'a> {
                 Ok(())
             }
             Val::Typed(t) if self.keypath_coerces_to_field_path(t, expected) => Ok(()),
-            Val::Typed(t) if self.some_fn_coerces_to_fn(t, expected) || self.fn_coerces_to_once(t, expected) => Ok(()),
+            Val::Typed(t) if self.some_fn_coerces_to_fn(t, expected) => Ok(()),
+            Val::Typed(t) if self.fn_coerces_to_once(t, expected) => {
+                self.walk.once_fits.insert(n);
+                Ok(())
+            }
             Val::Typed(t)
                 if self.closure_fits_some_fn(n, t, expected) || self.fn_or_closure_fits_thin_fn(n, t, expected) || self.contextless_fn_fits(n, t, expected) || self.closure_fits_contextless(n, t, expected) =>
             {
@@ -1118,8 +1122,8 @@ impl<'a> Checker<'a> {
     pub(super) fn fn_coerces_to_once(&self, found: TypeId, expected: TypeId) -> bool {
         match (self.s.types.get(found), self.s.types.get(expected)) {
             (
-                Type::Fn { params: fp, result: fr, moves: fm, contextless: fc, once: false, .. },
-                Type::Fn { params: ep, result: er, moves: em, thin: false, contextless: ec, once: true },
+                Type::Fn { params: fp, result: fr, modes: fm, contextless: fc, once: false, .. },
+                Type::Fn { params: ep, result: er, modes: em, thin: false, contextless: ec, once: true },
             ) => fp == ep && fr == er && fm == em && fc == ec,
             _ => false,
         }
@@ -1139,8 +1143,8 @@ impl<'a> Checker<'a> {
         }
         match (self.s.types.get(found), self.s.types.get(expected)) {
             (
-                Type::Fn { params: fp, result: fr, moves: fm, thin: false, contextless: a, once: false },
-                Type::Fn { params: ep, result: er, moves: em, thin: true, contextless: b, once: false },
+                Type::Fn { params: fp, result: fr, modes: fm, thin: false, contextless: a, once: false },
+                Type::Fn { params: ep, result: er, modes: em, thin: true, contextless: b, once: false },
             ) => fp == ep && fr == er && fm == em && a == b,
             _ => false,
         }
@@ -1153,8 +1157,8 @@ impl<'a> Checker<'a> {
         matches!(self.tree.kind(n), K::Closure | K::MoveClosure | K::Fn | K::Block)
             && match (self.s.types.get(found), self.s.types.get(expected)) {
                 (
-                    Type::Fn { params: fp, result: fr, moves: fm, thin: false, contextless: false, once: fo },
-                    Type::Fn { params: ep, result: er, moves: em, contextless: true, once: eo, .. },
+                    Type::Fn { params: fp, result: fr, modes: fm, thin: false, contextless: false, once: fo },
+                    Type::Fn { params: ep, result: er, modes: em, contextless: true, once: eo, .. },
                 ) => fp == ep && fr == er && fm == em && (*eo || !*fo),
                 _ => false,
             }
@@ -1171,8 +1175,8 @@ impl<'a> Checker<'a> {
         is_named
             && match (self.s.types.get(found), self.s.types.get(expected)) {
                 (
-                    Type::Fn { params: fp, result: fr, moves: fm, thin: false, contextless: true, once: false },
-                    Type::Fn { params: ep, result: er, moves: em, thin: false, contextless: false, .. },
+                    Type::Fn { params: fp, result: fr, modes: fm, thin: false, contextless: true, once: false },
+                    Type::Fn { params: ep, result: er, modes: em, thin: false, contextless: false, .. },
                 ) => fp == ep && fr == er && fm == em,
                 _ => false,
             }
@@ -1186,8 +1190,8 @@ impl<'a> Checker<'a> {
         }
         match (self.s.types.get(found), self.s.types.get(expected)) {
             (
-                Type::Fn { params: fp, result: fr, moves: fm, thin: false, contextless: false, .. },
-                Type::SomeFn { owner, params: ep, result: er, moves: em, .. },
+                Type::Fn { params: fp, result: fr, modes: fm, thin: false, contextless: false, .. },
+                Type::SomeFn { owner, params: ep, result: er, modes: em, .. },
             ) => *owner == self.me && fp == ep && fr == er && fm == em,
             _ => false,
         }
@@ -1551,15 +1555,15 @@ impl<'a> Checker<'a> {
                     || matches!(
                         (self.s.types.get(t), self.s.types.get(ty)),
                         (
-                            Type::Fn { params: fp, result: fr, moves: fm, thin: false, contextless: false, .. },
-                            Type::SomeFn { owner, params: ep, result: er, moves: em, .. },
+                            Type::Fn { params: fp, result: fr, modes: fm, thin: false, contextless: false, .. },
+                            Type::SomeFn { owner, params: ep, result: er, modes: em, .. },
                         ) if *owner == self.me && fp == ep && fr == er && fm == em
                     )
                     || matches!(
                         (self.s.types.get(t), self.s.types.get(ty)),
                         (
-                            Type::Fn { params: fp, result: fr, moves: fm, thin: false, contextless: a, once: false },
-                            Type::Fn { params: ep, result: er, moves: em, thin: true, contextless: b, once: false },
+                            Type::Fn { params: fp, result: fr, modes: fm, thin: false, contextless: a, once: false },
+                            Type::Fn { params: ep, result: er, modes: em, thin: true, contextless: b, once: false },
                         ) if fp == ep && fr == er && a == b
                     )
                     || matches!(
@@ -2891,6 +2895,16 @@ impl<'a> Checker<'a> {
                     Err(Stop::Generic) if resolved == self.s.types.type_type() => {
                         let deferred = self.s.types.intern(Type::Deferred);
                         self.walk.local_consts.push((name_id, CtValue::Type(deferred), resolved));
+                    }
+                    // a value made from a type parameter (`K :: limbsForBits(T.Info.bits, W)`) is also each
+                    // instance's to compute: bind it as a generic comptime placeholder so dependent types
+                    // like `[2 * K]W` defer cleanly instead of reporting E259.
+                    Err(Stop::Generic) => {
+                        self.walk.local_consts.push((
+                            name_id,
+                            CtValue::Param { owner: EntityId::INVALID, index: u16::MAX },
+                            resolved,
+                        ));
                     }
                     Err(_) if resolved == self.s.types.type_type() => {
                         if let Some(ty) = self.checked_type_field(value) {

@@ -1420,6 +1420,7 @@ impl<'a> Checker<'a> {
             }
         }
         // `$U: type`: the argument is the type itself (`x.wrapTo(u8)`)
+        // `$K: usize` / `$$len: usize`: non-type comptime value parameter (e.g. `fn(v: $T, $W: type, $K: usize) -> [K]W`)
         let type_ty = self.s.types.type_type();
         for (i, (p, &(node, _))) in h.params.iter().zip(args).enumerate() {
             if p.kind != ParamKind::Run && p.ty == type_ty {
@@ -1429,6 +1430,20 @@ impl<'a> Checker<'a> {
                 match self.fold_type_quiet(node)? {
                     Some(t) => binders[i] = Some(t),
                     None => return Ok(None),
+                }
+            } else if p.kind != ParamKind::Run
+                && node != call
+                && self.tree.kind(node) != K::Hole
+                && !const_binders.iter().any(|&(ci, _)| ci == i as u16)
+            {
+                let caller_env = self.env();
+                let expected = (!self.is_open(p.ty)).then_some(p.ty);
+                let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                folder.generic = true;
+                match folder.fold_expected(&caller_env, node, expected) {
+                    Ok(v) => const_binders.push((i as u16, v)),
+                    Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                    Err(_) => {}
                 }
             }
         }
@@ -1440,11 +1455,11 @@ impl<'a> Checker<'a> {
                 if let Val::Typed(t) = v {
                     // Match `t` against `p.some_fn` (`fn(...) -> $R`) to bind nested binders like `$R`.
                     let fn_view = match self.s.types.get(t).clone() {
-                        Type::Fn { params, result, moves, .. } => {
-                            Some((params, result, moves, true))
+                        Type::Fn { params, result, modes, .. } => {
+                            Some((params, result, modes, true))
                         }
-                        Type::SomeFn { params, result, moves, .. } => {
-                            Some((params, result, moves, false))
+                        Type::SomeFn { params, result, modes, .. } => {
+                            Some((params, result, modes, false))
                         }
                         _ => None,
                     };
@@ -1454,7 +1469,7 @@ impl<'a> Checker<'a> {
                     let match_ty = self.s.types.intern(Type::Fn {
                         params: arg_params.clone(),
                         result: arg_result,
-                        moves: arg_moves,
+                        modes: arg_moves,
                         thin: false,
                         contextless: false,
                         once: false,
@@ -1478,7 +1493,7 @@ impl<'a> Checker<'a> {
                             quote_id: self.quote_id,
                             params: arg_params,
                             result: arg_result,
-                            moves: arg_moves,
+                            modes: arg_moves,
                         })
                     } else {
                         t
@@ -2454,6 +2469,15 @@ impl<'a> Checker<'a> {
                 // `$U: type`: the type the call gives (`x.wrapTo(u8)`), for the rest of the signature
                 let given = binders.get(index).copied().flatten().unwrap_or(self.s.types.deferred());
                 env.bind(p.name, CtValue::Type(given));
+            } else if p.kind != ParamKind::Run {
+                // `$K: usize` / `$$len: usize`: bind to the call's comptime value (or a generic Param placeholder)
+                // so dependent parameter/return types like `[K]W` fold cleanly.
+                let val = const_binders
+                    .iter()
+                    .find(|&&(ci, _)| ci == index as u16)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or(CtValue::Param { owner: f, index: index as u16 });
+                env.bind_typed(p.name, val, ty);
             } else {
                 // For a fat `fn(...)` parameter checked by `where Send(f.Type)` / `Sync(f.Type)`:
                 // an inline closure literal defers capture verification to `modes.rs::check_send_sync_call`,
@@ -2462,7 +2486,7 @@ impl<'a> Checker<'a> {
                 let mut env_ty = ty;
                 if let Some(cargs) = call_args
                     && let Some(&(an, _)) = cargs.get(index)
-                    && let Type::Fn { params: fp, result: fr, moves, thin: false, contextless, .. } =
+                    && let Type::Fn { params: fp, result: fr, modes, thin: false, contextless, .. } =
                         self.s.types.get(ty).clone()
                 {
                     let inner = self.unwrap_arg_for_some_fn(an);
@@ -2474,7 +2498,7 @@ impl<'a> Checker<'a> {
                             quote_id: self.quote_id,
                             params: fp,
                             result: fr,
-                            moves,
+                            modes,
                         });
                     } else if matches!(
                         self.side.res(inner),
@@ -2484,7 +2508,7 @@ impl<'a> Checker<'a> {
                         env_ty = self.s.types.intern(Type::Fn {
                             params: fp,
                             result: fr,
-                            moves,
+                            modes,
                             thin: true,
                             contextless,
                             once: false,
@@ -3737,7 +3761,7 @@ impl<'a> Checker<'a> {
         vals: &[(NodeId, Val)],
         has_named: bool,
     ) -> Result<bool, Visit> {
-        type SeedList = SmallVec<[(NodeId, SmallVec<[TypeId; 4]>); 2]>;
+        type SeedList = SmallVec<[(NodeId, SmallVec<[TypeId; 4]>, crate::types::ty::FnModes, bool); 2]>;
         let mut agreed: Option<SeedList> = None;
         let type_ty = self.s.types.type_type();
         for &f in candidates {
@@ -3832,11 +3856,11 @@ impl<'a> Checker<'a> {
                 }
                 let p_ty = self.resolve_dep_param_ty(f, h, inst_idx, p.some_fn.unwrap_or(p.ty), &binders)?;
                 let sub = self.subst(p_ty, f, &ct_args);
-                let (Type::Fn { params: fn_params, .. } | Type::SomeFn { params: fn_params, .. }) =
-                    self.s.types.get(sub)
-                else {
-                    continue;
+                let (fn_params, modes) = match self.s.types.get(sub) {
+                    Type::Fn { params, modes, .. } | Type::SomeFn { params, modes, .. } => (params, *modes),
+                    _ => continue,
                 };
+                let once = matches!(self.s.types.get(sub), Type::Fn { once: true, .. });
                 let arity_ok = if is_block {
                     fn_params.is_empty()
                 } else {
@@ -3846,20 +3870,31 @@ impl<'a> Checker<'a> {
                     continue;
                 }
                 if fn_params.iter().all(|&pt| !self.holds_param_of(pt, f) && !self.is_open(pt)) {
-                    seeds.push((c, fn_params.iter().copied().collect()));
+                    seeds.push((c, fn_params.iter().copied().collect(), modes, once));
                 }
             }
             if seeds.is_empty() {
                 continue;
             }
-            match &agreed {
+            match &mut agreed {
                 None => agreed = Some(seeds),
-                Some(prev) if *prev == seeds => {}
+                // (a closure that need not be called once fits where one that need be is wanted)
+                Some(prev) if prev.len() == seeds.len() && prev.iter().zip(&seeds).all(|(a, b)| (a.0, &a.1, a.2) == (b.0, &b.1, b.2)) => {
+                    prev.iter_mut().zip(&seeds).for_each(|(a, b)| a.3 &= b.3);
+                }
                 Some(_) => return Ok(false),
             }
         }
         let Some(seeds) = agreed else { return Ok(false) };
-        for (c, params) in seeds {
+        for (c, params, modes, once) in seeds {
+            // (how it takes them, and whether it is called once, come with the types)
+            let inner = self.unwrap_closure(c);
+            if !modes.is_plain() {
+                self.walk.closure_modes.insert(inner, modes);
+            }
+            if once {
+                self.walk.closure_once.insert(inner);
+            }
             self.seed_closure_params(c, &params)?;
         }
         Ok(true)
