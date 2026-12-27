@@ -186,13 +186,13 @@ impl<'a> Checker<'a> {
                         if let Some(index) = self.param_nodes.iter().position(|&p| p == decl)
                             && let Some(p) = self.header.params.get(index)
                         {
+                            self.side.resolve(arg, super::side::Resolution::Param(index as u16));
                             match p.kind {
                                 ParamKind::Const => Some(true),
-                                ParamKind::Bake => Some(
-                                    self.instance
-                                        .as_ref()
-                                        .is_some_and(|inst| inst.const_binders.iter().any(|&(k, _)| k as usize == index)),
-                                ),
+                                ParamKind::Bake => self
+                                    .instance
+                                    .as_ref()
+                                    .map(|inst| inst.const_binders.iter().any(|&(k, _)| k as usize == index)),
                                 ParamKind::Run | ParamKind::Pack => Some(false),
                             }
                         } else {

@@ -226,53 +226,20 @@ impl<'a> Checker<'a> {
         ty: crate::ids::TypeId,
         depth: u8,
     ) -> Option<(String, &'static str, &'static str)> {
-        use crate::types::ty::{FloatFormat, Type};
+        use crate::types::ty::Type;
         if depth > 8 {
             return None;
         }
-        let triple = self.s.build.target.triple.to_string();
-        let is_metal = triple.contains("apple") || triple.contains("darwin") || triple.contains("macos");
-        let is_webgpu = triple.contains("wasm") || triple.contains("wasi");
         match self.s.types.get(ty) {
             Type::Int { scalable: true, .. } => Some((
                 crate::types::display::name(self.s, ty),
                 "scalable SIMD integer vectors are not supported on GPU",
                 "use a fixed-lane vector (2 to 4 lanes) or scalar integer type inside `fn.gpu` / `gpu.launch` kernels",
             )),
-            Type::Int { bits, .. } if *bits > 64 => Some((
-                crate::types::display::name(self.s, ty),
-                "integers wider than 64 bits are not supported on GPU",
-                "use a standard integer width up to 64 bits (`i8`, `i16`, `i32`, `i64` / `u8`..`u64`) inside `fn.gpu` / `gpu.launch` kernels",
-            )),
-            Type::Int { bits: 64, .. } if is_webgpu => Some((
-                crate::types::display::name(self.s, ty),
-                "64-bit integers are not supported on WebGPU",
-                "use `i32`/`u32` or guard with `#if gpu.supports(i64) { ... } else { ... }`",
-            )),
-            Type::Int { bits, .. } if !matches!(*bits, 1 | 8 | 16 | 32 | 64) => Some((
-                crate::types::display::name(self.s, ty),
-                "non-power-of-two integer widths are not natively supported on GPU",
-                "widen to a standard GPU integer width (`i8`, `i16`, `i32`, or `i64` / `u8`..`u64`) inside `fn.gpu` / `gpu.launch` kernels",
-            )),
             Type::Float { scalable: true, .. } => Some((
                 crate::types::display::name(self.s, ty),
                 "scalable SIMD float vectors are not supported on GPU",
-                "use a fixed-lane float vector (2 to 4 lanes) or scalar `f32`/`f16`/`bf16` inside `fn.gpu` / `gpu.launch` kernels",
-            )),
-            Type::Float { format: FloatFormat::F128, .. } => Some((
-                crate::types::display::name(self.s, ty),
-                "128-bit floats (`f128`) are not supported on GPU",
-                "use `f32`, `f16`, or `bf16` inside `fn.gpu` / `gpu.launch` kernels",
-            )),
-            Type::Float { format: FloatFormat::F64, .. } if is_metal || is_webgpu => Some((
-                crate::types::display::name(self.s, ty),
-                "64-bit floats (`f64`) are not supported on Apple Metal or WebGPU",
-                "use `f32`/`f16`, or guard with `#if gpu.supports(f64) { ... } else { ... }`",
-            )),
-            Type::Float { format: FloatFormat::BF16, .. } if is_webgpu => Some((
-                crate::types::display::name(self.s, ty),
-                "bfloat16 (`bf16`) is not supported on WebGPU",
-                "use `f32`/`f16`, or guard with `#if gpu.supports(bf16) { ... } else { ... }`",
+                "use a fixed-lane float vector (2 to 4 lanes) or scalar float type inside `fn.gpu` / `gpu.launch` kernels",
             )),
             Type::Mask { scalable: true, .. } => Some((
                 crate::types::display::name(self.s, ty),

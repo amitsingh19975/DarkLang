@@ -85,8 +85,23 @@ Backend :: enum {
     webgpu,
 }
 
+/// Whether a [`Backend.supports`] query checks any support (including software emulation),
+/// native hardware support only, or emulated-only support.
+SupportMode :: enum {
+    /// Supported either natively by the GPU hardware or via `std.core.bigint` / `std.core.softfloat`.
+    any,
+    /// Supported natively by the GPU hardware without software emulation.
+    native,
+    /// Supported via software emulation (`std.core.bigint` / `std.core.softfloat`), not natively.
+    emulated,
+}
+
 extend Backend {
-    /// Returns `true` when scalar/vector type `T` is supported by this GPU backend.
+    /// Returns whether this GPU backend supports scalar or vector type `T`.
+    ///
+    /// - `mode = .any` (default): `true` for all non-scalable types (native or emulated).
+    /// - `mode = .native`: `true` only when the backend has native hardware support for `T`.
+    /// - `mode = .emulated`: `true` when `T` is supported via software emulation (`std.core.bigint` / `std.core.softfloat`).
     ///
     /// Evaluates at compile time inside `#if` and at runtime on dynamic [`Backend`] values.
     ///
@@ -99,16 +114,20 @@ extend Backend {
     /// c: gpu.Backend = .cuda
     /// w: gpu.Backend = .webgpu
     /// assert(m.supports(i64))
-    /// assert(!m.supports(f64))
-    /// assert(c.supports(f64))
-    /// assert(!w.supports(i64))
-    /// assert(!c.supports(i128))
+    /// assert(m.supports(i64, .native))
+    /// assert(m.supports(f64))
+    /// assert(!m.supports(f64, .native))
+    /// assert(m.supports(f64, .emulated))
+    /// assert(c.supports(f64, .native))
+    /// assert(!w.supports(i64, .native))
+    /// assert(!c.supports(i128, .native))
+    /// assert(!m.supports(f128, .native))
     /// ```
     @inline
-    supports :: fn(in self, $T: type) -> bool {
+    supports :: fn(in self, $T: type, mode: SupportMode = .any) -> bool {
         info := T.Info
         if info.flags.scalable { return false }
-        return match info.kind {
+        isNative := match info.kind {
             .int => {
                 bits := info.bits
                 if bits == 1 || bits == 8 || bits == 16 || bits == 32 {
@@ -123,8 +142,7 @@ extend Backend {
                 }
             }
             .float => match info.format {
-                .f32 => true,
-                .f16 => true,
+                .f32 | .f16 => true,
                 .bf16 => match self {
                     .webgpu => false,
                     _ => true,
@@ -135,8 +153,12 @@ extend Backend {
                 },
                 .f128 => false,
             },
-            .mask | .unit => true,
             _ => true,
+        }
+        return match mode {
+            .any => true,
+            .native => isNative,
+            .emulated => !isNative,
         }
     }
 }
@@ -166,10 +188,9 @@ target :: fn() -> Backend {
     }
 }
 
-/// Compile-time shorthand for [`target().supports(T)`](Backend.supports).
+/// Compile-time shorthand for [`target().supports(T, mode)`](Backend.supports).
 ///
-/// Use inside `#if` to branch on GPU scalar/vector support without triggering `E363`
-/// in inactive branches.
+/// Use inside `#if` to branch on GPU scalar/vector support (pass `.native` to query hardware-only support).
 ///
 /// # Examples
 ///
@@ -177,7 +198,7 @@ target :: fn() -> Backend {
 /// gpu :: use std.gpu
 ///
 /// pickFloat :: fn.gpu(x: f32) -> f32 {
-///     #if gpu.supports(f64) {
+///     #if gpu.supports(f64, .native) {
 ///         return (x.to(f64) * 2.0).to(f32)
 ///     } else {
 ///         return x * 2.0
@@ -185,7 +206,7 @@ target :: fn() -> Backend {
 /// }
 /// ```
 @inline
-supports :: fn($T: type) -> bool = target().supports(T)
+supports :: fn($T: type, mode: SupportMode = .any) -> bool = target().supports(T, mode)
 
 /// Hardware category of a GPU [`Device`].
 ///

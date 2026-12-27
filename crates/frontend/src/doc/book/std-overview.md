@@ -82,6 +82,7 @@ main :: fn() {
 
 ## Everything else
 
+- `std.core.bigint`: freestanding, comptime-capable multi-limb integer kernels (Karatsuba, Toom-3, Schönhage–Strassen FFT/NTT, Möller–Granlund & Burnikel–Ziegler division).
 - `std.io`: printing, readers and writers.
 - `std.collections`: `Vec`, `Dict`, `Set`, `Deque`, `BinaryHeap`.
 - `std.thread`, `std.sync`, `std.async`: concurrency.
@@ -103,6 +104,7 @@ main :: fn() {
 | `std.json`, `std.semver`, `std.uuid` | data formats |
 | `std.net`, `std.http` | TCP, UDP and HTTP |
 | `std.db` | SQLite and stored preferences |
+| `std.core.bigint` | freestanding multi-limb integer arithmetic, see [Numbers](book-integers.html) |
 | `std.crypto`, `std.hash`, `std.rand` | cryptography, hashing, random numbers |
 | `std.time`, `std.logger` | clocks and logging |
 | `std.thread`, `std.sync`, `std.async`, `std.coro` | see [Threads](book-concurrency.html) and [Async](book-async.html) |

@@ -1,0 +1,240 @@
+//! Burnikel–Ziegler recursive divide-and-conquer division ($O(M(n) \log n)$).
+//!
+//! Reduces large multi-limb division to Karatsuba multiplication (`mulKaratsuba`), with
+//! Möller–Granlund-accelerated Knuth Algorithm D as the base case.
+//! 100% freestanding: uses a caller-provided scratch buffer with zero heap allocation.
+
+use std.core.assert.{ assert }
+use std.core.base
+use std.core.bigint.div.{ udivRemBy1, udivRemLimbs }
+use std.core.bigint.limbs.{
+    addLimbs,
+    burnikelZieglerCutoff,
+    cmpLimbs,
+    copyLimbs,
+    karatsubaCutoff,
+    lshrLimbs,
+    shlLimbs,
+    significantLimbs,
+    subLimbs,
+    zeroLimbs,
+}
+use std.core.bigint.mul.{ karatsubaScratchLen, mulKaratsuba }
+use std.core.mem.{ sizeOf }
+use std.core.ptr.{ Ptr }
+use std.core.range
+use.syntax std.core.syntax
+
+/// Scratch words required by [`div2n1n`] for normalized `n`-limb divisor.
+@inline(.always)
+div2n1nScratchLen :: fn(n: usize) -> usize = 8usize * n + karatsubaScratchLen(n) + 32usize
+
+/// Burnikel–Ziegler `Div2n1n`: divides `a[0..2n]` by normalized `b[0..n]` (`MSB(b[n-1]) == 1`, `a[n..2n] < b`).
+/// Writes `q[0..n]` and `r[0..n]`. `scratch` must have at least [`div2n1nScratchLen`]`(n)` words.
+@unsafe
+div2n1n :: fn(
+    q: Ptr($Word),
+    r: Ptr(Word),
+    a: Ptr(Word),
+    b: Ptr(Word),
+    n: usize,
+    scratch: Ptr(Word),
+    cutoff: usize,
+) {
+    if n < cutoff || (n & 1usize) != 0usize {
+        // Base case: call Knuth D on `2n`-limb dividend and `n`-limb divisor (padded to `2n`)
+        bPad := scratch
+        qFull := bPad.add(2usize * n)
+        rFull := qFull.add(2usize * n)
+        kScratch := rFull.add(2usize * n)
+        zeroLimbs(bPad, 2usize * n)
+        copyLimbs(bPad, b, n)
+        udivRemLimbs(qFull, rFull, a, bPad, kScratch, 2usize * n)
+        copyLimbs(q, qFull, n)
+        copyLimbs(r, rFull, n)
+        return
+    }
+
+    m := n >> 1usize
+    // Split `a` into 4 blocks of `m` limbs: `[A4, A3, A2, A1]` (A1 = highest, A4 = lowest)
+    // Step 1: `[Q1, R1] = div3n2n([A3, A2, A1], b)` -> Q1 in `q[m..n]`, R1 in `r1[0..n]`
+    r1 := scratch
+    aLow := r1.add(n)
+    nextScratch := aLow.add(3usize * m)
+
+    div3n2n(q.add(m), r1, a.add(m), b, m, nextScratch, cutoff)
+
+    // Step 2: form `[A4, R1_lo, R1_hi]` (3m limbs) and compute `[Q2, R] = div3n2n([A4, R1], b)`
+    copyLimbs(aLow, a, m)
+    copyLimbs(aLow.add(m), r1, n)
+    div3n2n(q, r, aLow, b, m, nextScratch, cutoff)
+}
+
+/// Burnikel–Ziegler `Div3n2n`: divides `a[0..3m]` by normalized `b[0..2m]` (`[A2, A1] < [B2, B1]`).
+/// Writes `q[0..m]` and `r[0..2m]`.
+@unsafe
+div3n2n :: fn(
+    q: Ptr($Word),
+    r: Ptr(Word),
+    a: Ptr(Word),
+    b: Ptr(Word),
+    m: usize,
+    scratch: Ptr(Word),
+    cutoff: usize,
+) {
+    a3 := a
+    a2 := a.add(m)
+    a1 := a.add(2usize * m)
+    b2 := b
+    b1 := b.add(m)
+
+    r1 := scratch
+    dBuf := r1.add(m)
+    nextScratch := dBuf.add(2usize * m)
+
+    // Estimate quotient `q[0..m]` and partial remainder `r1[0..m]` (plus carry `r1Carry`)
+    r1Carry := false
+    if cmpLimbs(a1, b1, m) < 0i8 {
+        div2n1n(q, r1, a2, b1, m, nextScratch, cutoff)
+    } else {
+        // `A1 == B1` -> set `q = B^m - 1`, `r1 = A2 + B1`
+        for i in 0usize..m {
+            q.add(i).write(Word.MAX)
+        }
+        r1Carry = addLimbs(r1, a2, b1, m)
+    }
+
+    // D = q * B2 (2m limbs) via Karatsuba
+    mulKaratsuba(dBuf, q, b2, m, nextScratch, karatsubaCutoff())
+
+    // R_hat = [A3, R1] - D (2m limbs, top sign tracked by `rTop` in {-1, 0, 1})
+    copyLimbs(r, a3, m)
+    copyLimbs(r.add(m), r1, m)
+    subBw := subLimbs(r, r, dBuf, 2usize * m)
+    rTop: i8 = (if r1Carry { 1i8 } else { 0i8 }) - (if subBw { 1i8 } else { 0i8 })
+
+    // Burnikel–Ziegler Theorem 2: at most 2 correction steps while R_hat < 0
+    while rTop < 0i8 {
+        // q -= 1
+        bw := true
+        idx := 0usize
+        while bw && idx < m {
+            p := q.add(idx).read().borrowingSub(0, true)
+            q.add(idx).write(p.0)
+            bw = p.1
+            idx += 1usize
+        }
+        // R_hat += b (2m limbs)
+        c := addLimbs(r, r, b, 2usize * m)
+        if c {
+            rTop += 1i8
+        }
+    }
+}
+
+/// Computes the padded even block size `n >= bLen` for [`udivRemBurnikelZiegler`]
+/// (smallest multiple of `2^t` `>= bLen` where `n / 2^t < cutoff`).
+@inline
+bzBlockSize :: fn(bLen: usize, cutoff: usize) -> usize {
+    // Find power-of-two factor `p` such that `bLen / p < cutoff`
+    p := 1usize
+    while (bLen / p) >= cutoff {
+        p = p << 1usize
+    }
+    return ((bLen + p - 1usize) / p) * p
+}
+
+/// Scratch words required by [`udivRemBurnikelZiegler`] for `aLen` × `bLen` limbs.
+@inline
+burnikelZieglerScratchLen :: fn(aLen: usize, bLen: usize, cutoff: usize) -> usize {
+    n := bzBlockSize(bLen, cutoff)
+    numBlocks := (aLen + n) / n + 1usize
+    return (numBlocks + 3usize) * n + div2n1nScratchLen(n)
+}
+
+/// General Burnikel–Ziegler unsigned division: `q[0..len] = a[0..len] / b[0..len]`, `r[0..len] = a[0..len] % b[0..len]`.
+///
+/// Automatically falls back to [`udivRemLimbs`] (Knuth Algorithm D) when `bLen < cutoff`.
+/// `scratch` must have capacity at least [`burnikelZieglerScratchLen`]`(len, len, cutoff)` words.
+@unsafe
+udivRemBurnikelZiegler :: fn(
+    q: Ptr($Word),
+    r: Ptr(Word),
+    a: Ptr(Word),
+    b: Ptr(Word),
+    scratch: Ptr(Word),
+    len: usize,
+    cutoff: usize,
+) {
+    zeroLimbs(q, len)
+    zeroLimbs(r, len)
+
+    bLen := significantLimbs(b, len)
+    assert(bLen > 0usize)
+    aLen := significantLimbs(a, len)
+    if aLen < bLen {
+        copyLimbs(r, a, len)
+        return
+    }
+    if bLen == 1usize {
+        rem := udivRemBy1(q, a, b.read(), aLen)
+        r.write(rem)
+        return
+    }
+    if bLen < cutoff {
+        udivRemLimbs(q, r, a, b, scratch, len)
+        return
+    }
+    if aLen == bLen && cmpLimbs(a, b, aLen) < 0i8 {
+        copyLimbs(r, a, len)
+        return
+    }
+
+    wBits :: sizeOf(Word) * 8usize
+    n := bzBlockSize(bLen, cutoff)
+    padWords := n - bLen
+    bitShift := b.add(bLen - 1usize).read().leadingZeros()
+    totalShift := padWords * wBits + bitShift
+
+    // Partition scratch:
+    //   bNorm[0..n], aNorm[0..aNormLen], zBuf[0..2n], qBlk[0..n], bzScratch[...]
+    aShiftLen := aLen + padWords + (if bitShift > 0usize { 1usize } else { 0usize })
+    t := (aShiftLen + n - 1usize) / n
+    // Ensure top block of `aNorm` is `< bNorm` (add an extra zero block if MSB of top block >= bNorm)
+    aBlocks := t + 1usize
+    aNormLen := aBlocks * n
+
+    bNorm := scratch
+    aNorm := bNorm.add(n)
+    zBuf := aNorm.add(aNormLen)
+    qBlk := zBuf.add(2usize * n)
+    bzScratch := qBlk.add(n)
+
+    // Normalize `b` into `bNorm[0..n]`
+    zeroLimbs(bNorm, n)
+    copyLimbs(bNorm, b, bLen)
+    shlLimbs(bNorm, bNorm, totalShift, n)
+
+    // Shift `a` into `aNorm[0..aNormLen]`
+    zeroLimbs(aNorm, aNormLen)
+    copyLimbs(aNorm, a, aLen)
+    shlLimbs(aNorm, aNorm, totalShift, aNormLen)
+
+    // Slide `div2n1n` from block `t - 1` down to `0`
+    // Invariant: `zBuf[n..2n]` holds the previous block's remainder `< bNorm`
+    zeroLimbs(zBuf.add(n), n)
+    for blk in 0usize..t:-1 {
+        copyLimbs(zBuf, aNorm.add(blk * n), n)
+        div2n1n(qBlk, zBuf.add(n), zBuf, bNorm, n, bzScratch, cutoff)
+        // Store `qBlk` into `q[blk * n .. min((blk + 1) * n, len)]`
+        off := blk * n
+        if off < len {
+            take := if len - off < n { len - off } else { n }
+            copyLimbs(q.add(off), qBlk, take)
+        }
+    }
+
+    // Unnormalize remainder `zBuf[n..2n] >> totalShift` into `r[0..bLen]`
+    lshrLimbs(zBuf.add(n), zBuf.add(n), totalShift, n)
+    copyLimbs(r, zBuf.add(n), bLen)
+}

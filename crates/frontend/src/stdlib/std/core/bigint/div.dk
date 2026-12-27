@@ -13,8 +13,35 @@ use std.core.ptr.{ Ptr }
 use std.core.range
 use.syntax std.core.syntax
 
+/// Möller–Granlund single-limb reciprocal: `v = floor((2^(2W) - 1) / d) - 2^W` for normalized `d` (`MSB == 1`).
+/// Computed once before a division loop so every per-limb quotient step uses 2 multiplies and zero divisions.
+@inline(.always)
+invertLimb :: fn(d: $Word) -> Word = Word.wideningDiv(Word.MAX - d, Word.MAX, d).0
+
+/// Möller–Granlund preinverted 2-by-1 division (Algorithm 4): divides `(u1 * 2^W + u0)` by normalized `d`
+/// using precomputed `v = invertLimb(d)`. Preconditions: `u1 < d` and `MSB(d) == 1`. Zero `div` instructions!
+@inline(.always)
+udivQrnndPreinv :: fn(u1: $Word, u0: Word, d: Word, v: Word) -> (Word, Word) {
+    p := u1.wideningMul(v)
+    a0 := p.0.carryingAdd(u0, false)
+    q0 := a0.0
+    q1 := p.1 +% u1 +% (if a0.1 { 1 } else { 0 })
+    q1 = q1 +% 1
+    r := u0 -% (q1 *% d)
+    if r > q0 {
+        q1 = q1 -% 1
+        r = r +% d
+    }
+    if r >= d {
+        q1 = q1 +% 1
+        r = r - d
+    }
+    return (q1, r)
+}
+
 /// Fast single-limb unsigned division: `q[0..len] = a[0..len] / d`, returns remainder (`Word`).
-/// Uses a pure shift + mask fast path when `d` is a power of two. Safe when `q == a`.
+/// Uses a shift + mask fast path for powers of two, and Möller–Granlund preinverted reciprocal
+/// multiplication (zero `div` instructions per limb) otherwise. Safe when `q == a`.
 @inline
 @unsafe
 udivRemBy1 :: fn(
@@ -33,13 +60,36 @@ udivRemBy1 :: fn(
         }
         return rem
     }
-    rem: Word = 0
-    for i in 0usize..len:-1 {
-        p := Word.wideningDiv(rem, a.add(i).read(), d)
-        q.add(i).write(p.0)
-        rem = p.1
+    wBits :: sizeOf(Word) * 8usize
+    s := d.leadingZeros()
+    if s == 0usize {
+        inv := invertLimb(d)
+        rem: Word = 0
+        for i in 0usize..len:-1 {
+            p := udivQrnndPreinv(rem, a.add(i).read(), d, inv)
+            q.add(i).write(p.0)
+            rem = p.1
+        }
+        return rem
+    } else {
+        bs := s.to(Word)
+        rbs := (wBits - s).to(Word)
+        dn := d << bs
+        inv := invertLimb(dn)
+        top := a.add(len - 1usize).read()
+        rem := top >> rbs
+        for i in 1usize..len:-1 {
+            cur := a.add(i).read()
+            prev := a.add(i - 1usize).read()
+            lo := (cur << bs) | (prev >> rbs)
+            p := udivQrnndPreinv(rem, lo, dn, inv)
+            q.add(i).write(p.0)
+            rem = p.1
+        }
+        p0 := udivQrnndPreinv(rem, a.read() << bs, dn, inv)
+        q.write(p0.0)
+        return p0.1 >> bs
     }
-    return rem
 }
 
 /// General unsigned division with remainder: `q[0..len] = a[0..len] / b[0..len]`, `r[0..len] = a[0..len] % b[0..len]`.
@@ -131,6 +181,7 @@ udivRemLimbs :: fn(
 
     vn1 := v.add(bLen - 1usize).read()
     vn2 := v.add(bLen - 2usize).read()
+    vn1Inv := invertLimb(vn1)
     maxWord :: Word.MAX
 
     // D2..D7: Main quotient digit loop from j = aLen - bLen down to 0
@@ -139,7 +190,7 @@ udivRemLimbs :: fn(
         ujn1 := u.add(j + bLen - 1usize).read()
         ujn2 := u.add(j + bLen - 2usize).read()
 
-        // D3: Estimate qhat = floor((u[j+n]*B + u[j+n-1]) / v[n-1])
+        // D3: Estimate qhat = floor((u[j+n]*B + u[j+n-1]) / v[n-1]) using Möller–Granlund reciprocal
         qhat: Word = 0
         rhat: Word = 0
         if ujn >= vn1 {
@@ -159,7 +210,7 @@ udivRemLimbs :: fn(
                 }
             }
         } else {
-            qr := Word.wideningDiv(ujn, ujn1, vn1)
+            qr := udivQrnndPreinv(ujn, ujn1, vn1, vn1Inv)
             qhat = qr.0
             rhat = qr.1
             while true {

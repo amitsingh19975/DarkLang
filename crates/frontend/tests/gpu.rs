@@ -371,8 +371,7 @@ main :: fn() -> i64 {
 }
 "#,
     );
-    assert!(diag_i128.contains("E363"), "expected E363 for i128 in GPU code, got:\n{diag_i128}");
-    assert!(diag_i128.contains("i128"), "expected i128 in diagnostic, got:\n{diag_i128}");
+    assert!(!diag_i128.contains("E363"), "i128 should be allowed in GPU code (lowered via std.core.bigint), got:\n{diag_i128}");
 
     let diag_f64 = check_diagnostics(
         r#"
@@ -390,8 +389,7 @@ main :: fn() -> i64 {
 }
 "#,
     );
-    assert!(diag_f64.contains("E363"), "expected E363 for f64 in GPU code, got:\n{diag_f64}");
-    assert!(diag_f64.contains("f64"), "expected f64 in diagnostic, got:\n{diag_f64}");
+    assert!(!diag_f64.contains("E363"), "f64 should be allowed in GPU code (via softfloat), got:\n{diag_f64}");
 }
 
 #[test]
@@ -418,13 +416,21 @@ main :: fn() -> i64 {
         r: gpu.Backend = .rocm
         w: gpu.Backend = .webgpu
         assert(m.supports(i64))
-        assert(!m.supports(f64))
-        assert(c.supports(f64))
-        assert(r.supports(f64))
-        assert(!w.supports(i64))
-        assert(!c.supports(i128))
-        assert(!gpu.supports(i128))
-        assert(gpu.target().supports(f32))
+        assert(m.supports(i64, .native))
+        assert(m.supports(f64))
+        assert(!m.supports(f64, .native))
+        assert(m.supports(f64, .emulated))
+        assert(m.supports(f128))
+        assert(!m.supports(f128, .native))
+        assert(m.supports(f128, .emulated))
+        assert(c.supports(f64, .native))
+        assert(r.supports(f64, .native))
+        assert(w.supports(i64))
+        assert(!w.supports(i64, .native))
+        assert(c.supports(i128))
+        assert(!c.supports(i128, .native))
+        assert(!gpu.supports(i128, .native))
+        assert(gpu.target().supports(f32, .native))
     }
     a: [4]f32 = [1.0, 2.0, 3.0, 4.0]
     gpu.launch(blocks = 1, threads = 4) { scale(&a) }

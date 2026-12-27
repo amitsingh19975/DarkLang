@@ -149,6 +149,31 @@ main :: fn() {
 -4 124
 ```
 
+## Carrying, widening, and multi-limb arithmetic
+
+Unsigned integers provide hardware-backed carrying and widening primitives (`carryingAdd`, `borrowingSub`, `wideningMul`, `carryingMul`, `carryingMulAdd`, and `wideningDiv`) with portable GPU fallbacks:
+
+```dark
+use std.io.{ println }
+
+main :: fn() {
+    sum := u64.MAX.carryingAdd(1u64, false)
+    prod := u64.MAX.wideningMul(u64.MAX)
+    qr := u64.wideningDiv(1u64, 0u64, 3u64)
+    println(f"{sum.0} carry={sum.1}")
+    println(f"{prod.0} {prod.1}")
+    println(f"{qr.0} rem={qr.1}")
+}
+```
+
+```output
+0 carry=true
+1 18446744073709551614
+6148914691236517205 rem=1
+```
+
+For multi-limb and arbitrary-precision arithmetic, `std.core.bigint` builds freestanding, comptime-capable kernels directly on these primitives — parameterized by target limb word (`$Word`: `u64` on 64-bit CPUs, `u32` on GPUs and 32-bit targets) and baked-if-constant length (`$$len`), with `Simd(Word)` bitwise ops, Karatsuba, Toom-Cook 3-way, GMP-style Schönhage–Strassen FFT/NTT, Möller–Granlund reciprocal division, Burnikel–Ziegler division, and exact division by 3 (`divExactBy3Limbs`).
+
 ## Floating point
 
 `f32` and `f64` follow IEEE 754. A float is never mixed with an integer without a conversion. Comparisons with NaN are false, so a `match` on a float always needs `_`.

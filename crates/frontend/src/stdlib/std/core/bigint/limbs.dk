@@ -45,9 +45,9 @@ limbsForBits :: fn($Bits: usize, $Word: type = u64) -> usize =
 @inline(.always)
 karatsubaCutoff :: fn() -> usize {
     #if info().target.isGpu() {
-        return 16usize
+        return 24usize
     } else {
-        return 32usize
+        return 48usize
     }
 }
 
@@ -64,6 +64,16 @@ toom3Cutoff :: fn() -> usize {
 /// Limb-count threshold reserved for NTT / Schonhage-Strassen multiplication.
 @inline(.always)
 nttCutoff :: fn() -> usize = 1024usize
+
+/// Divisor limb-count threshold where division switches from Knuth Algorithm D to Burnikel–Ziegler.
+@inline(.always)
+burnikelZieglerCutoff :: fn() -> usize {
+    #if info().target.isGpu() {
+        return 16usize
+    } else {
+        return 32usize
+    }
+}
 
 // =====================================================================================================================
 // MARK: Low-level helpers (zero, copy, top-limb mask, comparison)
@@ -150,13 +160,13 @@ addLimbs :: fn(
     $$bits: usize = 0,
 ) -> bool {
     carry := false
-    #if #known(len) && len == 2 {
+    if len == 2usize {
         p0 := a.read().carryingAdd(b.read(), false)
         p1 := a.add(1usize).read().carryingAdd(b.add(1usize).read(), p0.1)
         dst.write(p0.0)
         dst.add(1usize).write(p1.0)
         carry = p1.1
-    } else #if #known(len) && len == 4 {
+    } else if len == 4usize {
         p0 := a.read().carryingAdd(b.read(), false)
         p1 := a.add(1usize).read().carryingAdd(b.add(1usize).read(), p0.1)
         p2 := a.add(2usize).read().carryingAdd(b.add(2usize).read(), p1.1)
@@ -188,13 +198,13 @@ subLimbs :: fn(
     $$bits: usize = 0,
 ) -> bool {
     borrow := false
-    #if #known(len) && len == 2 {
+    if len == 2usize {
         p0 := a.read().borrowingSub(b.read(), false)
         p1 := a.add(1usize).read().borrowingSub(b.add(1usize).read(), p0.1)
         dst.write(p0.0)
         dst.add(1usize).write(p1.0)
         borrow = p1.1
-    } else #if #known(len) && len == 4 {
+    } else if len == 4usize {
         p0 := a.read().borrowingSub(b.read(), false)
         p1 := a.add(1usize).read().borrowingSub(b.add(1usize).read(), p0.1)
         p2 := a.add(2usize).read().borrowingSub(b.add(2usize).read(), p1.1)

@@ -24,6 +24,120 @@ use std.core.mem.{ sizeOf }
 use std.core.ptr.{ Ptr }
 use.syntax std.core.syntax
 
+// =====================================================================================================================
+// MARK: Register-ABI by-value 128-bit and 256-bit fast paths (zero stack traffic under fastcc)
+// =====================================================================================================================
+
+/// Register-ABI 128-bit unsigned addition with carry-out (2x `u64` in registers, zero stack traffic).
+@inline
+add128Val :: fn(a: [2]u64, b: [2]u64) -> ([2]u64, bool) {
+    p0 := a[0].carryingAdd(b[0], false)
+    p1 := a[1].carryingAdd(b[1], p0.1)
+    return ([p0.0, p1.0], p1.1)
+}
+
+/// Register-ABI 128-bit wrapping addition (identical to native LLVM `u128 +%`).
+@inline
+wrappingAdd128 :: fn(a: [2]u64, b: [2]u64) -> [2]u64 = add128Val(a, b).0
+
+/// Register-ABI 128-bit unsigned subtraction with borrow-out.
+@inline
+sub128Val :: fn(a: [2]u64, b: [2]u64) -> ([2]u64, bool) {
+    p0 := a[0].borrowingSub(b[0], false)
+    p1 := a[1].borrowingSub(b[1], p0.1)
+    return ([p0.0, p1.0], p1.1)
+}
+
+/// Register-ABI 128-bit wrapping subtraction (identical to native LLVM `u128 -%`).
+@inline
+wrappingSub128 :: fn(a: [2]u64, b: [2]u64) -> [2]u64 = sub128Val(a, b).0
+
+/// Register-ABI 128-bit wrapping multiplication (identical to native LLVM `u128 *%`).
+@inline
+wrappingMul128 :: fn(a: [2]u64, b: [2]u64) -> [2]u64 {
+    p := a[0].wideningMul(b[0])
+    hi := p.1 +% (a[0] *% b[1]) +% (a[1] *% b[0])
+    return [p.0, hi]
+}
+
+/// Register-ABI 256-bit unsigned addition with carry-out (8x `u64` in `x0..x7`, zero stack traffic).
+@inline
+add256Val :: fn(
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    b0: u64, b1: u64, b2: u64, b3: u64,
+) -> (u64, u64, u64, u64, bool) {
+    p0 := a0.carryingAdd(b0, false)
+    p1 := a1.carryingAdd(b1, p0.1)
+    p2 := a2.carryingAdd(b2, p1.1)
+    p3 := a3.carryingAdd(b3, p2.1)
+    return (p0.0, p1.0, p2.0, p3.0, p3.1)
+}
+
+/// Register-ABI 256-bit wrapping addition (identical to native LLVM `u256 +%`).
+@inline
+wrappingAdd256 :: fn(
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    b0: u64, b1: u64, b2: u64, b3: u64,
+) -> (u64, u64, u64, u64) {
+    p := add256Val(a0, a1, a2, a3, b0, b1, b2, b3)
+    return (p.0, p.1, p.2, p.3)
+}
+
+/// Register-ABI 256-bit unsigned subtraction with borrow-out.
+@inline
+sub256Val :: fn(
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    b0: u64, b1: u64, b2: u64, b3: u64,
+) -> (u64, u64, u64, u64, bool) {
+    p0 := a0.borrowingSub(b0, false)
+    p1 := a1.borrowingSub(b1, p0.1)
+    p2 := a2.borrowingSub(b2, p1.1)
+    p3 := a3.borrowingSub(b3, p2.1)
+    return (p0.0, p1.0, p2.0, p3.0, p3.1)
+}
+
+/// Register-ABI 256-bit wrapping subtraction (identical to native LLVM `u256 -%`).
+@inline
+wrappingSub256 :: fn(
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    b0: u64, b1: u64, b2: u64, b3: u64,
+) -> (u64, u64, u64, u64) {
+    p := sub256Val(a0, a1, a2, a3, b0, b1, b2, b3)
+    return (p.0, p.1, p.2, p.3)
+}
+
+/// Register-ABI 256-bit wrapping multiplication (pure registers, zero stack traffic).
+@inline
+wrappingMul256 :: fn(
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    b0: u64, b1: u64, b2: u64, b3: u64,
+) -> (u64, u64, u64, u64) {
+    p00 := a0.wideningMul(b0)
+    r0 := p00.0
+    p01 := a0.carryingMul(b1, p00.1)
+    r1 := p01.0
+    p02 := a0.carryingMul(b2, p01.1)
+    r2 := p02.0
+    r3 := p02.1 +% (a0 *% b3)
+
+    p10 := a1.carryingMulAdd(b0, r1, 0u64)
+    r1 = p10.0
+    p11 := a1.carryingMulAdd(b1, r2, p10.1)
+    r2 = p11.0
+    r3 = r3 +% p11.1 +% (a1 *% b2)
+
+    p20 := a2.carryingMulAdd(b0, r2, 0u64)
+    r2 = p20.0
+    r3 = r3 +% p20.1 +% (a2 *% b1)
+
+    r3 = r3 +% (a3 *% b0)
+    return (r0, r1, r2, r3)
+}
+
+// =====================================================================================================================
+// MARK: Opaque-pointer compiler entrypoints (private / fastcc)
+// =====================================================================================================================
+
 @inline
 __dark_int_add_128 :: fn(dst: Ptr(u8), a: Ptr(u8), b: Ptr(u8)) -> bool {
     W :: defaultLimbType()

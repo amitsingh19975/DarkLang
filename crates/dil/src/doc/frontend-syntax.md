@@ -2240,7 +2240,11 @@ The code is `crates/frontend/src/stdlib/core/base.dk` (`ops.dk` declares the ope
   written in the language (`a.to(Wide) *% b.to(Wide)`, then check that it fits).
 - **Overflow (proposed).** `+ - *` and prefix `-` are checked and trap with a message (`cf.assert`), in every build, and
   the optimizer removes the checks it can prove. `+%` wraps and `+|` saturates (Zig's spelling); `overflowingAdd` and
-  friends return `(value, bool)`. A vector `+` traps if any lane overflows.
+  friends return `(value, bool)`. Unsigned scalars also provide carrying/widening primitives (`carryingAdd`,
+  `borrowingSub`, `wideningMul`, `carryingMul`, `carryingMulAdd`, `wideningDiv`) backed by `arith.addui_extended`,
+  `llvm.intr.usub.with.overflow`, and `arith.mului_extended` on CPUs with portable GPU fallbacks; `std.core.bigint`
+  builds freestanding, comptime-capable multi-limb kernels (Karatsuba, Toom-3, Schönhage–Strassen FFT/NTT,
+  Möller–Granlund & Burnikel–Ziegler division, `divExactBy3Limbs`) on top of them. A vector `+` traps if any lane overflows.
 - **Comparisons.** `.==`, `.<` and the rest are lane-wise and return `Mask(lanes)` (a plain `bool` for scalars); `==`
   returns one `bool` (all lanes equal); `<` exists for scalars only. `.&` and `.|` combine masks. `any`, `all` and `select`
   are functions.

@@ -5,7 +5,8 @@
 //! - [`std.core.bigint.mul`]: Truncating & full multiplication (unrolled 2-limb, schoolbook, Karatsuba).
 //! - [`std.core.bigint.toom3`]: Toom-Cook 3-way multiplication ($O(n^{1.465})$) using Bodrato's 5-point sequence + `divExactBy3Limbs`.
 //! - [`std.core.bigint.ntt`]: GMP-style Schönhage–Strassen FFT/NTT in $\mathbb{Z}/(2^N + 1)\mathbb{Z}$ (zero multiplies in butterflies).
-//! - [`std.core.bigint.div`]: Single-limb short division, Knuth Algorithm D, signed `sdivRemLimbs`, GMP `divExactBy3Limbs`.
+//! - [`std.core.bigint.div`]: Möller–Granlund reciprocal 1-limb & Knuth Algorithm D division, signed `sdivRemLimbs`, GMP `divExactBy3Limbs`.
+//! - [`std.core.bigint.div_bz`]: Burnikel–Ziegler recursive divide-and-conquer division ($O(M(n) \log n)$).
 //! - [`std.core.bigint.runtime`]: Internal opaque-pointer compiler entrypoints for `legalize-wide-ints`.
 
 use.export std.core.bigint.limbs.{
@@ -15,6 +16,7 @@ use.export std.core.bigint.limbs.{
     bitNotLimbs,
     bitOrLimbs,
     bitXorLimbs,
+    burnikelZieglerCutoff,
     cmpLimbs,
     copyLimbs,
     defaultLimbBits,
@@ -48,10 +50,30 @@ use.export std.core.bigint.ntt.{
 use.export std.core.bigint.div.{
     divExactBy3Limbs,
     divExactByOddLimbs,
+    invertLimb,
     modInverseOdd,
     sdivRemLimbs,
+    udivQrnndPreinv,
     udivRemBy1,
     udivRemLimbs,
+}
+use.export std.core.bigint.div_bz.{
+    burnikelZieglerScratchLen,
+    div2n1n,
+    div2n1nScratchLen,
+    udivRemBurnikelZiegler,
+}
+use.export std.core.bigint.runtime.{
+    add128Val,
+    add256Val,
+    sub128Val,
+    sub256Val,
+    wrappingAdd128,
+    wrappingAdd256,
+    wrappingMul128,
+    wrappingMul256,
+    wrappingSub128,
+    wrappingSub256,
 }
 
 use .assert.{ assert }
@@ -356,5 +378,66 @@ mulFullLimbs :: fn(
         mulSchoolbook(s32.asPtr(), a32.asPtr(), 13usize, b32.asPtr(), 9usize)
         mulNtt(n32.asPtr(), a32.asPtr(), 13usize, b32.asPtr(), 9usize, sc32.asPtr())
         assert(cmpLimbs(s32.asPtr(), n32.asPtr(), 22usize) == 0i8)
+    }
+}
+
+#[test]
+`bigint Moller-Granlund reciprocal and Burnikel-Ziegler match Knuth D (u64 and u32)` :: fn() {
+    // 1. Moller-Granlund udivRemBy1 (unnormalized, normalized, and power-of-2 divisors)
+    a1: [4]u64 = [0x1234_5678_9ABC_DEF0u64, 0xFEDC_BA98_7654_3210u64, 0xAAAA_BBBB_CCCC_DDDDu64, 0x0123_4567_89AB_CDEFu64]
+    q1 := unsafe { zeroed([4]u64) }
+    for d in [3u64, 16u64, 0x8000_0000_0000_0001u64, u64.MAX] {
+        unsafe {
+            rem := udivRemBy1(q1.asPtr(), a1.asPtr(), d, 4usize)
+            assert(rem < d)
+            // Verify q1 * d + rem == a1
+            dArr: [4]u64 = [d, 0u64, 0u64, 0u64]
+            rArr: [4]u64 = [rem, 0u64, 0u64, 0u64]
+            prod := zeroed([4]u64)
+            chk := zeroed([4]u64)
+            mulLimbs(prod.asPtr(), q1.asPtr(), dArr.asPtr(), 4usize)
+            _ = addLimbs(chk.asPtr(), prod.asPtr(), rArr.asPtr(), 4usize)
+            assert(cmpLimbs(chk.asPtr(), a1.asPtr(), 4usize) == 0i8)
+        }
+    }
+
+    // 2. Burnikel-Ziegler vs Knuth D on 24-limb u64 dividend / 10-limb divisor (cutoff = 4)
+    a := unsafe { zeroed([24]u64) }
+    b := unsafe { zeroed([24]u64) }
+    for i in 0usize..24usize {
+        a[i] = (i.to(u64) *% 0x9E37_79B9_7F4A_7C15u64) ^ 0xDEAD_BEEF_CAFE_BABEu64
+    }
+    for i in 0usize..10usize {
+        b[i] = (i.to(u64) *% 0xBF58_476D_1CE4_E5B9u64) ^ 0x1357_9BDF_2468_ACE0u64
+    }
+    qKnuth := unsafe { zeroed([24]u64) }
+    rKnuth := unsafe { zeroed([24]u64) }
+    qBz := unsafe { zeroed([24]u64) }
+    rBz := unsafe { zeroed([24]u64) }
+    scKnuth := unsafe { zeroed([64]u64) }
+    scBz := unsafe { zeroed([512]u64) }
+    unsafe {
+        udivRemLimbs(qKnuth.asPtr(), rKnuth.asPtr(), a.asPtr(), b.asPtr(), scKnuth.asPtr(), 24usize)
+        udivRemBurnikelZiegler(qBz.asPtr(), rBz.asPtr(), a.asPtr(), b.asPtr(), scBz.asPtr(), 24usize, 4usize)
+        assert(cmpLimbs(qKnuth.asPtr(), qBz.asPtr(), 24usize) == 0i8)
+        assert(cmpLimbs(rKnuth.asPtr(), rBz.asPtr(), 24usize) == 0i8)
+    }
+
+    // 3. Burnikel-Ziegler vs Knuth D on 20-limb u32 dividend / 9-limb divisor (GPU 32-bit mode)
+    a32 := unsafe { zeroed([20]u32) }
+    b32 := unsafe { zeroed([20]u32) }
+    for i in 0usize..20usize { a32[i] = (i.to(u32) *% 0x9E37_79B9u32) ^ 0xFFFF_0000u32 }
+    for i in 0usize..9usize { b32[i] = (i.to(u32) *% 0x85EB_CA6Bu32) ^ 0x1234_5678u32 }
+    qk32 := unsafe { zeroed([20]u32) }
+    rk32 := unsafe { zeroed([20]u32) }
+    qb32 := unsafe { zeroed([20]u32) }
+    rb32 := unsafe { zeroed([20]u32) }
+    sck32 := unsafe { zeroed([64]u32) }
+    scb32 := unsafe { zeroed([512]u32) }
+    unsafe {
+        udivRemLimbs(qk32.asPtr(), rk32.asPtr(), a32.asPtr(), b32.asPtr(), sck32.asPtr(), 20usize)
+        udivRemBurnikelZiegler(qb32.asPtr(), rb32.asPtr(), a32.asPtr(), b32.asPtr(), scb32.asPtr(), 20usize, 4usize)
+        assert(cmpLimbs(qk32.asPtr(), qb32.asPtr(), 20usize) == 0i8)
+        assert(cmpLimbs(rk32.asPtr(), rb32.asPtr(), 20usize) == 0i8)
     }
 }

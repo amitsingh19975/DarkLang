@@ -34,6 +34,9 @@ impl<'a> Folder<'a> {
                                     .get(*index as usize)
                                     .is_some_and(|p| p.kind == crate::types::header::ParamKind::Bake)
                         );
+                        if is_bake && self.generic {
+                            return Err(Stop::Generic);
+                        }
                         return Ok(CtValue::Bool(!is_bake));
                     }
                     return Ok(CtValue::Bool(true));

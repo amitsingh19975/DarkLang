@@ -22,7 +22,7 @@ mulLimbs :: fn(
     $$len: usize,
     $$bits: usize = 0,
 ) {
-    #if #known(len) && len == 2 {
+    if len == 2usize {
         a0 := a.read()
         a1 := a.add(1usize).read()
         b0 := b.read()
@@ -31,11 +31,50 @@ mulLimbs :: fn(
         hi := p.1 +% (a0 *% b1) +% (a1 *% b0)
         dst.write(p.0)
         dst.add(1usize).write(hi)
+    } else if len == 4usize {
+        // Pure-register 256-bit truncating multiply (zero branches, zero intermediate stores):
+        // matches LLVM's native i256 codegen instruction-for-instruction.
+        a0 := a.read()
+        a1 := a.add(1usize).read()
+        a2 := a.add(2usize).read()
+        a3 := a.add(3usize).read()
+        b0 := b.read()
+        b1 := b.add(1usize).read()
+        b2 := b.add(2usize).read()
+        b3 := b.add(3usize).read()
+
+        // Column 0 + row 0 carries
+        p00 := a0.wideningMul(b0)
+        r0 := p00.0
+        p01 := a0.carryingMul(b1, p00.1)
+        r1 := p01.0
+        p02 := a0.carryingMul(b2, p01.1)
+        r2 := p02.0
+        r3 := p02.1 +% (a0 *% b3)
+
+        // Row 1: a1 * (b0, b1, b2)
+        p10 := a1.carryingMulAdd(b0, r1, 0)
+        r1 = p10.0
+        p11 := a1.carryingMulAdd(b1, r2, p10.1)
+        r2 = p11.0
+        r3 = r3 +% p11.1 +% (a1 *% b2)
+
+        // Row 2: a2 * (b0, b1)
+        p20 := a2.carryingMulAdd(b0, r2, 0)
+        r2 = p20.0
+        r3 = r3 +% p20.1 +% (a2 *% b1)
+
+        // Row 3: a3 * b0
+        r3 = r3 +% (a3 *% b0)
+
+        dst.write(r0)
+        dst.add(1usize).write(r1)
+        dst.add(2usize).write(r2)
+        dst.add(3usize).write(r3)
     } else {
         zeroLimbs(dst, len)
         for i in 0usize..len {
             ai := a.add(i).read()
-            if ai == 0 { continue }
             carry: Word = 0
             limit := len - i
             for j in 0usize..limit {
@@ -65,7 +104,6 @@ mulSchoolbook :: fn(
     }
     for i in 0usize..aLen {
         ai := a.add(i).read()
-        if ai == 0 { continue }
         carry: Word = 0
         for j in 0usize..bLen {
             p := ai.carryingMulAdd(b.add(j).read(), dst.add(i + j).read(), carry)
